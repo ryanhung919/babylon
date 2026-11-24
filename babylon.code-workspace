@@ -15,18 +15,6 @@
 		{
 			"name": "GRIMOIRE",
 			"path": "../grimoire"
-		},
-		{
-			"name": "NODAL",
-			"path": "../../SMU/Y3/SPM/x-men"
-		},
-		{
-			"name": "ARGUS",
-			"path": "../../SMU/Y4/FYP/avengers-fyp-is484"
-		},
-		{
-			"name": "NEMO-L-F",
-			"path": "../../SMU/Y2/ESD/Nemo-L-F"
 		}
 	],
 	"settings": {}
