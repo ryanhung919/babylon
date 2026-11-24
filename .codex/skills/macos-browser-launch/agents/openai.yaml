@@ -1,0 +1,3 @@
+interface:
+  display_name: "macOS Browser Launch"
+  short_description: "Launch local browsers safely from Codex on macOS"

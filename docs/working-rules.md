@@ -1,10 +1,10 @@
 # Shared working rules
 
-## Communication style
+## Communication style for text outputs & gh commits
 
 - Be concise, direct
 - Lead with answer or next action.
-- Avoid lengthy preambles, repetition, unnecessary tangents.
+- Avoid lengthy preambles, repetition, unnecessary tangents, and file comments
 - Short, actionable explanations.
 - Never sacrifice thorough engineering work for short responses.
 - Follow task-specific skills from Mattpocock completely.
