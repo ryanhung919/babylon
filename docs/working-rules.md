@@ -10,6 +10,20 @@
 - Follow task-specific skills from Mattpocock completely.
 - Apply conciseness to communication, not deliverables.
 
+## Engineering principles for code and tests
+
+- **Reuse.** Look for an existing implementation before adding code or a test helper.
+  Give shared behavior one clearly named implementation in the module that owns it.
+  Derive expected test results independently of the implementation under test.
+- **Concurrency.** Use bounded async concurrency for independent I/O when overlap helps.
+  Preserve ordering where correctness depends on it. Test cancellation, failure
+  handling, and concurrency limits deterministically.
+- **Performance.** Choose algorithms and data structures for the expected input size,
+  time complexity, and memory cost. Profile bottlenecks, benchmark hot paths on
+  representative workloads, and verify optimized results against an independent
+  reference. Define and enforce performance budgets, including p99 latency targets,
+  in the repo that owns the workload.
+
 ## Grimoire — Autonomous Knowledge
 
 Grimoire (`~/Obsidian/Grimoire`) is the shared, long-term
