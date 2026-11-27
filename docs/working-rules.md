@@ -54,7 +54,7 @@ never mirror it into Grimoire.
   or overlapping file edits.
 - Keep architectural decisions and integration with the parent.
 - Use subagents selectively for independent research,
-  implementation, testing, or review, max 2 at a time.
+  implementation, testing, or review, max 3 at a time.
 
 ## Tools
 
