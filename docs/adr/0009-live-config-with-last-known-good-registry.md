@@ -18,9 +18,9 @@ Installed binaries live outside any checkout (ADR 0008). Configuration and templ
 
 ## Degraded operation
 
-Using the snapshot is degraded enforcement, not equivalent to a valid registry. The snapshot preserves the last validated project scope and cannot account for registrations that were never validated. Unrelated, unregistered repositories are not globally blocked because the registry is degraded.
+Using the snapshot is degraded enforcement, not equivalent to a valid registry. The snapshot preserves the last validated registry and cannot account for entries that were never validated. Projects found by location (ADR 0018) need no snapshot. Repositories that are not projects are not blocked because the registry is degraded.
 
-Registry-mutating operations (register, unregister, scaffold registration) never modify a stale snapshot and never overwrite a malformed live file. They report the error and require repair.
+Registry-mutating operations (`babylon add` and `rm`) never modify a stale snapshot and never overwrite a malformed live file. They report the error and require repair.
 
 The degradation is announced through the lifecycle path and `babylon doctor`, including when it begins mid-session. The warning is not repeated in every tool result.
 

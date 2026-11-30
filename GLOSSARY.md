@@ -4,9 +4,13 @@ The development control plane for Ryan's independent repositories: it resolves w
 
 ## Language
 
-**Registered project**:
-A repository Babylon knows by identifier and canonical location; Babylon itself is one. Registration implies nothing about what an agent can access, is working on, or has loaded.
-_Avoid_: Tracked repo, managed repo
+**Project**:
+A repository Babylon governs: any git repository directly under the projects root, unless ignored, and any repository listed in the registry. Babylon itself is one. Being a project implies nothing about what an agent can access, is working on, or has loaded.
+_Avoid_: Registered project, tracked repo, managed repo
+
+**Registry**:
+The one file that lists what location cannot tell Babylon: projects that live outside the projects root, per-project overrides, and folders to ignore.
+_Avoid_: Project list, manifest
 
 **Instruction chain**:
 The ordered set of instruction versions that apply to a target path inside one worktree, as the target agent would natively discover them had it been started there.
@@ -49,7 +53,7 @@ The single short message Babylon gives an agent at the start of an epoch that fo
 _Avoid_: Recovery summary, restore
 
 **Acquisition**:
-An agent's explicit, read-only request to receive the instruction chain for a path or registered project without performing an unrelated operation. It uses the same gate and delivery state as a first touch and reports only hook participation and emission, never delivery.
+An agent's explicit, read-only request to receive the instruction chain for a path or project without performing an unrelated operation. It uses the same gate and delivery state as a first touch and reports only hook participation and emission, never delivery.
 _Avoid_: Load, preload, restore
 
 **Hook participation**:
@@ -110,7 +114,7 @@ The one configured directory under which new projects are created.
 _Avoid_: Workspace, home
 
 **Greenfield directory**:
-A direct child of the projects root that is not a registered project and has no manifest at its root, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling.
+A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling.
 _Avoid_: Empty project, new repo
 
 **Profile**:
@@ -118,11 +122,11 @@ The stack a new project is provisioned for: Python, TypeScript or Rust, optional
 _Avoid_: Template, preset
 
 **Project ID**:
-The stable logical name of a registered project, independent of where it is checked out or what its repository is called. It is not the repository identity the resolver uses to key instruction versions.
+The logical name of a project: its folder name unless the registry gives it another. It is not the repository identity the resolver uses to key instruction versions.
 _Avoid_: Slug, repo name
 
 **Project index**:
-The model-facing snapshot of registered projects (ID, path, one-line description) emitted at session start, resume, clear and compact, together with the one command that creates a new project. It is discovery metadata, never repository instructions or policy; the registry remains authoritative at runtime.
+The model-facing snapshot of projects (ID, path, one-line description) emitted at session start, resume, clear and compact, together with the one command that creates a new project. It is discovery metadata, never repository instructions or policy; the registry remains authoritative at runtime.
 _Avoid_: Manifest, project list
 
 **Managed hook entry**:

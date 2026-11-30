@@ -18,7 +18,7 @@ status: accepted
 - **The whole pipeline runs by default.** `init` creates a repository on `main` with repo-local `push.autoSetupRemote`, provisions, verifies with `just check`, makes the initial commit, creates a private GitHub repository through `gh` and pushes. The first commit is therefore a verified scaffold and everything after it is real work. `--local` stops before any GitHub step, and no commit is made if verification fails. There is no flag for a public repository, visibility is never changed, and signing and identity settings are never touched. Running `babylon init` is the authorization for a private remote; this replaces the brief's rule that each remote step be authorized separately.
 - **An agent learns of `init` three ways.** The project index carries the one command that creates a project, so it is in context in every session. The `project-bootstrap` skill supplies the workflow for choosing a profile. The redirect below is the backstop.
 - **Profile tools.** Python: `uv`, `ruff`, `ty` and `pytest`. `ty` is pinned to an exact version while it is pre-1.0; this replaces the brief's `mypy`. TypeScript: `pnpm`, `oxlint`, `oxfmt`, `tsc`, `vitest` and a `.node-version` for `fnm`. Rust: as ADR 0014.
-- **Location.** A new project is created directly under the projects root and registered under its name.
+- **Location.** A new project is created directly under the projects root, which makes it a project with no registry change (ADR 0018).
 - **Hand scaffolding is redirected.** In a greenfield directory, an initializer command or a hand-written manifest is refused with the `babylon init` command to run. A hook never provisions anything itself.
 
 ## Consequences

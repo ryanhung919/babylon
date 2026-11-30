@@ -3,11 +3,11 @@ status: accepted
 ---
 # Command policy enforces the repository's own package manager and allows whatever it cannot read
 
-Registration never turns command policy on. Inside a registered project, the nearest manifest, lockfile or `packageManager` declaration at or above the command's effective directory decides which package manager the repository uses, and the rivals of that manager are refused with the equivalent command named. A `pnpm-lock.yaml` means `npm`, `npx` and `yarn` are refused; a `uv.lock` means `pip`, `python -m pip`, `python -m venv`, `virtualenv` and `poetry` are refused. The rule is symmetric: in a cloned repository that declares npm or pip, `pnpm` and `uv` are the rivals, so Babylon never migrates a repository's tooling by accident. A `justfile` with no `Makefile` beside it means `make` is refused in favour of `just`. Babylon's own defaults (pnpm, uv, just) apply only in a greenfield directory. Everywhere else policy is a no-op. Policy under-approximates: a false refusal stops legitimate work, so anything the hook cannot read confidently is allowed. This is the opposite bias to target resolution (ADR 0010), where a false positive costs only one delivery.
+Being a project never turns Babylon's own defaults on. Inside a project, the nearest manifest, lockfile or `packageManager` declaration at or above the command's effective directory decides which package manager the repository uses, and the rivals of that manager are refused with the equivalent command named. A `pnpm-lock.yaml` means `npm`, `npx` and `yarn` are refused; a `uv.lock` means `pip`, `python -m pip`, `python -m venv`, `virtualenv` and `poetry` are refused. The rule is symmetric: in a cloned repository that declares npm or pip, `pnpm` and `uv` are the rivals, so Babylon never migrates a repository's tooling by accident. A `justfile` with no `Makefile` beside it means `make` is refused in favour of `just`. Babylon's own defaults (pnpm, uv, just) apply only in a greenfield directory. Everywhere else policy is a no-op. Policy under-approximates: a false refusal stops legitimate work, so anything the hook cannot read confidently is allowed. This is the opposite bias to target resolution (ADR 0010), where a false positive costs only one delivery.
 
 ## Considered options
 
-- **Registration enables Babylon's defaults.** Would impose pnpm and uv on a team repository such as Argus. Rejected.
+- **Every project gets Babylon's defaults.** Would impose pnpm and uv on a team repository such as Argus. Rejected.
 - **Also police unmanaged execution** (bare `python`, `pytest`, `ruff` without `uv run`). High false-positive rate, and repository instructions already cover it. Rejected.
 - **A one-off bypass the agent can use.** It becomes the habitual path. Rejected: a durable exception is a per-project override in `projects.toml`, and a one-off is run by the human.
 
@@ -18,5 +18,5 @@ Registration never turns command policy on. Inside a registered project, the nea
 - **Robustness.** The tokenizer is total: no input may panic it, because a crash in an enforcement hook blocks the operation (ADR 0005). It is tested against a corpus of real commands with hand-written verdicts and by property tests over arbitrary input.
 - **No standards file.** The rules are a typed table in the binary and scaffold choices live in templates, so there is no third file to keep in sync with them.
 - **Refusal only.** Policy never rewrites a command.
-- **Scratch directories are never policed**, because greenfield defaults apply only directly under the projects root. A cloned repository is policed only once it is registered, wherever it lives.
+- **Scratch directories are never policed**, because greenfield defaults apply only directly under the projects root. A repository cloned into the projects root is a project at once, so its own package manager is enforced from the first command (ADR 0018).
 - **The global "use uv, fnm, pnpm" rule is removed** from the shared working rules when policy ships. Policy enforces it where it is true, and the line is wrong in a repository that declares another manager.

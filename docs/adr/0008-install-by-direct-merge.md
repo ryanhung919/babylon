@@ -21,7 +21,7 @@ status: accepted
 
 Hooks are global, but enforcement is scoped by the operation's actual target, not the session's starting directory.
 
-- A cross-repository operation targeting a registered project stays governed wherever the session started.
-- New-project initialization activates scaffold and command policy before registration.
+- A cross-repository operation targeting a project stays governed wherever the session started.
+- New-project initialization activates scaffold and command policy in a greenfield directory, before any repository exists there.
 - Operations entirely inside unrelated repositories are no-ops by default.
 - **Residual limitation:** a fail-closed hook that crashes before it can determine scope may block operations even in unrelated repositories. Babylon does not claim isolation from this failure mode.
