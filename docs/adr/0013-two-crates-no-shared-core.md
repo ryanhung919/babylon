@@ -1,0 +1,12 @@
+---
+status: accepted
+---
+# One Cargo workspace with two crates and no shared core
+
+The workspace has two members: `crates/babylon`, which builds the `babylon` binary, and `crates/statusline`, which builds the `statusline` binary. Each binary takes its crate's name. There is no `babylon-core` library. The statusline reads only its stdin payload and environment (see `docs/statusline.md`): no registry, no configuration and no git state. With nothing shared, a core crate would be an abstraction without a second user, and would couple the statusline's build to harness code it must stay independent of.
+
+## Consequences
+
+- Neither crate depends on the other, so a broken harness build cannot break the statusline.
+- A core crate is extracted when a second crate actually needs the same code, not before.
+- Shared dependency versions and lint settings live in the workspace manifest.

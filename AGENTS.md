@@ -9,3 +9,17 @@ Start here for work across Ryan’s repositories. Read [the shared working rules
 - Grimoire (agent second brain): `/Users/user/Projects/grimoire`. Clone from https://github.com/ryanhung919/grimoire.git if missing. Read `AGENTS.md` first.
 - Base (OMNIS personal website): `/Users/user/Projects/Base`. Clone from https://github.com/ryanhung919/omnis.git if missing. Read `AGENTS.md` first.
 - Dragunov (quantitative trading system): `/Users/user/Projects/dragunov`. Clone from https://github.com/ryanhung919/dragunov.git if missing. Read `AGENTS.md` first and `research/PROTOCOL.md` before research decisions.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues for `ryanhung919/babylon` (via `gh`). See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Default five-label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.

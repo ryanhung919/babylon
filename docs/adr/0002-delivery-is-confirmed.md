@@ -1,0 +1,21 @@
+---
+status: accepted
+---
+# Instruction delivery is confirmed at a model-response boundary, never assumed
+
+A chain is `emitted` when the hook produces it and `delivered` only when a later event proves the agent made a model request that included it and received a response. Compliance is never tracked. Marking at emission would claim success for output that was truncated, spilled to disk, or attached to a call that never reached the model.
+
+The governing invariant: **no operation generated in the same model response that triggered an emission may rely on the newly emitted instructions.** The model issued every call in a response before it saw any result, so siblings are refused rather than trusted.
+
+## Promotion
+
+- **Claude (verified on 2.1.332).** In one parallel batch the log showed `PreToolUse` (A), `PreToolUse` (B), `PostToolUse` (A, B), then `PreToolUse` for a third sibling, then `PostToolBatch`. A sibling's `PreToolUse` can follow earlier siblings' `PostToolUse`, so neither "the next event" nor "all in-flight calls finished" proves a new response. The boundary is `PostToolBatch`. After it, only an event attributable to a subsequent model response promotes: a `PreToolUse` (a tool call that response generated) or a `Stop` (its final message). `PostToolBatch`, `SessionStart`, `UserPromptSubmit` and compaction events do not promote. A batch whose only call is refused still fires `PostToolBatch`, with no `PostToolUse`, and the retry's `PreToolUse` follows it, so a refusal cannot strand a chain in `emitted`.
+- **Other providers.** Only the Claude adapter is built. No batch-boundary event was found in Codex's docs or source, so no promotion rule exists for it; a future adapter's rule must be validated against the invariant above.
+
+## Consequences
+
+- While a chain is emitted but unconfirmed, any operation that needs it (an ordinary first touch or an acquisition) is refused or reported pending, never passed; reads are allowed silently with no re-injection.
+- Nothing is ever emitted truncated. A chain larger than the agent's cap (10,000 characters on Claude) is delivered one instruction version at a time across successive refusals, each under the cap. If a single file exceeds the cap, reads stay allowed and every other operation in that repository is refused with a message to shorten or split the file; `babylon doctor` warns before a file reaches the cap. The largest chain today is about 3,400 characters.
+- State is per agent. Codex subagent hooks share the parent's `session_id`, so state keys on agent identity too. Verified on Claude 2.1.332: main-agent events carry no `agent_id`, and a subagent's `PreToolUse`, `PostToolUse` and `PostToolBatch` carry its `agent_id` and `agent_type`, so a subagent's boundary is its own. `PostToolBatch` also lists the batch's `tool_calls` with their `tool_use_id`s, so batch membership is exact rather than inferred.
+- Every transition validates the context epoch and the instruction hash, and is safe under concurrent hooks from one agent.
+- Claude is the only adapter built. Codex was researched so the core stays agent-agnostic; its adapter is not built now (ADR 0011).
