@@ -15,6 +15,10 @@
 - **Reuse.** Look for an existing implementation before adding code or a test helper.
   Give shared behavior one clearly named implementation in the module that owns it.
   Derive expected test results independently of the implementation under test.
+- **Shared behavior.** When a request names an existing example or asks for shared
+  behavior, trace the target and reference to their common owner before editing.
+  Verify the change in the target and one other consumer. Express genuine
+  per-consumer differences through the owner's existing inputs.
 - **Concurrency.** Use bounded async concurrency for independent I/O when overlap helps.
   Preserve ordering where correctness depends on it. Test cancellation, failure
   handling, and concurrency limits deterministically.
