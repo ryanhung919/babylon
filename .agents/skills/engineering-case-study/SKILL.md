@@ -1,29 +1,36 @@
 ---
 name: engineering-case-study
-description: Write or revise engineering portfolio pages, whole-product showcases and focused technical case studies using verified project evidence.
+description: Write or revise engineering portfolio pages, whole-product showcases and focused technical case studies. Show product ownership and AI or software engineering judgment through verified project evidence.
 ---
 
 # Engineering portfolio writing
 
 ## Choose what the reader came to see
 
-Treat a portfolio project page or a request to showcase a product as a whole-product overview by default. Identify who uses it, what they can accomplish, and which benefit the owner wants readers to remember. Read the product brief, current implementation and neighbouring portfolio entries before choosing examples. Match the destination’s voice.
+Treat a portfolio project page or a request to showcase a product as a whole-product overview by default. Identify who uses it, what they can accomplish, and which benefit the owner wants readers to remember. Read the project brief, current implementation and neighbouring entries before choosing examples. Match the destination’s voice.
 
-For an explicitly requested deep dive, establish just enough product context to explain the named problem. Trace the constraint, alternatives, choice and observed consequence using source evidence. A request for more engineering detail on a product overview keeps the whole product in scope.
+For an explicitly requested deep dive, give the product context needed to understand the named problem. Explain the constraint, options considered, choice and observed consequence. More technical detail in an overview keeps the whole product in scope.
 
 ## Build the product story
 
-Open with the product as someone experiences it. Give the reader a concrete use, the problem it solves, and a reason to care. Walk through a representative journey so the major capabilities make sense together. For example, a reader should be able to picture what they bring to the product, what it does for them and what they leave with.
+Open with a concrete user need and what the product lets someone do. Follow a representative journey from input to outcome so the major capabilities make sense together. Give the primary benefit the strongest example, heading or measurement. Include engineering decisions that explain a benefit, expose a trade-off or make a claim credible.
 
-Give the owner’s primary benefit the strongest example, heading and measurement. A secondary property such as speed can deserve a sentence even when it has enough benchmark data for a whole section. Use a technical decision when it explains how the product delivers its promise, reveals a meaningful cost, or makes a claim credible. Expand that decision only as far as the reader needs. An overview can stand on the product and its evidence alone.
+Show product judgment through a decision the reader can trace. What did users bring to the project? Which part of the problem was still open? Describe what the author proposed, how users tried it, and what their feedback changed. Include adoption, maintenance or handover constraints when they explain the choice. An officer needing to scroll sideways during review gives the reader more to work with than a claim about user-centric design.
+
+## Make ownership and engineering visible
+
+- Establish the author’s remit early. On a solo project, state end-to-end ownership once, then credit the people who supplied requirements or feedback. On a team project, name the components and decisions the author owned and credit shared work where it matters.
+- Write for an engineering hiring reader. Offer at least one concrete mechanism they could ask about in an interview. Describe the input, the constraint, the chosen implementation and what happens when the ordinary path fails. Choose the depth supported by the material.
+- For AI systems, trace what the model infers, what the workflow checks or persists, and what the user decides. Name a meaningful boundary such as a search cap, review step or failure condition. Show what the implementation or evaluation actually establishes.
 
 ## Ground the copy
 
-- Check claims against current source, tests, operating records and contribution history. Distinguish what is installed, what a controlled test demonstrated and what remains an ambition. Mark illustrative workflows as examples.
-- Put a reported saving beside the baseline, unit, workload and boundary of the measurement. Give a meaningful exception when it changes how readers should interpret the result.
-- Use concrete verbs, short paragraphs and first person for the author’s work. Fit the existing schema and media. Add a figure when it makes the product or a result easier to understand.
-- Keep citations and detailed methods in the destination’s existing evidence note when available. Use specialist research or documentation tools for unresolved source questions.
+- Check claims against source, tests, operating records, contribution history and the author’s account. Keep what shipped, what a controlled test showed and what is planned distinguishable. Label illustrative workflows and state meaningful limits alongside the corresponding claims.
+- Put a measured saving beside its baseline, unit, workload and measurement boundary. When an outcome was qualitative, report the observed feedback or delivered capability.
+- Fit the destination’s schema and media. Use a figure when it makes a flow or result easier to follow. Keep detailed methods and sources in the destination’s evidence note when available.
 
-## Check the finished page
+## Edit for voice and verify
 
-Read the introduction, captions, prominent figures and headings in sequence. A newcomer should be able to say what the product is, who would use it, how its main capabilities work together and why its primary benefit matters. If a subsystem, incident or secondary metric sounds like the subject of the page, revise the hierarchy. Verify the integrated copy through the destination’s normal build and rendering checks.
+Write in an editorial voice with occasional first person. Use “I” for a decision, observation or contribution that benefits from direct attribution. Let users, records and components lead sentences about what they do. If successive sentences or paragraphs start with “I,” vary the subject while keeping the author’s contribution clear. Prefer concrete details and short paragraphs to hiring language.
+
+Read the headings, opening and captions in sequence. The reader should be able to explain the product, who it serves, a decision driven by user evidence, what the author owned, and one substantial technical choice. Verify the finished copy through the destination’s normal build and rendering checks.
