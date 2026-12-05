@@ -63,3 +63,8 @@ never mirror it into Grimoire.
 ## Tools
 
 - use uv, fnm, pnpm
+
+## Harness-specific instructions
+
+- When operating under Codex, also read and apply
+  `~/Projects/babylon/docs/codex.md`.

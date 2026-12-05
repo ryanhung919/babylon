@@ -1,7 +1,5 @@
 # Codex startup
 
-At session start, read and apply the shared instructions at `~/Projects/babylon/docs/working-rules.md`, including when working outside Babylon.
-
 ## Context7 CLI
 
 For questions about libraries, frameworks, SDKs, APIs, CLI tools, cloud services, or a language’s syntax, standard library, or version-specific behavior, follow `~/Projects/babylon/docs/context7.md` before answering.
