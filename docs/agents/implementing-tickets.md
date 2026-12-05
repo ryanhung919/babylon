@@ -1,0 +1,31 @@
+# Implementing a Babylon ticket
+
+The procedure every implementer agent follows. The orchestrating session picks the agent; see `.claude/agents/`.
+
+## Before writing code
+
+1. Read the ticket: `gh issue view <n> --json number,title,body,comments`.
+2. Read its parent epic, which holds the spec: the sections that bear on the ticket, plus Testing Decisions and Out of Scope.
+3. Read `GLOSSARY.md` and the ADRs the spec names. Use glossary terms in code, tests and messages.
+4. Confirm your worktree is based on the integration branch the orchestrator named, and reset onto it if not. Check the ticket's blockers are merged there. If not, stop and report.
+5. Look up current documentation with the `ctx7` CLI for any crate, Cargo feature or Claude Code hook behaviour you rely on. Do not write these from memory.
+
+## While working
+
+- Work test-first with the `mattpocock-skills:tdd` skill. Test at the seam the spec names: the built binary run against a temporary home directory, or the pure render function for the statusline. Write expected results by hand, never derive them from the code under test.
+- Build only what the acceptance criteria ask for. A decision the ticket and spec leave open is the orchestrator's: stop and ask, do not guess.
+- An acceptance criterion that contradicts an ADR or the spec is a finding. Report it; do not pick a side silently.
+- No new dependency without a reason stated in the report. Hook paths have a performance gate (ADR 0017).
+- Never touch the real `~/.claude`, `~/.local` or `~/.codex`. Tests use a temporary home directory.
+- Do not run `just install`, `babylon install` or any command that changes the live machine, even where the ticket lists it. The orchestrator runs activation, one ticket at a time.
+
+## Finishing
+
+- `just check` must pass. Paste its final lines in the report. A failing or skipped check is reported as such.
+- Commit on the branch you were given, with Conventional Commits messages and no AI attribution. Merge the integration branch tip into it before reporting done. Do not push, open a pull request, or close or edit the issue.
+- Report in this shape:
+  - **Result:** done, partly done, or blocked.
+  - **Branch and commits.**
+  - **Acceptance criteria:** each one, met or not, with the test that shows it.
+  - **Left for the orchestrator:** activation steps, live tests, open questions.
+  - **Rust notes:** anything a reader new to Rust needs to follow the change, in plain language.
