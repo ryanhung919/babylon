@@ -1,6 +1,6 @@
 # Implementing a Babylon ticket
 
-The procedure every implementer agent follows. The orchestrating session picks the agent; see `.claude/agents/`.
+The procedure every implementer agent follows. The orchestrating session picks the agent. See [Babylon agent roles](roles.md).
 
 ## Before writing code
 
