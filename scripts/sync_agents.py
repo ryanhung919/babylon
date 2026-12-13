@@ -18,8 +18,8 @@ SOURCE = "docs/agents/roles.toml"
 GENERATED = f"# Generated from {SOURCE} by scripts/sync_agents.py."
 CLAUDE_MODELS = {"critical": "fable", "advanced": "opus", "routine": "sonnet"}
 CODEX_MODELS = {
-    "critical": "gpt-6.2-astra",
-    "advanced": "gpt-6.2-astra",
+    "critical": "gpt-6.3-astra",
+    "advanced": "gpt-6.3-astra",
     "routine": "gpt-6.2-sol",
 }
 

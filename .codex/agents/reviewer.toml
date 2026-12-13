@@ -1,7 +1,7 @@
 # Generated from docs/agents/roles.toml by scripts/sync_agents.py.
 name = "reviewer"
 description = "Independent review of one implemented Babylon ticket before it merges. Use after every implementer run. Give it the ticket number and the branch; do not give it the implementer's report or your own opinion of the change."
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 
 developer_instructions = """

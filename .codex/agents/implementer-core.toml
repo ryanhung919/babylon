@@ -1,7 +1,7 @@
 # Generated from docs/agents/roles.toml by scripts/sync_agents.py.
 name = "implementer-core"
 description = "Implements the few Babylon tickets where a subtle defect blocks every agent session or damages the owner's settings. Use only for #16 (settings merge), #17 (activation and rollback), #28 (the gate), #29 (concurrency and failure), #31 (instruction versions), #32 (context epochs), #39 (tokenizer robustness), or to retake a ticket that failed review twice on another implementer. Costly; never the default. Dispatch from the ticket's dedicated Git worktree."
-model = "gpt-6.2-astra"
+model = "gpt-6.3-astra"
 model_reasoning_effort = "high"
 
 developer_instructions = """
