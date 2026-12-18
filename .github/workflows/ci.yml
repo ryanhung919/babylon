@@ -2,8 +2,11 @@
 # provisioning a fresh runner with `just setup`, so the two cannot drift.
 name: CI
 
+# Only `main` runs it: ticket and integration branches are checked locally
+# with `just check`, and a private repository pays for macOS minutes.
 on:
   push:
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
