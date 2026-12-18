@@ -257,6 +257,30 @@ description = "From the registry"
     home.write("Projects/plain/package.json", r#"{"name": "plain"}"#);
     home.git_repo("Projects/broken");
     home.write("Projects/broken/Cargo.toml", "[package\nname = ");
+    // With several manifests, Cargo.toml is read first, then package.json,
+    // then pyproject.toml; the first with a description wins.
+    home.git_repo("Projects/mixed");
+    home.write(
+        "Projects/mixed/Cargo.toml",
+        "[package]\nname = \"mixed\"\ndescription = \"\"\n",
+    );
+    home.write(
+        "Projects/mixed/package.json",
+        r#"{"description": "From package.json"}"#,
+    );
+    home.write(
+        "Projects/mixed/pyproject.toml",
+        "[project]\ndescription = \"From pyproject.toml\"\n",
+    );
+    home.git_repo("Projects/polyglot");
+    home.write(
+        "Projects/polyglot/Cargo.toml",
+        "[package]\ndescription = \"From Cargo.toml\"\n",
+    );
+    home.write(
+        "Projects/polyglot/package.json",
+        r#"{"description": "From package.json"}"#,
+    );
 
     let out = home.babylon(["ls"]).dev_override(&checkout).run();
 
@@ -270,11 +294,35 @@ description = "From the registry"
              broken\t{p}/broken\n\
              crate\t{p}/crate\tFrom Cargo.toml\n\
              described\t{p}/described\tFrom the registry\n\
+             mixed\t{p}/mixed\tFrom package.json\n\
              node\t{p}/node\tFrom package.json\n\
              plain\t{p}/plain\n\
+             polyglot\t{p}/polyglot\tFrom Cargo.toml\n\
              python\t{p}/python\tFrom pyproject.toml\n\
              wordy\t{p}/wordy\tFirst line.\n"
         )
+    );
+    assert_eq!(out.code, Some(0));
+}
+
+#[test]
+fn a_listed_project_without_a_registry_description_uses_its_manifest() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n",
+    );
+    home.git_repo("Work/argus");
+    home.write(
+        "Work/argus/pyproject.toml",
+        "[project]\nname = \"argus\"\ndescription = \"Telemetry intelligence\"\n",
+    );
+
+    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    let h = home.path().display();
+    assert_eq!(out.stderr, "");
+    assert_eq!(
+        out.stdout,
+        format!("argus\t{h}/Work/argus\tTelemetry intelligence\nbabylon\t{h}/Projects/babylon\n")
     );
     assert_eq!(out.code, Some(0));
 }

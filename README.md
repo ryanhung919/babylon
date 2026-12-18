@@ -77,6 +77,7 @@ Cargo.lock            exact dependency versions, committed
 rust-toolchain.toml   the exact Rust version this repository builds with
 crates/babylon/       the babylon binary
 crates/statusline/    the statusline binary
+config/projects.toml  the registry: projects outside ~/Projects, overrides, ignored folders
 justfile              setup, check, fmt, lint, test and build recipes
 lefthook.yml          the pre-commit checks
 scripts/setup.sh      what `just setup` runs
