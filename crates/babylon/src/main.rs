@@ -9,25 +9,29 @@ mod checkout;
 mod ls;
 mod projects;
 mod toml_problem;
+mod why;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use projects::Projects;
+use projects::{Projects, Resolver};
 
 const USAGE: &str = "\
 usage: babylon <command>
 
 commands:
   ls [--json]   list the projects
+  why <path> [--json]
+                say which project and worktree a path belongs to
   --version     print the version";
 
 /// A command line that parsed.
 enum Command {
     Version,
     Ls { json: bool },
+    Why { path: PathBuf, json: bool },
 }
 
 fn main() -> ExitCode {
@@ -70,6 +74,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             }
             Ok(Command::Ls { json })
         }
+        Some("why") => parse_why(rest),
         _ => Err(format!(
             "unknown command `{}`",
             args.iter()
@@ -78,6 +83,26 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                 .join(" ")
         )),
     }
+}
+
+/// `why` takes exactly one path and `--json`, in either order.
+fn parse_why(rest: &[OsString]) -> Result<Command, String> {
+    let mut path = None;
+    let mut json = false;
+    for arg in rest {
+        if arg.to_str() == Some("--json") && !json {
+            json = true;
+        } else if path.is_none() && arg.to_str() != Some("--json") {
+            path = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!(
+                "unexpected argument `{}` for why",
+                arg.to_string_lossy()
+            ));
+        }
+    }
+    let path = path.ok_or_else(|| "why needs a path".to_string())?;
+    Ok(Command::Why { path, json })
 }
 
 fn run(command: Command) -> Result<(), String> {
@@ -97,7 +122,26 @@ fn run(command: Command) -> Result<(), String> {
             }
             print(&ls::render(&projects, json)?)
         }
+        Command::Why { path, json } => {
+            let home = home()?;
+            let checkout = agent_checkout(&home)?;
+            let resolver = Resolver::load(&checkout, &home)?;
+            // A relative path is taken from the current directory.
+            let path = std::path::absolute(&path)
+                .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
+            print(&why::render(&resolver.resolve(&path), json)?)
+        }
     }
+}
+
+/// The canonical checkout, for a command an agent runs: such commands
+/// honour the development override when Babylon is not installed. Hooks
+/// never call this.
+fn agent_checkout(home: &Path) -> Result<PathBuf, String> {
+    let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    checkout::locate(home, dev_override.as_deref())
 }
 
 /// The home directory, from `HOME`.

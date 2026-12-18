@@ -20,6 +20,14 @@ pub fn description(repo: &Path) -> Option<String> {
         .find_map(|read| read(repo).as_deref().and_then(super::one_line))
 }
 
+/// Whether `folder` has a manifest at its root, whatever is in it. Only
+/// looks the files up; reads none of them.
+pub fn exists(folder: &Path) -> bool {
+    ["Cargo.toml", "package.json", "pyproject.toml"]
+        .iter()
+        .any(|name| folder.join(name).exists())
+}
+
 fn cargo(repo: &Path) -> Option<String> {
     toml_string(&repo.join("Cargo.toml"), "package")
 }
