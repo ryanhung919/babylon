@@ -67,13 +67,19 @@ pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
     check(&path, &text, home)
 }
 
-/// Validates registry `text`, read from or destined for `path`, by every
-/// rule `read` applies. `babylon add` and `rm` call it on the text they are
-/// about to write, so they cannot write a registry that `ls` would reject.
+/// Validates registry `text`, read from `path`, by every rule `read`
+/// applies. The error names the file as invalid.
 pub fn check(path: &Path, text: &str, home: &Path) -> Result<Registry, String> {
-    parse(text, home)
-        .and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
+    validate(text, home)
         .map_err(|problem| format!("the registry {} is invalid: {problem}", path.display()))
+}
+
+/// The same validation as [`check`], with the bare problem as the error.
+/// `babylon add` and `rm` call it on the text they are about to write, so
+/// they cannot write a registry that `ls` would reject, and can say the
+/// edit is at fault rather than the file as it stands.
+pub fn validate(text: &str, home: &Path) -> Result<Registry, String> {
+    parse(text, home).and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
 }
 
 /// Refuses two entries that name the same folder in different spellings,

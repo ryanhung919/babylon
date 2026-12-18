@@ -15,6 +15,15 @@
 //! 3. The file is replaced atomically: the new text goes to a temporary file
 //!    beside it, which is then renamed over it. A reader sees the old
 //!    registry or the new one, never half of one.
+//! 4. The replacement is compare-and-replace. Just before the rename the
+//!    registry is read again; if another edit changed it since this one was
+//!    planned, this one is planned again from the new text, a bounded
+//!    number of times, and then fails rather than drop anyone's change.
+//!    This guards against writers that do not take Babylon's lock, such as
+//!    an editor; Babylon's own commands also hold an exclusive lock on the
+//!    registry's folder, so they take turns and never meet this case. A
+//!    change landing in the instant between the last read and the rename
+//!    is the one case left unseen.
 
 use std::fs;
 use std::io::Write;
@@ -22,6 +31,11 @@ use std::path::{Path, PathBuf};
 
 use super::registry::{self, Registry};
 use super::{Projects, is_git_repository, location};
+
+/// How many times an edit is planned again after another edit changed the
+/// registry underneath it. Each retry follows another command's successful
+/// write, so a handful of commands started together cannot exhaust it.
+const ATTEMPTS: usize = 10;
 
 /// What `add` listed.
 pub struct Added {
@@ -48,6 +62,16 @@ pub fn add(
     if !is_git_repository(&path) {
         return Err(format!("{} is not a git repository", path.display()));
     }
+    // A linked worktree has a `.git` file where a repository has a folder.
+    // It is covered by the project of the repository it was made from.
+    if path.join(".git").is_file() {
+        return Err(format!(
+            "{} is a linked worktree, so it belongs to the project of the repository it \
+             was made from; add that repository instead",
+            path.display()
+        ));
+    }
+    let explicit_id = id.is_some();
     let id = match id {
         Some(id) => id.to_string(),
         None => path
@@ -65,97 +89,165 @@ pub fn add(
     if let Some(description) = description {
         check_description(description)?;
     }
-
-    let file = RegistryFile::read(checkout, home)?;
     let place = location(&path);
-    if let Some(listed) = file
-        .registry
-        .entries
-        .iter()
-        .find(|entry| place.is_some() && location(&entry.path) == place)
-    {
-        return Err(format!(
-            "{} is already listed as the project `{}`",
-            path.display(),
-            listed.id
-        ));
-    }
-    // Every project, listed or found by location, so an ID cannot be taken
-    // twice.
-    let projects = Projects::load(checkout, home)?;
-    for project in &projects.projects {
-        if project.id == id && location(&project.path) != place {
+    let written_path = registry_path(&path, home)?;
+
+    edit_registry(checkout, home, |file| {
+        if let Some(listed) = file
+            .registry
+            .entries
+            .iter()
+            .find(|entry| place.is_some() && location(&entry.path) == place)
+        {
+            return Err(format!(
+                "{} is already listed as the project `{}`",
+                path.display(),
+                listed.id
+            ));
+        }
+        // Every listed entry, even one whose folder is gone, takes its ID.
+        if let Some(taken) = file.registry.entries.iter().find(|entry| entry.id == id) {
             return Err(format!(
                 "the ID `{id}` is already used by the project at {}",
-                project.path.display()
+                taken.path.display()
             ));
         }
-        if project.id == id && location(&project.path) == place && description.is_none() {
-            return Err(format!(
-                "{} is already the project `{id}`, found by location; \
-                 pass --id or --description to override it",
-                path.display()
+        // And every project found by location.
+        let projects = Projects::load(checkout, home)?;
+        for project in projects.projects.iter().filter(|project| project.id == id) {
+            if location(&project.path) != place {
+                return Err(format!(
+                    "the ID `{id}` is already used by the project at {}",
+                    project.path.display()
+                ));
+            }
+            // The same folder under the same ID: an override only if it
+            // adds a description.
+            if description.is_none() {
+                let hint = if explicit_id {
+                    "pass --description or a different --id"
+                } else {
+                    "pass --id or --description"
+                };
+                return Err(format!(
+                    "{} is already the project `{id}`, found by location; {hint} to override it",
+                    path.display()
+                ));
+            }
+        }
+        // A path at the same location under another ID is an override that
+        // renames: allowed, and the listed entry replaces the discovered
+        // one.
+
+        let eol = file.line_ending();
+        let mut block = format!(
+            "[[project]]{eol}id = {}{eol}path = {}{eol}",
+            quote(&id)?,
+            quote(&written_path)?
+        );
+        if let Some(description) = description {
+            block.push_str(&format!(
+                "description = {}{eol}",
+                quote(description.trim())?
             ));
         }
-    }
-    // A path at the same location under another ID is an override that
-    // renames: allowed, and the listed entry replaces the discovered one.
+        let mut text = file.text.clone();
+        if !text.ends_with('\n') {
+            text.push_str(eol);
+        }
+        // One blank line sets the new block apart, unless the file already
+        // ends with one.
+        if text
+            .lines()
+            .last()
+            .is_some_and(|line| !line.trim().is_empty())
+        {
+            text.push_str(eol);
+        }
+        text.push_str(&block);
 
-    let written_path = registry_path(&path, home)?;
-    let mut block = format!(
-        "[[project]]\nid = {}\npath = {}\n",
-        quote(&id)?,
-        quote(&written_path)?
-    );
-    if let Some(description) = description {
-        block.push_str(&format!("description = {}\n", quote(description.trim())?));
-    }
-    let mut text = file.text.clone();
-    if !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push('\n');
-    text.push_str(&block);
-
-    let mut expected: Vec<&str> = file
-        .registry
-        .entries
-        .iter()
-        .map(|e| e.id.as_str())
-        .collect();
-    expected.push(&id);
-    file.replace_with(text, &expected, home)?;
+        let mut expected_ids: Vec<String> =
+            file.registry.entries.iter().map(|e| e.id.clone()).collect();
+        expected_ids.push(id.clone());
+        Ok(Plan { text, expected_ids })
+    })?;
     Ok(Added { id, path })
 }
 
 /// Drops the listed project `id` from the registry of `checkout`.
 pub fn remove(checkout: &Path, home: &Path, id: &str) -> Result<(), String> {
-    let file = RegistryFile::read(checkout, home)?;
-    let Some(index) = file
-        .registry
-        .entries
-        .iter()
-        .position(|entry| entry.id == id)
-    else {
-        return Err(not_listed(checkout, home, &file.registry, id)?);
-    };
+    edit_registry(checkout, home, |file| {
+        let Some(index) = file
+            .registry
+            .entries
+            .iter()
+            .position(|entry| entry.id == id)
+        else {
+            return Err(not_listed(checkout, home, &file.registry, id)?);
+        };
 
-    let lines: Vec<&str> = file.text.split_inclusive('\n').collect();
-    let headers = file.project_headers()?;
-    let (start, end) = block_range(&lines, headers[index]);
-    let mut text = String::with_capacity(file.text.len());
-    for line in lines[..start].iter().chain(&lines[end..]) {
-        text.push_str(line);
+        let lines: Vec<&str> = file.text.split_inclusive('\n').collect();
+        let headers = file.project_headers()?;
+        let (start, end) = block_range(&lines, headers[index]);
+        let mut text = String::with_capacity(file.text.len());
+        for line in lines[..start].iter().chain(&lines[end..]) {
+            text.push_str(line);
+        }
+
+        let expected_ids = file
+            .registry
+            .entries
+            .iter()
+            .filter(|entry| entry.id != id)
+            .map(|entry| entry.id.clone())
+            .collect();
+        Ok(Plan { text, expected_ids })
+    })
+}
+
+/// A planned edit: the registry text to write, and the IDs it must list.
+struct Plan {
+    text: String,
+    expected_ids: Vec<String>,
+}
+
+/// Reads the registry, asks `plan` for the edit, checks it and writes it,
+/// planning again if another command changed the registry meanwhile.
+fn edit_registry(
+    checkout: &Path,
+    home: &Path,
+    mut plan: impl FnMut(&RegistryFile) -> Result<Plan, String>,
+) -> Result<(), String> {
+    // One Babylon edit at a time: an exclusive lock on the registry's
+    // folder, held until this function returns. The operating system drops
+    // it if the process dies, so it can never be left stale, and it creates
+    // no file in the checkout.
+    let folder = checkout.join(registry::PATH);
+    let folder = folder.parent().unwrap_or(checkout);
+    let _lock = fs::File::open(folder)
+        .and_then(|handle| handle.lock().map(|()| handle))
+        .map_err(|error| format!("cannot lock {}: {error}", folder.display()))?;
+
+    for _ in 0..ATTEMPTS {
+        let file = RegistryFile::read(checkout, home)?;
+        let planned = plan(&file)?;
+        file.check_edit(&planned, home)?;
+        let replaced =
+            write_atomically(&file.target, &file.text, &planned.text).map_err(|error| {
+                format!(
+                    "cannot write the registry {}: {error}",
+                    file.target.display()
+                )
+            })?;
+        if replaced {
+            return Ok(());
+        }
     }
-
-    let expected: Vec<&str> = file
-        .registry
-        .entries
-        .iter()
-        .filter(|entry| entry.id != id)
-        .map(|entry| entry.id.as_str())
-        .collect();
-    file.replace_with(text, &expected, home)
+    Err(format!(
+        "the registry {} kept changing while this edit was made, so nothing was written; \
+         run the command again",
+        checkout.join(registry::PATH).display()
+    ))
 }
 
 /// The message for an ID that is not a listed project.
@@ -231,58 +323,74 @@ impl RegistryFile {
             .text
             .lines()
             .enumerate()
-            .filter(|(_, line)| line.trim_start().starts_with("[[project]]"))
+            .filter(|(_, line)| is_project_header(line))
             .map(|(number, _)| number)
             .collect();
         if headers.len() != self.registry.entries.len() {
             return Err(self.cannot_edit(
-                "its projects are not written as `[[project]]` tables; edit it by hand",
+                "its projects are not all written as `[[project]]` headers \
+                 (an inline array, for instance); edit it by hand",
             ));
         }
         Ok(headers)
     }
 
-    /// Checks that `new_text` is a valid registry listing exactly the
-    /// projects `expected_ids`, in order, then writes it over the registry.
-    fn replace_with(
-        &self,
-        new_text: String,
-        expected_ids: &[&str],
-        home: &Path,
-    ) -> Result<(), String> {
+    /// The registry's line ending: CRLF if it uses one, otherwise LF.
+    fn line_ending(&self) -> &'static str {
+        if self.text.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        }
+    }
+
+    /// Checks that the planned text is a valid registry listing exactly the
+    /// projects expected, in order.
+    fn check_edit(&self, plan: &Plan, home: &Path) -> Result<(), String> {
         self.project_headers()?;
-        let edited = registry::check(&self.display_path, &new_text, home)
-            .map_err(|problem| self.cannot_edit(&problem))?;
+        let edited = registry::validate(&plan.text, home).map_err(|problem| {
+            self.cannot_edit(&format!(
+                "the edit would make the registry invalid: {problem}"
+            ))
+        })?;
         let ids: Vec<&str> = edited.entries.iter().map(|e| e.id.as_str()).collect();
-        if ids != expected_ids {
+        if ids != plan.expected_ids {
             return Err(self.cannot_edit("the edit would not give the expected projects"));
         }
-        write_atomically(&self.target, &new_text).map_err(|error| {
-            format!(
-                "cannot write the registry {}: {error}",
-                self.target.display()
-            )
-        })
+        Ok(())
     }
 
     fn cannot_edit(&self, problem: &str) -> String {
-        format!(
-            "cannot edit {} in place: {problem}",
-            self.display_path.display()
-        )
+        format!("cannot edit {}: {problem}", self.display_path.display())
     }
 }
 
+/// Whether `line` opens a `[[project]]` table. TOML allows spaces inside
+/// the brackets, so `[[ project ]]` counts.
+fn is_project_header(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("[[")
+        .and_then(|rest| rest.trim_start().strip_prefix("project"))
+        .is_some_and(|rest| rest.trim_start().starts_with("]]"))
+}
+
 /// The lines `[start, end)` to cut to remove the entry whose header is at
-/// line `header`: the comment lines directly above it, the header and its
-/// keys, and one neighbouring blank line so no double gap is left.
+/// line `header`: its own comment lines directly above it, the header and
+/// its keys, and one neighbouring blank line so no double gap is left.
 fn block_range(lines: &[&str], header: usize) -> (usize, usize) {
     let is_comment = |line: &str| line.trim_start().starts_with('#');
     let is_blank = |line: &str| line.trim().is_empty();
 
+    // The comment lines directly above the header belong to the entry only
+    // when set apart from what is above them by a blank line or the start
+    // of the file. A comment hard up against the previous lines is a
+    // section heading or a commented-out entry, not this entry's.
     let mut start = header;
     while start > 0 && is_comment(lines[start - 1]) {
         start -= 1;
+    }
+    if start > 0 && !is_blank(lines[start - 1]) {
+        start = header;
     }
     // The entry runs to the next table header or the end of the file, less
     // any blank and comment lines at its end, which belong to what follows.
@@ -304,9 +412,13 @@ fn block_range(lines: &[&str], header: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// Writes `text` over `target` so a reader sees the old file or the new one.
-/// The new file keeps the old one's permissions.
-fn write_atomically(target: &Path, text: &str) -> std::io::Result<()> {
+/// Replaces `target`, whose text is `expected`, with `text`, so a reader
+/// sees the old file or the new one. The new file keeps the old one's
+/// permissions.
+///
+/// Returns `false`, having written nothing, when `target` no longer holds
+/// `expected`: another command changed it first.
+fn write_atomically(target: &Path, expected: &str, text: &str) -> std::io::Result<bool> {
     let name = target
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -322,9 +434,15 @@ fn write_atomically(target: &Path, text: &str) -> std::io::Result<()> {
         file.write_all(text.as_bytes())?;
         // Reach the disk before the rename makes the file the registry.
         file.sync_all()?;
-        fs::rename(&temporary, target)
+        // Compare, then replace: as late as possible, so the window in
+        // which another command's write could go unseen is as short as it
+        // can be.
+        if fs::read_to_string(target)? != expected {
+            return Ok(false);
+        }
+        fs::rename(&temporary, target).map(|()| true)
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temporary);
     }
     result
@@ -359,6 +477,10 @@ fn check_description(description: &str) -> Result<(), String> {
     }
     if description.contains(['\n', '\r']) {
         return Err("the description must be one line; this one has a line break".to_string());
+    }
+    // A tab is allowed: the listing turns it into a space.
+    if description.chars().any(|c| c.is_control() && c != '\t') {
+        return Err("the description must not contain control characters".to_string());
     }
     Ok(())
 }

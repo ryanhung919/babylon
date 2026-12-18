@@ -761,8 +761,9 @@ fn rm_cannot_edit_a_registry_that_lists_projects_in_an_inline_array() {
 
     assert_eq!(
         stderr,
-        "babylon: cannot edit <home>/Projects/babylon/config/projects.toml in place: its \
-         projects are not written as `[[project]]` tables; edit it by hand\n"
+        "babylon: cannot edit <home>/Projects/babylon/config/projects.toml: its projects \
+         are not all written as `[[project]]` headers (an inline array, for instance); \
+         edit it by hand\n"
     );
 }
 
@@ -869,4 +870,273 @@ fn add_and_rm_without_an_install_record_or_override_fail() {
         assert_eq!(out.stdout, "");
         assert_eq!(out.code, Some(1));
     }
+}
+
+// concurrent edits
+
+#[test]
+fn concurrent_adds_all_land() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    let names: Vec<String> = (0..8).map(|n| format!("r{n}")).collect();
+    for name in &names {
+        home.git_repo(&format!("Work/{name}"));
+    }
+
+    // Started together, each reads the registry before any has written.
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let (home, checkout) = (&home, &checkout);
+                scope.spawn(move || {
+                    home.babylon(["add", &format!("Work/{name}")])
+                        .dev_override(checkout)
+                        .run()
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("run"))
+            .collect()
+    });
+
+    for out in &outcomes {
+        assert_eq!(out.stderr, "");
+        assert_eq!(out.code, Some(0));
+    }
+    let listed = home.babylon(["ls"]).dev_override(&checkout).run();
+    let h = home.path().display();
+    let mut expected = format!("babylon\t{h}/Projects/babylon\n");
+    for name in &names {
+        expected.push_str(&format!("{name}\t{h}/Work/{name}\n"));
+    }
+    assert_eq!(listed.stdout, expected);
+}
+
+#[test]
+fn concurrent_removals_all_land() {
+    let mut registry = String::from(ROOT_ONLY);
+    for name in ["a", "b", "c", "d", "e", "f"] {
+        registry.push_str(&format!(
+            "\n[[project]]\nid = \"{name}\"\npath = \"~/Work/{name}\"\n"
+        ));
+    }
+    let (home, checkout) = home_with_registry(&registry);
+
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = ["a", "b", "c", "d", "e"]
+            .into_iter()
+            .map(|name| {
+                let (home, checkout) = (&home, &checkout);
+                scope.spawn(move || home.babylon(["rm", name]).dev_override(checkout).run())
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("run"))
+            .collect()
+    });
+
+    for out in &outcomes {
+        assert_eq!(out.stderr, "");
+        assert_eq!(out.code, Some(0));
+    }
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"f\"\npath = \"~/Work/f\"\n"
+    );
+}
+
+// comments belong to an entry only when set apart
+
+#[test]
+fn rm_leaves_a_section_comment_directly_under_the_ignore_list() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\nignore = [\n    \"archive\",\n]\n\
+         # Listed projects follow.\n\
+         [[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n",
+    );
+    home.git_repo("Work/argus");
+
+    let out = home.babylon(["rm", "argus"]).dev_override(&checkout).run();
+
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\nignore = [\n    \"archive\",\n]\n\
+         # Listed projects follow.\n"
+    );
+}
+
+#[test]
+fn rm_leaves_a_commented_out_entry_directly_under_the_previous_entrys_keys() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n\
+         # [[project]]\n# id = \"retired\"\n\
+         [[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n",
+    );
+    home.git_repo("SMU/x-men");
+    home.git_repo("Work/argus");
+
+    let out = home.babylon(["rm", "argus"]).dev_override(&checkout).run();
+
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n\
+         # [[project]]\n# id = \"retired\"\n"
+    );
+}
+
+// a linked worktree is not a project
+
+#[test]
+fn add_refuses_a_linked_worktree() {
+    let stderr = refused(
+        ROOT_ONLY,
+        |home| {
+            let argus = home.git_repo("Work/argus");
+            home.worktree(&argus, "scratch/argus-spike");
+        },
+        &["add", "scratch/argus-spike"],
+    );
+
+    assert_eq!(
+        stderr,
+        "babylon: <home>/scratch/argus-spike is a linked worktree, so it belongs to the \
+         project of the repository it was made from; add that repository instead\n"
+    );
+}
+
+// refusals say what is wrong with the request
+
+#[test]
+fn add_refuses_an_id_a_listed_project_has_even_when_its_folder_is_gone() {
+    let stderr = refused(
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"argus\"\npath = \"~/Work/gone\"\n",
+        |home| {
+            home.git_repo("Work/other");
+        },
+        &["add", "Work/other", "--id", "argus"],
+    );
+
+    assert_eq!(
+        stderr,
+        "babylon: the ID `argus` is already used by the project at <home>/Work/gone\n"
+    );
+}
+
+#[test]
+fn add_refuses_control_characters_in_a_description() {
+    let stderr = refused(
+        ROOT_ONLY,
+        |home| {
+            home.git_repo("Work/argus");
+        },
+        &["add", "Work/argus", "--description", "Bad\u{7f}text"],
+    );
+
+    assert_eq!(
+        stderr,
+        "babylon: the description must not contain control characters\n"
+    );
+}
+
+#[test]
+fn an_edit_that_would_invalidate_the_registry_is_refused_without_calling_the_file_invalid() {
+    // A control character in an ID gets past the ID check but cannot be
+    // written as TOML.
+    let stderr = refused(
+        ROOT_ONLY,
+        |home| {
+            home.git_repo("Work/argus");
+        },
+        &["add", "Work/argus", "--id", "a\u{7f}b"],
+    );
+
+    assert!(
+        stderr.starts_with(
+            "babylon: cannot edit <home>/Projects/babylon/config/projects.toml: \
+             the edit would make the registry invalid: "
+        ),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("registry <home>"), "{stderr}");
+}
+
+#[test]
+fn the_hint_for_an_override_that_changes_nothing_fits_what_was_passed() {
+    let given_id = refused(
+        ROOT_ONLY,
+        |home| {
+            home.git_repo("Projects/dragunov");
+        },
+        &["add", "Projects/dragunov", "--id", "dragunov"],
+    );
+
+    assert_eq!(
+        given_id,
+        "babylon: <home>/Projects/dragunov is already the project `dragunov`, found by \
+         location; pass --description or a different --id to override it\n"
+    );
+}
+
+// the registry's own layout is respected
+
+#[test]
+fn add_to_a_registry_with_windows_line_endings_writes_them() {
+    let (home, checkout) = home_with_registry("projects_root = \"~/Projects\"\r\n");
+    home.git_repo("Work/argus");
+
+    let out = home
+        .babylon(["add", "Work/argus", "--description", "FYP"])
+        .dev_override(&checkout)
+        .run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\r\n\r\n[[project]]\r\nid = \"argus\"\r\n\
+         path = \"~/Work/argus\"\r\ndescription = \"FYP\"\r\n"
+    );
+}
+
+#[test]
+fn add_to_a_registry_ending_in_blank_lines_adds_no_further_gap() {
+    let (home, checkout) = home_with_registry("projects_root = \"~/Projects\"\n\n\n");
+    home.git_repo("Work/argus");
+
+    let out = home
+        .babylon(["add", "Work/argus"])
+        .dev_override(&checkout)
+        .run();
+
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n\n\
+         [[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n"
+    );
+}
+
+#[test]
+fn a_header_written_with_inner_spaces_is_edited_like_any_other() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n\
+         [[ project ]]\nid = \"argus\"\npath = \"~/Work/argus\"\n\n\
+         [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n",
+    );
+
+    let out = home.babylon(["rm", "argus"]).dev_override(&checkout).run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n"
+    );
 }
