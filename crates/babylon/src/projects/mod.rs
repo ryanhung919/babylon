@@ -7,8 +7,11 @@
 //! manifest descriptions) stays inside this module; callers see only
 //! [`Projects`].
 
+mod edit;
 mod manifest;
 mod registry;
+
+pub use edit::{add, remove};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -56,7 +59,7 @@ impl Projects {
                 ));
                 continue;
             };
-            if !entry.path.join(".git").exists() {
+            if !is_git_repository(&entry.path) {
                 warnings.push(format!(
                     "listed project `{}` is skipped: {} is not a git repository",
                     entry.id,
@@ -129,6 +132,12 @@ impl Projects {
             warnings,
         }
     }
+}
+
+/// Whether `path` is a git repository: it has a `.git` folder, or a `.git`
+/// file as a linked worktree does. This is the rule for a listed project.
+fn is_git_repository(path: &Path) -> bool {
+    path.join(".git").exists()
 }
 
 /// Whether `path` is the main checkout of a git repository: it has a `.git`

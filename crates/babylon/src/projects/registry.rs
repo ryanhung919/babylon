@@ -64,7 +64,14 @@ pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
     let path = checkout.join(PATH);
     let text = fs::read_to_string(&path)
         .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))?;
-    parse(&text, home)
+    check(&path, &text, home)
+}
+
+/// Validates registry `text`, read from or destined for `path`, by every
+/// rule `read` applies. `babylon add` and `rm` call it on the text they are
+/// about to write, so they cannot write a registry that `ls` would reject.
+pub fn check(path: &Path, text: &str, home: &Path) -> Result<Registry, String> {
+    parse(text, home)
         .and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
         .map_err(|problem| format!("the registry {} is invalid: {problem}", path.display()))
 }
@@ -125,11 +132,7 @@ fn parse(text: &str, home: &Path) -> Result<Registry, String> {
                 }
             },
         };
-        if !is_folder_name(&id) || id.chars().any(char::is_whitespace) {
-            return Err(format!(
-                "project ID `{id}` is not valid; an ID is a non-empty name without spaces or slashes"
-            ));
-        }
+        check_id(&id)?;
         if !ids.insert(id.clone()) {
             return Err(format!("two projects have the ID `{id}`"));
         }
@@ -170,6 +173,16 @@ fn expand(raw: &str, home: &Path) -> Result<PathBuf, String> {
         return Err(format!("`{raw}` must not contain `..`"));
     }
     Ok(path.components().collect())
+}
+
+/// Refuses an ID that is not a non-empty name without spaces or slashes.
+pub fn check_id(id: &str) -> Result<(), String> {
+    if !is_folder_name(id) || id.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "project ID `{id}` is not valid; an ID is a non-empty name without spaces or slashes"
+        ));
+    }
+    Ok(())
 }
 
 fn is_folder_name(name: &str) -> bool {
