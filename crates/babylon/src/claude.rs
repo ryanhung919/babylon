@@ -6,8 +6,16 @@
 //! [`Decision`] back into what Claude reads from the hook's standard output.
 //! The payloads it was checked against are recorded in
 //! `tests/fixtures/claude-code/`.
+//!
+//! It also knows how a hook ends in Claude's protocol. Exit status 0 with
+//! nothing written is "no objection". Exit status 2 blocks the operation an
+//! enforcement hook guards, whatever the registration says, and Claude
+//! hands what the hook wrote to standard error to the agent as the reason.
+//! Any other non-zero status is a failure that never blocks by itself.
 
+use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -53,9 +61,48 @@ pub const HOOKS: &[Hook] = &[
         event: "SessionStart",
         matcher: None,
         kind: HookKind::Lifecycle,
-        timeout_seconds: None,
+        // Without one, a hung hook would hold up session start for
+        // Claude's default of 600 seconds.
+        timeout_seconds: Some(5),
     },
 ];
+
+/// The exit status Claude reads as "block this operation".
+const BLOCK: u8 = 2;
+
+/// Ends the hook by blocking the operation, with `reason` for the agent.
+pub fn block(reason: &str) -> ExitCode {
+    eprintln!("babylon hook: {reason}");
+    ExitCode::from(BLOCK)
+}
+
+/// Ends the hook with no objection and nothing to say. Used for an
+/// operation outside Babylon's scope, an unregistered event, and a
+/// lifecycle hook failing open.
+pub fn silent() -> ExitCode {
+    ExitCode::SUCCESS
+}
+
+/// Ends the hook with `decision`. The whole response exists before its
+/// first byte is written, so a failure part-way through can never leave
+/// half of it on standard output. A failed write blocks an enforcement
+/// event; on a lifecycle event it exits 1, which is non-zero (so whatever
+/// did reach standard output is not taken as an answer) but never blocks.
+pub fn answer(decision: &Decision, kind: HookKind) -> ExitCode {
+    let response = response(decision);
+    let mut stdout = io::stdout().lock();
+    let written = stdout.write_all(&response).and_then(|()| stdout.flush());
+    match (written, kind) {
+        (Ok(()), _) => ExitCode::SUCCESS,
+        (Err(error), HookKind::Enforcement) => block(&format!(
+            "Babylon blocked this operation because it cannot write its answer: {error}"
+        )),
+        (Err(error), HookKind::Lifecycle) => {
+            eprintln!("babylon hook: cannot write the answer to standard output: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 /// What a payload turned out to be.
 pub enum Parsed {
@@ -137,7 +184,7 @@ pub fn parse(input: &[u8]) -> Parsed {
 
 /// The complete response for `decision`, ready to write to standard output
 /// in one go.
-pub fn response(decision: &Decision) -> Vec<u8> {
+fn response(decision: &Decision) -> Vec<u8> {
     match decision {
         // Exit status 0 with nothing on standard output is Claude's "no
         // objection". It is not an approval: the call still goes through
@@ -267,7 +314,7 @@ mod tests {
             table,
             [
                 ("PreToolUse", Some("*"), HookKind::Enforcement, Some(5)),
-                ("SessionStart", None, HookKind::Lifecycle, None),
+                ("SessionStart", None, HookKind::Lifecycle, Some(5)),
             ]
         );
     }

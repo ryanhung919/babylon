@@ -112,11 +112,7 @@ fn assert_silent(out: &Outcome, case: &str) {
 fn assert_blocks(out: &Outcome, case: &str) {
     assert_eq!(out.stdout, "", "{case}: stdout");
     assert!(!out.stderr.is_empty(), "{case}: no reason on stderr");
-    assert!(
-        out.code.is_some_and(|code| code != 0),
-        "{case}: exit status {:?}",
-        out.code
-    );
+    assert_eq!(out.code, Some(2), "{case}: exit status");
 }
 
 // Scope.
@@ -180,21 +176,45 @@ fn a_search_without_a_path_and_a_relative_file_path_are_answered() {
     assert_silent(&hook(&home, read.to_string()), "relative file path");
 }
 
+/// ADR 0009: the canonical checkout is in scope even outside the projects
+/// root and unlisted. Nothing a hook does yet depends on scope, so this only
+/// shows such a checkout and its worktrees are answered; the resolver's
+/// unit tests show they are in scope.
+#[test]
+fn the_canonical_checkout_outside_the_root_and_its_worktrees_are_answered() {
+    let home = Home::new();
+    let checkout = home.git_repo("Dev/babylon");
+    home.registry(&checkout, REGISTRY);
+    home.install_record(&checkout);
+    let worktree = home.worktree(&checkout, "Trees/babylon-wt");
+
+    for cwd in [&checkout, &worktree] {
+        for name in ALL_FIXTURES {
+            let out = hook(&home, fixture(&home, name, cwd));
+            assert_silent(&out, &format!("{name} in {}", cwd.display()));
+        }
+    }
+}
+
 // The install record, never the development override (ADR 0009).
 
 #[test]
 fn without_an_install_record_an_enforcement_event_blocks_and_a_lifecycle_event_stays_silent() {
     let home = Home::new();
     let cwd = home.folder("anywhere");
+    let h = home.path().display();
+    // No advice to set the development override: hooks never honour it.
+    let reason = format!(
+        "babylon hook: Babylon blocked this operation because its hook failed: \
+         cannot tell whether this operation is in a project: \
+         Babylon is not installed: there is no install record at \
+         {h}/.local/state/babylon/install.toml.\n"
+    );
 
     for name in TOOL_FIXTURES {
         let out = hook(&home, fixture(&home, name, &cwd));
         assert_blocks(&out, name);
-        assert!(
-            out.stderr.contains("install record"),
-            "{name}: {}",
-            out.stderr
-        );
+        assert_eq!(out.stderr, reason, "{name}");
     }
     let out = hook(&home, fixture(&home, "session-start", &cwd));
     assert_silent(&out, "session start");

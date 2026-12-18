@@ -7,25 +7,21 @@
 //! 0011).
 //!
 //! What a failure does depends on the event's kind. An enforcement hook
-//! fails closed: it exits with status 2, which Claude reads as "block this
-//! call" whatever the registration says, with the reason on standard error
-//! for the agent to read. A lifecycle hook fails open: it exits 0 and
-//! prints nothing. A payload that cannot be read well enough to say which
-//! event it is counts as enforcement, because a lifecycle event Claude
-//! cannot block loses nothing by it, while an enforcement event let through
-//! would run unguarded.
+//! fails closed: it blocks the operation, with a reason for the agent. A
+//! lifecycle hook fails open, in silence. How either is said to the
+//! provider is the adapter's business. A payload that cannot be read well
+//! enough to say which event it is counts as enforcement, because a
+//! lifecycle event the provider cannot block loses nothing by it, while an
+//! enforcement event let through would run unguarded.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::checkout;
 use crate::claude::{self, Parsed};
 use crate::projects::Resolver;
-
-/// The exit status that blocks the operation an enforcement hook guards.
-const BLOCK: u8 = 2;
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +103,8 @@ pub fn main(args: &[OsString]) -> ExitCode {
             arg.to_string_lossy(),
             crate::USAGE
         );
-        return ExitCode::from(BLOCK);
+        // A usage error, as for every command.
+        return ExitCode::from(2);
     }
 
     let mut input = Vec::new();
@@ -119,7 +116,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     }
     let (event, kind) = match claude::parse(&input) {
         Parsed::Event { event, kind } => (event, kind),
-        Parsed::Unregistered => return ExitCode::SUCCESS,
+        Parsed::Unregistered => return claude::silent(),
         Parsed::Malformed { kind, problem } => {
             return fail(kind, &format!("cannot read the hook payload: {problem}"));
         }
@@ -132,7 +129,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
     // directory is none of Babylon's business, and nothing else is tried.
     match in_scope(&event) {
         Ok(true) => {}
-        Ok(false) => return ExitCode::SUCCESS,
+        Ok(false) => return claude::silent(),
         Err(problem) => {
             return fail(
                 Some(kind),
@@ -141,20 +138,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         }
     }
 
-    let decision = decide(&event);
-    // The whole response exists before the first byte is written, so a
-    // failure part-way through can never leave half of it on standard
-    // output.
-    let response = claude::response(&decision);
-    match write_response(&response) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(problem) => {
-            // Even for a lifecycle event: an exit status of 0 would make
-            // Claude read whatever reached standard output as an answer.
-            eprintln!("babylon hook: {problem}");
-            ExitCode::from(BLOCK)
-        }
-    }
+    claude::answer(&decide(&event), kind)
 }
 
 /// Whether any of the event's targets is in a project or a greenfield
@@ -162,11 +146,13 @@ pub fn main(args: &[OsString]) -> ExitCode {
 /// never honour the development override (ADR 0009).
 fn in_scope(event: &Event) -> Result<bool, String> {
     let home = crate::home()?;
-    let checkout = checkout::locate(&home, None)?;
+    let checkout = checkout::locate_installed(&home)?;
     let resolver = Resolver::load(&checkout, &home)?;
     Ok(event.targets().iter().any(|target| {
         let resolution = resolver.resolve(target);
-        resolution.project.is_some() || resolution.greenfield.is_some()
+        resolution.project.is_some()
+            || resolution.greenfield.is_some()
+            || resolver.in_checkout(&resolution)
     }))
 }
 
@@ -180,21 +166,9 @@ fn decide(_event: &Event) -> Decision {
 /// let through in silence.
 fn fail(kind: Option<HookKind>, problem: &str) -> ExitCode {
     match kind {
-        Some(HookKind::Lifecycle) => ExitCode::SUCCESS,
-        Some(HookKind::Enforcement) | None => {
-            eprintln!(
-                "babylon hook: Babylon blocked this operation because its hook failed: {problem}"
-            );
-            ExitCode::from(BLOCK)
-        }
+        Some(HookKind::Lifecycle) => claude::silent(),
+        Some(HookKind::Enforcement) | None => claude::block(&format!(
+            "Babylon blocked this operation because its hook failed: {problem}"
+        )),
     }
-}
-
-/// Writes the response in one go and flushes it.
-fn write_response(response: &[u8]) -> Result<(), String> {
-    let mut stdout = io::stdout().lock();
-    stdout
-        .write_all(response)
-        .and_then(|()| stdout.flush())
-        .map_err(|error| format!("cannot write the response to standard output: {error}"))
 }
