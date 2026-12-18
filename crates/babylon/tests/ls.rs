@@ -478,6 +478,30 @@ fn a_manifest_that_is_a_pipe_or_an_endless_device_gives_no_description_and_no_wa
 }
 
 #[test]
+fn a_manifest_that_is_a_symlink_to_a_file_gives_its_description() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Projects/linked");
+    let real = home.write(
+        "shared/Cargo.toml",
+        "[package]\nname = \"linked\"\ndescription = \"Read through a symlink\"\n",
+    );
+    home.symlink(&real, "Projects/linked/Cargo.toml");
+
+    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    let p = home.join("Projects");
+    assert_eq!(out.stderr, "");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "babylon\t{p}/babylon\nlinked\t{p}/linked\tRead through a symlink\n",
+            p = p.display()
+        )
+    );
+    assert_eq!(out.code, Some(0));
+}
+
+#[test]
 fn a_registry_that_is_a_pipe_fails_without_waiting_on_it() {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");

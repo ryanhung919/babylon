@@ -8,7 +8,7 @@
 //! Five rules keep an edit safe:
 //!
 //! 1. One Babylon edit runs at a time. Each takes an exclusive lock on the
-//!    registry's folder first. It waits a few seconds for another edit to
+//!    folder the registry is really in first. It waits a few seconds for another edit to
 //!    finish and then fails, so a stuck command cannot make every later one
 //!    wait for ever. While it holds the lock an edit opens no file but the
 //!    registry: it asks the filesystem which folders are repositories, and
@@ -258,10 +258,19 @@ fn edit_registry(
 
     for _ in 0..ATTEMPTS {
         let file = RegistryFile::read(checkout, home)?;
+        // The lock covers one folder. A registry that is a symlink could
+        // have been pointed somewhere else since the lock was taken.
+        if file.target.parent() != Some(lock.folder.as_path()) {
+            return Err(format!(
+                "the registry {} was moved while this edit was starting, so nothing was \
+                 written; run the command again",
+                file.display_path.display()
+            ));
+        }
         let planned = plan(&file)?;
         file.check_edit(&planned, home)?;
-        let replaced = write_atomically(&file.target, &file.text, &planned.text, &lock.folder)
-            .map_err(|error| {
+        let replaced =
+            write_atomically(&file.target, &file.text, &planned.text).map_err(|error| {
                 format!(
                     "cannot write the registry {}: {error}",
                     file.target.display()
@@ -278,10 +287,15 @@ fn edit_registry(
     ))
 }
 
-/// The exclusive lock on the registry's folder, which lets one Babylon edit
-/// run at a time. It is held for as long as this value lives. The
-/// operating system drops it when the process dies, so it can never be
-/// left stale, and it creates no file in the checkout.
+/// The exclusive lock that lets one Babylon edit run at a time. It is on
+/// the folder the registry is really in: when the registry is a symlink,
+/// the folder of the file it leads to. That is where the temporary file is
+/// written, and two checkouts that share one registry through a symlink
+/// take the same lock.
+///
+/// The lock is held for as long as this value lives. The operating system
+/// drops it when the process dies, so it can never be left stale, and it
+/// creates no file in the checkout.
 struct RegistryLock {
     /// The open folder. Closing it, which dropping this value does,
     /// releases the lock.
@@ -298,22 +312,28 @@ impl RegistryLock {
     /// end.
     fn take(checkout: &Path, home: &Path) -> Result<RegistryLock, String> {
         let registry = checkout.join(registry::PATH);
-        let folder = registry.parent().unwrap_or(checkout);
-        let handle = match fs::File::open(folder) {
-            Ok(handle) => handle,
-            Err(error) => {
-                // A folder that cannot be opened usually means a registry
-                // that cannot be read. Say that, in the words `ls` uses,
-                // rather than talk about a lock.
-                registry::read(checkout, home)?;
-                return Err(format!(
-                    "cannot edit the registry {}: its folder {} cannot be opened to lock \
-                     it: {error}",
-                    registry.display(),
-                    folder.display()
-                ));
-            }
+        // Following the symlinks opens nothing, so it cannot wait on a
+        // named pipe standing where the registry or its folder should be.
+        // The folder of a path that exists is a real folder.
+        let folder = match fs::canonicalize(&registry) {
+            Ok(target) => target.parent().map(Path::to_path_buf),
+            Err(_) => None,
         };
+        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+            // There is no registry to edit. Say why in the words `ls` uses.
+            registry::read(checkout, home)?;
+            return Err(format!(
+                "cannot edit the registry {}: the folder it is in cannot be found",
+                registry.display()
+            ));
+        };
+        let handle = fs::File::open(&folder).map_err(|error| {
+            format!(
+                "cannot edit the registry {}: its folder {} cannot be opened to lock it: {error}",
+                registry.display(),
+                folder.display()
+            )
+        })?;
         let started = Instant::now();
         loop {
             // `try_lock` returns at once: with the lock, or with
@@ -325,10 +345,10 @@ impl RegistryLock {
                 }
                 Err(TryLockError::WouldBlock) => {
                     return Err(format!(
-                        "cannot edit the registry {}: another `babylon add` or `babylon rm` \
-                         still holds the lock on {} after {} seconds, so nothing was \
-                         written; wait for it to finish, or stop it if it is stuck, then \
-                         run this command again",
+                        "cannot edit the registry {}: another process still holds the lock \
+                         on {} after {} seconds, so nothing was written; if it is another \
+                         `babylon add` or `babylon rm`, wait for it to finish or stop it if \
+                         it is stuck, then run this command again",
                         registry.display(),
                         folder.display(),
                         LOCK_WAIT.as_secs()
@@ -344,8 +364,8 @@ impl RegistryLock {
             }
         }
         Ok(RegistryLock {
-            folder: fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()),
             _handle: handle,
+            folder,
         })
     }
 }
@@ -606,17 +626,12 @@ fn block_range(lines: &[Line], header: usize) -> (usize, usize) {
 /// sees the old file or the new one. The new file keeps the old one's
 /// permissions.
 ///
-/// `target` must have its symlinks followed already. `locked_folder` is
-/// the folder this edit holds the lock on.
+/// `target` must have its symlinks followed already, and the caller must
+/// hold the lock on its folder.
 ///
 /// Returns `false`, having written nothing, when `target` no longer holds
 /// `expected`: another command changed it first.
-fn write_atomically(
-    target: &Path,
-    expected: &str,
-    text: &str,
-    locked_folder: &Path,
-) -> std::io::Result<bool> {
+fn write_atomically(target: &Path, expected: &str, text: &str) -> std::io::Result<bool> {
     let name = target
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -626,14 +641,10 @@ fn write_atomically(
     let temporary = target.with_file_name(temporary_name(&name, std::process::id()));
 
     // A run killed between creating its temporary file and renaming it
-    // leaves the file behind. One under this process's own ID can only be
-    // such a leftover, since no other running process has this ID.
-    let _ = fs::remove_file(&temporary);
-    // Any other is a leftover too if no other edit is running, which the
-    // lock guarantees only for the folder it is held on. A registry that
-    // is a symlink into another folder gets no such sweep.
-    if target.parent() == Some(locked_folder) {
-        clear_leftovers(locked_folder, &name);
+    // leaves the file behind. The lock on this folder means no other edit
+    // is running, so every temporary file in it is such a leftover.
+    if let Some(folder) = target.parent() {
+        clear_leftovers(folder, &name);
     }
 
     let result = (|| {

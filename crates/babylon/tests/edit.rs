@@ -1316,9 +1316,10 @@ fn an_edit_gives_up_when_another_holds_the_lock_and_writes_nothing() {
             out.stderr
                 .replace(&home.path().display().to_string(), "<home>"),
             "babylon: cannot edit the registry <home>/Projects/babylon/config/projects.toml: \
-             another `babylon add` or `babylon rm` still holds the lock on \
-             <home>/Projects/babylon/config after 5 seconds, so nothing was written; wait \
-             for it to finish, or stop it if it is stuck, then run this command again\n"
+             another process still holds the lock on <home>/Projects/babylon/config \
+             after 5 seconds, so nothing was written; if it is another `babylon add` or \
+             `babylon rm`, wait for it to finish or stop it if it is stuck, then run this \
+             command again\n"
         );
         assert_eq!(out.stdout, "");
         assert_eq!(out.code, Some(1));
@@ -1736,10 +1737,9 @@ fn an_edit_replaces_a_temporary_file_a_killed_run_left_under_its_own_process_id(
 }
 
 #[test]
-fn beside_a_symlinked_registry_an_edit_clears_only_its_own_temporary_file() {
-    // The registry is a symlink into another folder. The edit holds its
-    // lock on `config`, not on that folder, so there it may delete only
-    // the file named after its own process ID.
+fn beside_a_symlinked_registry_an_edit_clears_leftover_temporary_files_too() {
+    // The registry is a symlink into another folder. That folder is where
+    // the temporary file is written, so it is the one locked and swept.
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.git_repo("Work/argus");
@@ -1765,12 +1765,124 @@ fn beside_a_symlinked_registry_an_edit_clears_only_its_own_temporary_file() {
         .into_keys()
         .filter(|path| path.starts_with("dotfiles"))
         .collect();
-    assert_eq!(
-        in_dotfiles,
-        [
-            PathBuf::from("dotfiles/.projects.toml.4242.tmp"),
-            PathBuf::from("dotfiles/projects.toml"),
-        ]
+    assert_eq!(in_dotfiles, [PathBuf::from("dotfiles/projects.toml")]);
+    assert!(!another_runs.exists());
+}
+
+// a registry shared by two checkouts through a symlink
+
+/// A second checkout at `~/Other/babylon` whose registry is a symlink to
+/// the registry of `checkout`.
+fn checkout_sharing_the_registry_of(home: &Home, checkout: &Path) -> PathBuf {
+    let other = home.git_repo("Other/babylon");
+    home.symlink(
+        &checkout.join(support::REGISTRY),
+        "Other/babylon/config/projects.toml",
     );
-    assert!(another_runs.exists());
+    other
+}
+
+#[test]
+fn the_lock_is_on_the_folder_the_registry_is_really_in() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Work/argus");
+    let other = checkout_sharing_the_registry_of(&home, &checkout);
+    let before = home.files();
+    // An edit through the first checkout is running.
+    let held = hold_registry_lock(&checkout);
+
+    let out = home
+        .babylon(["add", "Work/argus"])
+        .dev_override(&other)
+        .run_within(NO_HANG);
+    drop(held);
+
+    assert_eq!(
+        out.stderr
+            .replace(&home.path().display().to_string(), "<home>"),
+        "babylon: cannot edit the registry <home>/Other/babylon/config/projects.toml: \
+         another process still holds the lock on <home>/Projects/babylon/config \
+         after 5 seconds, so nothing was written; if it is another `babylon add` or \
+         `babylon rm`, wait for it to finish or stop it if it is stuck, then run this \
+         command again\n"
+    );
+    assert_eq!(out.code, Some(1));
+    assert_eq!(home.files(), before);
+}
+
+#[test]
+fn concurrent_adds_through_two_checkouts_sharing_a_registry_all_land() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    let other = checkout_sharing_the_registry_of(&home, &checkout);
+    let names: Vec<String> = (0..12).map(|n| format!("r{n:02}")).collect();
+    for name in &names {
+        home.git_repo(&format!("Work/{name}"));
+    }
+
+    // Half the adds go through each checkout, all started together.
+    let outcomes: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                let through = if n % 2 == 0 { &checkout } else { &other };
+                let home = &home;
+                scope.spawn(move || {
+                    home.babylon(["add", &format!("Work/{name}")])
+                        .dev_override(through)
+                        .run_within(NO_HANG)
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .map(|run| run.join().expect("run"))
+            .collect()
+    });
+
+    for out in &outcomes {
+        assert_eq!(out.stderr, "");
+        assert_eq!(out.code, Some(0));
+    }
+    let listed = home.babylon(["ls"]).dev_override(&checkout).run();
+    let h = home.path().display();
+    let mut expected = format!("babylon\t{h}/Projects/babylon\n");
+    for name in &names {
+        expected.push_str(&format!("{name}\t{h}/Work/{name}\n"));
+    }
+    assert_eq!(listed.stdout, expected);
+    // No temporary file is left beside the registry.
+    let in_config: Vec<PathBuf> = home
+        .files()
+        .into_keys()
+        .filter(|path| path.starts_with("Projects/babylon/config"))
+        .collect();
+    assert_eq!(
+        in_config,
+        [PathBuf::from("Projects/babylon/config/projects.toml")]
+    );
+}
+
+// a config folder that is not a folder
+
+#[test]
+fn a_config_folder_that_is_a_pipe_is_refused_without_waiting_on_it() {
+    // Opening a named pipe waits until something writes to it, so the
+    // folder must be known to be one before it is opened to lock it.
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.git_repo("Work/argus");
+    home.fifo("Projects/babylon/config");
+
+    cannot_read_the_registry(&home, &checkout, "Not a directory (os error 20)");
+}
+
+#[test]
+fn a_config_folder_that_is_a_symlink_to_a_pipe_is_refused_without_waiting_on_it() {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.git_repo("Work/argus");
+    let pipe = home.fifo("elsewhere/pipe");
+    home.symlink(&pipe, "Projects/babylon/config");
+
+    cannot_read_the_registry(&home, &checkout, "Not a directory (os error 20)");
 }
