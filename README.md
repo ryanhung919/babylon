@@ -1,0 +1,95 @@
+# Babylon
+
+The development control plane for independent repositories worked on by coding agents. It runs inside the agents' hooks and decides which repository instructions apply to what an agent is doing. Vocabulary is in [`GLOSSARY.md`](GLOSSARY.md) and decisions in [`docs/adr/`](docs/adr/).
+
+Babylon is written in Rust. It is the first Rust project on this machine, so its setup is the convention later Rust projects follow ([ADR 0014](docs/adr/0014-rust-toolchain-and-build-layout.md)).
+
+## The one prerequisite: `just`
+
+[`just`](https://just.systems) is a command runner: the `justfile` in this folder lists named recipes, and `just <recipe>` runs one. Install it with Homebrew:
+
+```sh
+brew install just
+```
+
+Babylon supports macOS on Apple Silicon. `just setup` uses Homebrew for three of its tools; Homebrew's own installer asks for your password, so `just setup` never installs Homebrew itself.
+
+## Getting started
+
+```sh
+just setup   # once per machine: install the toolchain and tools
+just check   # build everything and run every check CI runs
+```
+
+`just setup` never prompts and never uses `sudo`. Every step checks first, so running it again changes nothing.
+
+## What `just setup` installs and changes
+
+| What | Where | Why |
+| --- | --- | --- |
+| `rustup`, the official Rust toolchain manager, with its *minimal* profile | `~/.cargo/bin/` and `~/.rustup/` | Installs and switches Rust versions. |
+| The Rust version pinned in `rust-toolchain.toml`, with `clippy` and `rustfmt` | `~/.rustup/toolchains/` | The compiler (`rustc`), the build tool (`cargo`), the linter and the formatter. About 0.5 GB. |
+| `cargo-nextest`, `hyperfine` and `lefthook` | Homebrew (`/opt/homebrew/`) | Test runner, benchmarking tool and Git hook runner, installed as prebuilt binaries. |
+| One setting in the user-level Cargo configuration | `~/.cargo/config.toml` | Sends build files to one central folder (see below). If you already have this file, only that one setting is added; nothing else in it changes. |
+| A Git pre-commit hook | `.git/hooks/pre-commit` | Runs `lefthook` before each commit (see below). |
+
+When `rustup` is installed for the first time, its installer also adds one line, `. "$HOME/.cargo/env"`, to your shell start-up files (`~/.zshenv`, `~/.profile`, `~/.bash_profile` if it exists, and `~/.tcshrc`) so that `cargo` and `rustc` are on your `PATH` in new terminals. Recipes in the `justfile` find them even before you open a new terminal.
+
+`rustup` installs no default Rust version. Each Rust project names its own version in a `rust-toolchain.toml`, and `rustup` installs that version the first time you build the project.
+
+## Everyday commands
+
+| Command | What it does |
+| --- | --- |
+| `just check` | Everything CI runs: the format check, `clippy` with every warning treated as an error, and the tests. Run it before saying a change is ready. |
+| `just fmt` | Reformats all Rust code in place. |
+| `just lint` | Runs `clippy`, Rust's official linter, over every crate and its tests. |
+| `just test` | Runs every test with `cargo-nextest`. |
+| `just build` | Builds optimised release binaries into `target/release/`. |
+
+Run `just` on its own to list the recipes.
+
+## Before each commit
+
+`lefthook` runs two checks on the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `clippy` when a staged file could change its result. Tests stay in `just check`. On a machine without `lefthook`, commits still go through, just unchecked.
+
+## Where build files live, and reclaiming disk space
+
+Compiling Rust produces two kinds of files:
+
+- **Intermediate build files**: compiled dependencies and incremental-compilation caches, the bulk of the disk use. They go to one central folder for every Rust project on the machine: `~/.cargo/build/`, with one sub-folder per workspace.
+- **Final binaries**: the programs themselves. They go to `target/` inside this repository, which Git ignores.
+
+Everything in both folders is rebuilt on the next build, so deleting them is always safe:
+
+```sh
+rm -rf ~/.cargo/build   # intermediate files for every Rust project at once
+cargo clean             # this repository's target/ folder
+```
+
+The toolchain itself lives in `~/.rustup/`. `rustup self uninstall` removes `rustup`, every toolchain and `~/.cargo/` entirely. Cargo prunes its own download cache automatically.
+
+## Repository layout
+
+```text
+Cargo.toml            the workspace: shared versions, lints and release settings
+Cargo.lock            exact dependency versions, committed
+rust-toolchain.toml   the exact Rust version this repository builds with
+crates/babylon/       the babylon binary
+crates/statusline/    the statusline binary
+justfile              setup, check, fmt, lint, test and build recipes
+lefthook.yml          the pre-commit checks
+scripts/setup.sh      what `just setup` runs
+```
+
+## Rust terms used here
+
+- **Toolchain**: one Rust version's set of programs, mainly `rustc` (the compiler) and `cargo`, plus optional *components* such as `clippy` and `rustfmt`.
+- **`rustup`**: installs toolchains and picks the right one for each folder, using its `rust-toolchain.toml` when there is one. Its *minimal profile* installs only the compiler, `cargo` and the standard library, without offline documentation.
+- **Cargo**: Rust's build tool and package manager. `Cargo.toml` is a *manifest*, describing what to build.
+- **Crate**: one unit of compilation, here each one builds one program (a *binary crate*). This repository has two: `babylon` and `statusline`.
+- **Workspace**: several crates built together, sharing one `Cargo.lock` and one set of settings in the top-level `Cargo.toml`. There is no shared library crate between the two ([ADR 0013](docs/adr/0013-two-crates-no-shared-core.md)).
+- **Dependency** and **lockfile**: a dependency is another crate this code uses. `Cargo.lock` records the exact version of each, so every build uses the same ones. It is committed to Git.
+- **Edition**: a set of Rust language rules chosen per crate. This repository uses the 2024 edition, the newest.
+- **Lint**: a warning about code that compiles but is likely wrong or unclear. `clippy` adds hundreds beyond the compiler's own.
+- **Release profile**: the settings for optimised builds. Here it turns on *link-time optimisation* (optimising across all the code at once), uses *one codegen unit* (compiling the program as one piece, which is slower to build but produces faster code), makes a *panic* (Rust's crash on an unrecoverable error) *abort* the process at once, and *strips* debugging symbols. The result is small binaries that start fast.
