@@ -1,0 +1,35 @@
+# Babylon's registry (ADR 0018).
+#
+# Any git repository directly under the projects root is already a project,
+# named after its folder, with no entry here. This file lists only what
+# location cannot tell:
+#
+#   projects_root  the one folder new projects are created under
+#   ignore         folder names directly under the projects root that are
+#                  not projects
+#   [[project]]    a repository outside the projects root, or an override
+#                  for one inside it. Keys: path (required; absolute or
+#                  starting with ~/), id (defaults to the folder name),
+#                  description, package_manager.
+#
+# Agents change this file with `babylon add` and `babylon rm`.
+
+projects_root = "~/Projects"
+
+ignore = [
+    "dragunov-archive-20261116",
+    "dragunov-worktrees",
+]
+
+[[project]]
+id = "nodal"
+path = "~/SMU/Y3/SPM/x-men"
+
+[[project]]
+id = "argus"
+path = "~/SMU/Y4/FYP/avengers-fyp-is484"
+
+# Base lives in the projects root; this override gives it the ID `omnis`.
+[[project]]
+id = "omnis"
+path = "~/Projects/Base"

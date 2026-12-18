@@ -1,0 +1,136 @@
+//! Which projects exist (ADR 0018).
+//!
+//! A project is any git repository directly under the projects root, unless
+//! the registry ignores its folder, plus any repository the registry lists.
+//! Its ID is its folder name unless the registry gives another. How that is
+//! worked out (registry parsing, discovery by location, the ignore list,
+//! manifest descriptions) stays inside this module; callers see only
+//! [`Projects`].
+
+mod manifest;
+mod registry;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// One project.
+#[derive(Debug)]
+pub struct Project {
+    pub id: String,
+    pub path: PathBuf,
+    /// From the registry when given, otherwise from the repository's own
+    /// manifest, otherwise absent.
+    pub description: Option<String>,
+}
+
+/// Every project, sorted by ID, with any warnings found on the way.
+pub struct Projects {
+    pub projects: Vec<Project>,
+    /// Problems that did not stop the listing, such as a listed path that
+    /// does not exist. One line each.
+    pub warnings: Vec<String>,
+}
+
+impl Projects {
+    /// Reads the registry from the Babylon checkout and finds every project.
+    ///
+    /// Fails only when the registry cannot be read or is invalid; the error
+    /// is one line naming the problem.
+    pub fn load(checkout: &Path, home: &Path) -> Result<Projects, String> {
+        let registry = registry::read(checkout, home)?;
+        let mut warnings = Vec::new();
+
+        // Listed projects first. Each is keyed by its resolved location so
+        // that a listed path inside the projects root replaces the project
+        // found there by location: that is how an override works.
+        let mut by_id: BTreeMap<String, Project> = BTreeMap::new();
+        let mut listed_locations = HashMap::new();
+        for entry in registry.entries {
+            if !entry.path.exists() {
+                warnings.push(format!(
+                    "listed project `{}` is skipped: {} does not exist",
+                    entry.id,
+                    entry.path.display()
+                ));
+                continue;
+            }
+            listed_locations.insert(location(&entry.path), entry.id.clone());
+            let description = entry
+                .description
+                .or_else(|| manifest::description(&entry.path));
+            by_id.insert(
+                entry.id.clone(),
+                Project {
+                    id: entry.id,
+                    path: entry.path,
+                    description,
+                },
+            );
+        }
+
+        // Then every git repository directly under the projects root.
+        let root = &registry.projects_root;
+        let children = match fs::read_dir(root) {
+            Ok(children) => children,
+            Err(error) => {
+                warnings.push(format!(
+                    "the projects root {} cannot be read: {error}",
+                    root.display()
+                ));
+                return Ok(Projects::sorted(by_id, warnings));
+            }
+        };
+        for child in children.flatten() {
+            let name = child.file_name().to_string_lossy().into_owned();
+            let path = root.join(&name);
+            if registry.ignore.contains(&name) || !is_main_checkout(&path) {
+                continue;
+            }
+            if listed_locations.contains_key(&location(&path)) {
+                continue;
+            }
+            if let Some(listed) = by_id.get(&name) {
+                warnings.push(format!(
+                    "{} is not listed under ID `{name}`: the listed project at {} already has it",
+                    path.display(),
+                    listed.path.display()
+                ));
+                continue;
+            }
+            let description = manifest::description(&path);
+            by_id.insert(
+                name.clone(),
+                Project {
+                    id: name,
+                    path,
+                    description,
+                },
+            );
+        }
+
+        Ok(Projects::sorted(by_id, warnings))
+    }
+
+    fn sorted(by_id: BTreeMap<String, Project>, warnings: Vec<String>) -> Projects {
+        // A BTreeMap keeps its keys in order, so its values come out sorted
+        // by ID.
+        Projects {
+            projects: by_id.into_values().collect(),
+            warnings,
+        }
+    }
+}
+
+/// Whether `path` is the main checkout of a git repository: it has a `.git`
+/// folder. A linked worktree has a `.git` file instead and belongs to the
+/// project of the repository it was made from, not a project of its own.
+fn is_main_checkout(path: &Path) -> bool {
+    path.join(".git").is_dir()
+}
+
+/// Where `path` really is, with symlinks resolved, so two spellings of one
+/// folder compare equal.
+fn location(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}

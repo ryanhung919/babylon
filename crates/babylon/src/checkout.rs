@@ -1,0 +1,74 @@
+//! Finding the canonical Babylon checkout, whose `config/` holds the registry
+//! (ADR 0009).
+//!
+//! The install record, written by `babylon install`, names it. Before Babylon
+//! is installed, a development override can name one instead. The caller
+//! decides whether the override is allowed: commands an agent runs pass it
+//! in, hooks never do.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::toml_problem;
+
+/// The install record's path inside the home directory. Fixed: no
+/// environment variable moves it.
+const INSTALL_RECORD: &str = ".local/state/babylon/install.toml";
+
+/// The environment variable that names a development checkout.
+pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
+
+/// The part of the install record this module reads. Other fields (the
+/// installation identity, the version) belong to `install` and are ignored
+/// here.
+#[derive(Deserialize)]
+struct InstallRecord {
+    checkout: PathBuf,
+}
+
+/// Returns the canonical checkout.
+///
+/// `dev_override` is the development override's value, or `None` when the
+/// caller does not honour it. It is used only when there is no install record.
+pub fn locate(home: &Path, dev_override: Option<&Path>) -> Result<PathBuf, String> {
+    let record_path = home.join(INSTALL_RECORD);
+    match fs::read_to_string(&record_path) {
+        Ok(text) => {
+            let record: InstallRecord = toml::from_str(&text).map_err(|error| {
+                format!(
+                    "the install record {} is invalid: {}",
+                    record_path.display(),
+                    toml_problem::describe(&text, &error)
+                )
+            })?;
+            if !record.checkout.is_absolute() {
+                return Err(format!(
+                    "the install record {} is invalid: checkout `{}` is not an absolute path",
+                    record_path.display(),
+                    record.checkout.display()
+                ));
+            }
+            Ok(record.checkout)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match dev_override {
+            Some(checkout) => std::path::absolute(checkout).map_err(|error| {
+                format!(
+                    "cannot resolve {DEV_OVERRIDE}={}: {error}",
+                    checkout.display()
+                )
+            }),
+            None => Err(format!(
+                "Babylon is not installed: there is no install record at {}. \
+                 For development, set {DEV_OVERRIDE} to a Babylon checkout.",
+                record_path.display()
+            )),
+        },
+        Err(error) => Err(format!(
+            "cannot read the install record {}: {error}",
+            record_path.display()
+        )),
+    }
+}
