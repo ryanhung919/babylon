@@ -9,19 +9,21 @@ mod checkout;
 mod ls;
 mod projects;
 mod toml_problem;
+mod why;
 
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use projects::Projects;
+use projects::{Projects, Resolver};
 
 const USAGE: &str = "\
 usage: babylon <command>
 
 commands:
   ls [--json]                                list the projects
+  why <path> [--json]                        say which project and worktree a path belongs to
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   --version                                  print the version";
@@ -30,6 +32,10 @@ commands:
 enum Command {
     Version,
     Ls {
+        json: bool,
+    },
+    Why {
+        path: PathBuf,
         json: bool,
     },
     Add {
@@ -82,6 +88,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             }
             Ok(Command::Ls { json })
         }
+        Some("why") => parse_why(rest),
         Some("add") => parse_add(rest),
         Some("rm") => parse_rm(rest),
         _ => Err(format!(
@@ -92,6 +99,26 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                 .join(" ")
         )),
     }
+}
+
+/// `why` takes exactly one path and `--json`, in either order.
+fn parse_why(rest: &[OsString]) -> Result<Command, String> {
+    let mut path = None;
+    let mut json = false;
+    for arg in rest {
+        if arg.to_str() == Some("--json") && !json {
+            json = true;
+        } else if path.is_none() && arg.to_str() != Some("--json") {
+            path = Some(PathBuf::from(arg));
+        } else {
+            return Err(format!(
+                "unexpected argument `{}` for why",
+                arg.to_string_lossy()
+            ));
+        }
+    }
+    let path = path.ok_or_else(|| "why needs a path".to_string())?;
+    Ok(Command::Why { path, json })
 }
 
 fn parse_add(args: &[OsString]) -> Result<Command, String> {
@@ -156,12 +183,21 @@ fn run(command: Command) -> Result<(), String> {
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Ls { json } => {
             let home = home()?;
-            let checkout = agent_command_checkout(&home)?;
+            let checkout = agent_checkout(&home)?;
             let projects = Projects::load(&checkout, &home)?;
             for warning in &projects.warnings {
                 eprintln!("babylon: warning: {warning}");
             }
             print(&ls::render(&projects, json)?)
+        }
+        Command::Why { path, json } => {
+            let home = home()?;
+            let checkout = agent_checkout(&home)?;
+            let resolver = Resolver::load(&checkout, &home)?;
+            // A relative path is taken from the current directory.
+            let path = std::path::absolute(&path)
+                .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
+            print(&why::render(&resolver.resolve(&path), json)?)
         }
         Command::Add {
             path,
@@ -169,7 +205,7 @@ fn run(command: Command) -> Result<(), String> {
             description,
         } => {
             let home = home()?;
-            let checkout = agent_command_checkout(&home)?;
+            let checkout = agent_checkout(&home)?;
             let added = projects::add(
                 &checkout,
                 &home,
@@ -181,18 +217,19 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Rm { id } => {
             let home = home()?;
-            let checkout = agent_command_checkout(&home)?;
+            let checkout = agent_checkout(&home)?;
             projects::remove(&checkout, &home, &id)?;
             print(&format!("removed {id}\n"))
         }
     }
 }
 
-/// The Babylon checkout for a command an agent runs by hand (`ls`, `add`,
-/// `rm`). Such a command honours the development override, `BABYLON_ROOT`.
-/// This is the only place that reads it, so a hook never does: a hook must
-/// call `checkout::locate` with `None` instead.
-fn agent_command_checkout(home: &Path) -> Result<PathBuf, String> {
+/// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,
+/// `add`, `rm`). Such a command honours the development override,
+/// `BABYLON_ROOT`, when Babylon is not installed. This is the only place
+/// that reads it, so a hook never does: a hook must call `checkout::locate`
+/// with `None` instead.
+fn agent_checkout(home: &Path) -> Result<PathBuf, String> {
     let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);

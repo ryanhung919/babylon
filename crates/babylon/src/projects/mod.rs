@@ -4,12 +4,16 @@
 //! the registry ignores its folder, plus any repository the registry lists.
 //! Its ID is its folder name unless the registry gives another. How that is
 //! worked out (registry parsing, discovery by location, the ignore list,
-//! manifest descriptions) stays inside this module; callers see only
-//! [`Projects`].
+//! manifest descriptions, git common directories) stays inside this module;
+//! callers see only [`Projects`], for what the projects are, and
+//! [`Resolver`], for which project and worktree a path belongs to.
 
 mod edit;
 mod manifest;
 mod registry;
+mod resolve;
+
+pub use resolve::{Resolution, Resolver, WorktreeKind};
 
 pub use edit::{add, remove};
 
