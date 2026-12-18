@@ -35,7 +35,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 
 Babylon is a solo project: the owner and agents are its only contributors. The orchestrating session merges and pushes without asking.
 
-- After a ticket passes review, merge it into the integration branch and push that branch. The draft pull request and CI follow each push.
-- An epic is complete when every ticket has merged, the final code review's findings are fixed, CI passes, the pull request is merged into `main`, and the owner's local `main` matches `origin/main`. Then close the tickets the pull request did not close and remove the ticket worktrees and branches.
+- After a ticket passes review, merge it into the integration branch and push that branch. No pull request is opened: nobody reviews one. CI runs on every push and is checked once, on the final commit.
+- An epic is complete when every ticket has merged, the final code review's findings are fixed, the integration branch is merged into `main` and pushed, CI passes on `main`, and the owner's local `main` matches `origin/main`. Then close each ticket with a comment naming the commit that resolved it, and remove the ticket worktrees and branches.
 - Never force-push, and never rewrite `main`.
 - Activation on the live machine (`just setup`, `just install`, `babylon install`) stays the orchestrator's, one ticket at a time, after review.
