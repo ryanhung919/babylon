@@ -89,6 +89,16 @@ impl Home {
     /// Adds a linked worktree of `repo` at `relative`, the way
     /// `git worktree add` does, and returns its path.
     pub fn worktree(&self, repo: &Path, relative: &str) -> PathBuf {
+        self.add_worktree(repo, relative, &[])
+    }
+
+    /// Like [`Home::worktree`], but git records the links between the
+    /// worktree and the repository as relative paths.
+    pub fn relative_worktree(&self, repo: &Path, relative: &str) -> PathBuf {
+        self.add_worktree(repo, relative, &["--relative-paths"])
+    }
+
+    fn add_worktree(&self, repo: &Path, relative: &str, options: &[&str]) -> PathBuf {
         let path = self.join(relative);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).expect("create the worktree's parent");
@@ -108,7 +118,21 @@ impl Home {
             ],
         );
         let target = path.to_str().expect("UTF-8 worktree path");
-        self.git(repo, ["worktree", "add", "--quiet", "--detach", target]);
+        let mut args = vec!["worktree", "add", "--quiet", "--detach"];
+        args.extend_from_slice(options);
+        args.push(target);
+        self.git(repo, args);
+        path
+    }
+
+    /// Creates a symlink at `relative` pointing to `target` and returns its
+    /// path.
+    pub fn symlink(&self, target: &Path, relative: &str) -> PathBuf {
+        let path = self.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create the symlink's folder");
+        }
+        std::os::unix::fs::symlink(target, &path).expect("create symlink");
         path
     }
 
@@ -199,6 +223,12 @@ impl Run {
     /// Names a development checkout through the development override.
     pub fn dev_override(mut self, checkout: &Path) -> Run {
         self.command.env(DEV_OVERRIDE, checkout);
+        self
+    }
+
+    /// Runs the binary from `dir` instead of the home directory.
+    pub fn current_dir(mut self, dir: &Path) -> Run {
+        self.command.current_dir(dir);
         self
     }
 
