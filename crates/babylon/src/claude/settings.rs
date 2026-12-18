@@ -19,6 +19,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -38,35 +40,29 @@ const PROJECT_SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.
 /// going round in circles, and the file is left alone.
 const STEP_LIMIT: usize = 200;
 
+/// How long Babylon keeps re-reading a settings file that is not whole
+/// before it refuses to touch it. A program that writes the file in place
+/// leaves it empty, or cut off, for a few milliseconds.
+const SETTLE_WAIT: Duration = Duration::from_secs(1);
+
+/// The pause between two of those reads.
+const SETTLE_RETRY: Duration = Duration::from_millis(25);
+
 /// The user-level settings file.
 pub fn user_settings(home: &Path) -> PathBuf {
     home.join(USER_SETTINGS)
 }
 
 /// The managed command string: the one command every managed hook entry
-/// runs, through the stable symlink. Claude Code hands it to a shell, and
-/// it is written unquoted, so [`check_home`] refuses a home directory the
-/// shell would not read as one plain word.
-pub fn managed_command(home: &Path) -> String {
-    format!("{} hook", home.join(".local/bin/babylon").display())
-}
-
-/// Refuses a home directory whose path a shell would not take literally.
-pub fn check_home(home: &Path) -> Result<(), String> {
-    let plain = home.to_str().is_some_and(|path| {
-        path.bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
-    });
-    if plain {
-        Ok(())
-    } else {
-        Err(format!(
-            "the home directory {} has a space or another character that cannot go in a \
-             hook command, so Babylon cannot be installed there",
-            home.display()
-        ))
-    }
-}
+/// runs, through the stable symlink. It is the same text on every machine.
+///
+/// Claude Code hands a hook command to a shell (`sh -c`), and a shell reads
+/// a leading `~` as the home directory. The home directory's own path is
+/// therefore never written into the settings: they stay right when the
+/// home directory is renamed or the file is copied to another machine, and
+/// a space in that path cannot split the command, because the shell keeps
+/// what it puts in place of `~` as one word.
+pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook";
 
 /// A handler as Claude Code's settings spell it. Fields are written in this
 /// order; one that is `None` is left out.
@@ -346,26 +342,61 @@ struct Plan {
     duplicates: usize,
 }
 
-/// The text a missing or blank settings file is treated as.
+/// The text a missing settings file is treated as.
 const EMPTY: &str = "{}\n";
 
-/// Checks that `text` is a settings file Babylon can edit, and returns the
-/// text to start from.
-fn editable(text: Option<&str>) -> Result<&str, String> {
-    let text = match text {
-        Some(text) if !text.trim().is_empty() => text,
-        _ => return Ok(EMPTY),
+/// Checks that what was read from a settings file is a whole JSON text, and
+/// returns the text to start from. `None` is no file at all, which starts
+/// as `{}`.
+///
+/// A file that exists and is empty, blank or not JSON is never taken for
+/// "no settings": a program that writes the file in place empties it first,
+/// so that is how the file looks for a moment while the owner's settings
+/// are on their way back into it. The error says what was found;
+/// [`when_whole`] decides how long to wait for better.
+fn whole(bytes: Option<&[u8]>) -> Result<&str, String> {
+    let Some(bytes) = bytes else {
+        return Ok(EMPTY);
     };
+    // A write cut off in the middle of a character is not UTF-8.
+    let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
+    if text.trim().is_empty() {
+        return Err("it is empty (if it is meant to be, put `{}` in it)".to_string());
+    }
     serde_json::from_str::<Value>(text)
         .map_err(|error| format!("it is not valid JSON ({error})"))?;
     Ok(text)
 }
 
+/// Runs `attempt`, and runs it again for as long as it reports that the
+/// settings file it read was not whole, up to [`SETTLE_WAIT`]. `attempt`
+/// reports that by setting the flag it is given before it returns its
+/// error.
+fn when_whole<T>(mut attempt: impl FnMut(&mut bool) -> Result<T, String>) -> Result<T, String> {
+    let started = Instant::now();
+    loop {
+        let mut not_whole = false;
+        let result = attempt(&mut not_whole);
+        let Err(problem) = result else {
+            return result;
+        };
+        if !not_whole {
+            return Err(problem);
+        }
+        if started.elapsed() >= SETTLE_WAIT {
+            return Err(format!(
+                "{problem}; a file looks like that while another program is writing it, and \
+                 it was still not whole a second later, so it was left as it is"
+            ));
+        }
+        thread::sleep(SETTLE_RETRY);
+    }
+}
+
 /// Plans the text in which every row of the hook table has exactly one
 /// managed hook entry, as the table says, and no other managed hook entry
 /// exists.
-fn plan_register(text: Option<&str>, command: &str) -> Result<Plan, String> {
-    let original = editable(text)?;
+fn plan_register(original: &str, command: &str) -> Result<Plan, String> {
     let mut text = original.to_string();
     let unit = json_edit::indent_unit(&text);
     let mut duplicates = 0;
@@ -476,8 +507,7 @@ fn register_step(
 }
 
 /// Plans the text with every managed hook entry taken out.
-fn plan_unregister(text: Option<&str>, command: &str) -> Result<Plan, String> {
-    let original = editable(text)?;
+fn plan_unregister(original: &str, command: &str) -> Result<Plan, String> {
     let mut text = original.to_string();
     for _ in 0..STEP_LIMIT {
         let document = Document::read(&text, command)?;
@@ -596,23 +626,20 @@ fn about(path: &Path, problem: String) -> String {
 /// edit the user-level settings.
 pub fn check_registrable(home: &Path) -> Result<(), String> {
     let path = user_settings(home);
-    let checked = (|| {
+    when_whole(|not_whole| {
         let target = files::follow_symlinks(&path)?;
         let seen = files::read(&target)?;
-        let text = match &seen {
-            Some(bytes) => Some(
-                std::str::from_utf8(bytes)
-                    .map_err(|_| format!("{} is not UTF-8 text", target.display()))?,
-            ),
-            None => None,
-        };
-        let plan = plan_register(text, &managed_command(home))?;
-        if seen.is_some() && Some(plan.text.as_str()) != text {
+        let original = whole(seen.as_deref()).inspect_err(|_| *not_whole = true)?;
+        let plan = plan_register(original, MANAGED_COMMAND)?;
+        if seen
+            .as_deref()
+            .is_some_and(|bytes| bytes != plan.text.as_bytes())
+        {
             files::check_writable(&target)?;
         }
         Ok(())
-    })();
-    checked.map_err(|problem| about(&path, problem))
+    })
+    .map_err(|problem| about(&path, problem))
 }
 
 /// Merges the managed hook entries into the user-level settings. `backup`
@@ -637,18 +664,21 @@ pub fn unregister(home: &Path, backup: &Path) -> Result<Outcome, String> {
 fn edit(
     home: &Path,
     backup: &Path,
-    plan: fn(Option<&str>, &str) -> Result<Plan, String>,
+    plan: fn(&str, &str) -> Result<Plan, String>,
 ) -> Result<Outcome, String> {
     let path = user_settings(home);
-    let command = managed_command(home);
     let mut duplicates = 0;
-    let updated = files::update(&path, backup, |text| {
-        let planned = plan(text, &command)?;
-        duplicates = planned.duplicates;
-        // A missing or blank file is not written just to hold `{}`.
-        let blank = text.is_none_or(|text| text.trim().is_empty());
-        let unchanged = blank && planned.text == EMPTY;
-        Ok((!unchanged).then_some(planned.text))
+    let updated = when_whole(|not_whole| {
+        files::update(&path, backup, |bytes| {
+            // An error here stops `update` before it writes anything, so a
+            // file that is not whole never reaches the backup.
+            let original = whole(bytes).inspect_err(|_| *not_whole = true)?;
+            let planned = plan(original, MANAGED_COMMAND)?;
+            duplicates = planned.duplicates;
+            // A missing file is not created just to hold `{}`.
+            let unchanged = bytes.is_none() && planned.text == EMPTY;
+            Ok((!unchanged).then_some(planned.text))
+        })
     })
     .map_err(|problem| about(&path, problem))?;
     Ok(Outcome {
@@ -660,7 +690,7 @@ fn edit(
 /// The events that have a managed hook entry in the settings file at
 /// `path`, in the order written. Empty when the file is missing or cannot
 /// be read as settings: that is someone else's problem to report.
-pub fn registered_events(path: &Path, command: &str) -> Vec<String> {
+pub fn registered_events(path: &Path) -> Vec<String> {
     let Ok(Some(bytes)) = files::read(path) else {
         return Vec::new();
     };
@@ -668,7 +698,7 @@ pub fn registered_events(path: &Path, command: &str) -> Vec<String> {
         return Vec::new();
     };
     let mut events: Vec<String> = Vec::new();
-    for (event, ..) in managed_in(&settings, command) {
+    for (event, ..) in managed_in(&settings, MANAGED_COMMAND) {
         if !events.iter().any(|known| known == event) {
             events.push(event.to_string());
         }
@@ -688,7 +718,6 @@ pub struct Elsewhere {
 /// Code merges those with the user-level file, so an entry there is a
 /// second registration of the same hook.
 pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> {
-    let command = managed_command(home);
     // A session started in the home directory reads the user-level file as
     // its project file too; that is one registration, not two.
     let user = fs::canonicalize(user_settings(home)).ok();
@@ -703,7 +732,7 @@ pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> 
             if Some(&real) == user.as_ref() || seen.contains(&real) {
                 continue;
             }
-            let events = registered_events(&path, &command);
+            let events = registered_events(&path);
             seen.push(real);
             if !events.is_empty() {
                 found.push(Elsewhere { path, events });

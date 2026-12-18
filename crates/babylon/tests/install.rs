@@ -9,17 +9,22 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use support::{Entry, Home, Outcome, changes};
 
-/// The owner-shaped settings file, and the same file after install with
-/// `{HOME}` still to fill in. Both are written by hand.
+/// The owner-shaped settings file, and the same file after install. Both
+/// are written by hand.
 const OWNER: &str = include_str!("fixtures/settings/owner.json");
 const OWNER_INSTALLED: &str = include_str!("fixtures/settings/owner.installed.json");
+
+/// The managed command string, the same on every machine. Claude Code hands
+/// it to a shell, which reads the leading `~` as the home directory.
+const COMMAND: &str = "~/.local/bin/babylon hook";
 
 const SETTINGS: &str = ".claude/settings.json";
 const RECORD: &str = ".local/state/babylon/install.toml";
@@ -65,15 +70,6 @@ impl Machine {
         self.home
             .run(&self.babylon, ["uninstall"])
             .run_within(DEADLINE)
-    }
-
-    /// The managed command string for this home.
-    fn command(&self) -> String {
-        format!("{}/.local/bin/babylon hook", self.home.path().display())
-    }
-
-    fn owner_installed(&self) -> String {
-        OWNER_INSTALLED.replace("{HOME}", &self.home.path().display().to_string())
     }
 
     /// The names of the releases installed.
@@ -230,7 +226,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
     // the file as it was is kept, readable by the owner alone.
     assert_eq!(
         contents(&after, SETTINGS),
-        (machine.owner_installed(), 0o644)
+        (OWNER_INSTALLED.to_string(), 0o644)
     );
     assert_eq!(contents(&after, BACKUP), (OWNER.to_string(), 0o600));
     assert_eq!(home.mode(".local/state/babylon"), 0o700);
@@ -285,7 +281,10 @@ fn uninstall_leaves_the_settings_as_they_were_and_removes_what_install_added() {
             format!("created {BACKUP}"),
         ]
     );
-    assert_eq!(contents(&after, BACKUP), (machine.owner_installed(), 0o600));
+    assert_eq!(
+        contents(&after, BACKUP),
+        (OWNER_INSTALLED.to_string(), 0o600)
+    );
 
     // Again: nothing to do, nothing written.
     assert_eq!(
@@ -350,7 +349,7 @@ fn the_mode_and_a_symlinked_settings_file_are_kept() {
     );
     assert_eq!(
         contents(&installed, "dotfiles/claude.json"),
-        (machine.owner_installed(), 0o640)
+        (OWNER_INSTALLED.to_string(), 0o640)
     );
     assert_no_leftovers(&installed);
 
@@ -374,7 +373,7 @@ fn a_machine_without_claude_settings_gets_a_private_settings_file_with_only_the_
 
     ok(machine.install());
 
-    let command = machine.command();
+    let command = COMMAND;
     let expected = format!(
         r#"{{
   "hooks": {{
@@ -417,7 +416,7 @@ fn a_machine_without_claude_settings_gets_a_private_settings_file_with_only_the_
 fn a_changed_managed_entry_is_updated_where_it_stands() {
     let machine = Machine::new();
     let home = &machine.home;
-    let command = machine.command();
+    let command = COMMAND;
     // Babylon's PreToolUse entry lost its `onFailure` and has another
     // timeout and matcher; its SessionStart handler shares a group with
     // someone else's and gained a field.
@@ -486,10 +485,13 @@ fn a_changed_managed_entry_is_updated_where_it_stands() {
 fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
     let machine = Machine::new();
     let home = &machine.home;
-    let command = machine.command();
-    let program = command.strip_suffix(" hook").expect("ends in hook");
-    // A longer command, one with a trailing space, a bare name, and the
-    // same program in Claude's `args` form.
+    let command = COMMAND;
+    let program = "~/.local/bin/babylon";
+    // The same program by its full path, which is how this machine would
+    // spell it but not how Babylon does.
+    let full = format!("{}/.local/bin/babylon hook", home.path().display());
+    // A longer command, one with a trailing space, a bare name, the same
+    // program in Claude's `args` form, and the full path.
     let theirs = format!(
         r#"{{
   "hooks": {{
@@ -500,7 +502,8 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
           {{ "type": "command", "command": "{command} --verbose", "onFailure": "block" }},
           {{ "type": "command", "command": "{command} " }},
           {{ "type": "command", "command": "babylon hook" }},
-          {{ "type": "command", "command": "{program}", "args": ["hook"] }}
+          {{ "type": "command", "command": "{program}", "args": ["hook"] }},
+          {{ "type": "command", "command": "{full}" }}
         ]
       }}
     ]
@@ -520,6 +523,7 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
         format!(r#"{{ "type": "command", "command": "{command} " }}"#),
         r#"{ "type": "command", "command": "babylon hook" }"#.to_string(),
         format!(r#"{{ "type": "command", "command": "{program}", "args": ["hook"] }}"#),
+        format!(r#"{{ "type": "command", "command": "{full}" }}"#),
     ] {
         assert!(installed.contains(&kept), "{kept} is gone from {installed}");
     }
@@ -553,13 +557,13 @@ fn odd_but_valid_settings_survive_install_and_uninstall_byte_for_byte() {
         ok(machine.install());
         let installed = home.read(SETTINGS);
         let parsed: serde_json::Value = serde_json::from_str(&installed).expect("valid JSON");
-        let command = machine.command();
+        let command = COMMAND;
         assert_eq!(
             parsed["hooks"]["SessionStart"],
             serde_json::json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]),
             "{installed}"
         );
-        assert_eq!(installed.matches(&command).count(), 2, "{installed}");
+        assert_eq!(installed.matches(command).count(), 2, "{installed}");
 
         ok(machine.uninstall());
         assert_eq!(home.read(SETTINGS), odd);
@@ -609,6 +613,77 @@ fn settings_babylon_cannot_edit_safely_are_refused_with_nothing_changed() {
     refuse("a folder");
 }
 
+/// A program that writes a file in place empties it first, and the file is
+/// empty until that program's text lands. Taking the empty file for "no
+/// settings yet" would replace everything the owner has with Babylon's two
+/// hooks, so Babylon waits a moment for the text and then refuses.
+#[test]
+fn an_empty_or_blank_settings_file_is_refused_with_nothing_changed() {
+    let refusal = |home: &Home| {
+        format!(
+            "babylon: cannot change the Claude Code settings {}: it is empty (if it is meant \
+             to be, put `{{}}` in it); a file looks like that while another program is writing \
+             it, and it was still not whole a second later, so it was left as it is\n",
+            home.join(SETTINGS).display()
+        )
+    };
+    let machine = Machine::new();
+    let home = &machine.home;
+    for blank in ["", " \n\t\n"] {
+        home.claude_settings(blank);
+        let before = home.files();
+
+        let stderr = failed(machine.install());
+
+        assert_eq!(stderr, refusal(home), "{blank:?}");
+        assert_eq!(home.files(), before, "{blank:?}");
+    }
+
+    // Uninstall reads an emptied file the same way: Babylon's entries may
+    // be in the text that has yet to land, so the binaries stay.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    home.claude_settings("");
+    let before = home.files();
+
+    let stderr = failed(machine.uninstall());
+
+    assert_eq!(stderr, refusal(home));
+    assert_eq!(home.files(), before);
+}
+
+#[test]
+fn settings_emptied_by_a_program_that_then_writes_them_whole_are_waited_for() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    // Everything but the settings is in place after this, so the install
+    // below reaches the settings within a few milliseconds.
+    ok(machine.install());
+    // The other program read the settings before Babylon was installed,
+    // changed the theme, and is now writing its text back in place: the
+    // file is emptied first, and the text lands a moment later.
+    let theirs = OWNER.replace(r#""theme": "auto""#, r#""theme": "dark""#);
+    assert_ne!(theirs, OWNER);
+    let path = home.claude_settings("");
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(150));
+            fs::write(&path, &theirs).expect("the other program writes its text");
+        });
+        ok(machine.install());
+    });
+
+    // Their text, whole, with Babylon's entries back in it.
+    assert_eq!(
+        home.read(SETTINGS),
+        OWNER_INSTALLED.replace(r#""theme": "auto""#, r#""theme": "dark""#)
+    );
+    // The backup is their whole text, never the empty file read first.
+    assert_eq!(home.read(BACKUP), theirs);
+}
+
 #[test]
 fn a_named_pipe_where_the_settings_should_be_is_refused_without_waiting() {
     let machine = Machine::new();
@@ -624,7 +699,7 @@ fn a_named_pipe_where_the_settings_should_be_is_refused_without_waiting() {
 fn surplus_registrations_in_the_settings_are_removed_and_reported() {
     let machine = Machine::new();
     let home = &machine.home;
-    let command = machine.command();
+    let command = COMMAND;
     let group = format!(
         r#"{{ "matcher": "*", "hooks": [ {{ "type": "command", "command": "{command}", "timeout": 5, "onFailure": "block" }} ] }}"#
     );
@@ -660,10 +735,10 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
 }
 
 #[test]
-fn a_registration_in_a_projects_own_settings_is_reported_as_a_duplicate() {
+fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_stops_uninstall() {
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
-    let command = machine.command();
+    let command = COMMAND;
     home.git_repo("Projects/app");
     let local = home.write(
         "Projects/app/.claude/settings.local.json",
@@ -698,16 +773,38 @@ fn a_registration_in_a_projects_own_settings_is_reported_as_a_duplicate() {
         project_files
     );
 
-    let outcome = machine.uninstall();
-    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    // Uninstalling now would leave that entry naming a program that is
+    // gone, and Claude Code blocks a tool call when a hook entry's program
+    // is missing. So uninstall changes nothing and says where to look. A
+    // second file registers it too: each is named.
+    let shared = home.write(
+        "Projects/app/.claude/settings.json",
+        &format!(
+            r#"{{ "hooks": {{ "SessionStart": [ {{ "hooks": [ {{ "type": "command", "command": "{command}" }} ] }} ] }} }}"#
+        ),
+    );
+    let before = home.files();
+
+    let stderr = failed(machine.uninstall());
+
     assert_eq!(
-        outcome.stderr,
+        stderr,
         format!(
-            "babylon: warning: {local} still registers Babylon's hook (PreToolUse), which no \
-             longer exists, so Claude Code will block tool calls there; remove it from {local}\n",
+            "babylon: nothing was uninstalled, because these settings files still register \
+             Babylon's hook, and Claude Code blocks tool calls on a hook entry whose program is \
+             gone:\n  {shared} (SessionStart)\n  {local} (PreToolUse)\nremove the entry from \
+             each, then run `babylon uninstall` again\n",
+            shared = shared.display(),
             local = local.display()
         )
     );
+    assert_eq!(home.files(), before);
+
+    // With the entries gone from those files, uninstall goes through.
+    fs::remove_file(&shared).expect("remove the shared settings");
+    fs::remove_file(&local).expect("remove the local settings");
+    assert_eq!(ok(machine.uninstall()), "uninstalled babylon\n");
+    assert_eq!(home.read(SETTINGS), OWNER);
 }
 
 #[test]
@@ -782,25 +879,46 @@ fn an_installed_babylon_cannot_install_itself_again() {
 }
 
 #[test]
-fn a_home_directory_with_a_space_is_refused() {
-    let machine = Machine::new();
-    let spaced = machine.home.folder("my home");
+fn a_home_directory_with_a_space_gets_the_same_command_and_the_command_runs() {
+    let outer = Home::new();
+    let spaced = outer.folder("my home");
+    let checkout = outer.git_repo("my home/Projects/babylon");
+    outer.registry(&checkout, "projects_root = \"~/Projects\"\n");
+    let babylon = outer.release_build(&checkout, "statusline\n");
 
-    let outcome = machine
-        .home
-        .run(&machine.babylon, ["install"])
+    ok(outer
+        .run(&babylon, ["install"])
         .env("HOME", &spaced)
-        .run_within(DEADLINE);
+        .run_within(DEADLINE));
 
+    // The command names no home directory, so a space in one cannot reach
+    // it.
+    let settings: serde_json::Value =
+        serde_json::from_str(&outer.read("my home/.claude/settings.json")).expect("valid JSON");
     assert_eq!(
-        failed(outcome),
-        format!(
-            "babylon: the home directory {} has a space or another character that cannot go \
-             in a hook command, so Babylon cannot be installed there\n",
-            spaced.display()
-        )
+        settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "~/.local/bin/babylon hook"
     );
-    assert_eq!(fs::read_dir(&spaced).expect("read").count(), 0);
+    // The shell puts the home directory in place of `~` as one word, space
+    // and all: the hook runs and has no objection.
+    let payload = format!(
+        r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+        cwd = checkout.display()
+    );
+    let outcome = outer
+        .run(Path::new("/bin/sh"), ["-c", "~/.local/bin/babylon hook"])
+        .env("HOME", &spaced)
+        .stdin(payload)
+        .run_within(DEADLINE);
+    assert_eq!(
+        (
+            outcome.code,
+            outcome.stdout.as_str(),
+            outcome.stderr.as_str()
+        ),
+        (Some(0), "", ""),
+        "{outcome:?}"
+    );
 }
 
 #[test]
@@ -926,7 +1044,7 @@ fn several_installs_at_once_all_succeed_and_leave_one_registration() {
         }
     });
 
-    assert_eq!(home.read(SETTINGS), machine.owner_installed());
+    assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
     machine.release();
     assert_no_leftovers(&home.files());
 }
@@ -960,7 +1078,7 @@ fn assert_consistent(machine: &Machine) {
     let settings = home.read(SETTINGS);
     let runs = fs::metadata(home.join(".local/bin/babylon")).is_ok_and(|file| file.is_file());
     let recorded = home.join(RECORD).is_file();
-    if settings == machine.owner_installed() {
+    if settings == OWNER_INSTALLED {
         assert!(runs && recorded, "hooks registered without what they run");
     } else {
         assert_eq!(settings, OWNER, "the settings are neither state");
@@ -1003,10 +1121,191 @@ fn a_run_killed_at_any_moment_leaves_whole_settings_and_no_hook_without_its_bina
     // Whatever the killed runs left, the next ones finish the job and tidy
     // up after them.
     ok(machine.install());
-    assert_eq!(home.read(SETTINGS), machine.owner_installed());
+    assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
     assert_no_leftovers(&home.files());
     ok(machine.uninstall());
     assert_eq!(home.read(SETTINGS), OWNER);
+}
+
+/// A started `babylon`. If the test fails before it has ended it is killed,
+/// so a stopped process is never left behind.
+struct Started(Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Sends a signal to a process this test started and has not yet waited
+/// for. Until it is waited for, its process id names nothing else.
+fn signal(name: &str, process: u32) -> bool {
+    Command::new("/bin/kill")
+        .args([name, &process.to_string()])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A process held still with `SIGSTOP`, and let go again (`SIGCONT`) when
+/// this value is dropped, however the code in between ends.
+struct Frozen(u32);
+
+impl Frozen {
+    fn new(process: u32) -> Frozen {
+        assert!(signal("-STOP", process), "cannot stop process {process}");
+        Frozen(process)
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        signal("-CONT", self.0);
+    }
+}
+
+/// Sets a flag when dropped, so a thread that waits for the flag is
+/// released even when the test fails.
+struct Finish<'a>(&'a AtomicBool);
+
+impl Drop for Finish<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Replaces the file at `path` in one step, the way a careful program
+/// does: the text goes to a new file, which is renamed over the old one.
+fn replace(path: &Path, text: &str) {
+    let temporary = path.with_extension("json.other-program");
+    fs::write(&temporary, text).expect("write the new file");
+    fs::rename(&temporary, path).expect("rename it over the old one");
+}
+
+/// Another program keeps replacing the settings while `babylon install`
+/// runs. Nothing coordinates the two (Claude Code does not take Babylon's
+/// lock), so this test claims only what holds however they interleave:
+///
+/// - whenever anyone looks, the settings are one whole JSON text;
+/// - an install that succeeds leaves exactly Babylon's two entries in the
+///   other program's settings, and one that gives up has not touched them.
+///
+/// The second claim needs the other program never to write a stale copy
+/// over Babylon's. A real program can (ADR 0008 accepts that small
+/// window), so here the other program freezes `babylon` while it reads,
+/// changes and replaces the file. Its changes then land at arbitrary
+/// points of Babylon's run, but never in the middle of one of its steps.
+#[test]
+fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    let path = home.join(SETTINGS);
+    let installed: serde_json::Value =
+        serde_json::from_str(OWNER_INSTALLED).expect("the fixture is JSON");
+    let done = AtomicBool::new(false);
+
+    std::thread::scope(|scope| {
+        let _finish = Finish(&done);
+        let observer = scope.spawn(|| {
+            let mut looks = 0u64;
+            while !done.load(Ordering::Relaxed) {
+                let text = fs::read(&path).expect("the settings file is always there");
+                assert!(
+                    serde_json::from_slice::<serde_json::Value>(&text).is_ok(),
+                    "look {looks} found {:?}",
+                    String::from_utf8_lossy(&text)
+                );
+                looks += 1;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+
+        // A different pause between the other program's writes each round,
+        // so they land at different points of the install.
+        for pause in [4, 9, 15, 22, 30, 40, 12, 26] {
+            replace(&path, OWNER);
+            let mut last = OWNER.to_string();
+            let mut child = Started(
+                Command::new(&machine.babylon)
+                    .env_clear()
+                    .env("HOME", home.path())
+                    .current_dir(home.path())
+                    .arg("install")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .expect("babylon starts"),
+            );
+            let process = child.0.id();
+            // The file Babylon writes its version to before renaming it
+            // over the settings.
+            let planned = home.join(&format!(".claude/.settings.json.babylon-{process}.tmp"));
+            let mut writes = 0u64;
+            // `kill` returns once the process is marked stopped, but a
+            // step the process had already handed to the operating system
+            // may still finish. Only its rename matters, and that makes
+            // `planned` disappear: if it does so while the other program is
+            // at work, the rename may have landed between that program's
+            // read and its write, and this round cannot say which.
+            let mut unsure = false;
+            let started = Instant::now();
+            let status = loop {
+                // Once this returns the exit status, the process id is no
+                // longer ours, and no more signals are sent.
+                if let Some(status) = child.0.try_wait().expect("check on babylon") {
+                    break status;
+                }
+                assert!(started.elapsed() < DEADLINE, "babylon did not finish");
+                {
+                    let _frozen = Frozen::new(process);
+                    let was_planned = planned.exists();
+                    let mut settings: serde_json::Value =
+                        serde_json::from_slice(&fs::read(&path).expect("read the settings"))
+                            .expect("the settings are whole JSON");
+                    writes += 1;
+                    settings["otherProgramWrites"] = writes.into();
+                    last = serde_json::to_string_pretty(&settings).expect("JSON") + "\n";
+                    replace(&path, &last);
+                    unsure |= was_planned && !planned.exists();
+                }
+                std::thread::sleep(Duration::from_millis(pause));
+            };
+            let mut stderr = String::new();
+            let mut pipe = child.0.stderr.take().expect("standard error is piped");
+            pipe.read_to_string(&mut stderr).expect("read it");
+
+            let text = fs::read_to_string(&path).expect("read the settings");
+            let mut settings: serde_json::Value =
+                serde_json::from_str(&text).expect("the settings are whole JSON");
+            match status.code() {
+                Some(0) => {
+                    assert_eq!(stderr, "", "pause {pause}");
+                    if !unsure {
+                        // The other program's settings, with its own key
+                        // set aside, are the owner's plus one entry per
+                        // event of the hook table: the hand-written file.
+                        settings
+                            .as_object_mut()
+                            .expect("an object")
+                            .remove("otherProgramWrites");
+                        assert_eq!(settings, installed, "pause {pause}: {text}");
+                    }
+                }
+                Some(1) => {
+                    assert!(stderr.starts_with("babylon: "), "pause {pause}: {stderr}");
+                    assert!(!stderr.contains("panicked"), "pause {pause}: {stderr}");
+                    // Babylon gave up: the file is the other program's.
+                    assert_eq!(text, last, "pause {pause}");
+                }
+                other => panic!("pause {pause}: exit status {other:?}: {stderr}"),
+            }
+        }
+
+        done.store(true, Ordering::Relaxed);
+        observer.join().expect("the settings were whole every time");
+    });
+    assert_no_leftovers(&home.files());
 }
 
 #[test]
@@ -1068,7 +1367,7 @@ fn an_install_gives_up_when_another_holds_the_lock_and_changes_nothing() {
         });
         ok(machine.install());
     });
-    assert_eq!(home.read(SETTINGS), machine.owner_installed());
+    assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
 }
 
 #[test]
@@ -1145,7 +1444,7 @@ fn the_registered_command_answers_a_hook_and_never_crashes_on_a_damaged_installa
     ok(machine.install());
     // What Claude Code runs: the managed command string, through a shell.
     let hook = |payload: &str| {
-        home.run(Path::new("/bin/sh"), ["-c", machine.command().as_str()])
+        home.run(Path::new("/bin/sh"), ["-c", COMMAND])
             .stdin(payload)
             .run_within(DEADLINE)
     };
@@ -1201,7 +1500,7 @@ fn the_registered_command_answers_a_hook_and_never_crashes_on_a_damaged_installa
     // Uninstalled: the settings no longer name the command, and it is gone.
     ok(machine.install());
     ok(machine.uninstall());
-    assert!(!home.read(SETTINGS).contains(&machine.command()));
+    assert!(!home.read(SETTINGS).contains(COMMAND));
     assert_eq!(hook(&tool_use).code, Some(127));
 }
 
@@ -1232,8 +1531,44 @@ fn no_environment_variable_moves_what_install_writes() {
             machine.checkout.display()
         )
     );
-    assert_eq!(home.read(SETTINGS), machine.owner_installed());
+    assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
     assert!(home.join(".local/bin/babylon").exists());
+}
+
+/// `CLAUDE_CONFIG_DIR` makes Claude Code read its settings from another
+/// folder. Babylon manages `~/.claude/settings.json` only (ADR 0008): it
+/// neither follows the variable nor edits a file Claude Code is not
+/// reading.
+#[test]
+fn install_and_uninstall_refuse_when_claude_code_is_told_to_keep_its_settings_elsewhere() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    let elsewhere = home.folder("claude-work");
+    home.write("claude-work/settings.json", OWNER);
+    let refusal = format!(
+        "babylon: CLAUDE_CONFIG_DIR is set, so Claude Code reads its settings from that folder \
+         and not from {}, which is the only settings file Babylon manages; nothing was changed. \
+         Run this command without CLAUDE_CONFIG_DIR\n",
+        home.join(SETTINGS).display()
+    );
+    let run = |name: &str, value: &Path| {
+        home.run(&machine.babylon, [name])
+            .env("CLAUDE_CONFIG_DIR", value)
+            .run_within(DEADLINE)
+    };
+
+    let before = home.files();
+    assert_eq!(failed(run("install", &elsewhere)), refusal);
+    assert_eq!(home.files(), before);
+
+    // The same on an installed machine, for both commands, and even when
+    // the variable names the usual folder.
+    ok(machine.install());
+    let before = home.files();
+    assert_eq!(failed(run("uninstall", &elsewhere)), refusal);
+    assert_eq!(failed(run("install", &elsewhere)), refusal);
+    assert_eq!(failed(run("uninstall", &home.join(".claude"))), refusal);
+    assert_eq!(home.files(), before);
 }
 
 #[test]
@@ -1253,7 +1588,7 @@ fn a_settings_symlink_that_leads_nowhere_yet_gets_its_file_and_stays_a_symlink()
         serde_json::from_str(&home.read("dotfiles/claude.json")).expect("valid JSON");
     assert_eq!(
         created["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        machine.command()
+        COMMAND
     );
     assert_eq!(home.mode("dotfiles/claude.json"), 0o600);
 }

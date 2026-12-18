@@ -284,16 +284,19 @@ pub enum Updated {
 /// Edits the text file at `path`, which another program may rewrite at any
 /// moment, without losing that program's change.
 ///
-/// `edit` is given the file's text (`None` when there is no file) and
-/// returns the text it should hold, or `None` to leave it as it is. Then:
+/// `edit` is given the file's bytes (`None` when there is no file) and
+/// returns the text it should hold, or `None` to leave it as it is. It is
+/// `edit` that decides whether the bytes are a file worth editing at all;
+/// when it returns an error, nothing is written, not even the backup. Then:
 ///
 /// 1. the new text is written to a temporary file beside the real file,
 ///    with the real file's permission bits;
 /// 2. what was read is copied to `backup`, so the file as it was before
 ///    this change can always be recovered;
 /// 3. the file is read again. If it no longer holds what was read at the
-///    start, another program changed it meanwhile: everything starts over
-///    from the new contents, up to [`ATTEMPTS`] times;
+///    start, or `path` is a symlink that now leads to another file,
+///    another program changed it meanwhile: everything starts over from
+///    the new contents, up to [`ATTEMPTS`] times;
 /// 4. otherwise the temporary file is renamed over it.
 ///
 /// A change that lands in the instant between steps 3 and 4 is the one
@@ -305,7 +308,7 @@ pub enum Updated {
 pub fn update(
     path: &Path,
     backup: &Path,
-    edit: impl FnMut(Option<&str>) -> Result<Option<String>, String>,
+    edit: impl FnMut(Option<&[u8]>) -> Result<Option<String>, String>,
 ) -> Result<Updated, String> {
     update_with(path, backup, edit, |_| {})
 }
@@ -315,7 +318,7 @@ pub fn update(
 fn update_with(
     path: &Path,
     backup: &Path,
-    mut edit: impl FnMut(Option<&str>) -> Result<Option<String>, String>,
+    mut edit: impl FnMut(Option<&[u8]>) -> Result<Option<String>, String>,
     mut between: impl FnMut(usize),
 ) -> Result<Updated, String> {
     for attempt in 0..ATTEMPTS {
@@ -325,17 +328,10 @@ fn update_with(
             &file_name(&target)?,
         );
         let seen = read(&target)?;
-        let text = match &seen {
-            Some(bytes) => Some(
-                std::str::from_utf8(bytes)
-                    .map_err(|_| format!("{} is not UTF-8 text", target.display()))?,
-            ),
-            None => None,
-        };
-        let Some(new) = edit(text)? else {
+        let Some(new) = edit(seen.as_deref())? else {
             return Ok(Updated::Unchanged);
         };
-        if Some(new.as_str()) == text {
+        if Some(new.as_bytes()) == seen.as_deref() {
             return Ok(Updated::Unchanged);
         }
         let mode = match &seen {
@@ -351,8 +347,10 @@ fn update_with(
             between(attempt);
             // Compare, then replace: as late as possible, so the window in
             // which another program's write could go unseen is as short as
-            // it can be.
-            if read(&target)? != seen {
+            // it can be. The path is followed again first: a symlink that
+            // was pointed at another file meanwhile is a change too, and
+            // the file it led to before is no longer the one to replace.
+            if follow_symlinks(path)? != target || read(&target)? != seen {
                 return Ok(false);
             }
             fs::rename(&temporary, &target)
@@ -418,9 +416,14 @@ mod tests {
         }
     }
 
+    /// What was read, as text.
+    fn text(bytes: Option<&[u8]>) -> Option<String> {
+        bytes.map(|bytes| String::from_utf8(bytes.to_vec()).expect("UTF-8"))
+    }
+
     /// The edit these tests make: put `+ours` after whatever is there.
-    fn append_ours(text: Option<&str>) -> Result<Option<String>, String> {
-        Ok(Some(format!("{}+ours", text.unwrap_or(""))))
+    fn append_ours(bytes: Option<&[u8]>) -> Result<Option<String>, String> {
+        Ok(Some(format!("{}+ours", text(bytes).unwrap_or_default())))
     }
 
     /// The other program (Claude Code) rewrites the file after Babylon read
@@ -438,9 +441,9 @@ mod tests {
         let result = update_with(
             &file,
             &backup,
-            |text| {
-                edits.push(text.map(str::to_string));
-                append_ours(text)
+            |bytes| {
+                edits.push(text(bytes));
+                append_ours(bytes)
             },
             |attempt| {
                 if attempt == 0 {
@@ -484,6 +487,42 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).expect("read"), "+ours");
     }
 
+    /// The settings file is a symlink, and while Babylon is editing the file
+    /// it leads to, someone points it at another file. What Babylon planned
+    /// was made from a file nobody reads any more, so it starts again from
+    /// the file the link names now and leaves the old one as it was.
+    #[test]
+    fn a_symlink_pointed_at_another_file_between_the_read_and_the_rename_is_followed_again() {
+        let temp = Temp::new("repoint");
+        let link = temp.0.join("settings.json");
+        let old = temp.0.join("old.json");
+        let new = temp.0.join("new.json");
+        let backup = temp.0.join("backup");
+        fs::write(&old, "old").expect("write");
+        fs::write(&new, "new").expect("write");
+        std::os::unix::fs::symlink("old.json", &link).expect("make the symlink");
+
+        let result = update_with(&link, &backup, append_ours, |attempt| {
+            if attempt == 0 {
+                fs::remove_file(&link).expect("remove the symlink");
+                std::os::unix::fs::symlink("new.json", &link).expect("point it elsewhere");
+            }
+        });
+
+        assert_eq!(result, Ok(Updated::Rewritten));
+        assert_eq!(fs::read_to_string(&new).expect("read"), "new+ours");
+        assert_eq!(fs::read_to_string(&old).expect("read"), "old");
+        assert_eq!(
+            fs::read_link(&link).expect("still a symlink"),
+            Path::new("new.json")
+        );
+        assert_eq!(fs::read_to_string(&backup).expect("read"), "new");
+        assert_eq!(
+            temp.names(),
+            ["backup", "new.json", "old.json", "settings.json"]
+        );
+    }
+
     /// A program that rewrites the file during every attempt wins: Babylon
     /// gives up, leaves that program's last text alone and leaves no
     /// temporary file.
@@ -524,7 +563,7 @@ mod tests {
 
         let failed = update(&file, &backup, |_| Err("no".to_string()));
         let declined = update(&file, &backup, |_| Ok(None));
-        let same = update(&file, &backup, |text| Ok(text.map(str::to_string)));
+        let same = update(&file, &backup, |bytes| Ok(text(bytes)));
 
         assert_eq!(failed, Err("no".to_string()));
         assert_eq!(declined, Ok(Updated::Unchanged));

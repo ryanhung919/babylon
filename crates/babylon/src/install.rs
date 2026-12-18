@@ -14,15 +14,18 @@
 //! ```
 //!
 //! These places are fixed under the home directory; no environment variable
-//! moves them. A release's name is the version plus a fingerprint of its
-//! binaries, so installing the same build twice finds everything in place
-//! and writes nothing, while a new build gets a new folder and never
-//! overwrites the one in use.
+//! moves them. When `CLAUDE_CONFIG_DIR` says Claude Code keeps its settings
+//! somewhere else, both commands refuse instead of following it. A
+//! release's name is the version plus a fingerprint of its binaries, so
+//! installing the same build twice finds everything in place and writes
+//! nothing, while a new build gets a new folder and never overwrites the
+//! one in use.
 //!
 //! The order matters. Install registers the hooks last, when the binary and
 //! the install record they need are in place. Uninstall removes the hook
 //! entries first, and stops if it cannot: a hook entry naming a binary that
-//! is gone would block every tool call (ADR 0005).
+//! is gone would block every tool call (ADR 0005). For the same reason it
+//! removes nothing while a project's own settings still register the hook.
 
 use std::fs;
 use std::io;
@@ -35,6 +38,27 @@ use crate::projects::{self, Projects, Resolver};
 
 /// The binaries of a release, which are also the stable symlinks' names.
 const BINARIES: [&str; 2] = ["babylon", "statusline"];
+
+/// The environment variable that makes Claude Code keep its settings in a
+/// folder other than `~/.claude`.
+const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+
+/// Refuses to run while Claude Code is told to read its settings from
+/// another folder. Babylon manages `~/.claude/settings.json` only (ADR
+/// 0008). It does not follow the variable, and editing the usual file
+/// would register hooks Claude Code never sees. The variable is read for
+/// this refusal and nothing else.
+fn check_settings_location(home: &Path) -> Result<(), String> {
+    if std::env::var_os(CLAUDE_CONFIG_DIR).is_none() {
+        return Ok(());
+    }
+    Err(format!(
+        "{CLAUDE_CONFIG_DIR} is set, so Claude Code reads its settings from that folder and not \
+         from {}, which is the only settings file Babylon manages; nothing was changed. Run \
+         this command without {CLAUDE_CONFIG_DIR}",
+        settings::user_settings(home).display()
+    ))
+}
 
 /// Where everything installed lives, under one home directory.
 struct Layout {
@@ -165,7 +189,7 @@ pub fn install(home: &Path) -> Result<String, String> {
     let version = env!("CARGO_PKG_VERSION");
 
     // First, everything that can refuse, with nothing changed yet.
-    settings::check_home(home)?;
+    check_settings_location(home)?;
     let build = Build::locate()?;
     // The hooks read the registry from this checkout. If it cannot be read
     // now, every enforcement hook would fail closed the moment it is
@@ -243,12 +267,12 @@ pub fn install(home: &Path) -> Result<String, String> {
 
 /// Runs `babylon uninstall` and returns the line to print.
 pub fn uninstall(home: &Path) -> Result<String, String> {
+    check_settings_location(home)?;
     let layout = Layout::new(home);
     let user = settings::user_settings(home);
-    let command = settings::managed_command(home);
     let record = checkout::record_path(home);
 
-    let mut installed = !settings::registered_events(&user, &command).is_empty()
+    let mut installed = !settings::registered_events(&user).is_empty()
         || fs::symlink_metadata(&layout.share).is_ok()
         || fs::symlink_metadata(&record).is_ok();
     for name in BINARIES {
@@ -257,11 +281,31 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     if !installed {
         return Ok("babylon is not installed: nothing to remove\n".to_string());
     }
-    // Where else to look for registrations afterwards. The install record
-    // names the checkout; when it is unreadable there is nowhere to look.
+    // Another settings file that registers the hook would be left naming a
+    // program that is gone, and Claude Code blocks a tool call when an
+    // enforcement hook's program is missing (ADR 0005). Babylon edits only
+    // the user-level file, so it stops here, before anything is changed.
+    // The install record names the checkout that says where the projects
+    // are; when it is unreadable there is nowhere to look.
     let folders = checkout::locate_installed(home)
         .map(|checkout| project_folders(&checkout, home))
         .unwrap_or_default();
+    let elsewhere = settings::registered_elsewhere(home, &folders);
+    if !elsewhere.is_empty() {
+        let mut problem = "nothing was uninstalled, because these settings files still register \
+                           Babylon's hook, and Claude Code blocks tool calls on a hook entry \
+                           whose program is gone:\n"
+            .to_string();
+        for file in &elsewhere {
+            problem.push_str(&format!(
+                "  {} ({})\n",
+                file.path.display(),
+                file.events.join(", ")
+            ));
+        }
+        problem.push_str("remove the entry from each, then run `babylon uninstall` again");
+        return Err(problem);
+    }
 
     files::create_folder(&layout.state, 0o700)?;
     let _lock = Lock::take(&layout.state)?;
@@ -281,16 +325,6 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     }
     removed(&layout.share, fs::remove_dir_all(&layout.share))?;
     removed(&record, fs::remove_file(&record))?;
-
-    for elsewhere in settings::registered_elsewhere(home, &folders) {
-        eprintln!(
-            "babylon: warning: {} still registers Babylon's hook ({}), which no longer \
-             exists, so Claude Code will block tool calls there; remove it from {}",
-            elsewhere.path.display(),
-            elsewhere.events.join(", "),
-            elsewhere.path.display()
-        );
-    }
     Ok("uninstalled babylon\n".to_string())
 }
 
