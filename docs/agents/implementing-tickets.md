@@ -23,9 +23,19 @@ The procedure every implementer agent follows. The orchestrating session picks t
 
 - `just check` must pass. Paste its final lines in the report. A failing or skipped check is reported as such.
 - Commit on the branch you were given, with Conventional Commits messages and no AI attribution. Merge the integration branch tip into it before reporting done. Do not push, open a pull request, or close or edit the issue.
+- The rule against pushing binds implementers only. See [The orchestrator](#the-orchestrator).
 - Report in this shape:
   - **Result:** done, partly done, or blocked.
   - **Branch and commits.**
   - **Acceptance criteria:** each one, met or not, with the test that shows it.
   - **Left for the orchestrator:** activation steps, live tests, open questions.
   - **Rust notes:** anything a reader new to Rust needs to follow the change, in plain language.
+
+## The orchestrator
+
+Babylon is a solo project: the owner and agents are its only contributors. The orchestrating session merges and pushes without asking.
+
+- After a ticket passes review, merge it into the integration branch and push that branch. No pull request is opened: nobody reviews one. CI runs on every push and is checked once, on the final commit.
+- An epic is complete when every ticket has merged, the final code review's findings are fixed, the integration branch is merged into `main` and pushed, CI passes on `main`, and the owner's local `main` matches `origin/main`. Then close each ticket with a comment naming the commit that resolved it, and remove the ticket worktrees and branches.
+- Never force-push, and never rewrite `main`.
+- Activation on the live machine (`just setup`, `just install`, `babylon install`) stays the orchestrator's, one ticket at a time, after review.
