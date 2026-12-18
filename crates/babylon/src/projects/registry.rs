@@ -6,7 +6,6 @@
 //! message naming the first problem found.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -62,9 +61,15 @@ struct FileEntry {
 /// The error is a one-line description of what is wrong, naming the file.
 pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
     let path = checkout.join(PATH);
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))?;
+    let text = read_text(&path)?;
     check(&path, &text, home)
+}
+
+/// Reads the registry's text from `path`, without validating it. A registry
+/// that is not a regular file (a named pipe, say) is an error, not a wait.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    super::read_regular_file(path)
+        .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))
 }
 
 /// Validates registry `text`, read from `path`, by every rule `read`

@@ -9,6 +9,7 @@ mod support;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use support::Home;
 
@@ -786,6 +787,128 @@ fn add_then_rm_restores_the_registry_exactly() {
     assert_eq!(registry_text(&checkout), before);
 }
 
+// `ls` and `why` reflect an edit immediately
+
+#[test]
+fn ls_and_why_reflect_an_added_project_at_once() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("SMU/x-men");
+    let run = |args: &[&str]| home.babylon(args).dev_override(&checkout).run();
+    let h = home.path().display();
+
+    let ls_before = run(&["ls"]);
+    let why_before = run(&["why", "SMU/x-men/src/main.rs"]);
+    let added = run(&["add", "SMU/x-men", "--id", "nodal"]);
+    let ls_after = run(&["ls"]);
+    let why_after = run(&["why", "SMU/x-men/src/main.rs"]);
+
+    assert_eq!(ls_before.stdout, format!("babylon\t{h}/Projects/babylon\n"));
+    assert_eq!(
+        why_before.stdout,
+        format!(
+            "path: {h}/SMU/x-men/src/main.rs\n\
+             project: none\n\
+             greenfield directory: none\n"
+        )
+    );
+    assert_eq!(added.code, Some(0), "{}", added.stderr);
+    assert_eq!(ls_after.stderr, "");
+    assert_eq!(
+        ls_after.stdout,
+        format!("babylon\t{h}/Projects/babylon\nnodal\t{h}/SMU/x-men\n")
+    );
+    assert_eq!(why_after.stderr, "");
+    assert_eq!(
+        why_after.stdout,
+        format!(
+            "path: {h}/SMU/x-men/src/main.rs\n\
+             project: nodal\n\
+             worktree: {h}/SMU/x-men\n\
+             worktree kind: main checkout\n\
+             greenfield directory: none\n"
+        )
+    );
+}
+
+#[test]
+fn ls_and_why_reflect_a_removed_project_at_once() {
+    let (home, checkout) = commented_home();
+    let run = |args: &[&str]| home.babylon(args).dev_override(&checkout).run();
+    let h = home.path().display();
+    let in_project = |path: &str, id: &str, worktree: &str| {
+        format!(
+            "path: {h}/{path}\n\
+             project: {id}\n\
+             worktree: {h}/{worktree}\n\
+             worktree kind: main checkout\n\
+             greenfield directory: none\n"
+        )
+    };
+
+    let ls_before = run(&["ls"]);
+    let argus_before = run(&["why", "Work/argus/notes.md"]);
+    let base_before = run(&["why", "Projects/Base"]);
+    // Argus is listed from outside the projects root; `omnis` is an
+    // override for Base, which is inside it.
+    let removed_argus = run(&["rm", "argus"]);
+    let removed_omnis = run(&["rm", "omnis"]);
+    let ls_after = run(&["ls"]);
+    let argus_after = run(&["why", "Work/argus/notes.md"]);
+    let base_after = run(&["why", "Projects/Base"]);
+
+    assert_eq!(
+        ls_before.stdout,
+        format!(
+            "argus\t{h}/Work/argus\n\
+             babylon\t{h}/Projects/babylon\n\
+             nodal\t{h}/SMU/x-men\tTask manager\n\
+             omnis\t{h}/Projects/Base\n"
+        )
+    );
+    assert_eq!(
+        argus_before.stdout,
+        in_project("Work/argus/notes.md", "argus", "Work/argus")
+    );
+    assert_eq!(
+        base_before.stdout,
+        in_project("Projects/Base", "omnis", "Projects/Base")
+    );
+    assert_eq!(removed_argus.code, Some(0), "{}", removed_argus.stderr);
+    assert_eq!(removed_omnis.code, Some(0), "{}", removed_omnis.stderr);
+    // Argus is no project now; Base is one again by location, under its
+    // folder name.
+    assert_eq!(ls_after.stderr, "");
+    assert_eq!(
+        ls_after.stdout,
+        format!(
+            "Base\t{h}/Projects/Base\n\
+             babylon\t{h}/Projects/babylon\n\
+             nodal\t{h}/SMU/x-men\tTask manager\n"
+        )
+    );
+    assert_eq!(argus_after.stderr, "");
+    assert_eq!(
+        argus_after.stdout,
+        format!(
+            "path: {h}/Work/argus/notes.md\n\
+             project: none\n\
+             greenfield directory: none\n"
+        )
+    );
+    // No longer listed and with no manifest, Base is a greenfield directory
+    // as well, as any fresh repository under the projects root is.
+    assert_eq!(
+        base_after.stdout,
+        format!(
+            "path: {h}/Projects/Base\n\
+             project: Base\n\
+             worktree: {h}/Projects/Base\n\
+             worktree kind: main checkout\n\
+             greenfield directory: {h}/Projects/Base\n"
+        )
+    );
+}
+
 // usage
 
 /// Runs `babylon <args>`, checks it is a usage error that names `problem`
@@ -1064,6 +1187,16 @@ fn an_edit_that_would_invalidate_the_registry_is_refused_without_calling_the_fil
         "{stderr}"
     );
     assert!(!stderr.contains("registry <home>"), "{stderr}");
+    // The problem is in text that was never written, so the message says
+    // where its line numbers point, that nothing changed, and what to do.
+    assert!(
+        stderr.ends_with(
+            " (line numbers count the lines as they would be after the edit, not as they \
+             are now); nothing was written. Check the ID and description for characters \
+             TOML cannot hold, or add the entry by hand\n"
+        ),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1139,4 +1272,505 @@ fn a_header_written_with_inner_spaces_is_edited_like_any_other() {
         "projects_root = \"~/Projects\"\n\n\
          [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n"
     );
+}
+
+// the lock on the registry's folder
+
+/// Far longer than any command here should take. A command that outlasts
+/// it has hung, and `run_within` fails the test instead of waiting on it.
+const NO_HANG: Duration = Duration::from_secs(30);
+
+/// Takes the exclusive lock a running `babylon add` or `rm` holds on the
+/// registry's folder. Dropping the returned handle releases it.
+fn hold_registry_lock(checkout: &Path) -> fs::File {
+    let folder = fs::File::open(checkout.join("config")).expect("open the registry's folder");
+    folder.lock().expect("lock the registry's folder");
+    folder
+}
+
+#[test]
+fn an_edit_gives_up_when_another_holds_the_lock_and_writes_nothing() {
+    let (home, checkout) = commented_home();
+    home.git_repo("Code/atlas");
+    let before = home.files();
+    let held = hold_registry_lock(&checkout);
+
+    // Both wait out the lock at the same time, to keep the test short.
+    let (add, rm) = std::thread::scope(|scope| {
+        let add = scope.spawn(|| {
+            home.babylon(["add", "Code/atlas"])
+                .dev_override(&checkout)
+                .run_within(NO_HANG)
+        });
+        let rm = scope.spawn(|| {
+            home.babylon(["rm", "argus"])
+                .dev_override(&checkout)
+                .run_within(NO_HANG)
+        });
+        (add.join().expect("add"), rm.join().expect("rm"))
+    });
+    drop(held);
+
+    for out in [add, rm] {
+        assert_eq!(
+            out.stderr
+                .replace(&home.path().display().to_string(), "<home>"),
+            "babylon: cannot edit the registry <home>/Projects/babylon/config/projects.toml: \
+             another `babylon add` or `babylon rm` still holds the lock on \
+             <home>/Projects/babylon/config after 5 seconds, so nothing was written; wait \
+             for it to finish, or stop it if it is stuck, then run this command again\n"
+        );
+        assert_eq!(out.stdout, "");
+        assert_eq!(out.code, Some(1));
+    }
+    assert_eq!(home.files(), before, "a command that gave up wrote a file");
+}
+
+#[test]
+fn an_edit_waits_for_a_lock_that_is_released_in_time() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Work/argus");
+    let held = hold_registry_lock(&checkout);
+
+    let out = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(held);
+        });
+        home.babylon(["add", "Work/argus"])
+            .dev_override(&checkout)
+            .run_within(NO_HANG)
+    });
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n"
+    );
+}
+
+// a registry that cannot be read
+
+/// Runs `add` and `rm` against a checkout whose registry cannot be read,
+/// and checks each fails with `problem`, in the words `ls` uses, having
+/// written nothing.
+fn cannot_read_the_registry(home: &Home, checkout: &Path, problem: &str) {
+    for args in [&["add", "Work/argus"][..], &["rm", "argus"][..]] {
+        let out = home
+            .babylon(args)
+            .dev_override(checkout)
+            .run_within(NO_HANG);
+
+        assert_eq!(
+            out.stderr
+                .replace(&home.path().display().to_string(), "<home>"),
+            format!(
+                "babylon: cannot read the registry \
+                 <home>/Projects/babylon/config/projects.toml: {problem}\n"
+            )
+        );
+        assert_eq!(out.stdout, "");
+        assert_eq!(out.code, Some(1));
+    }
+}
+
+#[test]
+fn an_edit_in_a_checkout_with_no_config_folder_says_the_registry_cannot_be_read() {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.git_repo("Work/argus");
+    let before = home.files();
+
+    cannot_read_the_registry(&home, &checkout, "No such file or directory (os error 2)");
+
+    assert_eq!(home.files(), before);
+}
+
+#[test]
+fn an_edit_with_no_registry_in_the_config_folder_says_the_registry_cannot_be_read() {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.folder("Projects/babylon/config");
+    home.git_repo("Work/argus");
+    let before = home.files();
+
+    cannot_read_the_registry(&home, &checkout, "No such file or directory (os error 2)");
+
+    assert_eq!(home.files(), before);
+}
+
+#[test]
+fn an_edit_with_an_unreadable_config_folder_says_the_registry_cannot_be_read() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Work/argus");
+    let config = checkout.join("config");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o000)).expect("set mode");
+    // The superuser can open any folder, so this case cannot be set up.
+    if fs::File::open(&config).is_ok() {
+        return;
+    }
+
+    cannot_read_the_registry(&home, &checkout, "Permission denied (os error 13)");
+
+    // Make the folder usable again so the temporary home can be deleted.
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o755)).expect("restore mode");
+    assert_eq!(registry_text(&checkout), ROOT_ONLY);
+}
+
+#[test]
+fn a_registry_that_is_a_pipe_is_refused_without_waiting_on_it() {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.git_repo("Work/argus");
+    // Opening a named pipe to read it waits until something writes to it.
+    home.fifo("Projects/babylon/config/projects.toml");
+
+    cannot_read_the_registry(&home, &checkout, "it is not a regular file");
+}
+
+// nothing an edit reads can make it wait
+
+#[test]
+fn an_edit_never_waits_on_a_manifest_that_is_a_pipe() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n",
+    );
+    home.git_repo("SMU/x-men");
+    home.git_repo("Work/argus");
+    // Two projects whose manifests are named pipes: one found by location,
+    // one listed. Reading either manifest would wait for ever.
+    home.git_repo("Projects/stuck");
+    home.fifo("Projects/stuck/Cargo.toml");
+    home.fifo("SMU/x-men/package.json");
+    let run = |args: &[&str]| {
+        home.babylon(args)
+            .dev_override(&checkout)
+            .run_within(NO_HANG)
+    };
+
+    let added = run(&["add", "Work/argus"]);
+    let not_listed = run(&["rm", "stuck"]);
+    let unknown = run(&["rm", "atlas"]);
+    let removed = run(&["rm", "nodal"]);
+
+    assert_eq!(added.stderr, "");
+    assert_eq!(added.code, Some(0));
+    assert_eq!(
+        not_listed.stderr,
+        "babylon: `stuck` is a project because it is under the projects root, not because \
+         the registry lists it, so there is nothing to remove\n"
+    );
+    assert_eq!(not_listed.code, Some(1));
+    assert_eq!(
+        unknown.stderr,
+        "babylon: no project with the ID `atlas` is listed in the registry; \
+         listed: argus, nodal\n"
+    );
+    assert_eq!(unknown.code, Some(1));
+    assert_eq!(removed.stderr, "");
+    assert_eq!(removed.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n"
+    );
+}
+
+// multi-line strings: a line inside one is text, whatever it looks like
+
+/// Nodal's description is a multi-line string holding a line that looks
+/// like a table header, and an escaped quote before two more that does not
+/// end it.
+const MULTI_LINE: &str = r#"projects_root = "~/Projects"
+
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+description = """
+Task manager \""" still the description
+[beta]
+"""
+
+[[project]]
+id = "argus"
+path = "~/Work/argus"
+"#;
+
+#[test]
+fn rm_removes_an_entry_whose_multi_line_description_has_a_line_like_a_table_header() {
+    let (home, checkout) = home_with_registry(MULTI_LINE);
+    home.git_repo("SMU/x-men");
+    home.git_repo("Work/argus");
+
+    let out = home.babylon(["rm", "nodal"]).dev_override(&checkout).run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.stdout, "removed nodal\n");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        r#"projects_root = "~/Projects"
+
+[[project]]
+id = "argus"
+path = "~/Work/argus"
+"#
+    );
+}
+
+#[test]
+fn rm_leaves_a_neighbouring_multi_line_description_whole() {
+    let (home, checkout) = home_with_registry(MULTI_LINE);
+    home.git_repo("SMU/x-men");
+    home.git_repo("Work/argus");
+
+    let out = home.babylon(["rm", "argus"]).dev_override(&checkout).run();
+    let listed = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        r#"projects_root = "~/Projects"
+
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+description = """
+Task manager \""" still the description
+[beta]
+"""
+"#
+    );
+    let h = home.path().display();
+    assert_eq!(
+        listed.stdout,
+        format!(
+            "babylon\t{h}/Projects/babylon\n\
+             nodal\t{h}/SMU/x-men\tTask manager \"\"\" still the description\n"
+        )
+    );
+}
+
+/// Nodal's description is a literal multi-line string holding a blank
+/// line, a line that looks like a comment, one that looks like a project
+/// header, and a last line that looks like a comment.
+const LITERAL_MULTI_LINE: &str = r#"projects_root = "~/Projects"
+
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+description = '''
+Task manager
+
+# not a comment
+[[project]]
+# the end'''
+
+# Argus is outside the root too.
+[[project]]
+id = "argus"
+path = "~/Work/argus"
+"#;
+
+#[test]
+fn text_inside_a_multi_line_string_is_never_taken_for_a_header_or_a_comment() {
+    let after_removing_nodal = r#"projects_root = "~/Projects"
+
+# Argus is outside the root too.
+[[project]]
+id = "argus"
+path = "~/Work/argus"
+"#;
+    let after_removing_argus = r#"projects_root = "~/Projects"
+
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+description = '''
+Task manager
+
+# not a comment
+[[project]]
+# the end'''
+"#;
+    let after_adding_atlas =
+        format!("{LITERAL_MULTI_LINE}\n[[project]]\nid = \"atlas\"\npath = \"~/Code/atlas\"\n");
+    for (args, expected) in [
+        (&["rm", "nodal"][..], after_removing_nodal),
+        (&["rm", "argus"][..], after_removing_argus),
+        (&["add", "Code/atlas"][..], after_adding_atlas.as_str()),
+    ] {
+        let (home, checkout) = home_with_registry(LITERAL_MULTI_LINE);
+        home.git_repo("SMU/x-men");
+        home.git_repo("Work/argus");
+        home.git_repo("Code/atlas");
+
+        let out = home.babylon(args).dev_override(&checkout).run();
+
+        assert_eq!(out.stderr, "", "{args:?}");
+        assert_eq!(out.code, Some(0), "{args:?}");
+        assert_eq!(registry_text(&checkout), expected, "{args:?}");
+    }
+}
+
+#[test]
+fn three_quotes_inside_a_one_line_string_or_a_comment_open_nothing() {
+    let (home, checkout) = home_with_registry(
+        r#"projects_root = "~/Projects"
+
+# Not a string: """
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+description = 'three """ quotes'
+
+[[project]]
+id = "argus"
+path = "~/Work/argus"
+description = "escaped \"\"\" quotes" # and ''' here
+
+[[project]]
+id = "omnis"
+path = "~/Projects/Base"
+"#,
+    );
+    home.git_repo("SMU/x-men");
+    home.git_repo("Work/argus");
+    home.git_repo("Projects/Base");
+
+    let out = home.babylon(["rm", "argus"]).dev_override(&checkout).run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        r#"projects_root = "~/Projects"
+
+# Not a string: """
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+description = 'three """ quotes'
+
+[[project]]
+id = "omnis"
+path = "~/Projects/Base"
+"#
+    );
+}
+
+// a run killed mid-write leaves its temporary file behind
+
+#[test]
+fn an_edit_clears_temporary_files_left_by_killed_runs() {
+    for args in [&["add", "Code/atlas"][..], &["rm", "argus"][..]] {
+        let (home, checkout) = commented_home();
+        home.git_repo("Code/atlas");
+        // What two killed runs left: half a registry each, one of them
+        // read-only as a registry kept read-only would leave it.
+        let left = home.write(
+            "Projects/babylon/config/.projects.toml.4242.tmp",
+            "projects_ro",
+        );
+        let left_read_only = home.write("Projects/babylon/config/.projects.toml.7.tmp", "");
+        fs::set_permissions(&left_read_only, fs::Permissions::from_mode(0o444)).expect("set mode");
+        // Not Babylon's temporary files, whatever they are.
+        let unrelated = [
+            home.write("Projects/babylon/config/.projects.toml.swp", "an editor's"),
+            home.write(
+                "Projects/babylon/config/.projects.toml.old.tmp",
+                "someone's",
+            ),
+            home.write(
+                "Projects/babylon/config/.hooks.toml.4242.tmp",
+                "another file's",
+            ),
+        ];
+
+        let out = home.babylon(args).dev_override(&checkout).run();
+
+        assert_eq!(out.stderr, "", "{args:?}");
+        assert_eq!(out.code, Some(0), "{args:?}");
+        assert!(
+            !left.exists(),
+            "{args:?} left a killed run's temporary file"
+        );
+        assert!(
+            !left_read_only.exists(),
+            "{args:?} left a killed run's temporary file"
+        );
+        for file in &unrelated {
+            assert!(file.exists(), "{args:?} deleted {}", file.display());
+        }
+        // The half-written text went nowhere near the registry.
+        let listed = home.babylon(["ls"]).dev_override(&checkout).run();
+        assert_eq!(listed.stderr, "", "{args:?}");
+        assert_eq!(listed.code, Some(0), "{args:?}");
+    }
+}
+
+#[test]
+fn an_edit_replaces_a_temporary_file_a_killed_run_left_under_its_own_process_id() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Work/argus");
+    // The shell writes the file a killed run would have left under its
+    // process ID, then becomes babylon under that same ID.
+    let leave_a_temporary_file =
+        "printf 'projects_ro' > \"$HOME/Projects/babylon/config/.projects.toml.$$.tmp\"";
+    let before: Vec<PathBuf> = home.files().into_keys().collect();
+
+    let out = home
+        .babylon_after(leave_a_temporary_file, ["add", "Work/argus"])
+        .dev_override(&checkout)
+        .run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        registry_text(&checkout),
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n"
+    );
+    let after: Vec<PathBuf> = home.files().into_keys().collect();
+    assert_eq!(after, before, "a temporary file is left");
+}
+
+#[test]
+fn beside_a_symlinked_registry_an_edit_clears_only_its_own_temporary_file() {
+    // The registry is a symlink into another folder. The edit holds its
+    // lock on `config`, not on that folder, so there it may delete only
+    // the file named after its own process ID.
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.git_repo("Work/argus");
+    let real = home.write("dotfiles/projects.toml", ROOT_ONLY);
+    let link = home.symlink(&real, "Projects/babylon/config/projects.toml");
+    let another_runs = home.write("dotfiles/.projects.toml.4242.tmp", "projects_ro");
+    let leave_a_temporary_file = "printf 'projects_ro' > \"$HOME/dotfiles/.projects.toml.$$.tmp\"";
+
+    let out = home
+        .babylon_after(leave_a_temporary_file, ["add", "Work/argus"])
+        .dev_override(&checkout)
+        .run();
+
+    assert_eq!(out.stderr, "");
+    assert_eq!(out.code, Some(0));
+    assert_eq!(
+        fs::read_to_string(&real).expect("read the registry"),
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n"
+    );
+    assert_eq!(fs::read_link(&link).expect("still a symlink"), real);
+    let in_dotfiles: Vec<PathBuf> = home
+        .files()
+        .into_keys()
+        .filter(|path| path.starts_with("dotfiles"))
+        .collect();
+    assert_eq!(
+        in_dotfiles,
+        [
+            PathBuf::from("dotfiles/.projects.toml.4242.tmp"),
+            PathBuf::from("dotfiles/projects.toml"),
+        ]
+    );
+    assert!(another_runs.exists());
 }

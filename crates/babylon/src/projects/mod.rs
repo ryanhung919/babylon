@@ -19,8 +19,11 @@ pub use edit::{add, remove};
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+use registry::Registry;
 
 /// One project.
 #[derive(Debug)]
@@ -40,6 +43,18 @@ pub struct Projects {
     pub warnings: Vec<String>,
 }
 
+/// Whether finding the projects also reads each repository's manifest for
+/// a description.
+#[derive(Clone, Copy, PartialEq)]
+enum Manifests {
+    /// `ls` shows descriptions, so it reads them.
+    Read,
+    /// `add` and `rm` need only IDs and paths. They hold the registry's
+    /// lock while they look, and must not open a file in someone else's
+    /// repository to do it.
+    Skip,
+}
+
 impl Projects {
     /// Reads the registry from the Babylon checkout and finds every project.
     ///
@@ -47,6 +62,17 @@ impl Projects {
     /// is one line naming the problem.
     pub fn load(checkout: &Path, home: &Path) -> Result<Projects, String> {
         let registry = registry::read(checkout, home)?;
+        Ok(Projects::find(&registry, Manifests::Read))
+    }
+
+    /// Finds every project a validated `registry` gives: the ones it lists
+    /// and the ones found by location under its projects root. With
+    /// [`Manifests::Skip`] a description is only ever the registry's own.
+    fn find(registry: &Registry, manifests: Manifests) -> Projects {
+        let describe = |repo: &Path| match manifests {
+            Manifests::Read => manifest::description(repo),
+            Manifests::Skip => None,
+        };
         let mut warnings = Vec::new();
 
         // Listed projects first. Each is keyed by its resolved location so
@@ -54,7 +80,7 @@ impl Projects {
         // found there by location: that is how an override works.
         let mut by_id: BTreeMap<String, Project> = BTreeMap::new();
         let mut listed_locations = HashMap::new();
-        for entry in registry.entries {
+        for entry in &registry.entries {
             let Some(place) = location(&entry.path) else {
                 warnings.push(format!(
                     "listed project `{}` is skipped: {} does not exist",
@@ -72,14 +98,12 @@ impl Projects {
                 continue;
             }
             listed_locations.insert(place, entry.id.clone());
-            let description = entry
-                .description
-                .or_else(|| manifest::description(&entry.path));
+            let description = entry.description.clone().or_else(|| describe(&entry.path));
             by_id.insert(
                 entry.id.clone(),
                 Project {
-                    id: entry.id,
-                    path: entry.path,
+                    id: entry.id.clone(),
+                    path: entry.path.clone(),
                     description,
                 },
             );
@@ -94,7 +118,7 @@ impl Projects {
                     "the projects root {} cannot be read: {error}",
                     root.display()
                 ));
-                return Ok(Projects::sorted(by_id, warnings));
+                return Projects::sorted(by_id, warnings);
             }
         };
         for child in children.flatten() {
@@ -114,7 +138,7 @@ impl Projects {
                 ));
                 continue;
             }
-            let description = manifest::description(&path);
+            let description = describe(&path);
             by_id.insert(
                 name.clone(),
                 Project {
@@ -125,7 +149,7 @@ impl Projects {
             );
         }
 
-        Ok(Projects::sorted(by_id, warnings))
+        Projects::sorted(by_id, warnings)
     }
 
     fn sorted(by_id: BTreeMap<String, Project>, warnings: Vec<String>) -> Projects {
@@ -158,6 +182,18 @@ fn is_main_checkout(path: &Path) -> bool {
 fn location(path: &Path) -> Option<(u64, u64)> {
     let metadata = fs::metadata(path).ok()?;
     Some((metadata.dev(), metadata.ino()))
+}
+
+/// Reads a whole text file, refusing anything that is not a regular file.
+/// Opening a named pipe waits until something writes to it, and a device
+/// such as `/dev/zero` never ends; reading either would hang the command.
+fn read_regular_file(path: &Path) -> io::Result<String> {
+    // `fs::metadata` follows symlinks, so this checks what the path leads
+    // to, not the link itself.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("it is not a regular file"));
+    }
+    fs::read_to_string(path)
 }
 
 /// Reduces a description to one line: its first non-blank line, with each

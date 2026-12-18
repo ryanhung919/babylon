@@ -227,6 +227,30 @@ impl Home {
         Run { command }
     }
 
+    /// Prepares a run in which a shell first runs `script` and then turns
+    /// into the `babylon` binary. `exec` replaces the shell's program but
+    /// keeps its process ID, so `$$` in `script` is the ID babylon will run
+    /// under. The environment is as empty as [`Home::babylon`] makes it, so
+    /// `script` can use only what the shell has built in, such as `printf`.
+    pub fn babylon_after<I, S>(&self, script: &str, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new("/bin/sh");
+        // After `-c <script>`, the next argument becomes `$0` and the rest
+        // become `"$@"`.
+        command
+            .env_clear()
+            .env("HOME", &self.root)
+            .current_dir(&self.root)
+            .arg("-c")
+            .arg(format!("{script}\nexec \"$0\" \"$@\""))
+            .arg(env!("CARGO_BIN_EXE_babylon"))
+            .args(args);
+        Run { command }
+    }
+
     /// Every file under the home directory with its contents, keyed by path
     /// relative to the home. Compare two of these to show a command changed
     /// nothing, or exactly what it changed.
