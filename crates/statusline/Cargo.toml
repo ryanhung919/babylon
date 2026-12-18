@@ -1,0 +1,9 @@
+[package]
+name = "statusline"
+description = "Babylon's statusline binary for Claude Code."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

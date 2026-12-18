@@ -1,0 +1,9 @@
+[package]
+name = "babylon"
+description = "Babylon's harness binary, run by coding agents' hooks."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
