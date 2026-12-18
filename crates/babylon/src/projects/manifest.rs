@@ -9,15 +9,15 @@
 use std::fs;
 use std::path::Path;
 
-/// Returns the repository's description, if its manifest has one. Only its
-/// first line is kept, so the description always fits on one line.
+/// Returns the repository's description, if its manifest has one, reduced
+/// to one line.
 pub fn description(repo: &Path) -> Option<String> {
     // `fn(&Path) -> Option<String>` is the type of a plain function pointer,
     // so the three readers can sit in one array and be tried in order.
     let readers: [fn(&Path) -> Option<String>; 3] = [cargo, package_json, pyproject];
     readers
         .iter()
-        .find_map(|read| read(repo).as_deref().and_then(first_line))
+        .find_map(|read| read(repo).as_deref().and_then(super::one_line))
 }
 
 fn cargo(repo: &Path) -> Option<String> {
@@ -42,12 +42,5 @@ fn toml_string(path: &Path, table: &str) -> Option<String> {
         .get(table)?
         .get("description")?
         .as_str()
-        .map(str::to_string)
-}
-
-fn first_line(text: &str) -> Option<String> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
         .map(str::to_string)
 }

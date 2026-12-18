@@ -148,6 +148,122 @@ fn an_override_matches_its_folder_through_a_symlink() {
 }
 
 #[test]
+fn a_listed_path_that_is_not_a_git_repository_is_reported_and_left_out() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"notes\"\npath = \"~/Documents/notes\"\n",
+    );
+    home.folder("Documents/notes");
+
+    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    let h = home.path().display();
+    assert_eq!(
+        out.stderr,
+        format!(
+            "babylon: warning: listed project `notes` is skipped: \
+             {h}/Documents/notes is not a git repository\n"
+        )
+    );
+    assert_eq!(out.stdout, format!("babylon\t{h}/Projects/babylon\n"));
+    assert_eq!(out.code, Some(0));
+}
+
+#[test]
+fn two_listed_entries_for_one_folder_through_a_symlink_are_an_invalid_registry() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n\n\
+         [[project]]\nid = \"argus-link\"\npath = \"~/links/argus\"\n",
+    );
+    let argus = home.git_repo("Work/argus");
+    home.folder("links");
+    std::os::unix::fs::symlink(&argus, home.join("links/argus")).expect("symlink");
+
+    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    let h = home.path().display();
+    let file = checkout.join(support::REGISTRY);
+    assert_eq!(
+        out.stderr,
+        format!(
+            "babylon: the registry {} is invalid: projects `argus` ({h}/Work/argus) and \
+             `argus-link` ({h}/links/argus) are the same folder\n",
+            file.display()
+        )
+    );
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.code, Some(1));
+}
+
+#[test]
+fn two_listed_entries_differing_only_in_case_are_an_invalid_registry() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"argus\"\npath = \"~/Work/argus\"\n\n\
+         [[project]]\nid = \"ARGUS\"\npath = \"~/Work/ARGUS\"\n",
+    );
+    home.git_repo("Work/argus");
+    // macOS volumes ignore case by default, as on the owner's machine and
+    // CI. On a case-sensitive volume the second spelling names no folder,
+    // so there is nothing to check.
+    if !home.join("Work/ARGUS").exists() {
+        return;
+    }
+
+    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    let h = home.path().display();
+    let file = checkout.join(support::REGISTRY);
+    assert_eq!(
+        out.stderr,
+        format!(
+            "babylon: the registry {} is invalid: projects `argus` ({h}/Work/argus) and \
+             `ARGUS` ({h}/Work/ARGUS) are the same folder\n",
+            file.display()
+        )
+    );
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.code, Some(1));
+}
+
+#[test]
+fn a_registry_description_is_kept_to_one_line_without_tabs() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n\
+         description = \"\"\"\n  Task\\tmanager.\nSecond line.\"\"\"\n",
+    );
+    home.git_repo("SMU/x-men");
+    home.git_repo("Projects/tabbed");
+    home.write(
+        "Projects/tabbed/package.json",
+        r#"{"description": "Tab\there"}"#,
+    );
+
+    let text = home.babylon(["ls"]).dev_override(&checkout).run();
+    let json = home.babylon(["ls", "--json"]).dev_override(&checkout).run();
+
+    let h = home.path().display();
+    assert_eq!(text.stderr, "");
+    assert_eq!(
+        text.stdout,
+        format!(
+            "babylon\t{h}/Projects/babylon\n\
+             nodal\t{h}/SMU/x-men\tTask manager.\n\
+             tabbed\t{h}/Projects/tabbed\tTab here\n"
+        )
+    );
+    assert_eq!(text.code, Some(0));
+    // JSON carries the same description.
+    let printed: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+    assert_eq!(
+        printed["projects"][1]["description"],
+        json!("Task manager.")
+    );
+    assert_eq!(json.code, Some(0));
+}
+
+#[test]
 fn a_listed_path_that_does_not_exist_is_reported_and_the_rest_are_listed() {
     let (home, checkout) = home_with_registry(
         "projects_root = \"~/Projects\"\n\n[[project]]\nid = \"nodal\"\npath = \"~/SMU/gone\"\n",
@@ -564,6 +680,9 @@ fn the_committed_registry_lists_nodal_and_argus_renames_base_and_ignores_draguno
     let dragunov = home.git_repo("Projects/dragunov");
     home.git_repo("Projects/dragunov-archive-20261116");
     home.worktree(&dragunov, "Projects/dragunov-worktrees/feature");
+    // On the real machine dragunov-owner is a plain folder; as a repository
+    // here, its absence shows the ignore entry at work.
+    home.git_repo("Projects/dragunov-owner");
     home.git_repo("Projects/grimoire");
     home.git_repo("SMU/Y3/SPM/x-men");
     home.git_repo("SMU/Y4/FYP/avengers-fyp-is484");

@@ -18,6 +18,7 @@ projects_root = "~/Projects"
 
 ignore = [
     "dragunov-archive-20261116",
+    "dragunov-owner",
     "dragunov-worktrees",
 ]
 

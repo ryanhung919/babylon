@@ -5,7 +5,7 @@
 //! ignore. A registry that breaks any rule here is rejected whole, with a
 //! message naming the first problem found.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -65,7 +65,30 @@ pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
     let text = fs::read_to_string(&path)
         .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))?;
     parse(&text, home)
+        .and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
         .map_err(|problem| format!("the registry {} is invalid: {problem}", path.display()))
+}
+
+/// Refuses two entries that name the same folder in different spellings,
+/// such as through a symlink or in another case. Entries whose folder does
+/// not exist are left to the caller, which reports them.
+fn check_one_entry_per_folder(registry: &Registry) -> Result<(), String> {
+    let mut seen: HashMap<(u64, u64), &Entry> = HashMap::new();
+    for entry in &registry.entries {
+        let Some(place) = super::location(&entry.path) else {
+            continue;
+        };
+        if let Some(first) = seen.insert(place, entry) {
+            return Err(format!(
+                "projects `{}` ({}) and `{}` ({}) are the same folder",
+                first.id,
+                first.path.display(),
+                entry.id,
+                entry.path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse(text: &str, home: &Path) -> Result<Registry, String> {
@@ -113,10 +136,7 @@ fn parse(text: &str, home: &Path) -> Result<Registry, String> {
         if !paths.insert(path.clone()) {
             return Err(format!("two projects have the path `{}`", entry.path));
         }
-        let description = entry
-            .description
-            .map(|text| text.trim().to_string())
-            .filter(|text| !text.is_empty());
+        let description = entry.description.as_deref().and_then(super::one_line);
         entries.push(Entry {
             id,
             path,

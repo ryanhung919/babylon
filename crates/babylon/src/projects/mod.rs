@@ -12,6 +12,7 @@ mod registry;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// One project.
@@ -47,15 +48,23 @@ impl Projects {
         let mut by_id: BTreeMap<String, Project> = BTreeMap::new();
         let mut listed_locations = HashMap::new();
         for entry in registry.entries {
-            if !entry.path.exists() {
+            let Some(place) = location(&entry.path) else {
                 warnings.push(format!(
                     "listed project `{}` is skipped: {} does not exist",
                     entry.id,
                     entry.path.display()
                 ));
                 continue;
+            };
+            if !entry.path.join(".git").exists() {
+                warnings.push(format!(
+                    "listed project `{}` is skipped: {} is not a git repository",
+                    entry.id,
+                    entry.path.display()
+                ));
+                continue;
             }
-            listed_locations.insert(location(&entry.path), entry.id.clone());
+            listed_locations.insert(place, entry.id.clone());
             let description = entry
                 .description
                 .or_else(|| manifest::description(&entry.path));
@@ -87,7 +96,7 @@ impl Projects {
             if registry.ignore.contains(&name) || !is_main_checkout(&path) {
                 continue;
             }
-            if listed_locations.contains_key(&location(&path)) {
+            if location(&path).is_some_and(|place| listed_locations.contains_key(&place)) {
                 continue;
             }
             if let Some(listed) = by_id.get(&name) {
@@ -129,8 +138,19 @@ fn is_main_checkout(path: &Path) -> bool {
     path.join(".git").is_dir()
 }
 
-/// Where `path` really is, with symlinks resolved, so two spellings of one
-/// folder compare equal.
-fn location(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+/// Where `path` really is: the device and file number the operating system
+/// gives the folder, after following symlinks. Two spellings of one folder
+/// (through a symlink, or in a different case on a volume that ignores
+/// case) have the same location. `None` when nothing is there.
+fn location(path: &Path) -> Option<(u64, u64)> {
+    let metadata = fs::metadata(path).ok()?;
+    Some((metadata.dev(), metadata.ino()))
+}
+
+/// Reduces a description to one line: its first non-blank line, with each
+/// run of spaces, tabs or other whitespace made a single space. `None` when
+/// nothing is left.
+fn one_line(text: &str) -> Option<String> {
+    let line = text.lines().find(|line| !line.trim().is_empty())?;
+    Some(line.split_whitespace().collect::<Vec<_>>().join(" "))
 }
