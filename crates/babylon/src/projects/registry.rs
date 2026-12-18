@@ -6,7 +6,6 @@
 //! message naming the first problem found.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
@@ -62,11 +61,30 @@ struct FileEntry {
 /// The error is a one-line description of what is wrong, naming the file.
 pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
     let path = checkout.join(PATH);
-    let text = fs::read_to_string(&path)
-        .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))?;
-    parse(&text, home)
-        .and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
+    let text = read_text(&path)?;
+    check(&path, &text, home)
+}
+
+/// Reads the registry's text from `path`, without validating it. A registry
+/// that is not a regular file (a named pipe, say) is an error, not a wait.
+pub fn read_text(path: &Path) -> Result<String, String> {
+    super::read_regular_file(path)
+        .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))
+}
+
+/// Validates registry `text`, read from `path`, by every rule `read`
+/// applies. The error names the file as invalid.
+pub fn check(path: &Path, text: &str, home: &Path) -> Result<Registry, String> {
+    validate(text, home)
         .map_err(|problem| format!("the registry {} is invalid: {problem}", path.display()))
+}
+
+/// The same validation as [`check`], with the bare problem as the error.
+/// `babylon add` and `rm` call it on the text they are about to write, so
+/// they cannot write a registry that `ls` would reject, and can say the
+/// edit is at fault rather than the file as it stands.
+pub fn validate(text: &str, home: &Path) -> Result<Registry, String> {
+    parse(text, home).and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
 }
 
 /// Refuses two entries that name the same folder in different spellings,
@@ -125,11 +143,7 @@ fn parse(text: &str, home: &Path) -> Result<Registry, String> {
                 }
             },
         };
-        if !is_folder_name(&id) || id.chars().any(char::is_whitespace) {
-            return Err(format!(
-                "project ID `{id}` is not valid; an ID is a non-empty name without spaces or slashes"
-            ));
-        }
+        check_id(&id)?;
         if !ids.insert(id.clone()) {
             return Err(format!("two projects have the ID `{id}`"));
         }
@@ -170,6 +184,16 @@ fn expand(raw: &str, home: &Path) -> Result<PathBuf, String> {
         return Err(format!("`{raw}` must not contain `..`"));
     }
     Ok(path.components().collect())
+}
+
+/// Refuses an ID that is not a non-empty name without spaces or slashes.
+pub fn check_id(id: &str) -> Result<(), String> {
+    if !is_folder_name(id) || id.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "project ID `{id}` is not valid; an ID is a non-empty name without spaces or slashes"
+        ));
+    }
+    Ok(())
 }
 
 fn is_folder_name(name: &str) -> bool {

@@ -3,11 +3,13 @@
 //! Manifests are tried in a fixed order: `Cargo.toml` (`[package]
 //! description`), `package.json` (`description`), then `pyproject.toml`
 //! (`[project] description`). The first non-empty one wins. A manifest that
-//! is missing, unreadable or malformed simply has no description: a broken
-//! file in one repository must not stop Babylon listing the others.
+//! is missing, unreadable, malformed or not a regular file simply has no
+//! description: a broken file in one repository must not stop Babylon
+//! listing the others, or make it wait.
 
-use std::fs;
 use std::path::Path;
+
+use super::read_regular_file;
 
 /// Returns the repository's description, if its manifest has one, reduced
 /// to one line.
@@ -37,14 +39,14 @@ fn pyproject(repo: &Path) -> Option<String> {
 }
 
 fn package_json(repo: &Path) -> Option<String> {
-    let text = fs::read_to_string(repo.join("package.json")).ok()?;
+    let text = read_regular_file(&repo.join("package.json")).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     value.get("description")?.as_str().map(str::to_string)
 }
 
 /// Reads `[table] description` from a TOML manifest, if it is a string.
 fn toml_string(path: &Path, table: &str) -> Option<String> {
-    let text = fs::read_to_string(path).ok()?;
+    let text = read_regular_file(path).ok()?;
     let document: toml::Table = toml::from_str(&text).ok()?;
     document
         .get(table)?

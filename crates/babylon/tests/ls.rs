@@ -4,6 +4,7 @@
 mod support;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::json;
 use support::Home;
@@ -441,6 +442,85 @@ fn a_listed_project_without_a_registry_description_uses_its_manifest() {
         format!("argus\t{h}/Work/argus\tTelemetry intelligence\nbabylon\t{h}/Projects/babylon\n")
     );
     assert_eq!(out.code, Some(0));
+}
+
+#[test]
+fn a_manifest_that_is_a_pipe_or_an_endless_device_gives_no_description_and_no_wait() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    // Opening a named pipe to read it waits until something writes to it,
+    // and `/dev/zero` never ends.
+    home.git_repo("Projects/piped");
+    home.fifo("Projects/piped/Cargo.toml");
+    home.git_repo("Projects/endless");
+    home.symlink(Path::new("/dev/zero"), "Projects/endless/package.json");
+    home.write(
+        "Projects/endless/pyproject.toml",
+        "[project]\ndescription = \"From the next manifest\"\n",
+    );
+
+    let out = home
+        .babylon(["ls"])
+        .dev_override(&checkout)
+        .run_within(Duration::from_secs(30));
+
+    let p = home.join("Projects");
+    assert_eq!(out.stderr, "");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "babylon\t{p}/babylon\n\
+             endless\t{p}/endless\tFrom the next manifest\n\
+             piped\t{p}/piped\n",
+            p = p.display()
+        )
+    );
+    assert_eq!(out.code, Some(0));
+}
+
+#[test]
+fn a_manifest_that_is_a_symlink_to_a_file_gives_its_description() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Projects/linked");
+    let real = home.write(
+        "shared/Cargo.toml",
+        "[package]\nname = \"linked\"\ndescription = \"Read through a symlink\"\n",
+    );
+    home.symlink(&real, "Projects/linked/Cargo.toml");
+
+    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+
+    let p = home.join("Projects");
+    assert_eq!(out.stderr, "");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "babylon\t{p}/babylon\nlinked\t{p}/linked\tRead through a symlink\n",
+            p = p.display()
+        )
+    );
+    assert_eq!(out.code, Some(0));
+}
+
+#[test]
+fn a_registry_that_is_a_pipe_fails_without_waiting_on_it() {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.fifo("Projects/babylon/config/projects.toml");
+
+    let out = home
+        .babylon(["ls"])
+        .dev_override(&checkout)
+        .run_within(Duration::from_secs(30));
+
+    assert_eq!(
+        out.stderr,
+        format!(
+            "babylon: cannot read the registry {}: it is not a regular file\n",
+            checkout.join(support::REGISTRY).display()
+        )
+    );
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.code, Some(1));
 }
 
 #[test]

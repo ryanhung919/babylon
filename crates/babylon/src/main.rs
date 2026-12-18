@@ -24,18 +24,32 @@ const USAGE: &str = "\
 usage: babylon <command>
 
 commands:
-  ls [--json]   list the projects
-  why <path> [--json]
-                say which project and worktree a path belongs to
-  --version     print the version
-  hook          (internal) answer a Claude Code hook; the payload comes
-                on standard input";
+  ls [--json]                                list the projects
+  why <path> [--json]                        say which project and worktree a path belongs to
+  add <path> [--id ID] [--description TEXT]  list a repository as a project
+  rm <id>                                    drop a listed project
+  --version                                  print the version
+  hook                                       (internal) answer a Claude Code hook; the
+                                             payload comes on standard input";
 
 /// A command line that parsed.
 enum Command {
     Version,
-    Ls { json: bool },
-    Why { path: PathBuf, json: bool },
+    Ls {
+        json: bool,
+    },
+    Why {
+        path: PathBuf,
+        json: bool,
+    },
+    Add {
+        path: PathBuf,
+        id: Option<String>,
+        description: Option<String>,
+    },
+    Rm {
+        id: String,
+    },
 }
 
 fn main() -> ExitCode {
@@ -86,6 +100,8 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             Ok(Command::Ls { json })
         }
         Some("why") => parse_why(rest),
+        Some("add") => parse_add(rest),
+        Some("rm") => parse_rm(rest),
         _ => Err(format!(
             "unknown command `{}`",
             args.iter()
@@ -116,17 +132,69 @@ fn parse_why(rest: &[OsString]) -> Result<Command, String> {
     Ok(Command::Why { path, json })
 }
 
+fn parse_add(args: &[OsString]) -> Result<Command, String> {
+    let mut path = None;
+    let mut id = None;
+    let mut description = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some(flag @ ("--id" | "--description")) => {
+                let slot = if flag == "--id" {
+                    &mut id
+                } else {
+                    &mut description
+                };
+                if slot.is_some() {
+                    return Err(format!("{flag} given twice"));
+                }
+                let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
+                let value = value
+                    .to_str()
+                    .ok_or_else(|| format!("the value of {flag} is not valid UTF-8"))?;
+                *slot = Some(value.to_string());
+            }
+            _ if path.is_none() && !arg.to_string_lossy().starts_with("--") => {
+                path = Some(PathBuf::from(arg));
+            }
+            _ => {
+                return Err(format!(
+                    "unexpected argument `{}` for add",
+                    arg.to_string_lossy()
+                ));
+            }
+        }
+    }
+    let path = path.ok_or("add needs the path of a repository")?;
+    Ok(Command::Add {
+        path,
+        id,
+        description,
+    })
+}
+
+fn parse_rm(args: &[OsString]) -> Result<Command, String> {
+    let (id, rest) = args
+        .split_first()
+        .ok_or("rm needs the ID of a listed project")?;
+    if let Some(extra) = rest.first() {
+        return Err(format!(
+            "unexpected argument `{}` for rm",
+            extra.to_string_lossy()
+        ));
+    }
+    let id = id
+        .to_str()
+        .ok_or_else(|| "the ID is not valid UTF-8".to_string())?;
+    Ok(Command::Rm { id: id.to_string() })
+}
+
 fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Ls { json } => {
             let home = home()?;
-            // `ls` is run by an agent, so it honours the development
-            // override. Hooks never pass it.
-            let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from);
-            let checkout = checkout::locate(&home, dev_override.as_deref())?;
+            let checkout = agent_checkout(&home)?;
             let projects = Projects::load(&checkout, &home)?;
             for warning in &projects.warnings {
                 eprintln!("babylon: warning: {warning}");
@@ -142,12 +210,36 @@ fn run(command: Command) -> Result<(), String> {
                 .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
             print(&why::render(&resolver.resolve(&path), json)?)
         }
+        Command::Add {
+            path,
+            id,
+            description,
+        } => {
+            let home = home()?;
+            let checkout = agent_checkout(&home)?;
+            let added = projects::add(
+                &checkout,
+                &home,
+                &path,
+                id.as_deref(),
+                description.as_deref(),
+            )?;
+            print(&format!("added {}\t{}\n", added.id, added.path.display()))
+        }
+        Command::Rm { id } => {
+            let home = home()?;
+            let checkout = agent_checkout(&home)?;
+            projects::remove(&checkout, &home, &id)?;
+            print(&format!("removed {id}\n"))
+        }
     }
 }
 
-/// The canonical checkout, for a command an agent runs: such commands
-/// honour the development override when Babylon is not installed. Hooks
-/// never call this.
+/// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,
+/// `add`, `rm`). Such a command honours the development override,
+/// `BABYLON_ROOT`, when Babylon is not installed. This is the only place
+/// that reads it, so a hook never does: a hook must call `checkout::locate`
+/// with `None` instead.
 fn agent_checkout(home: &Path) -> Result<PathBuf, String> {
     let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
         .filter(|value| !value.is_empty())
