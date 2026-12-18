@@ -16,8 +16,9 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The registry's path inside a Babylon checkout.
 pub const REGISTRY: &str = "config/projects.toml";
@@ -136,6 +137,57 @@ impl Home {
         path
     }
 
+    /// Creates a named pipe (FIFO) at `relative` and returns its path.
+    /// Opening one for reading waits until something writes to it, so a
+    /// test that makes one must not call [`Home::files`].
+    pub fn fifo(&self, relative: &str) -> PathBuf {
+        let path = self.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create the FIFO's folder");
+        }
+        let status = Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo failed");
+        path
+    }
+
+    /// Adds the repository at `source` to `repo` as a submodule at
+    /// `relative` (inside `repo`), the way `git submodule add` does, and
+    /// returns the submodule's path.
+    pub fn submodule(&self, repo: &Path, source: &Path, relative: &str) -> PathBuf {
+        // A submodule needs a commit to check out.
+        self.git(
+            source,
+            [
+                "-c",
+                "user.name=Babylon Test",
+                "-c",
+                "user.email=test@babylon.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--message=initial",
+            ],
+        );
+        let source = source.to_str().expect("UTF-8 source path");
+        // Git refuses local file URLs for submodules unless allowed.
+        self.git(
+            repo,
+            [
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "--quiet",
+                source,
+                relative,
+            ],
+        );
+        repo.join(relative)
+    }
+
     /// Writes the registry into the Babylon checkout at `checkout`.
     pub fn registry(&self, checkout: &Path, contents: &str) -> PathBuf {
         let path = checkout.join(REGISTRY);
@@ -246,6 +298,36 @@ impl Run {
             .stdin(Stdio::null())
             .output()
             .expect("babylon runs");
+        Outcome::from(output)
+    }
+
+    /// Like [`Run::run`], but fails the test if the binary has not finished
+    /// within `deadline`, killing it, so that a hang shows up as a failure
+    /// instead of stopping the whole test run.
+    pub fn run_within(mut self, deadline: Duration) -> Outcome {
+        let mut child = self
+            .command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("babylon runs");
+        let started = Instant::now();
+        // `try_wait` returns `Some` once the process has exited.
+        while child.try_wait().expect("check on babylon").is_none() {
+            if started.elapsed() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("babylon did not finish within {deadline:?}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Outcome::from(child.wait_with_output().expect("collect babylon's output"))
+    }
+}
+
+impl From<Output> for Outcome {
+    fn from(output: Output) -> Outcome {
         Outcome {
             code: output.status.code(),
             stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),

@@ -569,3 +569,174 @@ fn an_invalid_registry_is_a_failure_naming_it() {
     assert_eq!(out.stdout, "");
     assert_eq!(out.code, Some(1));
 }
+
+#[test]
+fn a_symlinked_child_of_the_root_is_the_project_ls_lists_under_its_name() {
+    let (home, checkout) = fixture();
+    let repo = home.git_repo("elsewhere/repo");
+    home.write("elsewhere/repo/package.json", "{}\n");
+    home.symlink(&repo, "Projects/alias");
+    home.worktree(&repo, "scratch/alias-fix");
+    let h = home.path().display();
+
+    let listing = home.babylon(["ls"]).dev_override(&checkout).run();
+    let inside = why(&home, &checkout, &[&format!("{h}/Projects/alias/index.js")]);
+    let worktree = why(&home, &checkout, &[&format!("{h}/scratch/alias-fix")]);
+
+    assert!(
+        listing
+            .stdout
+            .contains(&format!("alias\t{h}/Projects/alias\n")),
+        "{}",
+        listing.stdout
+    );
+    assert_prints(
+        &inside,
+        &format!(
+            "path: {h}/elsewhere/repo/index.js\n\
+             project: alias\n\
+             worktree: {h}/elsewhere/repo\n\
+             worktree kind: main checkout\n\
+             greenfield directory: none\n"
+        ),
+    );
+    assert_prints(
+        &worktree,
+        &format!(
+            "path: {h}/scratch/alias-fix\n\
+             project: alias\n\
+             worktree: {h}/scratch/alias-fix\n\
+             worktree kind: linked worktree\n\
+             greenfield directory: none\n"
+        ),
+    );
+}
+
+#[test]
+fn a_git_link_that_is_a_pipe_or_an_endless_device_does_not_hang_resolution() {
+    let (home, checkout) = fixture();
+    let dragunov = home.join("Projects/dragunov");
+    // `.git` as a named pipe, and as a symlink to a device that never ends.
+    home.fifo("Projects/dragunov/vendor/pipe/.git");
+    home.symlink(Path::new("/dev/zero"), "Projects/dragunov/vendor/zero/.git");
+    // A linked worktree whose `commondir` file is a named pipe.
+    home.worktree(&dragunov, "scratch/piped");
+    let commondir = dragunov.join(".git/worktrees/piped/commondir");
+    fs::remove_file(&commondir).expect("remove commondir");
+    home.fifo("Projects/dragunov/.git/worktrees/piped/commondir");
+    let h = home.path().display();
+    let deadline = std::time::Duration::from_secs(5);
+    let run = |path: String| {
+        home.babylon(["why", &path])
+            .dev_override(&checkout)
+            .run_within(deadline)
+    };
+
+    let pipe = run(format!("{h}/Projects/dragunov/vendor/pipe/a.rs"));
+    let zero = run(format!("{h}/Projects/dragunov/vendor/zero"));
+    let piped = run(format!("{h}/scratch/piped"));
+
+    // An unusable `.git` is no repository, so the enclosing project's
+    // worktree answers.
+    let in_dragunov = |path: &str| {
+        format!(
+            "path: {path}\n\
+             project: dragunov\n\
+             worktree: {h}/Projects/dragunov\n\
+             worktree kind: main checkout\n\
+             greenfield directory: none\n"
+        )
+    };
+    assert_prints(
+        &pipe,
+        &in_dragunov(&format!("{h}/Projects/dragunov/vendor/pipe/a.rs")),
+    );
+    assert_prints(
+        &zero,
+        &in_dragunov(&format!("{h}/Projects/dragunov/vendor/zero")),
+    );
+    assert_prints(
+        &piped,
+        &format!("path: {h}/scratch/piped\nproject: none\ngreenfield directory: none\n"),
+    );
+}
+
+#[test]
+fn a_repository_inside_a_project_that_is_no_project_resolves_to_the_enclosing_one() {
+    let (home, checkout) = fixture();
+    let dragunov = home.join("Projects/dragunov");
+    let library = home.git_repo("elsewhere/library");
+    home.submodule(&dragunov, &library, "libs/library");
+    home.git_repo("Projects/dragunov/vendor/nested");
+    home.write("Projects/dragunov/stale/.git", "not a git link\n");
+    let spike = home.worktree(&dragunov, "scratch/spike");
+    home.git_repo("scratch/spike/vendor/nested");
+    let h = home.path().display();
+    let in_dragunov = |path: &str| {
+        format!(
+            "path: {path}\n\
+             project: dragunov\n\
+             worktree: {h}/Projects/dragunov\n\
+             worktree kind: main checkout\n\
+             greenfield directory: none\n"
+        )
+    };
+
+    for path in [
+        format!("{h}/Projects/dragunov/libs/library/src/lib.rs"),
+        format!("{h}/Projects/dragunov/vendor/nested"),
+        format!("{h}/Projects/dragunov/stale/file.txt"),
+    ] {
+        let out = why(&home, &checkout, &[&path]);
+        assert_prints(&out, &in_dragunov(&path));
+    }
+    let in_spike = why(
+        &home,
+        &checkout,
+        &[&format!("{h}/scratch/spike/vendor/nested")],
+    );
+    assert_prints(
+        &in_spike,
+        &format!(
+            "path: {}/vendor/nested\n\
+             project: dragunov\n\
+             worktree: {}\n\
+             worktree kind: linked worktree\n\
+             greenfield directory: none\n",
+            spike.display(),
+            spike.display()
+        ),
+    );
+}
+
+#[test]
+fn a_nested_repository_that_is_a_project_itself_wins_over_the_enclosing_one() {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.registry(
+        &checkout,
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"inner\"\npath = \"~/Projects/dragunov/tools/inner\"\n",
+    );
+    home.git_repo("Projects/dragunov");
+    home.write("Projects/dragunov/package.json", "{}\n");
+    home.git_repo("Projects/dragunov/tools/inner");
+    let h = home.path().display();
+
+    let out = why(
+        &home,
+        &checkout,
+        &[&format!("{h}/Projects/dragunov/tools/inner/x")],
+    );
+
+    assert_prints(
+        &out,
+        &format!(
+            "path: {h}/Projects/dragunov/tools/inner/x\n\
+             project: inner\n\
+             worktree: {h}/Projects/dragunov/tools/inner\n\
+             worktree kind: main checkout\n\
+             greenfield directory: none\n"
+        ),
+    );
+}

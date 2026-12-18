@@ -3,11 +3,15 @@
 //!
 //! Hooks ask this for every target of every tool call, so it stays cheap:
 //! it reads the registry once, then answers each path with a handful of
-//! filesystem lookups. It reads no manifest for a description and never
+//! filesystem lookups, plus one listing of the projects root for a
+//! repository that is neither directly under the root nor listed (to find
+//! symlinks leading to it). It reads no manifest for a description and never
 //! runs git. Worktree membership comes from the git common directory, read
 //! from the `.git` folder or file on disk (ADR 0010).
 
+use std::cell::OnceCell;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use super::{manifest, registry};
@@ -19,6 +23,19 @@ pub struct Resolver {
     root: PathBuf,
     ignore: Vec<String>,
     listed: Vec<Listed>,
+    /// Filled in on first use. A `OnceCell` holds a value that is computed
+    /// at most once, even though `resolve` only borrows the resolver.
+    symlinked_children: OnceCell<Vec<SymlinkedChild>>,
+}
+
+/// A symlink directly under the projects root. If it leads to a repository,
+/// that repository is a project under the symlink's name, as in
+/// `babylon ls`.
+struct SymlinkedChild {
+    name: String,
+    /// Where the symlink leads: device and file number (see
+    /// `projects::location`).
+    place: (u64, u64),
 }
 
 /// A registry entry, prepared for matching.
@@ -92,6 +109,7 @@ impl Resolver {
             root: real_path(&registry.projects_root),
             ignore: registry.ignore,
             listed,
+            symlinked_children: OnceCell::new(),
         })
     }
 
@@ -99,7 +117,16 @@ impl Resolver {
     /// from this process's working directory. The path need not exist.
     pub fn resolve(&self, path: &Path) -> Resolution {
         let path = real_path(path);
-        let project = enclosing_worktree(&path).and_then(|worktree| self.project_of(worktree));
+        // `ancestors` yields the path itself, then its parent, and so on up
+        // to `/`. The nearest worktree that belongs to a project answers. A
+        // nearer repository that is no project (a submodule, a nested
+        // `git init`, a broken `.git`) is passed over, so a path inside a
+        // project is never left out of it (ADR 0010: over-approximate).
+        let project = path
+            .ancestors()
+            .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
+            .filter_map(worktree_at)
+            .find_map(|worktree| self.project_of(worktree));
         let greenfield = self.greenfield_of(&path);
         Resolution {
             path,
@@ -128,26 +155,62 @@ impl Resolver {
             .map(|listed| listed.id.clone())
     }
 
-    /// The ID of the project found by location: a repository whose own
-    /// folder, holding its `.git` folder, sits directly under the projects
-    /// root, is not ignored, and whose name no listed project already uses.
+    /// The ID of the project found by location: the name of a child of the
+    /// projects root that is the repository's own folder (holding its
+    /// `.git` folder), either directly or through a symlink, as
+    /// `babylon ls` finds it. The name must not be ignored or used by a
+    /// listed project.
     fn discovered_id(&self, worktree: &Worktree) -> Option<String> {
         if worktree.common_dir.file_name()? != ".git" {
             return None;
         }
         let repository = worktree.common_dir.parent()?;
-        if repository.parent()? != self.root {
-            return None;
-        }
-        let name = repository.file_name()?.to_str()?;
-        let taken = self
-            .listed
+        // The folder itself, when it sits directly under the root.
+        let direct = (repository.parent() == Some(self.root.as_path()))
+            .then(|| repository.file_name()?.to_str())
+            .flatten();
+        // Any symlink directly under the root that leads to the folder.
+        let place = super::location(repository);
+        let linked = self
+            .symlinked_children()
             .iter()
-            .any(|listed| listed.common_dir.is_some() && listed.id == name);
-        if self.ignore.iter().any(|ignored| ignored == name) || taken {
-            return None;
-        }
-        Some(name.to_string())
+            .filter(|child| Some(child.place) == place)
+            .map(|child| child.name.as_str());
+        direct
+            .into_iter()
+            .chain(linked)
+            .find(|name| {
+                let ignored = self.ignore.iter().any(|ignored| ignored == name);
+                let taken = self
+                    .listed
+                    .iter()
+                    .any(|listed| listed.common_dir.is_some() && listed.id == *name);
+                !ignored && !taken
+            })
+            .map(str::to_string)
+    }
+
+    /// The symlinks directly under the projects root, sorted by name. Read
+    /// from disk the first time they are needed, which is only for a
+    /// repository not directly under the root and not listed.
+    fn symlinked_children(&self) -> &[SymlinkedChild] {
+        self.symlinked_children.get_or_init(|| {
+            let Ok(children) = fs::read_dir(&self.root) else {
+                return Vec::new();
+            };
+            let mut found: Vec<SymlinkedChild> = children
+                .flatten()
+                // The kind comes with the folder listing: no extra lookup.
+                .filter(|child| child.file_type().is_ok_and(|kind| kind.is_symlink()))
+                .filter_map(|child| {
+                    let name = child.file_name().into_string().ok()?;
+                    let place = super::location(&child.path())?;
+                    Some(SymlinkedChild { name, place })
+                })
+                .collect();
+            found.sort_by(|a, b| a.name.cmp(&b.name));
+            found
+        })
     }
 
     /// The greenfield directory `path` is in: the projects root itself, or
@@ -176,17 +239,6 @@ impl Resolver {
     }
 }
 
-/// The worktree `path` is in: the nearest folder at or above it that holds
-/// a `.git` folder or file.
-fn enclosing_worktree(path: &Path) -> Option<Worktree> {
-    // `ancestors` yields the path itself, then its parent, and so on up to
-    // `/`. The first folder holding `.git` decides: a repository nested in
-    // another is its own repository, as it is to git.
-    path.ancestors()
-        .find(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-        .and_then(worktree_at)
-}
-
 /// The worktree whose top folder is `folder`, if `folder` holds a usable
 /// `.git` folder or file.
 fn worktree_at(folder: &Path) -> Option<Worktree> {
@@ -201,24 +253,51 @@ fn worktree_at(folder: &Path) -> Option<Worktree> {
     }
     // A `.git` file reads `gitdir: <path>`, the path relative to the folder
     // holding the file when it is not absolute.
-    let text = fs::read_to_string(&dot_git).ok()?;
+    let text = read_short_file(&dot_git)?;
     let git_dir = folder.join(text.strip_prefix("gitdir:")?.trim());
     // A linked worktree's git directory has a `commondir` file naming the
     // repository's shared one, relative to the git directory. Without it
     // (a submodule, or `git init --separate-git-dir`) the git directory is
     // the repository's own and this folder is its main checkout.
-    match fs::read_to_string(git_dir.join("commondir")) {
-        Ok(common) => Some(Worktree {
-            root: folder.to_path_buf(),
-            common_dir: fs::canonicalize(git_dir.join(common.trim())).ok()?,
-            kind: WorktreeKind::Linked,
-        }),
-        Err(_) => Some(Worktree {
+    let commondir = git_dir.join("commondir");
+    if fs::symlink_metadata(&commondir).is_err() {
+        return Some(Worktree {
             root: folder.to_path_buf(),
             common_dir: fs::canonicalize(&git_dir).ok()?,
             kind: WorktreeKind::Main,
-        }),
+        });
     }
+    let common = read_short_file(&commondir)?;
+    Some(Worktree {
+        root: folder.to_path_buf(),
+        common_dir: fs::canonicalize(git_dir.join(common.trim())).ok()?,
+        kind: WorktreeKind::Linked,
+    })
+}
+
+/// The longest `.git` or `commondir` file read: each holds one path on one
+/// line, and paths are far shorter than this.
+const SHORT_FILE_LIMIT: u64 = 16 * 1024;
+
+/// Reads a file holding one short line of text. `None` when it is not a
+/// regular file (a named pipe would wait for a writer for ever, and a
+/// device such as `/dev/zero` never ends), is longer than
+/// [`SHORT_FILE_LIMIT`], or is not UTF-8.
+fn read_short_file(path: &Path) -> Option<String> {
+    // `fs::metadata` follows symlinks, so this checks what the file really
+    // is, not the link to it.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut text = String::new();
+    // `take` stops reading after the limit; one byte more than the limit
+    // tells a file that is too long from one that fits exactly.
+    fs::File::open(path)
+        .ok()?
+        .take(SHORT_FILE_LIMIT + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= SHORT_FILE_LIMIT).then_some(text)
 }
 
 /// `path` with symlinks resolved, even when its last parts do not exist
