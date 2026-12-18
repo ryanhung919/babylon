@@ -1,0 +1,26 @@
+# The one CI workflow. It runs exactly what `just check` runs locally, after
+# provisioning a fresh runner with `just setup`, so the two cannot drift.
+name: CI
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    # Babylon supports macOS on Apple Silicon only (ADR 0017).
+    runs-on: macos-latest
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install just
+        run: brew install just
+      - name: Set up the toolchain
+        run: just setup
+      - name: Check
+        run: just check

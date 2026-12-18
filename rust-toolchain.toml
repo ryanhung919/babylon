@@ -1,0 +1,7 @@
+# The exact Rust version this repository builds with (ADR 0014).
+# rustup reads this file and installs that version, with these components,
+# the first time it is needed. Upgrading Rust is a deliberate edit here.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+profile = "minimal"
