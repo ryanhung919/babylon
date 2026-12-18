@@ -1,0 +1,522 @@
+//! `babylon hook`: Claude Code's payload in on standard input, a silent
+//! answer out, with scope decided first and failures closed for enforcement
+//! events and open for lifecycle events (ADR 0005, 0011).
+//!
+//! Payloads come from `tests/fixtures/claude-code/`, recorded from a real
+//! Claude Code session. Every run has a deadline, so a hang fails the test
+//! instead of stalling the suite.
+
+mod support;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use support::{Home, Outcome};
+
+/// The Claude Code version the fixtures were recorded from.
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/claude-code/2.1.352"
+);
+
+/// Every recorded payload, by file name without `.json`.
+const ALL_FIXTURES: &[&str] = &[
+    "session-start",
+    "pre-tool-use-read",
+    "pre-tool-use-write",
+    "pre-tool-use-edit",
+    "pre-tool-use-notebook-edit",
+    "pre-tool-use-glob",
+    "pre-tool-use-grep",
+    "pre-tool-use-bash",
+    "pre-tool-use-mcp",
+    "pre-tool-use-unknown-tool",
+];
+
+/// The recorded `PreToolUse` payloads, one per tool kind.
+const TOOL_FIXTURES: &[&str] = &[
+    "pre-tool-use-read",
+    "pre-tool-use-write",
+    "pre-tool-use-edit",
+    "pre-tool-use-notebook-edit",
+    "pre-tool-use-glob",
+    "pre-tool-use-grep",
+    "pre-tool-use-bash",
+    "pre-tool-use-mcp",
+    "pre-tool-use-unknown-tool",
+];
+
+/// Generous next to the 5-second hook timeout, because tests run debug
+/// builds on a loaded machine. It only has to catch a hang.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+const REGISTRY: &str = r#"
+projects_root = "~/Projects"
+ignore = ["dragunov-archive"]
+
+[[project]]
+id = "nodal"
+path = "~/SMU/x-men"
+"#;
+
+/// A home where Babylon is installed: the install record names the checkout
+/// at `~/Projects/babylon`, which holds [`REGISTRY`]. `dragunov` is a
+/// project under the projects root, `nodal` a listed one outside it,
+/// `~/Projects/scratch` a greenfield directory and `~/Elsewhere/unrelated` a
+/// repository that is no project.
+fn installed() -> (Home, PathBuf) {
+    let home = Home::new();
+    let checkout = home.git_repo("Projects/babylon");
+    home.registry(&checkout, REGISTRY);
+    home.install_record(&checkout);
+    home.git_repo("Projects/dragunov");
+    home.write("Projects/dragunov/package.json", "{}\n");
+    home.git_repo("SMU/x-men");
+    home.folder("Projects/scratch");
+    home.git_repo("Elsewhere/unrelated");
+    (home, checkout)
+}
+
+/// The recorded payload `name`, with its working directory (and the paths
+/// recorded inside it) moved to `cwd`.
+fn fixture(home: &Home, name: &str, cwd: &Path) -> String {
+    let text = fs::read_to_string(format!("{FIXTURES}/{name}.json")).expect("read fixture");
+    text.replace("{CWD}", cwd.to_str().expect("UTF-8 path"))
+        .replace("{HOME}", home.path().to_str().expect("UTF-8 path"))
+}
+
+/// The recorded payload `name` as JSON, to change one field.
+fn fixture_json(home: &Home, name: &str, cwd: &Path) -> Value {
+    serde_json::from_str(&fixture(home, name, cwd)).expect("fixture is JSON")
+}
+
+/// Runs `babylon hook` with `payload` on standard input.
+fn hook(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
+    home.babylon(["hook"]).stdin(payload).run_within(DEADLINE)
+}
+
+/// Exit status 0 with nothing on standard output or standard error: no
+/// objection, and nothing for Claude to show.
+#[track_caller]
+fn assert_silent(out: &Outcome, case: &str) {
+    assert_eq!(out.stdout, "", "{case}: stdout");
+    assert_eq!(out.stderr, "", "{case}: stderr");
+    assert_eq!(out.code, Some(0), "{case}: exit status");
+}
+
+/// A non-zero exit, which blocks an enforcement event, with a reason on
+/// standard error and nothing on standard output.
+#[track_caller]
+fn assert_blocks(out: &Outcome, case: &str) {
+    assert_eq!(out.stdout, "", "{case}: stdout");
+    assert!(!out.stderr.is_empty(), "{case}: no reason on stderr");
+    assert_eq!(out.code, Some(2), "{case}: exit status");
+}
+
+// Scope.
+
+#[test]
+fn every_recorded_payload_outside_any_project_exits_0_with_no_output() {
+    let (home, _) = installed();
+    let unrelated = home.join("Elsewhere/unrelated");
+
+    for name in ALL_FIXTURES {
+        let out = hook(&home, fixture(&home, name, &unrelated));
+        assert_silent(&out, name);
+    }
+}
+
+#[test]
+fn every_recorded_payload_in_a_project_or_greenfield_directory_is_allowed_with_no_output() {
+    let (home, _) = installed();
+
+    for dir in ["Projects/dragunov", "SMU/x-men", "Projects/scratch"] {
+        let cwd = home.join(dir);
+        for name in ALL_FIXTURES {
+            let out = hook(&home, fixture(&home, name, &cwd));
+            assert_silent(&out, &format!("{name} in {dir}"));
+        }
+    }
+}
+
+#[test]
+fn a_file_tool_naming_a_project_from_an_unrelated_directory_is_allowed_with_no_output() {
+    let (home, _) = installed();
+    let mut payload = fixture_json(
+        &home,
+        "pre-tool-use-write",
+        &home.join("Elsewhere/unrelated"),
+    );
+    payload["tool_input"]["file_path"] = json!(home.join("Projects/dragunov/new.txt"));
+
+    let out = hook(&home, payload.to_string());
+
+    assert_silent(&out, "write into a project");
+}
+
+#[test]
+fn a_search_without_a_path_and_a_relative_file_path_are_answered() {
+    let (home, _) = installed();
+    let cwd = home.join("Projects/dragunov");
+    let mut glob = fixture_json(&home, "pre-tool-use-glob", &cwd);
+    glob["tool_input"]
+        .as_object_mut()
+        .expect("object")
+        .remove("path");
+    let mut read = fixture_json(
+        &home,
+        "pre-tool-use-read",
+        &home.join("Elsewhere/unrelated"),
+    );
+    read["tool_input"]["file_path"] = json!("../../Projects/dragunov/a.txt");
+
+    assert_silent(&hook(&home, glob.to_string()), "glob without a path");
+    assert_silent(&hook(&home, read.to_string()), "relative file path");
+}
+
+/// ADR 0009: the canonical checkout is in scope even outside the projects
+/// root and unlisted. Nothing a hook does yet depends on scope, so this only
+/// shows such a checkout and its worktrees are answered; the resolver's
+/// unit tests show they are in scope.
+#[test]
+fn the_canonical_checkout_outside_the_root_and_its_worktrees_are_answered() {
+    let home = Home::new();
+    let checkout = home.git_repo("Dev/babylon");
+    home.registry(&checkout, REGISTRY);
+    home.install_record(&checkout);
+    let worktree = home.worktree(&checkout, "Trees/babylon-wt");
+
+    for cwd in [&checkout, &worktree] {
+        for name in ALL_FIXTURES {
+            let out = hook(&home, fixture(&home, name, cwd));
+            assert_silent(&out, &format!("{name} in {}", cwd.display()));
+        }
+    }
+}
+
+// The install record, never the development override (ADR 0009).
+
+#[test]
+fn without_an_install_record_an_enforcement_event_blocks_and_a_lifecycle_event_stays_silent() {
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let h = home.path().display();
+    // No advice to set the development override: hooks never honour it.
+    let reason = format!(
+        "babylon hook: Babylon blocked this operation because its hook failed: \
+         cannot tell whether this operation is in a project: \
+         Babylon is not installed: there is no install record at \
+         {h}/.local/state/babylon/install.toml.\n"
+    );
+
+    for name in TOOL_FIXTURES {
+        let out = hook(&home, fixture(&home, name, &cwd));
+        assert_blocks(&out, name);
+        assert_eq!(out.stderr, reason, "{name}");
+    }
+    let out = hook(&home, fixture(&home, "session-start", &cwd));
+    assert_silent(&out, "session start");
+}
+
+#[test]
+fn without_an_install_record_the_development_override_changes_nothing() {
+    let (home, checkout) = installed();
+    fs::remove_file(home.join(support::INSTALL_RECORD)).expect("remove the install record");
+    let cwd = home.join("Projects/dragunov");
+
+    for name in ALL_FIXTURES {
+        let payload = fixture(&home, name, &cwd);
+        let plain = hook(&home, payload.clone());
+        let overridden = home
+            .babylon(["hook"])
+            .dev_override(&checkout)
+            .stdin(payload)
+            .run_within(DEADLINE);
+
+        assert_eq!(overridden.code, plain.code, "{name}: exit status");
+        assert_eq!(overridden.stdout, plain.stdout, "{name}: stdout");
+        assert_eq!(overridden.stderr, plain.stderr, "{name}: stderr");
+    }
+}
+
+#[test]
+fn the_install_record_is_followed_when_the_override_names_a_checkout_with_an_invalid_registry() {
+    let (home, _) = installed();
+    let other = home.git_repo("Dev/babylon-copy");
+    home.registry(&other, "projects_root = [not toml\n");
+    let cwd = home.join("Projects/dragunov");
+
+    for name in ALL_FIXTURES {
+        let out = home
+            .babylon(["hook"])
+            .dev_override(&other)
+            .stdin(fixture(&home, name, &cwd))
+            .run_within(DEADLINE);
+        assert_silent(&out, name);
+    }
+}
+
+#[test]
+fn the_install_record_is_followed_when_its_registry_is_invalid_and_the_override_is_valid() {
+    let (home, checkout) = installed();
+    let other = home.git_repo("Dev/babylon-copy");
+    home.registry(&other, REGISTRY);
+    let broken = home.registry(&checkout, "projects_root = [not toml\n");
+    let cwd = home.join("Projects/dragunov");
+
+    let out = home
+        .babylon(["hook"])
+        .dev_override(&other)
+        .stdin(fixture(&home, "pre-tool-use-read", &cwd))
+        .run_within(DEADLINE);
+
+    assert_blocks(&out, "read");
+    assert!(
+        out.stderr.contains(broken.to_str().expect("UTF-8 path")),
+        "names the install record's registry: {}",
+        out.stderr
+    );
+}
+
+#[test]
+fn an_invalid_registry_blocks_every_tool_but_leaves_session_start_silent() {
+    let (home, checkout) = installed();
+    home.registry(&checkout, "projects_root = [not toml\n");
+    // Even outside any project: scope cannot be decided without the registry.
+    let cwd = home.join("Elsewhere/unrelated");
+
+    for name in TOOL_FIXTURES {
+        let out = hook(&home, fixture(&home, name, &cwd));
+        assert_blocks(&out, name);
+        assert!(out.stderr.contains("registry"), "{name}: {}", out.stderr);
+    }
+    assert_silent(
+        &hook(&home, fixture(&home, "session-start", &cwd)),
+        "session start",
+    );
+}
+
+// Payloads that cannot be read (ADR 0005: no input may crash the hook into
+// the wrong outcome).
+
+#[test]
+fn a_payload_that_is_not_a_json_object_blocks() {
+    let (home, _) = installed();
+
+    for (case, payload) in [
+        ("empty", ""),
+        ("only whitespace", " \n"),
+        ("malformed", "{bad"),
+        ("an array", "[]"),
+        ("an array of fields", r#"["SessionStart", "/"]"#),
+        ("null", "null"),
+        ("a string", "\"PreToolUse\""),
+        ("two objects", "{} {}"),
+    ] {
+        assert_blocks(&hook(&home, payload), case);
+    }
+}
+
+#[test]
+fn a_truncated_payload_blocks_because_it_names_no_event_that_can_be_trusted() {
+    let (home, _) = installed();
+    let cwd = home.join("Elsewhere/unrelated");
+
+    for name in ALL_FIXTURES {
+        let payload = fixture(&home, name, &cwd);
+        for cut in [1, payload.len() / 2, payload.len() - 2] {
+            let out = hook(&home, &payload.as_bytes()[..cut]);
+            assert_blocks(&out, &format!("{name} cut at {cut}"));
+        }
+    }
+}
+
+#[test]
+fn a_payload_that_is_not_utf8_blocks() {
+    let (home, _) = installed();
+    let cwd = home.join("Elsewhere/unrelated");
+
+    for name in ["pre-tool-use-read", "session-start"] {
+        let payload = fixture(&home, name, &cwd);
+        // A byte that never appears in UTF-8, inside the working directory.
+        let at = payload.find("Elsewhere").expect("cwd in payload");
+        let mut bytes = payload.into_bytes();
+        bytes.insert(at, 0xFF);
+        assert_blocks(&hook(&home, bytes), name);
+    }
+}
+
+/// Far beyond any pipe buffer and any payload Claude sends in practice.
+const HUGE: usize = 8 * 1024 * 1024;
+
+#[test]
+fn a_huge_payload_is_read_whole() {
+    let (home, _) = installed();
+    let content = format!("\"content\":\"{}\"", "x".repeat(HUGE));
+
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let recorded = fixture(&home, "pre-tool-use-write", &home.join(dir));
+        assert!(recorded.contains("\"content\":\"x\""));
+        let payload = recorded.replace("\"content\":\"x\"", &content);
+        assert_silent(&hook(&home, payload), dir);
+    }
+}
+
+#[test]
+fn a_huge_malformed_payload_blocks() {
+    let (home, _) = installed();
+    let start = r#"{"hook_event_name":"PreToolUse","tool_input":"#;
+
+    for (case, payload) in [
+        ("deeply nested", format!("{start}{}", "[".repeat(HUGE))),
+        (
+            "an endless string",
+            format!("{start}\"{}", "x".repeat(HUGE)),
+        ),
+    ] {
+        assert_blocks(&hook(&home, payload), case);
+    }
+}
+
+#[test]
+fn a_tool_call_missing_what_babylon_needs_blocks() {
+    let (home, _) = installed();
+    let cwd = home.join("Elsewhere/unrelated");
+    let read = fixture_json(&home, "pre-tool-use-read", &cwd);
+    let bash = fixture_json(&home, "pre-tool-use-bash", &cwd);
+    let notebook = fixture_json(&home, "pre-tool-use-notebook-edit", &cwd);
+    let grep = fixture_json(&home, "pre-tool-use-grep", &cwd);
+
+    let cases: Vec<(&str, Value)> = vec![
+        ("no event name", without(&read, &["hook_event_name"])),
+        (
+            "event name not a string",
+            with(&read, "hook_event_name", json!(7)),
+        ),
+        ("no cwd", without(&read, &["cwd"])),
+        ("null cwd", with(&read, "cwd", Value::Null)),
+        (
+            "relative cwd",
+            with(&read, "cwd", json!("Elsewhere/unrelated")),
+        ),
+        ("cwd not a string", with(&read, "cwd", json!(["/"]))),
+        ("no tool name", without(&read, &["tool_name"])),
+        (
+            "tool name not a string",
+            with(&read, "tool_name", json!({})),
+        ),
+        ("no tool input", without(&read, &["tool_input"])),
+        (
+            "tool input not an object",
+            with(&read, "tool_input", json!("a.txt")),
+        ),
+        (
+            "read without file_path",
+            with(&read, "tool_input", json!({})),
+        ),
+        (
+            "file_path not a string",
+            with(&read, "tool_input", json!({"file_path": 1})),
+        ),
+        (
+            "notebook without notebook_path",
+            with(&notebook, "tool_input", json!({"cell_id": "c1"})),
+        ),
+        (
+            "grep path not a string",
+            with(&grep, "tool_input", json!({"pattern": "x", "path": 1})),
+        ),
+        (
+            "bash without command",
+            with(&bash, "tool_input", json!({"description": "x"})),
+        ),
+    ];
+    for (case, payload) in cases {
+        assert_blocks(&hook(&home, payload.to_string()), case);
+    }
+}
+
+#[test]
+fn a_malformed_session_start_that_names_its_event_exits_0_silently() {
+    let (home, _) = installed();
+    let start = fixture_json(&home, "session-start", &home.join("Projects/dragunov"));
+
+    for (case, payload) in [
+        ("no cwd", without(&start, &["cwd"])),
+        (
+            "relative cwd",
+            with(&start, "cwd", json!("Projects/dragunov")),
+        ),
+        ("cwd not a string", with(&start, "cwd", json!(42))),
+    ] {
+        assert_silent(&hook(&home, payload.to_string()), case);
+    }
+}
+
+#[test]
+fn an_unknown_event_exits_0_silently() {
+    let (home, _) = installed();
+
+    for payload in [
+        json!({"hook_event_name": "Notification", "message": "hi"}),
+        json!({"hook_event_name": "PostToolUse", "cwd": 3, "tool_name": "Read"}),
+        json!({"hook_event_name": "pretooluse", "cwd": "/"}),
+    ] {
+        assert_silent(&hook(&home, payload.to_string()), &payload.to_string());
+    }
+}
+
+#[test]
+fn the_input_of_an_mcp_or_unknown_tool_is_not_read() {
+    let (home, _) = installed();
+    let cwd = home.join("Elsewhere/unrelated");
+
+    for name in ["pre-tool-use-mcp", "pre-tool-use-unknown-tool"] {
+        let payload = fixture_json(&home, name, &cwd);
+        assert_silent(
+            &hook(&home, with(&payload, "tool_input", json!(17)).to_string()),
+            name,
+        );
+        assert_silent(
+            &hook(&home, without(&payload, &["tool_input"]).to_string()),
+            name,
+        );
+    }
+}
+
+#[test]
+fn hook_takes_no_arguments() {
+    let (home, _) = installed();
+    let payload = fixture(
+        &home,
+        "pre-tool-use-read",
+        &home.join("Elsewhere/unrelated"),
+    );
+
+    let out = home
+        .babylon(["hook", "PreToolUse"])
+        .stdin(payload)
+        .run_within(DEADLINE);
+
+    assert_eq!(out.stdout, "");
+    assert!(out.stderr.contains("usage"), "{}", out.stderr);
+    assert_eq!(out.code, Some(2));
+}
+
+/// `payload` with `key` set to `value`.
+fn with(payload: &Value, key: &str, value: Value) -> Value {
+    let mut payload = payload.clone();
+    payload[key] = value;
+    payload
+}
+
+/// `payload` without `keys`.
+fn without(payload: &Value, keys: &[&str]) -> Value {
+    let mut payload = payload.clone();
+    for key in keys {
+        payload.as_object_mut().expect("object").remove(*key);
+    }
+    payload
+}

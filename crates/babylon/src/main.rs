@@ -6,6 +6,8 @@
 //! warnings and errors go to standard error.
 
 mod checkout;
+mod claude;
+mod hook;
 mod ls;
 mod projects;
 mod toml_problem;
@@ -26,7 +28,9 @@ commands:
   why <path> [--json]                        say which project and worktree a path belongs to
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
-  --version                                  print the version";
+  --version                                  print the version
+  hook                                       (internal) answer a Claude Code hook; the
+                                             payload comes on standard input";
 
 /// A command line that parsed.
 enum Command {
@@ -51,6 +55,13 @@ enum Command {
 fn main() -> ExitCode {
     // Skip the first argument, which is the program's own path.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // `hook` chooses its own exit statuses, which Claude Code reads, so it
+    // is run apart from the other commands.
+    if let Some((first, rest)) = args.split_first()
+        && first == "hook"
+    {
+        return hook::main(rest);
+    }
     let command = match parse(&args) {
         Ok(command) => command,
         Err(problem) => {

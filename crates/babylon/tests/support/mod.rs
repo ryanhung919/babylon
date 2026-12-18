@@ -15,9 +15,11 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The registry's path inside a Babylon checkout.
@@ -224,7 +226,10 @@ impl Home {
             .env("HOME", &self.root)
             .current_dir(&self.root)
             .args(args);
-        Run { command }
+        Run {
+            command,
+            stdin: None,
+        }
     }
 
     /// Prepares a run in which a shell first runs `script` and then turns
@@ -248,7 +253,10 @@ impl Home {
             .arg(format!("{script}\nexec \"$0\" \"$@\""))
             .arg(env!("CARGO_BIN_EXE_babylon"))
             .args(args);
-        Run { command }
+        Run {
+            command,
+            stdin: None,
+        }
     }
 
     /// Every file under the home directory with its contents, keyed by path
@@ -293,6 +301,8 @@ impl Drop for Home {
 /// [`Run::run`].
 pub struct Run {
     command: Command,
+    /// What to send on standard input, or `None` for an empty one.
+    stdin: Option<Vec<u8>>,
 }
 
 impl Run {
@@ -314,28 +324,28 @@ impl Run {
         self
     }
 
-    /// Runs the binary to completion. Standard input is empty, so a command
-    /// that tried to prompt would read end-of-file instead of waiting.
-    pub fn run(mut self) -> Outcome {
-        let output = self
-            .command
-            .stdin(Stdio::null())
-            .output()
-            .expect("babylon runs");
+    /// Sends `payload` on standard input, as Claude Code sends a hook its
+    /// payload, then closes it.
+    pub fn stdin(mut self, payload: impl Into<Vec<u8>>) -> Run {
+        self.stdin = Some(payload.into());
+        self
+    }
+
+    /// Runs the binary to completion. Without [`Run::stdin`], standard input
+    /// is empty, so a command that tried to prompt would read end-of-file
+    /// instead of waiting.
+    pub fn run(self) -> Outcome {
+        let (child, writer) = self.spawn();
+        let output = child.wait_with_output().expect("collect babylon's output");
+        finish_writing(writer);
         Outcome::from(output)
     }
 
     /// Like [`Run::run`], but fails the test if the binary has not finished
     /// within `deadline`, killing it, so that a hang shows up as a failure
     /// instead of stopping the whole test run.
-    pub fn run_within(mut self, deadline: Duration) -> Outcome {
-        let mut child = self
-            .command
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("babylon runs");
+    pub fn run_within(self, deadline: Duration) -> Outcome {
+        let (mut child, writer) = self.spawn();
         let started = Instant::now();
         // `try_wait` returns `Some` once the process has exited.
         while child.try_wait().expect("check on babylon").is_none() {
@@ -346,7 +356,44 @@ impl Run {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        Outcome::from(child.wait_with_output().expect("collect babylon's output"))
+        let output = child.wait_with_output().expect("collect babylon's output");
+        finish_writing(writer);
+        Outcome::from(output)
+    }
+
+    /// Starts the binary with its output captured. A payload for standard
+    /// input is written from a separate thread: a large one fills the pipe,
+    /// and the write then waits for the binary to read, which it may never
+    /// do. The thread closes standard input when it is done.
+    fn spawn(mut self) -> (Child, Option<JoinHandle<()>>) {
+        let stdin = if self.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        };
+        let mut child = self
+            .command
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("babylon runs");
+        let writer = self.stdin.map(|payload| {
+            let mut pipe = child.stdin.take().expect("standard input is piped");
+            std::thread::spawn(move || {
+                // The binary may exit without reading everything; the write
+                // then fails, which is not the test's concern.
+                let _ = pipe.write_all(&payload);
+            })
+        });
+        (child, writer)
+    }
+}
+
+/// Waits for the thread writing standard input, if there is one.
+fn finish_writing(writer: Option<JoinHandle<()>>) {
+    if let Some(writer) = writer {
+        writer.join().expect("the standard input writer finishes");
     }
 }
 
