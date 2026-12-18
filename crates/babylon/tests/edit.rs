@@ -319,14 +319,9 @@ fn add_keeps_the_registrys_file_mode_and_leaves_no_temporary_file() {
     assert_eq!(mode & 0o777, 0o640);
     // Only the registry changed: no temporary file is left beside it.
     let after = home.files();
-    let changed: Vec<_> = after
-        .iter()
-        .filter(|(path, contents)| before.get(*path) != Some(*contents))
-        .map(|(path, _)| path.clone())
-        .collect();
     assert_eq!(
-        changed,
-        [PathBuf::from("Projects/babylon/config/projects.toml")]
+        support::changes(&before, &after),
+        ["changed Projects/babylon/config/projects.toml"]
     );
     assert_eq!(
         before.keys().collect::<Vec<_>>(),
@@ -1762,7 +1757,9 @@ fn beside_a_symlinked_registry_an_edit_clears_leftover_temporary_files_too() {
     assert_eq!(fs::read_link(&link).expect("still a symlink"), real);
     let in_dotfiles: Vec<PathBuf> = home
         .files()
-        .into_keys()
+        .into_iter()
+        .filter(|(_, entry)| !entry.is_directory())
+        .map(|(path, _)| path)
         .filter(|path| path.starts_with("dotfiles"))
         .collect();
     assert_eq!(in_dotfiles, [PathBuf::from("dotfiles/projects.toml")]);
@@ -1853,7 +1850,9 @@ fn concurrent_adds_through_two_checkouts_sharing_a_registry_all_land() {
     // No temporary file is left beside the registry.
     let in_config: Vec<PathBuf> = home
         .files()
-        .into_keys()
+        .into_iter()
+        .filter(|(_, entry)| !entry.is_directory())
+        .map(|(path, _)| path)
         .filter(|path| path.starts_with("Projects/babylon/config"))
         .collect();
     assert_eq!(

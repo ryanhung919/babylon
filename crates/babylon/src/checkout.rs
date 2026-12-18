@@ -29,6 +29,42 @@ struct InstallRecord {
     checkout: PathBuf,
 }
 
+/// The install record's path.
+pub fn record_path(home: &Path) -> PathBuf {
+    home.join(INSTALL_RECORD)
+}
+
+/// The install record's text: the canonical checkout, the installation
+/// identity (the name of the release installed) and the version. The text
+/// is read back before it is returned, so a record that would not name
+/// `checkout` again is never written.
+pub fn record_text(
+    checkout: &Path,
+    installation_id: &str,
+    version: &str,
+) -> Result<String, String> {
+    let unusable = || {
+        format!(
+            "the checkout path {} cannot be written into the install record",
+            checkout.display()
+        )
+    };
+    let path = checkout.to_str().ok_or_else(unusable)?;
+    // A TOML string in double quotes needs `\` and `"` escaped, and
+    // cannot hold a line break or another control character as it is.
+    if !checkout.is_absolute() || path.chars().any(char::is_control) {
+        return Err(unusable());
+    }
+    let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
+    let text = format!(
+        "checkout = \"{escaped}\"\ninstallation_id = \"{installation_id}\"\nversion = \"{version}\"\n"
+    );
+    match toml::from_str::<InstallRecord>(&text) {
+        Ok(record) if record.checkout == checkout => Ok(text),
+        _ => Err(unusable()),
+    }
+}
+
 /// Returns the canonical checkout.
 ///
 /// `dev_override` is the development override's value, or `None` when the
