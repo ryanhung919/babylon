@@ -60,15 +60,17 @@ Agents run these; the owner never has to ([ADR 0016](docs/adr/0016-operated-by-a
 | Copies the two binaries into a *release* folder | `~/.local/share/babylon/releases/<version>-<fingerprint>/` | The fingerprint is a hash of the binaries, so the same build always lands in the same folder and a new build never overwrites the one in use. |
 | Points the *stable symlinks* at them | `~/.local/bin/babylon`, `~/.local/bin/statusline` | A symlink is a small file that names another file. Each is switched in one step, so it is never missing. |
 | Writes the *install record* | `~/.local/state/babylon/install.toml` | Which checkout holds the registry (the main checkout, even when the build was made in a worktree), which release is installed, and its version. |
-| Registers the hooks | `~/.claude/settings.json` | Adds one entry to `PreToolUse` and one to `SessionStart` that run `~/.local/bin/babylon hook` (written with the full path of the home directory). |
+| Registers the hooks | `~/.claude/settings.json` | Adds one entry to `PreToolUse` and one to `SessionStart` that run `~/.local/bin/babylon hook`. The command is written exactly like that, with the `~`, on every machine: Claude Code runs a hook command through a shell, and the shell reads `~` as the home directory. Nothing in the settings names the home directory, so they stay right if it is renamed. |
 
-These places are fixed; no environment variable moves them.
+These places are fixed; no environment variable moves them. Babylon manages `~/.claude/settings.json` and no other settings file: when `CLAUDE_CONFIG_DIR` is set, which makes Claude Code keep its settings in another folder, both commands refuse and change nothing.
 
 The settings file is edited as text, a few lines at a time, so everything else in it stays byte for byte as it was: other hooks, the statusline, permissions, key order and indentation, the file's permissions, and a symlink if the file is one. An entry is Babylon's only if its command is exactly Babylon's; nothing else is ever changed or removed. Running install again with the same build writes nothing. Before each change the file as it was is copied to `~/.local/state/babylon/claude-settings.backup.json`.
 
-`babylon uninstall` takes the hook entries out of the settings first, then removes the symlinks, the releases and the install record. The settings end up as they would have been without Babylon. If the entries cannot be removed (the settings file is not valid JSON, say), it stops there and the binaries stay, because a hook entry that names a missing program blocks every tool call.
+Claude Code and other programs may rewrite the settings at any moment, and they do not wait for Babylon. Babylon therefore reads the file again just before it replaces it, and starts over if it changed. A settings file that exists but is empty, or is not valid JSON, is taken for a file another program is in the middle of writing, never for "no settings": Babylon reads it again for up to a second, then refuses and changes nothing. A file that is meant to hold no settings holds `{}`. A missing file is created.
 
-Both commands warn when a project's own `.claude/settings.json` or `.claude/settings.local.json` also registers Babylon's hook.
+`babylon uninstall` takes the hook entries out of the settings first, then removes the symlinks, the releases and the install record. The settings end up as they would have been without Babylon, with one limit: Babylon removes a `hooks` section, or an event's list, that its own entry leaves empty, so settings that started as `{"hooks": {}}` or `{"hooks": {"PreToolUse": []}}`, or with no file at all, end up as `{}`. If the entries cannot be removed (the settings file is not valid JSON, say), it stops there and the binaries stay, because a hook entry that names a missing program blocks every tool call.
+
+A project's own `.claude/settings.json` or `.claude/settings.local.json` can register Babylon's hook too. Babylon never edits those files. Install warns about each one, because the hook would then run twice. Uninstall refuses while any of them still registers the hook, names them and removes nothing: take the entry out of each file and run it again.
 
 ## Before each commit
 
