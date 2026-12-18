@@ -34,6 +34,19 @@ struct InstallRecord {
 /// `dev_override` is the development override's value, or `None` when the
 /// caller does not honour it. It is used only when there is no install record.
 pub fn locate(home: &Path, dev_override: Option<&Path>) -> Result<PathBuf, String> {
+    find(home, dev_override, true)
+}
+
+/// Returns the canonical checkout named by the install record, for a hook.
+/// Hooks never honour the development override, so the error does not
+/// suggest setting it.
+pub fn locate_installed(home: &Path) -> Result<PathBuf, String> {
+    find(home, None, false)
+}
+
+/// `honoured` says whether the caller honours the development override,
+/// which decides whether a missing install record suggests it.
+fn find(home: &Path, dev_override: Option<&Path>, honoured: bool) -> Result<PathBuf, String> {
     let record_path = home.join(INSTALL_RECORD);
     match fs::read_to_string(&record_path) {
         Ok(text) => {
@@ -60,9 +73,13 @@ pub fn locate(home: &Path, dev_override: Option<&Path>) -> Result<PathBuf, Strin
                     checkout.display()
                 )
             }),
-            None => Err(format!(
+            None if honoured => Err(format!(
                 "Babylon is not installed: there is no install record at {}. \
                  For development, set {DEV_OVERRIDE} to a Babylon checkout.",
+                record_path.display()
+            )),
+            None => Err(format!(
+                "Babylon is not installed: there is no install record at {}.",
                 record_path.display()
             )),
         },

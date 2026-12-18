@@ -26,6 +26,11 @@ pub struct Resolver {
     /// Filled in on first use. A `OnceCell` holds a value that is computed
     /// at most once, even though `resolve` only borrows the resolver.
     symlinked_children: OnceCell<Vec<SymlinkedChild>>,
+    /// The Babylon checkout the registry was read from, with symlinks
+    /// resolved, and its repository's common directory when it is a git
+    /// repository.
+    checkout: PathBuf,
+    checkout_common_dir: Option<PathBuf>,
 }
 
 /// A symlink directly under the projects root. If it leads to a repository,
@@ -110,7 +115,25 @@ impl Resolver {
             ignore: registry.ignore,
             listed,
             symlinked_children: OnceCell::new(),
+            checkout: real_path(checkout),
+            checkout_common_dir: worktree_at(&real_path(checkout))
+                .map(|worktree| worktree.common_dir),
         })
+    }
+
+    /// Whether the resolved path is inside the Babylon checkout the
+    /// registry was read from, or inside a linked worktree of it. That
+    /// checkout is always in enforcement scope, whether or not the registry
+    /// makes it a project (ADR 0009).
+    pub fn in_checkout(&self, resolution: &Resolution) -> bool {
+        let path = &resolution.path;
+        path.starts_with(&self.checkout)
+            || self.checkout_common_dir.as_ref().is_some_and(|common_dir| {
+                path.ancestors()
+                    .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
+                    .filter_map(worktree_at)
+                    .any(|worktree| &worktree.common_dir == common_dir)
+            })
     }
 
     /// Resolves `path`, which should be absolute: a relative path is taken
@@ -323,4 +346,65 @@ fn real_path(path: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A temporary folder, deleted when the test ends.
+    struct Temp(PathBuf);
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write(path: &Path, contents: &str) {
+        fs::create_dir_all(path.parent().expect("has a parent")).expect("create folder");
+        fs::write(path, contents).expect("write file");
+    }
+
+    /// ADR 0009: the canonical checkout is in scope however the registry
+    /// treats it. Here it lies outside the projects root and is unlisted, so
+    /// it is no project, and a linked worktree of it is elsewhere again.
+    /// The git layout is written by hand: a `.git` folder for the checkout,
+    /// and for the worktree a `.git` file pointing at a git directory whose
+    /// `commondir` leads back to the checkout's `.git`.
+    #[test]
+    fn the_checkout_and_its_linked_worktrees_are_in_the_checkout_and_nothing_else_is() {
+        let temp =
+            Temp(std::env::temp_dir().join(format!("babylon-resolve-{}", std::process::id())));
+        let base = fs::create_dir_all(&temp.0)
+            .and_then(|()| fs::canonicalize(&temp.0))
+            .expect("temp");
+        let checkout = base.join("Dev/babylon");
+        write(
+            &checkout.join("config/projects.toml"),
+            "projects_root = \"~/Projects\"\n",
+        );
+        fs::create_dir_all(checkout.join(".git/worktrees/wt")).expect("git dir");
+        write(&checkout.join(".git/worktrees/wt/commondir"), "../..\n");
+        let worktree = base.join("Trees/wt");
+        write(
+            &worktree.join(".git"),
+            &format!("gitdir: {}\n", checkout.join(".git/worktrees/wt").display()),
+        );
+        fs::create_dir_all(base.join("Elsewhere/other/.git")).expect("other repository");
+        fs::create_dir_all(base.join("Projects")).expect("projects root");
+
+        let resolver = Resolver::load(&checkout, &base).expect("registry loads");
+        let inside = |path: &Path| resolver.in_checkout(&resolver.resolve(path));
+
+        assert!(inside(&checkout));
+        assert!(inside(&checkout.join("crates/new.rs")));
+        assert!(inside(&worktree.join("src")));
+        assert!(!inside(&base.join("Elsewhere/other")));
+        assert!(!inside(&base.join("Dev")));
+        assert!(
+            resolver.resolve(&checkout).project.is_none(),
+            "not a project"
+        );
+    }
 }

@@ -16,8 +16,10 @@ publish = false
 # serde turns Rust structs into and out of data formats; `derive` writes that
 # code for each struct marked `#[derive(Serialize, Deserialize)]`.
 serde = { version = "1.0.230", features = ["derive"] }
-# JSON: `--json` output and package.json manifests.
-serde_json = "1.0.157"
+# JSON: `--json` output, package.json manifests and hook payloads.
+# `raw_value` lets the hook keep a payload field as the text it was sent as,
+# borrowed instead of copied, so a large `Write` payload costs no copy.
+serde_json = { version = "1.0.157", features = ["raw_value"] }
 # TOML: the registry, the install record and Cargo/Python manifests. Only
 # reading is needed, so the TOML writer (`display`) is left out.
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
