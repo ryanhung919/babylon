@@ -49,6 +49,27 @@ When `rustup` is installed for the first time, its installer also adds one line,
 
 Run `just` on its own to list the recipes.
 
+## Installing and uninstalling
+
+Agents run these; the owner never has to ([ADR 0016](docs/adr/0016-operated-by-agents-and-hooks.md)). Neither command asks a question.
+
+`babylon install` installs the build it is run from, so it is run as the freshly built program, `target/release/babylon install`, inside a Babylon checkout. It refuses to do anything if something is in the way, and otherwise:
+
+| Step | Where | What |
+| --- | --- | --- |
+| Copies the two binaries into a *release* folder | `~/.local/share/babylon/releases/<version>-<fingerprint>/` | The fingerprint is a hash of the binaries, so the same build always lands in the same folder and a new build never overwrites the one in use. |
+| Points the *stable symlinks* at them | `~/.local/bin/babylon`, `~/.local/bin/statusline` | A symlink is a small file that names another file. Each is switched in one step, so it is never missing. |
+| Writes the *install record* | `~/.local/state/babylon/install.toml` | Which checkout holds the registry (the main checkout, even when the build was made in a worktree), which release is installed, and its version. |
+| Registers the hooks | `~/.claude/settings.json` | Adds one entry to `PreToolUse` and one to `SessionStart` that run `~/.local/bin/babylon hook` (written with the full path of the home directory). |
+
+These places are fixed; no environment variable moves them.
+
+The settings file is edited as text, a few lines at a time, so everything else in it stays byte for byte as it was: other hooks, the statusline, permissions, key order and indentation, the file's permissions, and a symlink if the file is one. An entry is Babylon's only if its command is exactly Babylon's; nothing else is ever changed or removed. Running install again with the same build writes nothing. Before each change the file as it was is copied to `~/.local/state/babylon/claude-settings.backup.json`.
+
+`babylon uninstall` takes the hook entries out of the settings first, then removes the symlinks, the releases and the install record. The settings end up as they would have been without Babylon. If the entries cannot be removed (the settings file is not valid JSON, say), it stops there and the binaries stay, because a hook entry that names a missing program blocks every tool call.
+
+Both commands warn when a project's own `.claude/settings.json` or `.claude/settings.local.json` also registers Babylon's hook.
+
 ## Before each commit
 
 `lefthook` runs two checks on the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `clippy` when a staged file could change its result. Tests stay in `just check`. On a machine without `lefthook`, commits still go through, just unchecked.

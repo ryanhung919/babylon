@@ -23,6 +23,8 @@ use serde_json::value::RawValue;
 
 use crate::hook::{Decision, Event, HookKind, Tool};
 
+pub mod settings;
+
 /// One hook registration in Claude's settings. Every registration runs the
 /// same command, `babylon hook`; the event is read from the payload.
 pub struct Hook {
@@ -31,20 +33,12 @@ pub struct Hook {
     /// Which tools (or, for `SessionStart`, which ways of starting) it fires
     /// for. `"*"` means all of them; `None` writes no matcher, which also
     /// means all.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "install writes it into Claude's settings")
-    )]
     pub matcher: Option<&'static str>,
     /// An enforcement hook is registered with `"onFailure": "block"`, so
     /// that Claude blocks the operation when the hook fails (ADR 0005).
     pub kind: HookKind,
     /// How long Claude waits before treating the hook as failed. `None`
     /// keeps Claude's default.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "install writes it into Claude's settings")
-    )]
     pub timeout_seconds: Option<u32>,
 }
 
@@ -300,9 +294,9 @@ fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> Result<T, S
 mod tests {
     use super::*;
 
-    /// The registrations the spec asks for, written out by hand. Install
-    /// will write these into Claude's settings; until it exists, this is
-    /// the only place they show.
+    /// The registrations the spec asks for, written out by hand. What
+    /// install writes into Claude's settings from them is in
+    /// `tests/install.rs`.
     #[test]
     fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_session_start_as_lifecycle()
      {

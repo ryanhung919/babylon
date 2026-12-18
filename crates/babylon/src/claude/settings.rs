@@ -1,0 +1,714 @@
+//! Babylon's managed hook entries in Claude Code's settings (ADR 0008).
+//!
+//! Claude Code keeps hooks in a settings file as
+//! `hooks -> <event name> -> [group] -> hooks -> [handler]`: each event has
+//! a list of groups, a group has an optional `matcher` and a list of
+//! handlers, and a handler says what to run. Babylon registers one handler
+//! per row of the hook table, in a group of its own.
+//!
+//! A handler is Babylon's only if its `command` is exactly the managed
+//! command string. Nothing else marks it, so nothing else is ever added,
+//! changed or removed here.
+//!
+//! The file is edited as text ([`crate::json_edit`]), one small splice at a
+//! time, so every byte outside Babylon's entries stays as it was. Before
+//! anything is written the result is checked a second, independent way: it
+//! is parsed, and with Babylon's entries taken out of both it must equal
+//! the original. If the text surgery ever misjudged a file, the file is
+//! left alone.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Serialize;
+use serde_json::Value;
+
+use super::{HOOKS, Hook};
+use crate::files::{self, Updated};
+use crate::hook::HookKind;
+use crate::json_edit::{self, Span};
+
+/// The user-level settings file's path inside the home directory.
+const USER_SETTINGS: &str = ".claude/settings.json";
+
+/// The settings files Claude Code also reads in a project folder.
+const PROJECT_SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
+
+/// More splices than any real file needs; reaching it means the planner is
+/// going round in circles, and the file is left alone.
+const STEP_LIMIT: usize = 200;
+
+/// The user-level settings file.
+pub fn user_settings(home: &Path) -> PathBuf {
+    home.join(USER_SETTINGS)
+}
+
+/// The managed command string: the one command every managed hook entry
+/// runs, through the stable symlink. Claude Code hands it to a shell, and
+/// it is written unquoted, so [`check_home`] refuses a home directory the
+/// shell would not read as one plain word.
+pub fn managed_command(home: &Path) -> String {
+    format!("{} hook", home.join(".local/bin/babylon").display())
+}
+
+/// Refuses a home directory whose path a shell would not take literally.
+pub fn check_home(home: &Path) -> Result<(), String> {
+    let plain = home.to_str().is_some_and(|path| {
+        path.bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(&byte))
+    });
+    if plain {
+        Ok(())
+    } else {
+        Err(format!(
+            "the home directory {} has a space or another character that cannot go in a \
+             hook command, so Babylon cannot be installed there",
+            home.display()
+        ))
+    }
+}
+
+/// A handler as Claude Code's settings spell it. Fields are written in this
+/// order; one that is `None` is left out.
+#[derive(Serialize)]
+struct Handler<'a> {
+    r#type: &'static str,
+    command: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    timeout: Option<u32>,
+    /// `"block"` makes Claude Code block the operation when the hook
+    /// crashes, times out, is missing or answers with invalid output (ADR
+    /// 0005). Needs Claude Code 2.1.295 or later.
+    #[serde(rename = "onFailure", skip_serializing_if = "Option::is_none")]
+    on_failure: Option<&'static str>,
+}
+
+/// A group holding one handler.
+#[derive(Serialize)]
+struct Group<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matcher: Option<&'static str>,
+    hooks: [Handler<'a>; 1],
+}
+
+/// The managed hook entry for one row of the hook table.
+fn wanted_group<'a>(hook: &Hook, command: &'a str) -> Group<'a> {
+    Group {
+        matcher: hook.matcher,
+        hooks: [Handler {
+            r#type: "command",
+            command,
+            timeout: hook.timeout_seconds,
+            on_failure: match hook.kind {
+                HookKind::Enforcement => Some("block"),
+                HookKind::Lifecycle => None,
+            },
+        }],
+    }
+}
+
+/// `value` as indented JSON, `unit` per level, with every line after the
+/// first starting with `indent`.
+fn render<T: Serialize>(value: &T, unit: &str, indent: &str) -> String {
+    let mut out = Vec::new();
+    let formatter = serde_json::ser::PrettyFormatter::with_indent(unit.as_bytes());
+    let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
+    // Writing these plain structs into memory cannot fail.
+    if value.serialize(&mut serializer).is_err() {
+        return String::new();
+    }
+    // JSON escapes a line break inside a string, so every line break in
+    // the output is one the formatter made.
+    String::from_utf8_lossy(&out).replace('\n', &format!("\n{indent}"))
+}
+
+fn as_value<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// Whether a handler is a managed hook entry's: an object whose `command`
+/// is exactly the managed command string.
+fn is_managed(handler: &Value, command: &str) -> bool {
+    handler.get("command").and_then(Value::as_str) == Some(command)
+}
+
+/// One group of an event, as found in the text.
+struct GroupView {
+    /// The group as a value.
+    value: Value,
+    /// Its `hooks` array.
+    hooks: Span,
+    /// Every item of that array.
+    handlers: Vec<Span>,
+    /// The positions in `handlers` of managed handlers.
+    managed: Vec<usize>,
+}
+
+/// One event under `hooks`, as found in the text.
+struct EventView {
+    name: String,
+    /// Its position among the members of `hooks`.
+    member: usize,
+    /// Its value, when that is an array.
+    array: Option<Span>,
+    /// Every item of the array.
+    items: Vec<Span>,
+    /// For each item, what it is as a group; `None` for an item that is
+    /// not shaped like one, which is left alone.
+    groups: Vec<Option<GroupView>>,
+}
+
+/// Where everything is in one settings text.
+struct Document<'a> {
+    text: &'a str,
+    root: Span,
+    /// Every member of the root object.
+    root_members: Vec<Span>,
+    hooks: Option<HooksView>,
+}
+
+struct HooksView {
+    /// Its position among the root's members.
+    member: usize,
+    object: Span,
+    /// Every member of `hooks`.
+    members: Vec<Span>,
+    events: Vec<EventView>,
+}
+
+/// A managed handler's place: positions in `events`, `items` and
+/// `handlers`.
+#[derive(Clone, Copy)]
+struct Place {
+    event: usize,
+    group: usize,
+    handler: usize,
+}
+
+/// What the scanner says when it loses its way in text `serde_json`
+/// accepted. It should never happen.
+const LOST: &str = "Babylon could not follow its structure";
+
+impl<'a> Document<'a> {
+    fn read(text: &'a str, command: &str) -> Result<Document<'a>, String> {
+        let root = json_edit::root(text).ok_or(LOST)?;
+        if json_edit::kind(text, &root) != Some(b'{') {
+            return Err("it does not hold a JSON object".to_string());
+        }
+        let members = json_edit::members(text, &root).ok_or(LOST)?;
+        let root_members = members.iter().map(|member| member.span.clone()).collect();
+        // The last `hooks` counts when there are two.
+        let hooks = match members.iter().rposition(|member| member.key == "hooks") {
+            None => None,
+            Some(index) => {
+                let object = members[index].value.clone();
+                if json_edit::kind(text, &object) != Some(b'{') {
+                    return Err("its `hooks` is not an object".to_string());
+                }
+                Some(HooksView::read(text, index, object, command)?)
+            }
+        };
+        Ok(Document {
+            text,
+            root,
+            root_members,
+            hooks,
+        })
+    }
+
+    fn events(&self) -> &[EventView] {
+        self.hooks.as_ref().map_or(&[], |hooks| &hooks.events)
+    }
+
+    /// Every managed handler, in the order written.
+    fn places(&self) -> Vec<Place> {
+        let mut places = Vec::new();
+        for (event, view) in self.events().iter().enumerate() {
+            for (group, view) in view.groups.iter().enumerate() {
+                for &handler in view.iter().flat_map(|view| &view.managed) {
+                    places.push(Place {
+                        event,
+                        group,
+                        handler,
+                    });
+                }
+            }
+        }
+        places
+    }
+
+    fn group(&self, place: Place) -> Option<&GroupView> {
+        self.events()
+            .get(place.event)?
+            .groups
+            .get(place.group)?
+            .as_ref()
+    }
+
+    /// The text without the managed handler at `place`. A group left with
+    /// no handler goes with it, then an event left with no group, then a
+    /// `hooks` left with no event: the file is as if Babylon had never
+    /// been there.
+    fn without(&self, place: Place) -> Option<String> {
+        let hooks = self.hooks.as_ref()?;
+        let event = hooks.events.get(place.event)?;
+        let group = self.group(place)?;
+        if group.handlers.len() > 1 {
+            json_edit::remove(self.text, &group.hooks, &group.handlers, place.handler)
+        } else if event.items.len() > 1 {
+            json_edit::remove(self.text, event.array.as_ref()?, &event.items, place.group)
+        } else if hooks.members.len() > 1 {
+            json_edit::remove(self.text, &hooks.object, &hooks.members, event.member)
+        } else {
+            json_edit::remove(self.text, &self.root, &self.root_members, hooks.member)
+        }
+    }
+}
+
+impl HooksView {
+    fn read(text: &str, member: usize, object: Span, command: &str) -> Result<HooksView, String> {
+        let members = json_edit::members(text, &object).ok_or(LOST)?;
+        let mut events = Vec::new();
+        for (index, event) in members.iter().enumerate() {
+            // An event written twice: only the last one counts.
+            if members[index + 1..]
+                .iter()
+                .any(|later| later.key == event.key)
+            {
+                continue;
+            }
+            let mut view = EventView {
+                name: event.key.clone(),
+                member: index,
+                array: None,
+                items: Vec::new(),
+                groups: Vec::new(),
+            };
+            if json_edit::kind(text, &event.value) == Some(b'[') {
+                view.items = json_edit::items(text, &event.value).ok_or(LOST)?;
+                view.array = Some(event.value.clone());
+                for item in &view.items {
+                    view.groups.push(GroupView::read(text, item, command)?);
+                }
+            }
+            events.push(view);
+        }
+        Ok(HooksView {
+            member,
+            object,
+            members: members.into_iter().map(|member| member.span).collect(),
+            events,
+        })
+    }
+}
+
+impl GroupView {
+    /// `None` for an item that is not an object with a `hooks` array.
+    fn read(text: &str, item: &Span, command: &str) -> Result<Option<GroupView>, String> {
+        if json_edit::kind(text, item) != Some(b'{') {
+            return Ok(None);
+        }
+        let Some(hooks) = json_edit::member(text, item, "hooks").ok_or(LOST)? else {
+            return Ok(None);
+        };
+        if json_edit::kind(text, &hooks.value) != Some(b'[') {
+            return Ok(None);
+        }
+        let handlers = json_edit::items(text, &hooks.value).ok_or(LOST)?;
+        let mut managed = Vec::new();
+        for (index, handler) in handlers.iter().enumerate() {
+            let value: Value = text
+                .get(handler.clone())
+                .and_then(|text| serde_json::from_str(text).ok())
+                .ok_or(LOST)?;
+            if is_managed(&value, command) {
+                managed.push(index);
+            }
+        }
+        let value = text
+            .get(item.clone())
+            .and_then(|text| serde_json::from_str(text).ok())
+            .ok_or(LOST)?;
+        Ok(Some(GroupView {
+            value,
+            hooks: hooks.value,
+            handlers,
+            managed,
+        }))
+    }
+}
+
+/// What a planned edit comes to.
+struct Plan {
+    /// The text the file should hold.
+    text: String,
+    /// How many surplus copies of a managed hook entry were taken out.
+    duplicates: usize,
+}
+
+/// The text a missing or blank settings file is treated as.
+const EMPTY: &str = "{}\n";
+
+/// Checks that `text` is a settings file Babylon can edit, and returns the
+/// text to start from.
+fn editable(text: Option<&str>) -> Result<&str, String> {
+    let text = match text {
+        Some(text) if !text.trim().is_empty() => text,
+        _ => return Ok(EMPTY),
+    };
+    serde_json::from_str::<Value>(text)
+        .map_err(|error| format!("it is not valid JSON ({error})"))?;
+    Ok(text)
+}
+
+/// Plans the text in which every row of the hook table has exactly one
+/// managed hook entry, as the table says, and no other managed hook entry
+/// exists.
+fn plan_register(text: Option<&str>, command: &str) -> Result<Plan, String> {
+    let original = editable(text)?;
+    let mut text = original.to_string();
+    let unit = json_edit::indent_unit(&text);
+    let mut duplicates = 0;
+    for _ in 0..STEP_LIMIT {
+        let document = Document::read(&text, command)?;
+        let Some(next) = register_step(&document, command, &unit, &mut duplicates)? else {
+            check(original, &text, command, true)?;
+            return Ok(Plan { text, duplicates });
+        };
+        text = next.ok_or(LOST)?;
+    }
+    Err(LOST.to_string())
+}
+
+/// The next splice towards the registered state, or `None` when the text
+/// is there. The inner `Option` is `None` if the splice could not be made.
+fn register_step(
+    document: &Document,
+    command: &str,
+    unit: &str,
+    duplicates: &mut usize,
+) -> Result<Option<Option<String>>, String> {
+    let text = document.text;
+    let Some(hooks) = &document.hooks else {
+        return Ok(Some(json_edit::append(
+            text,
+            &document.root,
+            &document.root_members,
+            unit,
+            |_| "\"hooks\": {}".to_string(),
+        )));
+    };
+    let places = document.places();
+    // A managed hook entry under an event the table no longer has.
+    let stale = places.iter().find(|place| {
+        let name = &hooks.events[place.event].name;
+        HOOKS.iter().all(|hook| hook.event != name)
+    });
+    if let Some(place) = stale {
+        return Ok(Some(document.without(*place)));
+    }
+    for hook in HOOKS {
+        let Some(index) = hooks
+            .events
+            .iter()
+            .position(|event| event.name == hook.event)
+        else {
+            return Ok(Some(json_edit::append(
+                text,
+                &hooks.object,
+                &hooks.members,
+                unit,
+                |_| format!("{}: []", Value::from(hook.event)),
+            )));
+        };
+        let event = &hooks.events[index];
+        let Some(array) = &event.array else {
+            return Err(format!("its `hooks.{}` is not an array", hook.event));
+        };
+        let here: Vec<Place> = places
+            .iter()
+            .copied()
+            .filter(|place| place.event == index)
+            .collect();
+        let wanted = wanted_group(hook, command);
+        let Some(first) = here.first().copied() else {
+            return Ok(Some(json_edit::append(
+                text,
+                array,
+                &event.items,
+                unit,
+                |indent| render(&wanted, unit, indent),
+            )));
+        };
+        // More than one: the first stays, the last goes, until one is left.
+        if let Some(surplus) = here.last().filter(|_| here.len() > 1) {
+            *duplicates += 1;
+            return Ok(Some(document.without(*surplus)));
+        }
+        let group = document.group(first).ok_or(LOST)?;
+        let group_span = &event.items[first.group];
+        if group.handlers.len() == 1 {
+            // The group is Babylon's alone: it must be exactly as wanted.
+            if group.value != as_value(&wanted) {
+                let indent = json_edit::indentation(text, group_span.start);
+                let entry = render(&wanted, unit, indent);
+                return Ok(Some(json_edit::replace(text, group_span, &entry)));
+            }
+        } else if group.value.get("matcher") != as_value(&wanted).get("matcher") {
+            // The group is shared with someone else's handlers and has the
+            // wrong matcher, which is theirs too. Leave the group to them;
+            // the next step adds a group of Babylon's own.
+            return Ok(Some(document.without(first)));
+        } else {
+            let handler_span = &group.handlers[first.handler];
+            let handler = text
+                .get(handler_span.clone())
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                .ok_or(LOST)?;
+            if handler != as_value(&wanted.hooks[0]) {
+                let indent = json_edit::indentation(text, handler_span.start);
+                let entry = render(&wanted.hooks[0], unit, indent);
+                return Ok(Some(json_edit::replace(text, handler_span, &entry)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Plans the text with every managed hook entry taken out.
+fn plan_unregister(text: Option<&str>, command: &str) -> Result<Plan, String> {
+    let original = editable(text)?;
+    let mut text = original.to_string();
+    for _ in 0..STEP_LIMIT {
+        let document = Document::read(&text, command)?;
+        let Some(place) = document.places().first().copied() else {
+            check(original, &text, command, false)?;
+            return Ok(Plan {
+                text,
+                duplicates: 0,
+            });
+        };
+        text = document.without(place).ok_or(LOST)?;
+    }
+    Err(LOST.to_string())
+}
+
+/// Every managed handler in parsed settings: its event, its group and the
+/// handler itself.
+fn managed_in<'a>(settings: &'a Value, command: &str) -> Vec<(&'a str, &'a Value, &'a Value)> {
+    let mut found = Vec::new();
+    let events = settings.get("hooks").and_then(Value::as_object);
+    for (event, groups) in events.into_iter().flatten() {
+        for group in groups.as_array().into_iter().flatten() {
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            for handler in handlers.into_iter().flatten() {
+                if is_managed(handler, command) {
+                    found.push((event.as_str(), group, handler));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Parsed settings with every managed handler taken out, and with them
+/// every group, event and `hooks` left empty.
+fn stripped(mut settings: Value, command: &str) -> Value {
+    let Some(root) = settings.as_object_mut() else {
+        return settings;
+    };
+    if let Some(events) = root.get_mut("hooks").and_then(Value::as_object_mut) {
+        for groups in events.values_mut().filter_map(Value::as_array_mut) {
+            for group in groups.iter_mut() {
+                if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
+                    handlers.retain(|handler| !is_managed(handler, command));
+                }
+            }
+            groups.retain(|group| {
+                group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_none_or(|handlers| !handlers.is_empty())
+            });
+        }
+        events.retain(|_, groups| groups.as_array().is_none_or(|groups| !groups.is_empty()));
+        if events.is_empty() {
+            root.remove("hooks");
+        }
+    }
+    settings
+}
+
+/// The second opinion on a planned edit, by parsing instead of by position:
+/// apart from managed hook entries, `planned` must say exactly what
+/// `original` says, and its managed hook entries must be exactly the hook
+/// table's (`registered`) or none.
+fn check(original: &str, planned: &str, command: &str, registered: bool) -> Result<(), String> {
+    const UNSAFE: &str = "Babylon's edit of it did not pass its own check, so it was not changed";
+    let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| UNSAFE.to_string());
+    let before = parse(original)?;
+    let after = parse(planned)?;
+    let found = managed_in(&after, command);
+    let as_wanted = if registered {
+        found.len() == HOOKS.len()
+            && HOOKS.iter().all(|hook| {
+                let wanted = as_value(&wanted_group(hook, command));
+                found.iter().any(|(event, group, handler)| {
+                    let alone = group
+                        .get("hooks")
+                        .and_then(Value::as_array)
+                        .is_some_and(|handlers| handlers.len() == 1);
+                    *event == hook.event
+                        && group.get("matcher") == wanted.get("matcher")
+                        && Some(*handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
+                        // Alone in its group, the whole group is Babylon's.
+                        && (!alone || **group == wanted)
+                })
+            })
+    } else {
+        found.is_empty()
+    };
+    if as_wanted && stripped(before, command) == stripped(after, command) {
+        Ok(())
+    } else {
+        Err(UNSAFE.to_string())
+    }
+}
+
+/// What registering or unregistering did.
+pub struct Outcome {
+    /// Whether the settings file was rewritten.
+    pub rewritten: bool,
+    /// How many surplus copies of a managed hook entry were taken out of
+    /// the file.
+    pub duplicates: usize,
+}
+
+/// Says which file a problem is about.
+fn about(path: &Path, problem: String) -> String {
+    format!(
+        "cannot change the Claude Code settings {}: {problem}",
+        path.display()
+    )
+}
+
+/// Checks, without changing anything, that [`register`] would be able to
+/// edit the user-level settings.
+pub fn check_registrable(home: &Path) -> Result<(), String> {
+    let path = user_settings(home);
+    let checked = (|| {
+        let target = files::follow_symlinks(&path)?;
+        let seen = files::read(&target)?;
+        let text = match &seen {
+            Some(bytes) => Some(
+                std::str::from_utf8(bytes)
+                    .map_err(|_| format!("{} is not UTF-8 text", target.display()))?,
+            ),
+            None => None,
+        };
+        let plan = plan_register(text, &managed_command(home))?;
+        if seen.is_some() && Some(plan.text.as_str()) != text {
+            files::check_writable(&target)?;
+        }
+        Ok(())
+    })();
+    checked.map_err(|problem| about(&path, problem))
+}
+
+/// Merges the managed hook entries into the user-level settings. `backup`
+/// receives the settings as they were, if they are rewritten. The caller
+/// holds Babylon's lock.
+pub fn register(home: &Path, backup: &Path) -> Result<Outcome, String> {
+    let path = user_settings(home);
+    // A first install on a machine where Claude Code has never run.
+    if let Some(folder) = path.parent()
+        && fs::symlink_metadata(&path).is_err()
+    {
+        files::create_folder(folder, 0o755)?;
+    }
+    edit(home, backup, plan_register)
+}
+
+/// Removes every managed hook entry from the user-level settings.
+pub fn unregister(home: &Path, backup: &Path) -> Result<Outcome, String> {
+    edit(home, backup, plan_unregister)
+}
+
+fn edit(
+    home: &Path,
+    backup: &Path,
+    plan: fn(Option<&str>, &str) -> Result<Plan, String>,
+) -> Result<Outcome, String> {
+    let path = user_settings(home);
+    let command = managed_command(home);
+    let mut duplicates = 0;
+    let updated = files::update(&path, backup, |text| {
+        let planned = plan(text, &command)?;
+        duplicates = planned.duplicates;
+        // A missing or blank file is not written just to hold `{}`.
+        let blank = text.is_none_or(|text| text.trim().is_empty());
+        let unchanged = blank && planned.text == EMPTY;
+        Ok((!unchanged).then_some(planned.text))
+    })
+    .map_err(|problem| about(&path, problem))?;
+    Ok(Outcome {
+        rewritten: updated == Updated::Rewritten,
+        duplicates,
+    })
+}
+
+/// The events that have a managed hook entry in the settings file at
+/// `path`, in the order written. Empty when the file is missing or cannot
+/// be read as settings: that is someone else's problem to report.
+pub fn registered_events(path: &Path, command: &str) -> Vec<String> {
+    let Ok(Some(bytes)) = files::read(path) else {
+        return Vec::new();
+    };
+    let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    let mut events: Vec<String> = Vec::new();
+    for (event, ..) in managed_in(&settings, command) {
+        if !events.iter().any(|known| known == event) {
+            events.push(event.to_string());
+        }
+    }
+    events
+}
+
+/// A settings file other than the user-level one that registers Babylon's
+/// hook.
+pub struct Elsewhere {
+    pub path: PathBuf,
+    pub events: Vec<String>,
+}
+
+/// Looks for managed hook entries in the settings files Claude Code reads
+/// from each of `folders` (a project's shared and local settings). Claude
+/// Code merges those with the user-level file, so an entry there is a
+/// second registration of the same hook.
+pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> {
+    let command = managed_command(home);
+    // A session started in the home directory reads the user-level file as
+    // its project file too; that is one registration, not two.
+    let user = fs::canonicalize(user_settings(home)).ok();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut found = Vec::new();
+    for folder in folders {
+        for name in PROJECT_SETTINGS {
+            let path = folder.join(name);
+            let Ok(real) = fs::canonicalize(&path) else {
+                continue;
+            };
+            if Some(&real) == user.as_ref() || seen.contains(&real) {
+                continue;
+            }
+            let events = registered_events(&path, &command);
+            seen.push(real);
+            if !events.is_empty() {
+                found.push(Elsewhere { path, events });
+            }
+        }
+    }
+    found
+}

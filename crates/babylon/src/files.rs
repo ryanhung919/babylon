@@ -1,0 +1,534 @@
+//! Changing files so that a crash, or another process, never leaves one half
+//! written (ADR 0008).
+//!
+//! Three rules run through everything here:
+//!
+//! 1. A file is replaced, never written in place. The new contents go to a
+//!    temporary file in the same folder, which is then renamed over the old
+//!    one. The operating system makes a rename atomic: a reader, or a run
+//!    killed at any instant, sees the whole old file or the whole new one.
+//! 2. A file that already holds what is wanted is left alone, so running a
+//!    command twice writes nothing the second time.
+//! 3. One Babylon install or uninstall runs at a time, by an advisory lock.
+//!    "Advisory" means it only stops programs that ask for it: Claude Code
+//!    does not, which is what [`update`]'s compare-and-replace is for.
+
+use std::fs::{self, TryLockError};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How long a command waits for another Babylon command to release the lock
+/// before it gives up. An install holds it for well under a second, so a
+/// wait this long means the holder is stuck.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a waiting command sleeps between two tries at the lock.
+const LOCK_RETRY: Duration = Duration::from_millis(20);
+
+/// How many times [`update`] starts again after finding the file changed
+/// underneath it.
+const ATTEMPTS: usize = 5;
+
+/// How many symlinks [`follow_symlinks`] follows before calling it a loop.
+const SYMLINK_LIMIT: usize = 40;
+
+/// The exclusive lock on a folder. It is held for as long as this value
+/// lives; the operating system drops it when the process dies, so a killed
+/// run never leaves it stale, and it creates no file.
+pub struct Lock {
+    /// The open folder. Closing it, which dropping this value does,
+    /// releases the lock.
+    _handle: fs::File,
+}
+
+impl Lock {
+    /// Takes the lock on `folder`, waiting up to [`LOCK_WAIT`] for another
+    /// holder to finish.
+    pub fn take(folder: &Path) -> Result<Lock, String> {
+        let handle = fs::File::open(folder)
+            .map_err(|error| format!("cannot open {} to lock it: {error}", folder.display()))?;
+        let started = Instant::now();
+        loop {
+            // `try_lock` returns at once: with the lock, or with
+            // `WouldBlock` when another handle holds it.
+            match handle.try_lock() {
+                Ok(()) => return Ok(Lock { _handle: handle }),
+                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(format!(
+                        "another process still holds the lock on {} after {} seconds, so \
+                         nothing was changed; if it is another `babylon install` or \
+                         `babylon uninstall`, wait for it to finish or stop it if it is \
+                         stuck, then run this command again",
+                        folder.display(),
+                        LOCK_WAIT.as_secs()
+                    ));
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(format!("cannot lock {}: {error}", folder.display()));
+                }
+            }
+        }
+    }
+}
+
+/// Creates `folder` and any missing folders above it. Only `folder` itself
+/// gets `mode`; the ones above get the usual permissions.
+pub fn create_folder(folder: &Path, mode: u32) -> Result<(), String> {
+    let describe = |error: io::Error| format!("cannot create {}: {error}", folder.display());
+    if folder.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = folder.parent() {
+        fs::create_dir_all(parent).map_err(describe)?;
+    }
+    match fs::DirBuilder::new().mode(mode).create(folder) {
+        Ok(()) => Ok(()),
+        // Another command created it in the meantime.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && folder.is_dir() => Ok(()),
+        Err(error) => Err(describe(error)),
+    }
+}
+
+/// Reads a whole file. `Ok(None)` when nothing is there. Anything that is
+/// not a regular file is an error and is never opened: a named pipe would
+/// wait for a writer for ever.
+pub fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => fs::read(path)
+            .map(Some)
+            .map_err(|error| format!("cannot read {}: {error}", path.display())),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// Where `path` really is when it is a symlink, or a chain of them: the
+/// path of the file at the end, which need not exist. A path that is not a
+/// symlink comes back as it is. Writing beside the result, and renaming
+/// over it, changes the file and leaves every link in place.
+pub fn follow_symlinks(path: &Path) -> Result<PathBuf, String> {
+    let mut current = path.to_path_buf();
+    for _ in 0..SYMLINK_LIMIT {
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let target = fs::read_link(&current)
+                    .map_err(|error| format!("cannot read {}: {error}", current.display()))?;
+                // A relative target is relative to the link's folder.
+                // `join` keeps an absolute one as it is.
+                current = current.parent().unwrap_or(Path::new("/")).join(target);
+            }
+            _ => return Ok(current),
+        }
+    }
+    Err(format!(
+        "{} leads through too many symlinks",
+        path.display()
+    ))
+}
+
+/// The temporary file written beside the file `name` by process `pid`.
+fn temporary_name(name: &str, pid: u32) -> String {
+    format!(".{name}.babylon-{pid}.tmp")
+}
+
+/// Deletes every temporary file a killed run left in `folder` for the file
+/// `name`. The caller holds Babylon's lock, so no live run owns one. Every
+/// function that may write `name` calls this first, even when it then
+/// finds nothing to write. Best effort: one that cannot be deleted is left.
+fn clear_leftovers(folder: &Path, name: &str) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let prefix = format!(".{name}.babylon-");
+    for entry in entries.flatten() {
+        let is_leftover = entry
+            .file_name()
+            .to_str()
+            .and_then(|file| file.strip_prefix(&prefix))
+            .and_then(|file| file.strip_suffix(".tmp"))
+            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
+        if is_leftover {
+            // A leftover temporary symlink is removed the same way.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The file name of `path` as text, for naming its temporary file.
+fn file_name(path: &Path) -> Result<String, String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| format!("{} has no usable file name", path.display()))
+}
+
+/// Asks the operating system to put a folder's list of entries on disk, so
+/// a rename in it survives a power cut. Best effort.
+fn sync_folder(folder: &Path) {
+    if let Ok(handle) = fs::File::open(folder) {
+        let _ = handle.sync_all();
+    }
+}
+
+/// Writes `contents` to a new temporary file beside `target`, with exactly
+/// the permission bits `mode`, and returns its path. The contents are on
+/// disk when this returns.
+fn write_temporary(target: &Path, contents: &[u8], mode: u32) -> Result<PathBuf, String> {
+    let name = file_name(target)?;
+    let folder = target.parent().unwrap_or(Path::new("/"));
+    let temporary = folder.join(temporary_name(&name, std::process::id()));
+    let written = (|| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            // Fails if the file exists, so nothing is ever written through
+            // a file or symlink someone else put there.
+            .create_new(true)
+            .mode(0o600)
+            .open(&temporary)?;
+        // The mode given at creation is cut down by the process's umask;
+        // setting it afterwards is exact.
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        file.write_all(contents)?;
+        file.sync_all()
+    })();
+    match written {
+        Ok(()) => Ok(temporary),
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+            Err(format!("cannot write {}: {error}", temporary.display()))
+        }
+    }
+}
+
+/// Makes the file at `path` hold `contents` with the permission bits
+/// `mode`, atomically. Returns whether anything was written: a file that
+/// already holds exactly that is left untouched.
+pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
+    clear_leftovers(path.parent().unwrap_or(Path::new("/")), &file_name(path)?);
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && metadata.is_file()
+        && metadata.permissions().mode() & 0o7777 == mode
+        && fs::read(path).is_ok_and(|existing| existing == contents)
+    {
+        return Ok(false);
+    }
+    let temporary = write_temporary(path, contents, mode)?;
+    if let Err(error) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot write {}: {error}", path.display()));
+    }
+    sync_folder(path.parent().unwrap_or(Path::new("/")));
+    Ok(true)
+}
+
+/// Makes `link` a symlink to `target`, atomically: a new symlink is made
+/// beside it and renamed over it, so `link` is never missing in between.
+/// Returns whether anything was written.
+pub fn point_symlink(link: &Path, target: &Path) -> Result<bool, String> {
+    let name = file_name(link)?;
+    let folder = link.parent().unwrap_or(Path::new("/"));
+    clear_leftovers(folder, &name);
+    if fs::read_link(link).is_ok_and(|existing| existing == target) {
+        return Ok(false);
+    }
+    let temporary = folder.join(temporary_name(&name, std::process::id()));
+    let swapped =
+        std::os::unix::fs::symlink(target, &temporary).and_then(|()| fs::rename(&temporary, link));
+    if let Err(error) = swapped {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "cannot point {} at {}: {error}",
+            link.display(),
+            target.display()
+        ));
+    }
+    sync_folder(folder);
+    Ok(true)
+}
+
+/// The permission bits of the file at `path`, refusing a read-only one.
+/// Renaming a new file over a read-only file would work, and would quietly
+/// undo a protection someone set on purpose.
+pub fn check_writable(path: &Path) -> Result<u32, String> {
+    let mode = fs::metadata(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    // 0o200 is the owner's write bit.
+    if mode & 0o200 == 0 {
+        return Err(format!(
+            "{} is read-only, so it was not changed",
+            path.display()
+        ));
+    }
+    Ok(mode)
+}
+
+/// What [`update`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Updated {
+    /// The file already held what the edit wants. Nothing was written.
+    Unchanged,
+    /// The file was replaced.
+    Rewritten,
+}
+
+/// Edits the text file at `path`, which another program may rewrite at any
+/// moment, without losing that program's change.
+///
+/// `edit` is given the file's text (`None` when there is no file) and
+/// returns the text it should hold, or `None` to leave it as it is. Then:
+///
+/// 1. the new text is written to a temporary file beside the real file,
+///    with the real file's permission bits;
+/// 2. what was read is copied to `backup`, so the file as it was before
+///    this change can always be recovered;
+/// 3. the file is read again. If it no longer holds what was read at the
+///    start, another program changed it meanwhile: everything starts over
+///    from the new contents, up to [`ATTEMPTS`] times;
+/// 4. otherwise the temporary file is renamed over it.
+///
+/// A change that lands in the instant between steps 3 and 4 is the one
+/// case left unseen; nothing short of the other program's cooperation
+/// closes it. When `path` is a symlink the file it leads to is replaced
+/// and the link stays.
+///
+/// The caller must hold Babylon's lock.
+pub fn update(
+    path: &Path,
+    backup: &Path,
+    edit: impl FnMut(Option<&str>) -> Result<Option<String>, String>,
+) -> Result<Updated, String> {
+    update_with(path, backup, edit, |_| {})
+}
+
+/// [`update`], with `between` called in each attempt just before the file
+/// is read again. Tests use it to play the other program.
+fn update_with(
+    path: &Path,
+    backup: &Path,
+    mut edit: impl FnMut(Option<&str>) -> Result<Option<String>, String>,
+    mut between: impl FnMut(usize),
+) -> Result<Updated, String> {
+    for attempt in 0..ATTEMPTS {
+        let target = follow_symlinks(path)?;
+        clear_leftovers(
+            target.parent().unwrap_or(Path::new("/")),
+            &file_name(&target)?,
+        );
+        let seen = read(&target)?;
+        let text = match &seen {
+            Some(bytes) => Some(
+                std::str::from_utf8(bytes)
+                    .map_err(|_| format!("{} is not UTF-8 text", target.display()))?,
+            ),
+            None => None,
+        };
+        let Some(new) = edit(text)? else {
+            return Ok(Updated::Unchanged);
+        };
+        if Some(new.as_str()) == text {
+            return Ok(Updated::Unchanged);
+        }
+        let mode = match &seen {
+            Some(_) => check_writable(&target)?,
+            // A new settings file may come to hold secrets: private.
+            None => 0o600,
+        };
+        let temporary = write_temporary(&target, new.as_bytes(), mode)?;
+        let committed = (|| {
+            if let Some(bytes) = &seen {
+                put(backup, bytes, 0o600)?;
+            }
+            between(attempt);
+            // Compare, then replace: as late as possible, so the window in
+            // which another program's write could go unseen is as short as
+            // it can be.
+            if read(&target)? != seen {
+                return Ok(false);
+            }
+            fs::rename(&temporary, &target)
+                .map(|()| true)
+                .map_err(|error| format!("cannot write {}: {error}", target.display()))
+        })();
+        match committed {
+            Ok(true) => {
+                sync_folder(target.parent().unwrap_or(Path::new("/")));
+                return Ok(Updated::Rewritten);
+            }
+            Ok(false) => {
+                let _ = fs::remove_file(&temporary);
+            }
+            Err(problem) => {
+                let _ = fs::remove_file(&temporary);
+                return Err(problem);
+            }
+        }
+    }
+    Err(format!(
+        "{} kept changing while Babylon was editing it, so it was not changed; \
+         run the command again",
+        path.display()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A temporary folder, deleted when the test ends.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let path =
+                std::env::temp_dir().join(format!("babylon-files-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create the temporary folder");
+            Temp(path)
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = fs::read_dir(&self.0)
+                .expect("read the temporary folder")
+                .map(|entry| {
+                    entry
+                        .expect("entry")
+                        .file_name()
+                        .into_string()
+                        .expect("UTF-8")
+                })
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// The edit these tests make: put `+ours` after whatever is there.
+    fn append_ours(text: Option<&str>) -> Result<Option<String>, String> {
+        Ok(Some(format!("{}+ours", text.unwrap_or(""))))
+    }
+
+    /// The other program (Claude Code) rewrites the file after Babylon read
+    /// it and before Babylon renames its own version over it. Babylon must
+    /// notice, start again from the other program's text and keep both
+    /// changes.
+    #[test]
+    fn a_change_made_between_the_read_and_the_rename_is_kept_and_the_edit_is_made_again() {
+        let temp = Temp::new("retry");
+        let file = temp.0.join("settings.json");
+        let backup = temp.0.join("backup");
+        fs::write(&file, "original").expect("write");
+        let mut edits = Vec::new();
+
+        let result = update_with(
+            &file,
+            &backup,
+            |text| {
+                edits.push(text.map(str::to_string));
+                append_ours(text)
+            },
+            |attempt| {
+                if attempt == 0 {
+                    fs::write(&file, "theirs").expect("the other program writes");
+                }
+            },
+        );
+
+        assert_eq!(result, Ok(Updated::Rewritten));
+        assert_eq!(fs::read_to_string(&file).expect("read"), "theirs+ours");
+        assert_eq!(
+            edits,
+            [Some("original".to_string()), Some("theirs".to_string())]
+        );
+        // The backup is what the file held just before Babylon replaced it.
+        assert_eq!(fs::read_to_string(&backup).expect("read"), "theirs");
+        assert_eq!(temp.names(), ["backup", "settings.json"]);
+    }
+
+    /// The other program deleting the file, or creating it, is a change too.
+    #[test]
+    fn a_file_deleted_or_created_between_the_read_and_the_rename_is_noticed() {
+        let temp = Temp::new("appear");
+        let file = temp.0.join("settings.json");
+        let backup = temp.0.join("backup");
+
+        let result = update_with(&file, &backup, append_ours, |attempt| {
+            if attempt == 0 {
+                fs::write(&file, "theirs").expect("the other program creates it");
+            }
+        });
+        assert_eq!(result, Ok(Updated::Rewritten));
+        assert_eq!(fs::read_to_string(&file).expect("read"), "theirs+ours");
+
+        let result = update_with(&file, &backup, append_ours, |attempt| {
+            if attempt == 0 {
+                fs::remove_file(&file).expect("the other program deletes it");
+            }
+        });
+        assert_eq!(result, Ok(Updated::Rewritten));
+        assert_eq!(fs::read_to_string(&file).expect("read"), "+ours");
+    }
+
+    /// A program that rewrites the file during every attempt wins: Babylon
+    /// gives up, leaves that program's last text alone and leaves no
+    /// temporary file.
+    #[test]
+    fn a_file_that_changes_during_every_attempt_is_left_as_the_other_program_wrote_it() {
+        let temp = Temp::new("give-up");
+        let file = temp.0.join("settings.json");
+        let backup = temp.0.join("backup");
+        fs::write(&file, "original").expect("write");
+        let mut attempts = 0;
+
+        let result = update_with(&file, &backup, append_ours, |attempt| {
+            attempts += 1;
+            fs::write(&file, format!("theirs {attempt}")).expect("the other program writes");
+        });
+
+        assert_eq!(
+            result,
+            Err(format!(
+                "{} kept changing while Babylon was editing it, so it was not changed; \
+                 run the command again",
+                file.display()
+            ))
+        );
+        assert_eq!(attempts, 5);
+        assert_eq!(fs::read_to_string(&file).expect("read"), "theirs 4");
+        assert_eq!(temp.names(), ["backup", "settings.json"]);
+    }
+
+    /// An edit that fails, or that asks for no change, writes nothing: no
+    /// temporary file, no backup.
+    #[test]
+    fn an_edit_that_fails_or_changes_nothing_writes_nothing() {
+        let temp = Temp::new("nothing");
+        let file = temp.0.join("settings.json");
+        let backup = temp.0.join("backup");
+        fs::write(&file, "original").expect("write");
+
+        let failed = update(&file, &backup, |_| Err("no".to_string()));
+        let declined = update(&file, &backup, |_| Ok(None));
+        let same = update(&file, &backup, |text| Ok(text.map(str::to_string)));
+
+        assert_eq!(failed, Err("no".to_string()));
+        assert_eq!(declined, Ok(Updated::Unchanged));
+        assert_eq!(same, Ok(Updated::Unchanged));
+        assert_eq!(temp.names(), ["settings.json"]);
+    }
+}

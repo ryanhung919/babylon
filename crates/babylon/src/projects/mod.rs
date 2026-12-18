@@ -13,7 +13,7 @@ mod manifest;
 mod registry;
 mod resolve;
 
-pub use resolve::{Resolution, Resolver, WorktreeKind};
+pub use resolve::{Resolution, Resolver, WorktreeKind, main_checkout_of};
 
 pub use edit::{add, remove};
 

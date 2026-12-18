@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -229,6 +230,7 @@ impl Home {
         Run {
             command,
             stdin: None,
+            stdin_left_open: false,
         }
     }
 
@@ -256,16 +258,75 @@ impl Home {
         Run {
             command,
             stdin: None,
+            stdin_left_open: false,
         }
     }
 
-    /// Every file under the home directory with its contents, keyed by path
-    /// relative to the home. Compare two of these to show a command changed
-    /// nothing, or exactly what it changed.
-    pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+    /// Everything under the home directory, keyed by path relative to the
+    /// home: every file with its contents and mode, every symlink with its
+    /// target, every folder. Each entry also carries a [`Stamp`], so two
+    /// snapshots are equal only when nothing was written in between, not
+    /// even the same bytes again. Use [`changes`] to list what differs.
+    pub fn files(&self) -> BTreeMap<PathBuf, Entry> {
         let mut files = BTreeMap::new();
         collect_files(&self.root, &self.root, &mut files);
         files
+    }
+
+    /// Reads a file in the home as text.
+    pub fn read(&self, relative: &str) -> String {
+        fs::read_to_string(self.join(relative)).expect("read file")
+    }
+
+    /// The permission bits of a file or folder in the home, such as
+    /// `0o644`. A symlink is followed.
+    pub fn mode(&self, relative: &str) -> u32 {
+        let metadata = fs::metadata(self.join(relative)).expect("file metadata");
+        metadata.permissions().mode() & 0o7777
+    }
+
+    /// Sets the permission bits of a file or folder in the home.
+    pub fn set_mode(&self, relative: &str, mode: u32) {
+        fs::set_permissions(self.join(relative), fs::Permissions::from_mode(mode))
+            .expect("set permissions");
+    }
+
+    /// Puts a build of Babylon into the checkout at `checkout`, where
+    /// `cargo build --release` leaves one: `target/release/babylon` is a
+    /// copy of the binary under test, and `target/release/statusline` is a
+    /// stand-in holding `statusline`. Returns the path of the `babylon`
+    /// copy, to run with [`Home::run`]. `babylon install` installs the
+    /// build it is run from, so tests of it run this copy.
+    pub fn release_build(&self, checkout: &Path, statusline: &str) -> PathBuf {
+        let folder = checkout.join("target/release");
+        fs::create_dir_all(&folder).expect("create the build folder");
+        let babylon = folder.join("babylon");
+        fs::copy(env!("CARGO_BIN_EXE_babylon"), &babylon).expect("copy the babylon binary");
+        let stand_in = folder.join("statusline");
+        fs::write(&stand_in, statusline).expect("write the statusline stand-in");
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755))
+            .expect("make the stand-in executable");
+        babylon
+    }
+
+    /// Prepares a run of the program at `binary` with this home, as
+    /// [`Home::babylon`] does for the binary under test.
+    pub fn run<I, S>(&self, binary: &Path, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .env("HOME", &self.root)
+            .current_dir(&self.root)
+            .args(args);
+        Run {
+            command,
+            stdin: None,
+            stdin_left_open: false,
+        }
     }
 
     /// Runs git in `dir`, isolated from the real machine's git configuration.
@@ -303,6 +364,9 @@ pub struct Run {
     command: Command,
     /// What to send on standard input, or `None` for an empty one.
     stdin: Option<Vec<u8>>,
+    /// Whether standard input stays open, with nothing sent, for as long as
+    /// the binary runs.
+    stdin_left_open: bool,
 }
 
 impl Run {
@@ -328,6 +392,14 @@ impl Run {
     /// payload, then closes it.
     pub fn stdin(mut self, payload: impl Into<Vec<u8>>) -> Run {
         self.stdin = Some(payload.into());
+        self
+    }
+
+    /// Leaves standard input open with nothing on it, as a terminal nobody
+    /// types at would be. A command that tried to prompt would wait for
+    /// ever, so pair this with [`Run::run_within`].
+    pub fn stdin_left_open(mut self) -> Run {
+        self.stdin_left_open = true;
         self
     }
 
@@ -366,7 +438,7 @@ impl Run {
     /// and the write then waits for the binary to read, which it may never
     /// do. The thread closes standard input when it is done.
     fn spawn(mut self) -> (Child, Option<JoinHandle<()>>) {
-        let stdin = if self.stdin.is_some() {
+        let stdin = if self.stdin.is_some() || self.stdin_left_open {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -378,6 +450,13 @@ impl Run {
             .stderr(Stdio::piped())
             .spawn()
             .expect("babylon runs");
+        if self.stdin_left_open {
+            // Forgetting the pipe's writing end, instead of dropping it,
+            // never closes it: the binary's standard input stays open until
+            // this test's process ends.
+            std::mem::forget(child.stdin.take());
+            return (child, None);
+        }
         let writer = self.stdin.map(|payload| {
             let mut pipe = child.stdin.take().expect("standard input is piped");
             std::thread::spawn(move || {
@@ -423,23 +502,147 @@ fn write_file(path: &Path, contents: &str) {
     fs::write(path, contents).expect("write file");
 }
 
-fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+/// One thing found in a home directory by [`Home::files`].
+#[derive(Clone, PartialEq, Eq)]
+pub enum Entry {
+    /// A regular file. `mode` is its permission bits, such as `0o644`.
+    File {
+        contents: Vec<u8>,
+        mode: u32,
+        stamp: Stamp,
+    },
+    /// A symlink, with the target exactly as the link stores it.
+    Symlink { target: PathBuf, stamp: Stamp },
+    /// A folder. Its stamp changes when anything is created, deleted or
+    /// renamed directly inside it, even a temporary file that is gone again.
+    Directory { mode: u32, stamp: Stamp },
+}
+
+/// Tells one writing of a file from the next. Replacing a file by renaming
+/// a new one over it gives it a new file number; writing into it in place
+/// moves its modification time. So an equal stamp means "not rewritten".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// The file number (inode) the operating system gave it.
+    file_number: u64,
+    /// When it was last modified: seconds and nanoseconds.
+    modified: (i64, i64),
+}
+
+impl Entry {
+    /// Whether the entry is a folder.
+    pub fn is_directory(&self) -> bool {
+        matches!(self, Entry::Directory { .. })
+    }
+
+    /// What the entry holds, leaving out the stamp: equal for a file that
+    /// was rewritten with the same bytes and mode.
+    fn substance(&self) -> (u8, &[u8], u32) {
+        match self {
+            Entry::File { contents, mode, .. } => (0, contents, *mode),
+            Entry::Symlink { target, .. } => (1, target.as_os_str().as_encoded_bytes(), 0),
+            Entry::Directory { mode, .. } => (2, &[], *mode),
+        }
+    }
+
+    fn stamp(&self) -> Stamp {
+        match self {
+            Entry::File { stamp, .. }
+            | Entry::Symlink { stamp, .. }
+            | Entry::Directory { stamp, .. } => *stamp,
+        }
+    }
+}
+
+/// Printed when an assertion on a snapshot fails. A long or binary file is
+/// shown by its length only, so that an installed binary does not fill the
+/// screen.
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Entry::File {
+                contents,
+                mode,
+                stamp,
+            } => {
+                let mut shown = f.debug_struct("File");
+                match std::str::from_utf8(contents) {
+                    Ok(text) if text.len() <= 2000 => shown.field("contents", &text),
+                    _ => shown.field("length", &contents.len()),
+                };
+                shown
+                    .field("mode", &format_args!("{mode:#o}"))
+                    .field("stamp", stamp)
+                    .finish()
+            }
+            Entry::Symlink { target, stamp } => f
+                .debug_struct("Symlink")
+                .field("target", target)
+                .field("stamp", stamp)
+                .finish(),
+            Entry::Directory { mode, stamp } => f
+                .debug_struct("Directory")
+                .field("mode", &format_args!("{mode:#o}"))
+                .field("stamp", stamp)
+                .finish(),
+        }
+    }
+}
+
+/// Lists what differs between two snapshots from [`Home::files`], one line
+/// each, sorted by path: `created <path>`, `removed <path>`, `changed
+/// <path>` (other contents, mode, target or kind) and `rewritten <path>`
+/// (a file or symlink written again with what it already held). A folder
+/// whose stamp alone moved is not listed: the entries inside it are.
+pub fn changes(before: &BTreeMap<PathBuf, Entry>, after: &BTreeMap<PathBuf, Entry>) -> Vec<String> {
+    let mut paths: Vec<&PathBuf> = before.keys().chain(after.keys()).collect();
+    paths.sort();
+    paths.dedup();
+    let mut lines = Vec::new();
+    for path in paths {
+        let what = match (before.get(path), after.get(path)) {
+            (None, Some(_)) => "created",
+            (Some(_), None) => "removed",
+            (Some(old), Some(new)) if old.substance() != new.substance() => "changed",
+            (Some(old), Some(new))
+                if old.stamp() != new.stamp() && !matches!(new, Entry::Directory { .. }) =>
+            {
+                "rewritten"
+            }
+            _ => continue,
+        };
+        lines.push(format!("{what} {}", path.display()));
+    }
+    lines
+}
+
+fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Entry>) {
     for entry in fs::read_dir(dir).expect("read folder") {
         let path = entry.expect("folder entry").path();
-        let kind = fs::symlink_metadata(&path).expect("file metadata");
-        if kind.is_dir() {
+        // `symlink_metadata` describes a symlink itself, not what it leads
+        // to.
+        let metadata = fs::symlink_metadata(&path).expect("file metadata");
+        let relative = path.strip_prefix(root).expect("inside home").to_path_buf();
+        let stamp = Stamp {
+            file_number: metadata.ino(),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+        };
+        let mode = metadata.permissions().mode() & 0o7777;
+        let found = if metadata.is_dir() {
             collect_files(root, &path, files);
+            Entry::Directory { mode, stamp }
+        } else if metadata.is_symlink() {
+            Entry::Symlink {
+                target: fs::read_link(&path).expect("read symlink"),
+                stamp,
+            }
         } else {
-            let relative = path.strip_prefix(root).expect("inside home").to_path_buf();
-            let contents = if kind.is_symlink() {
-                fs::read_link(&path)
-                    .expect("read symlink")
-                    .into_os_string()
-                    .into_encoded_bytes()
-            } else {
-                fs::read(&path).expect("read file")
-            };
-            files.insert(relative, contents);
-        }
+            Entry::File {
+                contents: fs::read(&path).expect("read file"),
+                mode,
+                stamp,
+            }
+        };
+        files.insert(relative, found);
     }
 }

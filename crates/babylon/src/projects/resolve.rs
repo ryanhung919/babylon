@@ -262,6 +262,25 @@ impl Resolver {
     }
 }
 
+/// The main checkout of the git repository `path` is in: the folder that
+/// holds the repository's own `.git` folder, even when `path` is inside a
+/// linked worktree somewhere else. `None` when `path` is in no repository,
+/// or in one with no main checkout to name (a bare repository).
+pub fn main_checkout_of(path: &Path) -> Option<PathBuf> {
+    let worktree = real_path(path)
+        .ancestors()
+        .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
+        .find_map(worktree_at)?;
+    match worktree.kind {
+        WorktreeKind::Main => Some(worktree.root),
+        // A linked worktree's common directory is the main checkout's
+        // `.git` folder.
+        WorktreeKind::Linked => (worktree.common_dir.file_name()? == ".git")
+            .then(|| worktree.common_dir.parent().map(Path::to_path_buf))
+            .flatten(),
+    }
+}
+
 /// The worktree whose top folder is `folder`, if `folder` holds a usable
 /// `.git` folder or file.
 fn worktree_at(folder: &Path) -> Option<Worktree> {
