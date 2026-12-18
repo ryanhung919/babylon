@@ -1204,3 +1204,56 @@ fn the_registered_command_answers_a_hook_and_never_crashes_on_a_damaged_installa
     assert!(!home.read(SETTINGS).contains(&machine.command()));
     assert_eq!(hook(&tool_use).code, Some(127));
 }
+
+#[test]
+fn no_environment_variable_moves_what_install_writes() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    let elsewhere = home.folder("elsewhere");
+    let other_checkout = home.git_repo("Other/babylon");
+    home.registry(&other_checkout, "projects_root = \"~/Other\"\n");
+
+    let outcome = home
+        .run(&machine.babylon, ["install"])
+        .env("XDG_BIN_HOME", elsewhere.join("bin"))
+        .env("XDG_DATA_HOME", elsewhere.join("data"))
+        .env("XDG_STATE_HOME", elsewhere.join("state"))
+        .env("XDG_CONFIG_HOME", elsewhere.join("config"))
+        .env("BABYLON_ROOT", &other_checkout)
+        .run_within(DEADLINE);
+
+    ok(outcome);
+    let release = machine.release();
+    assert_eq!(fs::read_dir(&elsewhere).expect("read").count(), 0);
+    assert_eq!(
+        home.read(RECORD),
+        format!(
+            "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
+            machine.checkout.display()
+        )
+    );
+    assert_eq!(home.read(SETTINGS), machine.owner_installed());
+    assert!(home.join(".local/bin/babylon").exists());
+}
+
+#[test]
+fn a_settings_symlink_that_leads_nowhere_yet_gets_its_file_and_stays_a_symlink() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.folder("dotfiles");
+    let link = home.symlink(Path::new("../dotfiles/claude.json"), SETTINGS);
+
+    ok(machine.install());
+
+    assert_eq!(
+        fs::read_link(&link).expect("still a symlink"),
+        Path::new("../dotfiles/claude.json")
+    );
+    let created: serde_json::Value =
+        serde_json::from_str(&home.read("dotfiles/claude.json")).expect("valid JSON");
+    assert_eq!(
+        created["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        machine.command()
+    );
+    assert_eq!(home.mode("dotfiles/claude.json"), 0o600);
+}
