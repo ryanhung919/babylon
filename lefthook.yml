@@ -1,0 +1,20 @@
+# Git hooks, run by lefthook (ADR 0015). `just setup` activates them.
+# They catch format and lint problems before a commit; tests stay in `just check`.
+# Without lefthook installed, commits still go through unchecked.
+pre-commit:
+  jobs:
+    # Checks only the staged Rust files. Fix with `just fmt`.
+    - name: format
+      glob: "*.rs"
+      run: rustfmt --edition 2024 --check {staged_files}
+
+    # clippy checks whole crates, so this lints the workspace, and only
+    # when a staged file could change the result. In lefthook's globs `*`
+    # also matches `/`, so these match files in any directory.
+    - name: lint
+      glob:
+        - "*.rs"
+        - "*Cargo.toml"
+        - "Cargo.lock"
+        - "rust-toolchain.toml"
+      run: just lint
