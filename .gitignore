@@ -3,3 +3,4 @@
 # Final build output. Intermediate build files live outside the repository,
 # under ~/.cargo/build/ (see README).
 /target/
+.claude/worktrees
