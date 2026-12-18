@@ -1,0 +1,262 @@
+//! The process-boundary test harness every Babylon test uses.
+//!
+//! A test builds a [`Home`]: a temporary home directory it fills with a
+//! projects root, git repositories, worktrees, a registry, an install record
+//! and a Claude settings file. It then runs the built `babylon` binary with
+//! that directory as `HOME` and checks only what the binary prints, how it
+//! exits and which files it leaves behind. Nothing here reaches inside the
+//! binary, so its internals can change freely.
+//!
+//! Each file in `tests/` is compiled as its own program and includes this
+//! module with `mod support;`. A program that uses only some helpers would
+//! warn about the rest, hence the `allow` below.
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// The registry's path inside a Babylon checkout.
+pub const REGISTRY: &str = "config/projects.toml";
+
+/// The install record's path inside the home directory.
+pub const INSTALL_RECORD: &str = ".local/state/babylon/install.toml";
+
+/// The environment variable that names a development checkout when there is
+/// no install record.
+pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
+
+/// A temporary home directory, deleted when the test ends.
+pub struct Home {
+    root: PathBuf,
+}
+
+impl Home {
+    /// Creates an empty temporary home directory.
+    pub fn new() -> Home {
+        // Tests run in parallel, so each home gets a name no other test uses:
+        // this process's ID plus a counter.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "babylon-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let root = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create the temporary home");
+        // On macOS the temporary folder is reached through a symlink
+        // (/var -> /private/var). Resolving it once here means every path a
+        // test writes in an expectation is the real one.
+        let root = root.canonicalize().expect("resolve the temporary home");
+        Home { root }
+    }
+
+    /// The home directory itself.
+    pub fn path(&self) -> &Path {
+        &self.root
+    }
+
+    /// A path inside the home directory, such as `Projects/nodal`.
+    pub fn join(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    /// Creates a folder (and its parents) that is not a git repository.
+    pub fn folder(&self, relative: &str) -> PathBuf {
+        let path = self.join(relative);
+        fs::create_dir_all(&path).expect("create folder");
+        path
+    }
+
+    /// Writes a file (creating its folders) and returns its path.
+    pub fn write(&self, relative: &str, contents: &str) -> PathBuf {
+        let path = self.join(relative);
+        write_file(&path, contents);
+        path
+    }
+
+    /// Creates a git repository with `git init` and returns its path.
+    pub fn git_repo(&self, relative: &str) -> PathBuf {
+        let path = self.folder(relative);
+        self.git(&path, ["init", "--quiet", "--initial-branch=main"]);
+        path
+    }
+
+    /// Adds a linked worktree of `repo` at `relative`, the way
+    /// `git worktree add` does, and returns its path.
+    pub fn worktree(&self, repo: &Path, relative: &str) -> PathBuf {
+        let path = self.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create the worktree's parent");
+        }
+        // A worktree needs a commit to check out.
+        self.git(
+            repo,
+            [
+                "-c",
+                "user.name=Babylon Test",
+                "-c",
+                "user.email=test@babylon.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "--message=initial",
+            ],
+        );
+        let target = path.to_str().expect("UTF-8 worktree path");
+        self.git(repo, ["worktree", "add", "--quiet", "--detach", target]);
+        path
+    }
+
+    /// Writes the registry into the Babylon checkout at `checkout`.
+    pub fn registry(&self, checkout: &Path, contents: &str) -> PathBuf {
+        let path = checkout.join(REGISTRY);
+        write_file(&path, contents);
+        path
+    }
+
+    /// Writes an install record naming `checkout` as the canonical checkout,
+    /// as `babylon install` will.
+    pub fn install_record(&self, checkout: &Path) -> PathBuf {
+        let record = format!(
+            "checkout = \"{}\"\ninstallation_id = \"test-installation\"\nversion = \"0.1.0\"\n",
+            checkout.display()
+        );
+        self.write(INSTALL_RECORD, &record)
+    }
+
+    /// Writes the user-level Claude Code settings file.
+    pub fn claude_settings(&self, json: &str) -> PathBuf {
+        self.write(".claude/settings.json", json)
+    }
+
+    /// Prepares a run of the built `babylon` binary with this home.
+    pub fn babylon<I, S>(&self, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_babylon"));
+        // Start from an empty environment so nothing from the machine
+        // running the tests (a real BABYLON_ROOT, say) leaks in.
+        command
+            .env_clear()
+            .env("HOME", &self.root)
+            .current_dir(&self.root)
+            .args(args);
+        Run { command }
+    }
+
+    /// Every file under the home directory with its contents, keyed by path
+    /// relative to the home. Compare two of these to show a command changed
+    /// nothing, or exactly what it changed.
+    pub fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = BTreeMap::new();
+        collect_files(&self.root, &self.root, &mut files);
+        files
+    }
+
+    /// Runs git in `dir`, isolated from the real machine's git configuration.
+    fn git<I, S>(&self, dir: &Path, args: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let output = Command::new("git")
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &self.root)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+/// One prepared run of the binary. Add arguments or environment, then call
+/// [`Run::run`].
+pub struct Run {
+    command: Command,
+}
+
+impl Run {
+    /// Names a development checkout through the development override.
+    pub fn dev_override(mut self, checkout: &Path) -> Run {
+        self.command.env(DEV_OVERRIDE, checkout);
+        self
+    }
+
+    /// Sets one more environment variable.
+    pub fn env(mut self, key: &str, value: impl AsRef<OsStr>) -> Run {
+        self.command.env(key, value);
+        self
+    }
+
+    /// Runs the binary to completion. Standard input is empty, so a command
+    /// that tried to prompt would read end-of-file instead of waiting.
+    pub fn run(mut self) -> Outcome {
+        let output = self
+            .command
+            .stdin(Stdio::null())
+            .output()
+            .expect("babylon runs");
+        Outcome {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("UTF-8 stdout"),
+            stderr: String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+        }
+    }
+}
+
+/// What a run of the binary produced.
+#[derive(Debug)]
+pub struct Outcome {
+    /// The exit status, or `None` if a signal killed the process.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+fn write_file(path: &Path, contents: &str) {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create the file's folder");
+    }
+    fs::write(path, contents).expect("write file");
+}
+
+fn collect_files(root: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+    for entry in fs::read_dir(dir).expect("read folder") {
+        let path = entry.expect("folder entry").path();
+        let kind = fs::symlink_metadata(&path).expect("file metadata");
+        if kind.is_dir() {
+            collect_files(root, &path, files);
+        } else {
+            let relative = path.strip_prefix(root).expect("inside home").to_path_buf();
+            let contents = if kind.is_symlink() {
+                fs::read_link(&path)
+                    .expect("read symlink")
+                    .into_os_string()
+                    .into_encoded_bytes()
+            } else {
+                fs::read(&path).expect("read file")
+            };
+            files.insert(relative, contents);
+        }
+    }
+}

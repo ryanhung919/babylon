@@ -1,0 +1,177 @@
+//! Reading and validating the registry, `config/projects.toml` (ADR 0018).
+//!
+//! The registry lists only what location cannot tell: the projects root,
+//! projects outside it, overrides for projects inside it, and folders to
+//! ignore. A registry that breaks any rule here is rejected whole, with a
+//! message naming the first problem found.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::toml_problem;
+
+/// The registry's path inside a Babylon checkout.
+pub const PATH: &str = "config/projects.toml";
+
+/// A registry that passed validation, with every path made absolute.
+pub struct Registry {
+    pub projects_root: PathBuf,
+    /// Folder names directly under the projects root that are not projects.
+    pub ignore: Vec<String>,
+    pub entries: Vec<Entry>,
+}
+
+/// One `[[project]]` entry: a project outside the projects root, or an
+/// override for one inside it.
+pub struct Entry {
+    pub id: String,
+    pub path: PathBuf,
+    pub description: Option<String>,
+}
+
+/// The file as written. `deny_unknown_fields` turns a misspelt key into an
+/// error instead of silently ignoring it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct File {
+    projects_root: String,
+    #[serde(default)]
+    ignore: Vec<String>,
+    #[serde(default, rename = "project")]
+    projects: Vec<FileEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileEntry {
+    id: Option<String>,
+    path: String,
+    description: Option<String>,
+    #[expect(
+        dead_code,
+        reason = "accepted and type-checked now; command policy reads it later"
+    )]
+    package_manager: Option<String>,
+}
+
+/// Reads the registry from `checkout`. `home` expands a leading `~`.
+///
+/// The error is a one-line description of what is wrong, naming the file.
+pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
+    let path = checkout.join(PATH);
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read the registry {}: {error}", path.display()))?;
+    parse(&text, home)
+        .and_then(|registry| check_one_entry_per_folder(&registry).map(|()| registry))
+        .map_err(|problem| format!("the registry {} is invalid: {problem}", path.display()))
+}
+
+/// Refuses two entries that name the same folder in different spellings,
+/// such as through a symlink or in another case. Entries whose folder does
+/// not exist are left to the caller, which reports them.
+fn check_one_entry_per_folder(registry: &Registry) -> Result<(), String> {
+    let mut seen: HashMap<(u64, u64), &Entry> = HashMap::new();
+    for entry in &registry.entries {
+        let Some(place) = super::location(&entry.path) else {
+            continue;
+        };
+        if let Some(first) = seen.insert(place, entry) {
+            return Err(format!(
+                "projects `{}` ({}) and `{}` ({}) are the same folder",
+                first.id,
+                first.path.display(),
+                entry.id,
+                entry.path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse(text: &str, home: &Path) -> Result<Registry, String> {
+    let file: File = toml::from_str(text).map_err(|error| toml_problem::describe(text, &error))?;
+
+    let projects_root =
+        expand(&file.projects_root, home).map_err(|problem| format!("projects_root {problem}"))?;
+
+    for name in &file.ignore {
+        if !is_folder_name(name) {
+            return Err(format!(
+                "ignore entry `{name}` is not a folder name; list folder names directly under the projects root"
+            ));
+        }
+    }
+
+    let mut entries = Vec::with_capacity(file.projects.len());
+    let mut ids = HashSet::new();
+    let mut paths = HashSet::new();
+    for entry in file.projects {
+        let path =
+            expand(&entry.path, home).map_err(|problem| format!("project path {problem}"))?;
+        // Without an ID, a project is named after its folder, as one found
+        // by location would be.
+        let id = match entry.id {
+            Some(id) => id,
+            None => match path.file_name().and_then(|name| name.to_str()) {
+                Some(name) => name.to_string(),
+                None => {
+                    return Err(format!(
+                        "project path `{}` has no folder name to use as its ID; give it an id",
+                        entry.path
+                    ));
+                }
+            },
+        };
+        if !is_folder_name(&id) || id.chars().any(char::is_whitespace) {
+            return Err(format!(
+                "project ID `{id}` is not valid; an ID is a non-empty name without spaces or slashes"
+            ));
+        }
+        if !ids.insert(id.clone()) {
+            return Err(format!("two projects have the ID `{id}`"));
+        }
+        if !paths.insert(path.clone()) {
+            return Err(format!("two projects have the path `{}`", entry.path));
+        }
+        let description = entry.description.as_deref().and_then(super::one_line);
+        entries.push(Entry {
+            id,
+            path,
+            description,
+        });
+    }
+
+    Ok(Registry {
+        projects_root,
+        ignore: file.ignore,
+        entries,
+    })
+}
+
+/// Makes a registry path absolute: `~` and `~/...` are relative to the home
+/// directory, and any other path must already be absolute. Trailing slashes
+/// and `.` parts are dropped so equal paths compare equal.
+fn expand(raw: &str, home: &Path) -> Result<PathBuf, String> {
+    let path = if raw == "~" {
+        home.to_path_buf()
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        home.join(rest)
+    } else if Path::new(raw).is_absolute() {
+        PathBuf::from(raw)
+    } else {
+        return Err(format!(
+            "`{raw}` is neither an absolute path nor a path starting with ~/"
+        ));
+    };
+    if path.components().any(|part| part == Component::ParentDir) {
+        return Err(format!("`{raw}` must not contain `..`"));
+    }
+    Ok(path.components().collect())
+}
+
+fn is_folder_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/')
+}

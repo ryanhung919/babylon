@@ -25,8 +25,23 @@ fn unknown_argument_is_a_usage_error() {
 
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "usage: babylon --version\n"
+    // The first line names the problem; the usage text follows it.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("babylon: unknown command `--no-such-flag`\nusage: babylon <command>\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn no_command_is_a_usage_error() {
+    let output = babylon().output().expect("babylon runs");
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.starts_with("babylon: no command given\nusage: babylon <command>\n"),
+        "{stderr}"
     );
 }
