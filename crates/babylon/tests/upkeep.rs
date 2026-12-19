@@ -2,9 +2,11 @@
 //!
 //! Every test runs upkeep against a stand-in checkout: a scratch git
 //! repository whose `justfile` has a `live` recipe that only leaves marks
-//! in the scratch home, and passes, fails or waits as files in that home
-//! say. Like the real recipe it needs a `.git` (it asks git for the commit
-//! it runs on) and the `PATH` and Claude Code version upkeep gives it. No
+//! in the scratch home, and waits while a file in that home says to. A
+//! failing suite is tested inside the binary (`upkeep::tests`), where the
+//! minute between its two runs can be shortened. Like the real recipe it
+//! needs a `.git` (it asks git for the commit it runs on) and the `PATH`
+//! and Claude Code version upkeep gives it. No
 //! test starts a real Claude Code session: `~/.local/bin/claude` is a
 //! symlink into a `versions` folder, as Claude Code's installer makes it,
 //! to a script that only prints its version. Upkeep starts with only the
@@ -37,16 +39,14 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// The stand-in `live` recipe. It appends the stamp file of the folder it
 /// runs in to `~/live-runs` and the commit git sees there to
 /// `~/live-commits`, writes down the `PATH`, `BABYLON_LIVE_CLAUDE_VERSION`
-/// and `claude --version` it was given, then fails when `~/live-fails`
-/// exists, and waits while `~/live-holds` exists.
+/// and `claude --version` it was given, then waits while `~/live-holds`
+/// exists, and passes.
 const JUSTFILE: &str = "live:\n    cat stamp.txt >> \"$HOME/live-runs\"\n    \
                         git rev-parse HEAD >> \"$HOME/live-commits\"\n    \
                         printf '%s\\n' \"$PATH\" > \"$HOME/live-path\"\n    \
                         printf '%s\\n' \"${BABYLON_LIVE_CLAUDE_VERSION:-unset}\" \
                         > \"$HOME/live-version\"\n    \
                         claude --version > \"$HOME/live-claude\"\n    \
-                        test ! -e \"$HOME/live-fails\" || { echo \"case lifecycle: the tool call \
-                        did not run\"; exit 1; }\n    \
                         while [ -e \"$HOME/live-holds\" ]; do sleep 0.05; done\n";
 
 /// When every commit of the stand-in checkout was made, long before any
@@ -280,39 +280,25 @@ fn a_passing_suite_is_recorded_and_not_run_again_for_the_same_pair() {
     assert_eq!(machine.notice(), None);
 }
 
+/// A failure is recorded only after `just live` fails twice, a minute
+/// apart, and nothing outside the binary can shorten that minute. So the
+/// failed result here is written by hand; how a failing suite is run twice
+/// and recorded is tested inside the binary (`upkeep::tests`).
 #[test]
-fn a_failing_suite_is_recorded_with_a_summary_and_a_log_and_retried_only_with_now() {
+fn a_failed_pair_is_run_again_only_after_six_hours_or_with_now() {
     let machine = Machine::new();
-    machine.home.write("live-fails", "");
-
-    let first = machine.upkeep(&[]);
-
-    // A failed suite is a recorded result, not an upkeep error.
-    assert_succeeds(&first, "failed");
-    assert!(
-        first
-            .stdout
-            .contains("case lifecycle: the tool call did not run"),
-        "{first:?}"
-    );
-    assert_eq!(machine.runs(), ["installed"]);
-    let record = machine.home.read(RECORD);
-    assert!(record.contains("result = \"failed\""), "{record}");
-    assert!(
-        record.contains("summary = \"case lifecycle: the tool call did not run\""),
-        "{record}"
-    );
     let log = machine.home.join(".local/state/babylon/upkeep/live.log");
-    assert!(
-        record.contains(&format!("log = \"{}\"", log.display())),
-        "{record}"
-    );
-    let logged = fs::read_to_string(&log).expect("the log");
-    assert!(
-        logged.contains("case lifecycle: the tool call did not run"),
-        "{logged}"
-    );
-
+    let failed_at = |seconds: u64| {
+        result(
+            &machine,
+            &format!(
+                "result = \"failed\"\nfinished_at = {seconds}\n\
+                 summary = \"case lifecycle: the tool call did not run\"\nlog = \"{}\"\n",
+                log.display()
+            ),
+        );
+    };
+    failed_at(seconds_now());
     let notice = machine.notice().expect("a notice");
     assert!(
         notice.starts_with("Babylon is unhealthy (claude-code-version): "),
@@ -323,17 +309,19 @@ fn a_failing_suite_is_recorded_with_a_summary_and_a_log_and_retried_only_with_no
         "{notice}"
     );
 
-    // Within six hours, no second run.
-    let again = machine.upkeep(&[]);
-    assert_succeeds(&again, "not run again");
-    assert_eq!(machine.runs(), ["installed"]);
+    // Within six hours, no run.
+    assert_succeeds(&machine.upkeep(&[]), "not run again");
+    assert!(machine.runs().is_empty());
 
     // `--now` runs it, and a pass replaces the failure.
-    fs::remove_file(machine.home.join("live-fails")).expect("remove");
-    let now = machine.upkeep(&["--now"]);
-    assert_succeeds(&now, "passed");
-    assert_eq!(machine.runs(), ["installed", "installed"]);
+    assert_succeeds(&machine.upkeep(&["--now"]), "passed");
+    assert_eq!(machine.runs(), ["installed"]);
     assert_eq!(machine.notice(), None);
+
+    // After six hours it runs without being asked.
+    failed_at(seconds_now() - 6 * 60 * 60 - 60);
+    assert_succeeds(&machine.upkeep(&[]), "passed");
+    assert_eq!(machine.runs(), ["installed", "installed"]);
 }
 
 #[test]
