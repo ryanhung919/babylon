@@ -110,7 +110,7 @@ live: build
 install: build check bench-work
     target/release/babylon install --launchd
 
-# Unload the upkeep job, then remove Babylon's hooks, job file and installed releases
+# Remove Babylon's managed hook entries, then unload the upkeep job and remove its file, then remove the installed programs
 uninstall:
     #!/usr/bin/env bash
     set -euo pipefail
