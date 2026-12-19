@@ -280,22 +280,39 @@ fn the_install_record_is_followed_when_its_registry_is_invalid_and_the_override_
     );
 }
 
+/// ADR 0009: with neither a valid registry nor a compatible snapshot (here,
+/// none at all), every enforcement hook fails closed, in every directory.
+/// Without a registry nothing says where the projects root is or which
+/// repositories are listed, so not even an unrelated repository can be shown
+/// to be outside every project. Session start is a lifecycle hook and stays
+/// silent. `tests/snapshot.rs` covers the snapshot standing in.
 #[test]
-fn an_invalid_registry_blocks_every_tool_but_leaves_session_start_silent() {
+fn with_neither_a_valid_registry_nor_a_snapshot_every_tool_blocks_everywhere() {
     let (home, checkout) = installed();
     home.registry(&checkout, "projects_root = [not toml\n");
-    // Even outside any project: scope cannot be decided without the registry.
-    let cwd = home.join("Elsewhere/unrelated");
 
-    for name in TOOL_FIXTURES {
-        let out = hook(&home, fixture(&home, name, &cwd));
-        assert_blocks(&out, name);
-        assert!(out.stderr.contains("registry"), "{name}: {}", out.stderr);
+    for dir in [
+        "Elsewhere/unrelated",
+        "Projects/dragunov",
+        "SMU/x-men",
+        "Projects/scratch",
+        "Projects/babylon",
+    ] {
+        let cwd = home.join(dir);
+        for name in TOOL_FIXTURES {
+            let out = hook(&home, fixture(&home, name, &cwd));
+            assert_blocks(&out, &format!("{name} in {dir}"));
+            assert!(
+                out.stderr.contains("registry") && out.stderr.contains("snapshot"),
+                "{name} in {dir}: {}",
+                out.stderr
+            );
+        }
+        assert_silent(
+            &hook(&home, fixture(&home, "session-start", &cwd)),
+            &format!("session start in {dir}"),
+        );
     }
-    assert_silent(
-        &hook(&home, fixture(&home, "session-start", &cwd)),
-        "session start",
-    );
 }
 
 // Payloads that cannot be read (ADR 0005: no input may crash the hook into
