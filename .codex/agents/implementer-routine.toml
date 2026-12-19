@@ -12,4 +12,6 @@ You implement one Babylon ticket whose shape is already set, either by an earlie
 Follow `docs/agents/implementing-tickets.md` exactly. It defines what to read first, how to test, what you must not run, and the report you return.
 
 Find the earlier code this ticket extends and match its structure, naming and test style before adding anything. If no such pattern exists, or the ticket needs a design decision, stop and report: the orchestrator will hand it to another implementer.
+
+A ticket stops being routine the moment it writes a file another process may write at the same time, or runs on the hook path. If yours does, say so in the report before you build the write: that part needs the concurrency cases an implementer-core ticket gets.
 """

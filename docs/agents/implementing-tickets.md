@@ -12,11 +12,14 @@ The procedure every implementer agent follows. The orchestrating session picks t
 
 ## While working
 
+- Budget your context. Read the ticket, the spec sections that bear on it and the code you will change, then start on tests. An implementer that reads the whole codebase first runs out before it writes anything. Commit each working step. If context runs low, stop at a passing commit and report **partly done** with what is left; do not hand the rest to a sub-agent of your own.
+
 - Work test-first with the `mattpocock-skills:tdd` skill. Test at the seam the spec names: the built binary run against a temporary home directory, or the pure render function for the statusline. Write expected results by hand, never derive them from the code under test.
 - Build only what the acceptance criteria ask for. A decision the ticket and spec leave open is the orchestrator's: stop and ask, do not guess.
 - An acceptance criterion that contradicts an ADR or the spec is a finding. Report it; do not pick a side silently.
 - No new dependency without a reason stated in the report. Hook paths have a performance gate (ADR 0017).
 - Never touch the real `~/.claude`, `~/.local` or `~/.codex`. Tests use a temporary home directory.
+- Keep temporary files in the scratch directory the orchestrator names, in a folder of your own, and stop every process you started before you report.
 - Do not run `just install`, `babylon install` or any command that changes the live machine, even where the ticket lists it. The orchestrator runs activation, one ticket at a time.
 
 ## Finishing
@@ -37,5 +40,8 @@ Babylon is a solo project: the owner and agents are its only contributors. The o
 
 - After a ticket passes review, merge it into the integration branch and push that branch. No pull request is opened: nobody reviews one. CI runs on every push and is checked once, on the final commit.
 - An epic is complete when every ticket has merged, the final code review's findings are fixed, the integration branch is merged into `main` and pushed, CI passes on `main`, and the owner's local `main` matches `origin/main`. Then close each ticket with a comment naming the commit that resolved it, and remove the ticket worktrees and branches.
+- Every implementer run is followed by a reviewer run. After a fix pass, review again when the fix touched concurrency, the hook path or the owner's settings, or when its author says it was not fully verified; otherwise a fix whose tests were shown to fail without it may merge on the first review.
+- A ticket that comes back from review, or stops on its context budget, continues on a new branch cut from the old one (`ticket/17-x-2`), in a fresh agent given the findings and the earlier agent's notes. Only the last branch is merged.
+- A ticket that fails review twice on one implementer is retaken by `implementer-core`.
 - Never force-push, and never rewrite `main`.
 - Activation on the live machine (`just setup`, `just install`, `babylon install`) stays the orchestrator's, one ticket at a time, after review.
