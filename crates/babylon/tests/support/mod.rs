@@ -33,6 +33,50 @@ pub const INSTALL_RECORD: &str = ".local/state/babylon/install.toml";
 /// no install record.
 pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
 
+/// The release [`Home::installed_release`] installs the binary under test
+/// as, and the installation identity it records: that release, a dot and a
+/// nonce of sixteen hexadecimal digits. Both written by hand.
+pub const RELEASE: &str = "0.1.0-00000000000000ab";
+pub const INSTALLATION: &str = "0.1.0-00000000000000ab.00000000000000a1";
+
+/// `text` with the nonce of the one installation identity in it replaced
+/// by `<nonce>`, so that an install record or a snapshot can be compared
+/// with text written by hand. The nonce differs from run to run; this
+/// checks only its shape: a dot, then sixteen hexadecimal digits, at the
+/// end of the identity.
+#[track_caller]
+pub fn without_nonce(text: &str) -> String {
+    let (nonce, at) = nonce_in(text);
+    format!("{}<nonce>{}", &text[..at], &text[at + nonce.len()..])
+}
+
+/// The nonce of the one installation identity in `text`.
+#[track_caller]
+pub fn nonce_of(text: &str) -> String {
+    nonce_in(text).0
+}
+
+#[track_caller]
+fn nonce_in(text: &str) -> (String, usize) {
+    let found: Vec<(String, usize)> = text
+        .match_indices('.')
+        .filter_map(|(dot, _)| {
+            let nonce = text.get(dot + 1..dot + 17)?;
+            let ends = matches!(text[dot + 17..].chars().next(), Some('"' | '\n'));
+            let hex = nonce
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+            (hex && ends).then(|| (nonce.to_string(), dot + 1))
+        })
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "not exactly one installation identity in {text:?}"
+    );
+    found[0].clone()
+}
+
 /// A temporary home directory, deleted when the test ends.
 pub struct Home {
     root: PathBuf,
@@ -208,6 +252,34 @@ impl Home {
         self.write(INSTALL_RECORD, &record)
     }
 
+    /// Makes this home one where the binary under test is the installed
+    /// release [`RELEASE`]: a copy of it stands in that release's folder,
+    /// and the install record names `checkout` and the identity
+    /// [`INSTALLATION`]. Run that copy with [`Home::installed_babylon`]. A
+    /// program trusts the recorded identity only when it runs from the
+    /// release the identity names, so tests of state tagged with it (the
+    /// registry snapshot) need this and not [`Home::install_record`].
+    pub fn installed_release(&self, checkout: &Path) -> PathBuf {
+        let folder = self.folder(&format!(".local/share/babylon/releases/{RELEASE}"));
+        place_binary_under_test(&folder.join("babylon"));
+        let record = format!(
+            "checkout = \"{}\"\ninstallation_id = \"{INSTALLATION}\"\nversion = \"0.1.0\"\n",
+            checkout.display()
+        );
+        self.write(INSTALL_RECORD, &record)
+    }
+
+    /// Prepares a run of the copy [`Home::installed_release`] put in the
+    /// release folder, as [`Home::babylon`] does for the binary itself.
+    pub fn installed_babylon<I, S>(&self, args: I) -> Run
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let binary = self.join(&format!(".local/share/babylon/releases/{RELEASE}/babylon"));
+        self.run(&binary, args)
+    }
+
     /// Writes the user-level Claude Code settings file.
     pub fn claude_settings(&self, json: &str) -> PathBuf {
         self.write(".claude/settings.json", json)
@@ -296,12 +368,14 @@ impl Home {
     /// copy of the binary under test, and `target/release/statusline` is a
     /// stand-in holding `statusline`. Returns the path of the `babylon`
     /// copy, to run with [`Home::run`]. `babylon install` installs the
-    /// build it is run from, so tests of it run this copy.
+    /// build it is run from, so tests of it run this copy. A copy already
+    /// there is replaced by a new file, never written over: see
+    /// [`place_binary_under_test`].
     pub fn release_build(&self, checkout: &Path, statusline: &str) -> PathBuf {
         let folder = checkout.join("target/release");
         fs::create_dir_all(&folder).expect("create the build folder");
         let babylon = folder.join("babylon");
-        fs::copy(env!("CARGO_BIN_EXE_babylon"), &babylon).expect("copy the babylon binary");
+        place_binary_under_test(&babylon);
         let stand_in = folder.join("statusline");
         fs::write(&stand_in, statusline).expect("write the statusline stand-in");
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755))
@@ -356,6 +430,26 @@ impl Drop for Home {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+/// Puts a copy of the binary under test at `path`, replacing whatever is
+/// there in one step.
+///
+/// The copy is written under a temporary name and renamed into place. It
+/// must not be written over a file at `path`: when that file is a program
+/// that has already run, macOS remembers its code signature, finds the
+/// changed bytes do not match and kills the next run of it with a signal.
+/// A rename gives the path a new file, which the system checks afresh.
+fn place_binary_under_test(path: &Path) {
+    // Unique among the threads of this process and among test processes.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let temporary = path.with_file_name(format!(
+        ".babylon-under-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::copy(env!("CARGO_BIN_EXE_babylon"), &temporary).expect("copy the babylon binary");
+    fs::rename(&temporary, path).expect("move the babylon binary into place");
 }
 
 /// One prepared run of the binary. Add arguments or environment, then call

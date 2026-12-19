@@ -3,10 +3,15 @@
 //!
 //! A Cargo *benchmark* with its own `main` (`harness = false` in
 //! `Cargo.toml`) instead of the default test harness. It runs the release
-//! `babylon` binary it is given against a temporary home that holds an
-//! install record and a registry, feeding it a recorded `PreToolUse`
-//! payload from a project directory, so the hook takes the real in-scope
-//! path and decides "allow, no output".
+//! `babylon` binary it is given against a temporary home laid out as
+//! `babylon install` leaves one: the binary copied into a release folder,
+//! the stable symlink `~/.local/bin/babylon` leading to it, an install
+//! record whose installation identity names that release, a registry, and
+//! the registry snapshot an earlier hook wrote. It runs the stable symlink,
+//! as Claude Code does, feeding it a recorded `PreToolUse` payload from a
+//! project directory, so the hook takes the real in-scope path: it trusts
+//! the identity, compares the live registry with the snapshot, writes
+//! nothing and decides "allow, no output".
 //!
 //! Three things are measured, because load on the machine moves them very
 //! differently:
@@ -69,6 +74,16 @@ const PAYLOAD: &str = concat!(
     "/tests/fixtures/claude-code/2.1.352/pre-tool-use-bash.json"
 );
 const REGISTRY: &str = "projects_root = \"~/Projects\"\nignore = []\n";
+
+/// The release the fixture's binary is installed as: a version, a hyphen and
+/// a fingerprint, as `babylon install` names one.
+const RELEASE: &str = "0.1.0-00000000000be4c4";
+
+/// The installation identity the install record names: the release, a dot
+/// and a nonce of sixteen lowercase hexadecimal digits. Only an identity of
+/// this shape, naming the release the hook runs from, is trusted, and only
+/// then does the hook compare the registry with its snapshot.
+const INSTALLATION_ID: &str = "0.1.0-00000000000be4c4.0123456789abcdef";
 
 /// The committed baseline file.
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/baseline.toml");
@@ -135,19 +150,23 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
         Mode::Full | Mode::Work => Some(read_baseline()?),
     };
 
-    let fixture = Fixture::new()?;
-    fixture.check_in_scope(binary)?;
+    let fixture = Fixture::new(binary)?;
+    // What is measured from here on: the stable symlink, which leads to the
+    // copy of `binary` in the release folder.
+    let hook = fixture.stable_symlink();
+    fixture.check_in_scope(&hook)?;
+    fixture.check_snapshot(&hook)?;
     let empty = fixture.build_empty_program()?;
     println!("Babylon hook performance, {}\n", binary.display());
 
     // Work done.
-    let hook_work = measure_work(&fixture, binary)?;
+    let hook_work = measure_work(&fixture, &hook)?;
     let empty_work = measure_work(&fixture, &empty)?;
 
     // Time. Not needed for the install gate (work done only).
     let timing = match mode {
         Mode::Work => None,
-        Mode::Full | Mode::Record => Some(measure_time(&fixture, binary, &empty)?),
+        Mode::Full | Mode::Record => Some(measure_time(&fixture, &hook, &empty)?),
     };
 
     let measured = Measured {
@@ -185,7 +204,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                         "\nFirst attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)"
                     );
                     std::thread::sleep(Duration::from_secs(REMEASURE_WAIT_SECONDS));
-                    let again = measure_work(&fixture, binary)?;
+                    let again = measure_work(&fixture, &hook)?;
                     println!(
                         "  second attempt: instructions {} (median {}), peak memory {} bytes",
                         again.instructions, again.median_instructions, again.peak_memory
@@ -234,8 +253,10 @@ fn read_baseline() -> Result<Baseline, String> {
 // The temporary home.
 
 /// A temporary home directory holding what a hook run needs, deleted when
-/// the run ends: a Babylon checkout with a registry, the install record that
-/// names it, and a project directory the payload's `cwd` points at.
+/// the run ends: an installed release and its stable symlink, a Babylon
+/// checkout with a registry, the install record that names both, and a
+/// project directory the payload's `cwd` points at. The registry snapshot
+/// is written by the first hook run ([`Fixture::check_snapshot`]).
 struct Fixture {
     home: PathBuf,
     /// The recorded payload with the home and project folder filled in.
@@ -243,7 +264,8 @@ struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Result<Fixture, String> {
+    /// A fixture with `binary` installed in it.
+    fn new(binary: &Path) -> Result<Fixture, String> {
         // A fixed place, not `std::env::temp_dir()`: the program reads paths,
         // so a longer or shorter home would shift the instruction count a
         // little, and the baseline would then depend on the machine's
@@ -260,11 +282,41 @@ impl Fixture {
             payload: home.join("payload.json"),
             home,
         };
-        fixture.populate()?;
+        fixture.populate(binary)?;
         Ok(fixture)
     }
 
-    fn populate(&self) -> Result<(), String> {
+    /// `~/.local/bin/babylon`, the stable symlink Claude Code's hook entry
+    /// runs.
+    fn stable_symlink(&self) -> PathBuf {
+        self.home.join(".local/bin/babylon")
+    }
+
+    fn populate(&self, binary: &Path) -> Result<(), String> {
+        // A copy, as install makes, not a symlink to `target/release`: the
+        // release a hook belongs to is the folder its file is in.
+        let installed = self
+            .home
+            .join(".local/share/babylon/releases")
+            .join(RELEASE)
+            .join("babylon");
+        if let Some(folder) = installed.parent() {
+            fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        fs::copy(binary, &installed).map_err(|error| {
+            format!(
+                "cannot copy {} to {}: {error}",
+                binary.display(),
+                installed.display()
+            )
+        })?;
+        let link = self.stable_symlink();
+        if let Some(folder) = link.parent() {
+            fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        std::os::unix::fs::symlink(&installed, &link)
+            .map_err(|error| format!("cannot create {}: {error}", link.display()))?;
+
         let checkout = self.home.join("Projects/babylon");
         let project = self.home.join("Projects").join(PROJECT);
         for folder in [&checkout, &project] {
@@ -275,7 +327,7 @@ impl Fixture {
         write(
             &self.home.join(".local/state/babylon/install.toml"),
             &format!(
-                "checkout = \"{}\"\ninstallation_id = \"bench\"\nversion = \"0.1.0\"\n",
+                "checkout = \"{}\"\ninstallation_id = \"{INSTALLATION_ID}\"\nversion = \"0.1.0\"\n",
                 checkout.display()
             ),
         )?;
@@ -314,6 +366,49 @@ impl Fixture {
             output.status.code(),
             String::from_utf8_lossy(&output.stderr)
         ))
+    }
+
+    /// Runs the hook once, as a hook earlier in the day would have, then
+    /// fails unless the registry snapshot exists and carries
+    /// [`INSTALLATION_ID`]. Every installed hook compares the live registry
+    /// with that snapshot; a hook that does not trust the install record's
+    /// identity skips the comparison, so a fixture whose identity no hook
+    /// would trust makes the performance gate measure a cheaper path than
+    /// the real one. With the snapshot in place, the runs measured compare
+    /// it and write nothing.
+    fn check_snapshot(&self, hook: &Path) -> Result<(), String> {
+        let output = self
+            .command(hook)?
+            .output()
+            .map_err(|error| format!("cannot run {} hook: {error}", hook.display()))?;
+        if !output.status.success() || !output.stdout.is_empty() {
+            return Err(format!(
+                "the first hook run was not a silent success (exit {:?}):\nstdout: {}\nstderr: {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let snapshot = self
+            .home
+            .join(".local/state/babylon/registry-snapshot.toml");
+        let expected = format!("# installation: {INSTALLATION_ID}");
+        match fs::read_to_string(&snapshot) {
+            Ok(text) if text.lines().any(|line| line == expected) => Ok(()),
+            Ok(text) => Err(format!(
+                "the benchmark's fixture has a registry snapshot {} that does not carry the \
+                 installation identity `{INSTALLATION_ID}`, so the hook would not compare the \
+                 registry with it and the performance gate would measure the wrong thing. It \
+                 holds:\n{text}",
+                snapshot.display()
+            )),
+            Err(error) => Err(format!(
+                "the benchmark's fixture has no registry snapshot after a hook ran ({} cannot be \
+                 read: {error}), so the hook did not trust the installation identity \
+                 `{INSTALLATION_ID}` and the performance gate would measure the wrong thing",
+                snapshot.display()
+            )),
+        }
     }
 
     fn git_init(&self, folder: &Path) -> Result<(), String> {

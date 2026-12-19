@@ -4,9 +4,9 @@
 
 # CPU instructions executed by one `babylon hook`, measured with
 # `/usr/bin/time -l` (smallest of several runs).
-instructions = 15811528
+instructions = 17475246
 # Peak memory of one hook run, in bytes.
 peak_memory = 1114448
 # The hook's median run time divided by an empty program's, from
 # runs interleaved in one session.
-time_ratio = 1.181
+time_ratio = 1.252

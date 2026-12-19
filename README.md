@@ -61,6 +61,8 @@ Agents run these; the owner never has to ([ADR 0016](docs/adr/0016-operated-by-a
 | Step | Where | What |
 | --- | --- | --- |
 | Copies the two binaries into a *release* folder | `~/.local/share/babylon/releases/<version>-<fingerprint>/` | The fingerprint is a hash of the binaries, so the same build always lands in the same folder and a new build never overwrites the one in use. |
+| *Self-tests* the new `babylon` (the *candidate*) | `~/.local/state/babylon/self-test/`, removed afterwards | Runs the candidate as Claude Code would, once for each hook payload recorded from Claude Code, in a scratch home directory with an empty environment. It must have no objection to any of them, and must still block a payload it cannot read. If it fails, the candidate is removed, nothing else changes and install exits with status 1. |
+| Keeps the release that was active reachable | `~/.local/bin/babylon-previous` | Points at the `babylon` of the *previous release*, before the new one becomes active. Releases older than the current and the previous one are removed. |
 | Points the *stable symlinks* at them | `~/.local/bin/babylon`, `~/.local/bin/statusline` | A symlink is a small file that names another file. Each is switched in one step, so it is never missing. |
 | Writes the *install record* | `~/.local/state/babylon/install.toml` | Which checkout holds the registry (the main checkout, even when the build was made in a worktree), which release is installed, and its version. |
 | Registers the hooks | `~/.claude/settings.json` | Adds one entry to `PreToolUse` and one to `SessionStart` that run `~/.local/bin/babylon hook`. The command is written exactly like that, with the `~`, on every machine: Claude Code runs a hook command through a shell, and the shell reads `~` as the home directory. Nothing in the settings names the home directory, so they stay right if it is renamed. |
@@ -75,6 +77,34 @@ Claude Code and other programs may rewrite the settings at any moment, and they 
 
 A project's own `.claude/settings.json` or `.claude/settings.local.json` can register Babylon's hook too. Babylon never edits those files. Install warns about each one, because the hook would then run twice. Uninstall refuses while any of them still registers the hook, names them and removes nothing: take the entry out of each file and run it again.
 
+## Recovering from a broken Babylon
+
+Babylon's hook runs before every tool call, and Claude Code blocks the call when the hook fails ([ADR 0005](docs/adr/0005-enforcement-hooks-fail-closed.md)). A broken `babylon` therefore stops your agents from repairing it. This is the one thing you do yourself, in a terminal. `babylon install` prints the command every time it runs:
+
+```sh
+~/.local/bin/babylon-previous rollback
+```
+
+It runs the previous release's own binary, so it works when the current one cannot even start. It points the stable symlinks back at the previous release and rewrites the install record (from a copy kept in the release folder if the record is damaged). It does not touch Claude's settings. Running it twice is harmless: `babylon-previous` stays where it is, so you end on the same release. To go forward again, install a fixed build.
+
+After a first install there is no previous release, and install prints this instead, which removes Babylon's hooks and everything it installed:
+
+```sh
+~/.local/bin/babylon uninstall
+```
+
+That needs the current binary to start. If `~/.local/bin/babylon` cannot start, run the build in the checkout instead, which does the same:
+
+```sh
+<checkout>/target/release/babylon uninstall
+```
+
+The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the two entries whose `command` is `~/.local/bin/babylon hook`, one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`.
+
+Install and rollback both write a new *installation identity* into the install record each time they change which release is active ([ADR 0009](docs/adr/0009-live-config-with-last-known-good-registry.md)): the release's name, a dot and a number used once. State Babylon keeps between runs, such as the last-known-good registry snapshot, carries it, so state from before an install or rollback is never valid after it, even when the same release becomes active again. A hook also checks that the identity names the release it runs from, and trusts no kept state otherwise. If the registry is already broken when you roll back, the snapshot belongs to the release you left, so rollback carries it over: the release you roll back to checks the registry the snapshot holds by its own rules, and if that registry passes, it becomes the snapshot of the rolled-back release and the hooks keep answering from it. If it does not pass (a newer release may accept a registry an older one rejects), or there is no snapshot, nothing is carried over, the hooks block, and rollback's warning names the two ways out, neither of which your agent can take, because its tools are blocked: repair `config/projects.toml` in the checkout from a terminal outside the agent, or run `~/.local/bin/babylon uninstall`.
+
+Install keeps the release that was active as the previous one only if it still starts (it must answer `--version`). Installing a fix over a broken release therefore leaves `babylon-previous` on the last release that worked.
+
 ## Before each commit
 
 `lefthook` runs two checks on the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `clippy` when a staged file could change its result. Tests stay in `just check`. On a machine without `lefthook`, commits still go through, just unchecked.
@@ -83,24 +113,24 @@ A project's own `.claude/settings.json` or `.claude/settings.local.json` can reg
 
 Claude Code runs `babylon hook` before every tool call, so its cost is paid thousands of times a day. [ADR 0017](docs/adr/0017-performance-gated-on-load-independent-measures.md) sets budgets for it, and `just bench` checks them. The machine is often busy running several agents at once, so a plain "must take under 10 ms" check would fail at random. Instead the performance gate uses measures that load barely moves, and prints the wall-clock times without judging them.
 
-What is measured: the release `babylon hook`, fed a recorded Claude Code `PreToolUse` payload (`crates/babylon/tests/fixtures/claude-code/2.1.352/pre-tool-use-bash.json`) from a project directory, in a temporary home with an install record and a registry. That is the real path a hook takes when it is in scope; it decides "allow, nothing to say". The benchmark program is `crates/babylon/benches/hook.rs`, and the pass-or-fail rules are in `crates/babylon/benches/perf_gate/mod.rs`, with tests in `crates/babylon/tests/perf_gate.rs`.
+What is measured: the release `babylon hook`, fed a recorded Claude Code `PreToolUse` payload (`crates/babylon/tests/fixtures/claude-code/2.1.352/pre-tool-use-bash.json`) from a project directory, in a temporary home laid out as `babylon install` leaves one: the binary copied into a release folder, run through the stable symlink `~/.local/bin/babylon`, an install record whose installation identity names that release, a registry, and the registry snapshot a first hook run wrote. That is the real path an installed hook takes when it is in scope: it trusts the identity, compares the registry with the snapshot, writes nothing and decides "allow, nothing to say". The benchmark refuses to measure if the fixture falls out of scope or the snapshot does not carry the installation identity, since either would measure a cheaper path. The benchmark program is `crates/babylon/benches/hook.rs`, and the pass-or-fail rules are in `crates/babylon/benches/perf_gate/mod.rs`, with tests in `crates/babylon/tests/perf_gate.rs`.
 
 ### Reading the benchmark output
 
 ```text
 Work done (gated). The smallest of 15 runs: other programs can add instructions to a run, never remove them
-  instructions       15811528   hook, smallest run (gated); median of the runs 15851889
-                     12697477   an empty program, smallest run (the cost of starting any process)
-                      3114051   the hook's own work, the difference
+  instructions       17475246   hook, smallest run (gated); median of the runs 17519147
+                     12686366   an empty program, smallest run (the cost of starting any process)
+                      4788880   the hook's own work, the difference
   peak memory         1114448   bytes (1.06 MiB), cap 10000000 bytes
 
 Time. 300 runs each of the hook and an empty program, alternating
-  time ratio             1.18   hook / empty program, medians 1.77 ms / 1.49 ms (gated)
+  time ratio             1.25   hook / empty program, medians 1.87 ms / 1.49 ms (gated)
   Absolute times of the hook, never gated:
-    p50       1.76 ms
-    p95       1.97 ms   quiet-machine target 10 ms
-    p99       2.31 ms   quiet-machine target 20 ms
-    load average (1, 5, 15 minutes) when timing ended: 67.16 35.79 37.41
+    p50       1.87 ms
+    p95       1.91 ms   quiet-machine target 10 ms
+    p99       1.95 ms   quiet-machine target 20 ms
+    load average (1, 5, 15 minutes) when timing ended: 2.93 3.37 16.66
 
 Performance gate against the committed baseline (a regression beyond 10% fails)
   pass  instructions  ...
@@ -108,11 +138,13 @@ Performance gate against the committed baseline (a regression beyond 10% fails)
   pass  time ratio    ...
 ```
 
-- **Instructions** are how many CPU instructions the process executed, counted by the operating system and read from `/usr/bin/time -l` (which needs no special privileges). Load does not change how many instructions *this* program needs, but a busy machine can add some to a run (interrupts and page faults handled on the process's behalf). It can only add, never remove, so the performance gate uses the *smallest* of 15 runs, and the output prints the median of the same runs beside it to show how much noise that avoids. The count includes the cost of starting any process at all, so the output also shows an empty program's count and the difference, which is the hook's own work. The performance gate limits the *whole* count, as ADR 0017 says, so it is a coarse check: the hook's own work is about a fifth of it, and the whole count only crosses 10% when that work has grown by roughly half.
+- **Instructions** are how many CPU instructions the process executed, counted by the operating system and read from `/usr/bin/time -l` (which needs no special privileges). Load does not change how many instructions *this* program needs, but a busy machine can add some to a run (interrupts and page faults handled on the process's behalf). It can only add, never remove, so the performance gate uses the *smallest* of 15 runs, and the output prints the median of the same runs beside it to show how much noise that avoids. The count includes the cost of starting any process at all, so the output also shows an empty program's count and the difference, which is the hook's own work. The performance gate limits the *whole* count, as ADR 0017 says, so it is a coarse check: the hook's own work is a little over a quarter of it, and the whole count only crosses 10% when that work has grown by roughly a third.
 - **Peak memory** is the most memory the process held at once (macOS calls it the *peak memory footprint*). It must stay within 10% of the baseline and under an absolute cap of 10 MB (10,000,000 bytes).
 - **Time ratio** is the hook's median run time divided by an empty program's. The two are run alternately, hook, empty, empty, hook, and so on, so when the machine gets busy it slows both, and the ratio holds. It must stay within 10% of the baseline's.
 - **p50, p95 and p99** are the hook's median, 95th-percentile and 99th-percentile times: the time that 50%, 95% and 99% of runs finished within. They are printed with the load average and never fail the run, because on a busy machine they say more about the machine than about Babylon. Read them against the targets (p95 at most 10 ms, p99 at most 20 ms) only when the load average is low; when it is high, expect them to be several times slower than on a quiet machine. The *load average* is the average number of programs waiting for a CPU over the last 1, 5 and 15 minutes: above the number of CPU cores (8 here), the machine is busy.
 - **The performance gate** is the last block. Each line is `pass` or `FAIL` with what was measured and what was allowed. A failing run exits with status 1 and says what to do.
+
+**Known costs.** Part of the hook's cost is not its own work but the cost of starting the program. Since activation and rollback (the install self-test, in `crates/babylon/src/self_test.rs`), the `babylon` binary uses Rust's `std::process::Command` to start other programs. Linking it makes macOS's dynamic loader bind about 26 more system functions every time the program starts, hook runs included, though a hook never starts another program. That costs about 1.5 million instructions, about 0.1 ms, measured as the rise from 15.8 to 17.3 million instructions and from a time ratio of 1.18 to 1.25. The baseline, 17.5 million, also counts the comparison of the registry with its snapshot that every installed hook makes, about 0.2 million more, which the benchmark's fixture measures since it took the shape install leaves. The start-up cost was accepted and recorded in the baseline: avoiding it would need `unsafe` code or a separate hook binary, and `babylon doctor` must start programs anyway. The absolute quiet-machine targets still hold with a wide margin: p95 1.91 ms against 10 ms, and p99 1.95 ms against 20 ms, at a load average of about 3.
 
 The *baseline* is `crates/babylon/benches/baseline.toml`: the numbers a no-op hook measured when it was last recorded. It changes only through `just bench-baseline`, so a change to it is a deliberate commit that a reviewer sees. Run that recipe when the hook has genuinely become more expensive for a reason you accept, not to make a failing performance gate pass.
 

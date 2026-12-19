@@ -21,8 +21,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long a command waits for another Babylon command to release the lock
-/// before it gives up. An install holds it for well under a second, so a
-/// wait this long means the holder is stuck.
+/// before it gives up. Uninstall and rollback hold it for well under a
+/// second. An install holds it through the self-test of its candidate,
+/// which runs the candidate a dozen times: about a second for a healthy
+/// one, and up to a hook's timeout for each payload when the candidate
+/// hangs. A wait this long therefore means the holder is slow or stuck,
+/// not that anything is wrong with the one waiting.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// How long a waiting command sleeps between two tries at the lock.
@@ -62,9 +66,9 @@ impl Lock {
                 Err(TryLockError::WouldBlock) => {
                     return Err(format!(
                         "another process still holds the lock on {} after {} seconds, so \
-                         nothing was changed; if it is another `babylon install` or \
-                         `babylon uninstall`, wait for it to finish or stop it if it is \
-                         stuck, then run this command again",
+                         nothing was changed; if it is another `babylon install`, \
+                         `babylon uninstall` or `babylon rollback`, wait for it to finish or \
+                         stop it if it is stuck, then run this command again",
                         folder.display(),
                         LOCK_WAIT.as_secs()
                     ));
