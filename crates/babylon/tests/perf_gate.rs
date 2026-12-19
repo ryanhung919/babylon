@@ -1,0 +1,281 @@
+//! The performance gate's decisions (ADR 0017): how the measurements are
+//! read, and when a measurement passes or fails against the committed
+//! baseline.
+//!
+//! The harness that takes the measurements is `benches/hook.rs`; it needs a
+//! release build and a quiet-enough machine, so it is not part of `just
+//! check`. What it decides is pure arithmetic on numbers, and that is tested
+//! here with numbers written out by hand.
+
+// The performance gate's logic lives in a file both this test and the harness include.
+// Each of them uses only part of it, hence the `allow`.
+#[allow(dead_code)]
+#[path = "../benches/perf_gate/mod.rs"]
+mod perf_gate;
+
+use std::cell::Cell;
+
+use perf_gate::{Baseline, MEMORY_CAP, Measured, Outcome, parse_time_output, percentile};
+
+/// What `/usr/bin/time -l` printed on this machine for a short command, with
+/// a line of the command's own output above it.
+const TIME_OUTPUT: &str = "\
+babylon says nothing here
+        0.00 real         0.00 user         0.00 sys
+           1130832  maximum resident set size
+                 0  average shared memory size
+               198  page reclaims
+                 8  involuntary context switches
+          16424301  instructions retired
+           4032385  cycles elapsed
+           1130832  peak memory footprint
+";
+
+fn baseline() -> Baseline {
+    Baseline {
+        instructions: 1_000_000,
+        peak_memory: 2_000_000,
+        time_ratio: 2.0,
+    }
+}
+
+fn measured(instructions: u64, peak_memory: u64, time_ratio: f64) -> Measured {
+    Measured {
+        instructions,
+        peak_memory,
+        time_ratio,
+    }
+}
+
+/// The names of the checks that failed.
+fn failed(outcomes: &[Outcome]) -> Vec<&str> {
+    outcomes
+        .iter()
+        .filter(|outcome| !outcome.passed)
+        .map(|outcome| outcome.name)
+        .collect()
+}
+
+// Reading `/usr/bin/time -l`.
+
+#[test]
+fn reads_instructions_and_peak_memory_from_time_output() {
+    let usage = parse_time_output(TIME_OUTPUT).expect("parses");
+    assert_eq!(usage.instructions, 16_424_301);
+    assert_eq!(usage.peak_memory, 1_130_832);
+}
+
+#[test]
+fn time_output_without_the_counters_is_an_error() {
+    // `time` without `-l`, or a platform that does not report them.
+    let error = parse_time_output("        0.00 real         0.00 user         0.00 sys\n")
+        .expect_err("no counters");
+    assert!(error.contains("instructions retired"), "{error}");
+}
+
+// Percentiles.
+
+#[test]
+fn percentile_is_the_nearest_rank() {
+    // Twenty samples, 1 to 20. The 95th percentile is the 19th by nearest
+    // rank (ceil(0.95 * 20) = 19), the 99th the 20th.
+    let samples: Vec<f64> = (1..=20).map(f64::from).collect();
+    assert_eq!(percentile(&samples, 95.0), 19.0);
+    assert_eq!(percentile(&samples, 99.0), 20.0);
+    assert_eq!(percentile(&samples, 50.0), 10.0);
+}
+
+// The performance gate.
+
+#[test]
+fn a_measurement_equal_to_the_baseline_passes_everything() {
+    let outcomes = perf_gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.0), true);
+    assert_eq!(failed(&outcomes), Vec::<&str>::new());
+    assert_eq!(outcomes.len(), 3);
+}
+
+#[test]
+fn instructions_may_grow_by_exactly_ten_percent_and_no_more() {
+    let at_limit = perf_gate::judge(&baseline(), &measured(1_100_000, 2_000_000, 2.0), true);
+    assert_eq!(failed(&at_limit), Vec::<&str>::new());
+
+    let over = perf_gate::judge(&baseline(), &measured(1_100_001, 2_000_000, 2.0), true);
+    assert_eq!(failed(&over), vec!["instructions"]);
+}
+
+#[test]
+fn peak_memory_may_grow_by_exactly_ten_percent_and_no_more() {
+    let at_limit = perf_gate::judge(&baseline(), &measured(1_000_000, 2_200_000, 2.0), true);
+    assert_eq!(failed(&at_limit), Vec::<&str>::new());
+
+    let over = perf_gate::judge(&baseline(), &measured(1_000_000, 2_200_001, 2.0), true);
+    assert_eq!(failed(&over), vec!["peak memory"]);
+}
+
+#[test]
+fn peak_memory_has_an_absolute_cap_of_ten_million_bytes() {
+    // A baseline already near the cap: growth within 10% still fails past it.
+    let near_cap = Baseline {
+        peak_memory: MEMORY_CAP - 100,
+        ..baseline()
+    };
+    let within_growth_but_over_cap =
+        perf_gate::judge(&near_cap, &measured(1_000_000, MEMORY_CAP + 1, 2.0), true);
+    assert_eq!(failed(&within_growth_but_over_cap), vec!["peak memory"]);
+
+    let at_cap = perf_gate::judge(&near_cap, &measured(1_000_000, MEMORY_CAP, 2.0), true);
+    assert_eq!(failed(&at_cap), Vec::<&str>::new());
+    assert_eq!(MEMORY_CAP, 10_000_000);
+}
+
+#[test]
+fn the_time_ratio_is_gated_only_when_time_is_asked_for() {
+    let slow = measured(1_000_000, 2_000_000, 3.0);
+
+    let with_time = perf_gate::judge(&baseline(), &slow, true);
+    assert_eq!(failed(&with_time), vec!["time ratio"]);
+
+    // `just install` gates on work done only (ADR 0017).
+    let without_time = perf_gate::judge(&baseline(), &slow, false);
+    assert_eq!(failed(&without_time), Vec::<&str>::new());
+    assert_eq!(without_time.len(), 2);
+}
+
+#[test]
+fn the_time_ratio_may_grow_by_ten_percent_and_no_more() {
+    // The baseline's ratio is 2.0, so 10% more is 2.2.
+    let at_limit = perf_gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.2), true);
+    assert_eq!(failed(&at_limit), Vec::<&str>::new());
+
+    let over = perf_gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.21), true);
+    assert_eq!(failed(&over), vec!["time ratio"]);
+}
+
+#[test]
+fn faster_than_the_baseline_passes() {
+    let outcomes = perf_gate::judge(&baseline(), &measured(500_000, 1_000_000, 1.0), true);
+    assert_eq!(failed(&outcomes), Vec::<&str>::new());
+}
+
+#[test]
+fn every_failure_is_reported_not_only_the_first() {
+    let outcomes = perf_gate::judge(&baseline(), &measured(2_000_000, 4_000_000, 4.0), true);
+    assert_eq!(
+        failed(&outcomes),
+        vec!["instructions", "peak memory", "time ratio"]
+    );
+}
+
+// The re-measure: a failing work check is measured once more.
+
+/// Judges `first`, with `second` as the answer to a re-measure, and says how
+/// many times the re-measure was asked for.
+fn with_remeasure(first: Measured, second: Measured) -> (perf_gate::Verdict, usize) {
+    let asked = Cell::new(0);
+    let verdict = perf_gate::judge_with_remeasure(&baseline(), &first, true, || {
+        asked.set(asked.get() + 1);
+        Ok(second)
+    })
+    .expect("no error");
+    (verdict, asked.get())
+}
+
+#[test]
+fn a_passing_first_measurement_is_not_measured_again() {
+    let (verdict, asked) = with_remeasure(
+        measured(1_000_000, 2_000_000, 2.0),
+        measured(9_000_000, 9_000_000, 2.0),
+    );
+    assert_eq!(asked, 0);
+    assert!(!verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), Vec::<&str>::new());
+}
+
+#[test]
+fn a_failure_that_does_not_repeat_passes_and_says_it_was_measured_again() {
+    // Instructions 10% and one over the first time, the baseline's own the
+    // second time.
+    let (verdict, asked) = with_remeasure(
+        measured(1_100_001, 2_000_000, 2.0),
+        measured(1_000_000, 2_000_000, 2.0),
+    );
+    assert_eq!(asked, 1);
+    assert!(verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), Vec::<&str>::new());
+}
+
+#[test]
+fn a_failure_that_repeats_fails() {
+    let (verdict, asked) = with_remeasure(
+        measured(1_000_000, 2_200_001, 2.0),
+        measured(1_000_000, 2_300_000, 2.0),
+    );
+    assert_eq!(asked, 1);
+    assert!(verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), vec!["peak memory"]);
+}
+
+#[test]
+fn the_time_ratio_is_not_measured_again() {
+    // Only the time ratio fails: nothing to re-measure, and the ratio stands.
+    let (verdict, asked) = with_remeasure(
+        measured(1_000_000, 2_000_000, 3.0),
+        measured(1_000_000, 2_000_000, 1.0),
+    );
+    assert_eq!(asked, 0);
+    assert!(!verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), vec!["time ratio"]);
+
+    // Work fails the first time and passes the second, with the ratio still
+    // over: the ratio from the first measurement is the one judged.
+    let (verdict, asked) = with_remeasure(
+        measured(2_000_000, 2_000_000, 3.0),
+        measured(1_000_000, 2_000_000, 1.0),
+    );
+    assert_eq!(asked, 1);
+    assert_eq!(failed(&verdict.outcomes), vec!["time ratio"]);
+}
+
+#[test]
+fn an_error_while_measuring_again_is_an_error() {
+    let result = perf_gate::judge_with_remeasure(
+        &baseline(),
+        &measured(2_000_000, 2_000_000, 2.0),
+        false,
+        || Err("could not run".to_string()),
+    );
+    assert_eq!(result.expect_err("an error"), "could not run");
+}
+
+// The baseline file.
+
+#[test]
+fn the_baseline_is_read_from_toml() {
+    let text = "instructions = 16400000\npeak_memory = 1131000\ntime_ratio = 1.5\n";
+    let baseline = Baseline::parse(text).expect("parses");
+    assert_eq!(baseline.instructions, 16_400_000);
+    assert_eq!(baseline.peak_memory, 1_131_000);
+    assert_eq!(baseline.time_ratio, 1.5);
+}
+
+#[test]
+fn a_written_baseline_reads_back_the_same() {
+    let written = Baseline {
+        instructions: 16_424_301,
+        peak_memory: 1_130_832,
+        time_ratio: 1.8,
+    };
+    let text = written.render();
+    assert!(text.starts_with('#'), "the file explains itself:\n{text}");
+    assert_eq!(Baseline::parse(&text).expect("parses"), written);
+}
+
+#[test]
+fn a_baseline_missing_a_field_or_with_an_unknown_one_is_an_error() {
+    assert!(Baseline::parse("instructions = 1\npeak_memory = 2\n").is_err());
+    assert!(
+        Baseline::parse("instructions = 1\npeak_memory = 2\ntime_ratio = 1.0\nextra = 3\n")
+            .is_err()
+    );
+    assert!(Baseline::parse("not toml at all").is_err());
+}

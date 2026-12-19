@@ -37,3 +37,20 @@ test:
 # Build optimised release binaries into target/release/
 build:
     cargo build --workspace --release --locked
+
+# Run the performance gate on the no-op hook against the committed baseline; absolute times are only printed
+bench: build
+    cargo bench -p babylon --locked --bench hook -- full --binary "{{ justfile_directory() }}/target/release/babylon"
+
+# Record the current measurements as the new baseline, then commit the file
+bench-baseline: build
+    cargo bench -p babylon --locked --bench hook -- record --binary "{{ justfile_directory() }}/target/release/babylon"
+
+# The part of the performance gate `install` runs: instructions and peak memory only, never time
+[private]
+bench-work: build
+    cargo bench -p babylon --locked --bench hook -- work --binary "{{ justfile_directory() }}/target/release/babylon"
+
+# Build a release, run check and the performance gate's work-done part, then activate the release
+install: build check bench-work
+    target/release/babylon install

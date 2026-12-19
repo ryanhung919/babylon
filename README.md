@@ -46,6 +46,9 @@ When `rustup` is installed for the first time, its installer also adds one line,
 | `just lint` | Runs `clippy`, Rust's official linter, over every crate and its tests. |
 | `just test` | Runs every test with `cargo-nextest`. |
 | `just build` | Builds optimised release binaries into `target/release/`. |
+| `just bench` | Measures the no-op hook against the committed baseline and fails on a regression (see [Reading the benchmark output](#reading-the-benchmark-output)). |
+| `just bench-baseline` | Records the current measurements as the new baseline. Run it only when a change to the hook's cost is deliberate, then commit the file. |
+| `just install` | Builds a release, runs `just check` and the instructions-and-memory part of the performance gate, then runs `target/release/babylon install` (see [Installing and uninstalling](#installing-and-uninstalling)). Any step failing stops the rest. It does not gate on time. |
 
 Run `just` on its own to list the recipes.
 
@@ -106,6 +109,47 @@ Install keeps the release that was active as the previous one only if it still s
 
 `lefthook` runs two checks on the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `clippy` when a staged file could change its result. Tests stay in `just check`. On a machine without `lefthook`, commits still go through, just unchecked.
 
+## The performance gate
+
+Claude Code runs `babylon hook` before every tool call, so its cost is paid thousands of times a day. [ADR 0017](docs/adr/0017-performance-gated-on-load-independent-measures.md) sets budgets for it, and `just bench` checks them. The machine is often busy running several agents at once, so a plain "must take under 10 ms" check would fail at random. Instead the performance gate uses measures that load barely moves, and prints the wall-clock times without judging them.
+
+What is measured: the release `babylon hook`, fed a recorded Claude Code `PreToolUse` payload (`crates/babylon/tests/fixtures/claude-code/2.1.352/pre-tool-use-bash.json`) from a project directory, in a temporary home with an install record and a registry. That is the real path a hook takes when it is in scope; it decides "allow, nothing to say". The benchmark program is `crates/babylon/benches/hook.rs`, and the pass-or-fail rules are in `crates/babylon/benches/perf_gate/mod.rs`, with tests in `crates/babylon/tests/perf_gate.rs`.
+
+### Reading the benchmark output
+
+```text
+Work done (gated). The smallest of 15 runs: other programs can add instructions to a run, never remove them
+  instructions       15811528   hook, smallest run (gated); median of the runs 15851889
+                     12697477   an empty program, smallest run (the cost of starting any process)
+                      3114051   the hook's own work, the difference
+  peak memory         1114448   bytes (1.06 MiB), cap 10000000 bytes
+
+Time. 300 runs each of the hook and an empty program, alternating
+  time ratio             1.18   hook / empty program, medians 1.77 ms / 1.49 ms (gated)
+  Absolute times of the hook, never gated:
+    p50       1.76 ms
+    p95       1.97 ms   quiet-machine target 10 ms
+    p99       2.31 ms   quiet-machine target 20 ms
+    load average (1, 5, 15 minutes) when timing ended: 67.16 35.79 37.41
+
+Performance gate against the committed baseline (a regression beyond 10% fails)
+  pass  instructions  ...
+  pass  peak memory   ...
+  pass  time ratio    ...
+```
+
+- **Instructions** are how many CPU instructions the process executed, counted by the operating system and read from `/usr/bin/time -l` (which needs no special privileges). Load does not change how many instructions *this* program needs, but a busy machine can add some to a run (interrupts and page faults handled on the process's behalf). It can only add, never remove, so the performance gate uses the *smallest* of 15 runs, and the output prints the median of the same runs beside it to show how much noise that avoids. The count includes the cost of starting any process at all, so the output also shows an empty program's count and the difference, which is the hook's own work. The performance gate limits the *whole* count, as ADR 0017 says, so it is a coarse check: the hook's own work is about a fifth of it, and the whole count only crosses 10% when that work has grown by roughly half.
+- **Peak memory** is the most memory the process held at once (macOS calls it the *peak memory footprint*). It must stay within 10% of the baseline and under an absolute cap of 10 MB (10,000,000 bytes).
+- **Time ratio** is the hook's median run time divided by an empty program's. The two are run alternately, hook, empty, empty, hook, and so on, so when the machine gets busy it slows both, and the ratio holds. It must stay within 10% of the baseline's.
+- **p50, p95 and p99** are the hook's median, 95th-percentile and 99th-percentile times: the time that 50%, 95% and 99% of runs finished within. They are printed with the load average and never fail the run, because on a busy machine they say more about the machine than about Babylon. Read them against the targets (p95 at most 10 ms, p99 at most 20 ms) only when the load average is low; when it is high, expect them to be several times slower than on a quiet machine. The *load average* is the average number of programs waiting for a CPU over the last 1, 5 and 15 minutes: above the number of CPU cores (8 here), the machine is busy.
+- **The performance gate** is the last block. Each line is `pass` or `FAIL` with what was measured and what was allowed. A failing run exits with status 1 and says what to do.
+
+The *baseline* is `crates/babylon/benches/baseline.toml`: the numbers a no-op hook measured when it was last recorded. It changes only through `just bench-baseline`, so a change to it is a deliberate commit that a reviewer sees. Run that recipe when the hook has genuinely become more expensive for a reason you accept, not to make a failing performance gate pass.
+
+A busy machine can disturb a run for a while, so a failing instructions or peak-memory check is measured once more, from scratch, after a 10 second wait, and the performance gate fails only if the second attempt fails too. When that happens the output says `First attempt exceeded the limit; re-measured` and shows the second attempt, and a pass ends `passed, on the second attempt`. A real regression fails both attempts. The time ratio is never re-measured.
+
+`just install` runs only the instructions-and-memory half of the performance gate (`work` in the benchmark program), so installing while other agents are working does not fail on timing.
+
 ## Where build files live, and reclaiming disk space
 
 Compiling Rust produces two kinds of files:
@@ -130,8 +174,9 @@ Cargo.lock            exact dependency versions, committed
 rust-toolchain.toml   the exact Rust version this repository builds with
 crates/babylon/       the babylon binary
 crates/statusline/    the statusline binary
+crates/babylon/benches/ the performance gate (hook.rs) and its committed baseline.toml
 config/projects.toml  the registry: projects outside ~/Projects, overrides, ignored folders
-justfile              setup, check, fmt, lint, test and build recipes
+justfile              setup, check, fmt, lint, test, build, bench and install recipes
 lefthook.yml          the pre-commit checks
 scripts/setup.sh      what `just setup` runs
 ```
@@ -147,3 +192,4 @@ scripts/setup.sh      what `just setup` runs
 - **Edition**: a set of Rust language rules chosen per crate. This repository uses the 2024 edition, the newest.
 - **Lint**: a warning about code that compiles but is likely wrong or unclear. `clippy` adds hundreds beyond the compiler's own.
 - **Release profile**: the settings for optimised builds. Here it turns on *link-time optimisation* (optimising across all the code at once), uses *one codegen unit* (compiling the program as one piece, which is slower to build but produces faster code), makes a *panic* (Rust's crash on an unrecoverable error) *abort* the process at once, and *strips* debugging symbols. The result is small binaries that start fast.
+- **Benchmark**: a program that measures how fast or how large another program is, instead of checking what it does. `cargo bench` builds and runs the ones listed under `[[bench]]` in a crate's `Cargo.toml`. Babylon's has `harness = false`: the *harness* is the test framework Cargo wraps around a program by default, and this one supplies its own `main` instead.
