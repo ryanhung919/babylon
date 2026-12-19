@@ -19,3 +19,19 @@ pre-commit:
         - "Cargo.lock"
         - "rust-toolchain.toml"
       run: just lint
+
+    # The glossary check on its own, for a commit that changes no Rust: a
+    # test fixture, a test README or the glossary itself.
+    - name: glossary
+      glob:
+        - "crates/*"
+        - "GLOSSARY.md"
+      run: just glossary
+
+commit-msg:
+  jobs:
+    # A Conventional Commit title (a merge's is `merge: ...`, never git's
+    # "Merge branch ..."), and no line crediting an AI. `{1}` is the file
+    # git passes holding the message.
+    - name: message
+      run: scripts/check-commit-msg.sh {1}

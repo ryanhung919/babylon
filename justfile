@@ -34,8 +34,8 @@ fmt-check:
 fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
-# Lint all crates and tests with clippy, any warning failing, and check no Rust file is too big to read whole
-lint: file-size
+# Lint with clippy, any warning failing, and check file sizes and glossary terms
+lint: file-size glossary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Fails when a tracked Rust file under crates/ is over 40,000 bytes, naming
@@ -46,21 +46,33 @@ file-size:
     #!/usr/bin/env bash
     set -euo pipefail
     limit=40000
-    over=()
-    while IFS= read -r -d '' file; do
-        # A tracked file deleted in the working tree has no size to check.
-        [[ -f "${file}" ]] || continue
-        size=$(( $(wc -c < "${file}") ))
-        if (( size > limit )); then
-            over+=("  ${file}: ${size} bytes")
+    # A pipe, not `< <(git ls-files ...)`: with pipefail a failing git fails
+    # the recipe, where a process substitution's failure goes unseen and
+    # an empty list passes.
+    git ls-files -z -- 'crates/*.rs' | {
+        over=()
+        while IFS= read -r -d '' file; do
+            # A tracked file deleted in the working tree has no size to check.
+            [[ -f "${file}" ]] || continue
+            size=$(( $(wc -c < "${file}") ))
+            if (( size > limit )); then
+                over+=("  ${file}: ${size} bytes")
+            fi
+        done
+        if (( ${#over[@]} > 0 )); then
+            echo "error: these Rust files are over ${limit} bytes, too big for an agent to read whole:" >&2
+            printf '%s\n' "${over[@]}" >&2
+            echo "Split each one by concern into files under ${limit} bytes, each opening with a //! line saying what it holds." >&2
+            exit 1
         fi
-    done < <(git ls-files -z -- 'crates/*.rs')
-    if (( ${#over[@]} > 0 )); then
-        echo "error: these Rust files are over ${limit} bytes, too big for an agent to read whole:" >&2
-        printf '%s\n' "${over[@]}" >&2
-        echo "Split each one by concern into files under ${limit} bytes, each opening with a //! line saying what it holds." >&2
-        exit 1
-    fi
+    }
+
+# Fails when a tracked file under crates/ uses a term GLOSSARY.md says to
+# avoid, naming each line and the term to use instead. Epic 1 shipped "has
+# no Babylon hook entry" where the glossary says "managed hook entry".
+[private]
+glossary:
+    scripts/check-glossary.sh
 
 # Run all tests with cargo-nextest
 test:
