@@ -45,8 +45,8 @@ const DEADLINE: Duration = Duration::from_secs(30);
 
 const SNAPSHOT: &str = ".local/state/babylon/registry-snapshot.toml";
 
-/// The installation identity [`Home::install_record`] writes.
-const INSTALLATION: &str = "test-installation";
+/// The installation identity [`Home::installed_release`] records.
+const INSTALLATION: &str = support::INSTALLATION;
 
 const REGISTRY: &str = r#"projects_root = "~/Projects"
 ignore = ["dragunov-archive"]
@@ -82,7 +82,7 @@ fn installed() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, REGISTRY);
-    home.install_record(&checkout);
+    home.installed_release(&checkout);
     home.git_repo("Projects/dragunov");
     home.write("Projects/dragunov/package.json", "{}\n");
     home.git_repo("SMU/x-men");
@@ -127,12 +127,14 @@ fn snapshot_of(installation: &str, registry: &str) -> String {
 
 /// Runs `babylon why <path>`.
 fn why(home: &Home, path: &Path) -> Outcome {
-    home.babylon([OsStr::new("why"), path.as_os_str()]).run()
+    home.installed_babylon([OsStr::new("why"), path.as_os_str()])
+        .run()
 }
 
 /// Runs `babylon add <path>`.
 fn add(home: &Home, path: &Path) -> Outcome {
-    home.babylon([OsStr::new("add"), path.as_os_str()]).run()
+    home.installed_babylon([OsStr::new("add"), path.as_os_str()])
+        .run()
 }
 
 fn fixture(home: &Home, name: &str, cwd: &Path) -> String {
@@ -142,7 +144,9 @@ fn fixture(home: &Home, name: &str, cwd: &Path) -> String {
 }
 
 fn hook(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
-    home.babylon(["hook"]).stdin(payload).run_within(DEADLINE)
+    home.installed_babylon(["hook"])
+        .stdin(payload)
+        .run_within(DEADLINE)
 }
 
 /// A `Read` in `dir`, a folder relative to the home.
@@ -221,7 +225,7 @@ fn a_hook_writes_the_snapshot_once_and_an_unchanged_registry_causes_no_write() {
         ),
         "session start",
     );
-    let ls = home.babylon(["ls"]).run();
+    let ls = home.installed_babylon(["ls"]).run();
     assert_eq!((ls.code, ls.stderr.as_str()), (Some(0), ""), "{ls:?}");
 
     // Equal stamps: not even the same bytes were written again.
@@ -233,7 +237,7 @@ fn the_snapshot_holds_the_header_then_the_registry_exactly() {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, "projects_root = \"~/Projects\"\n");
-    home.install_record(&checkout);
+    home.installed_release(&checkout);
 
     assert_silent(&read_hook(&home, "Projects"), "hook");
 
@@ -242,7 +246,7 @@ fn the_snapshot_holds_the_header_then_the_registry_exactly() {
         home.read(SNAPSHOT),
         "# Babylon's last-known-good copy of the registry. Babylon writes this file; do not edit it.\n\
          # schema: 1\n\
-         # installation: test-installation\n\
+         # installation: 0.1.0-00000000000000ab.00000000000000a1\n\
          # length: 29\n\
          # fnv1a64: 3f156e0e00a7f7dc\n\
          projects_root = \"~/Projects\"\n"
@@ -269,14 +273,14 @@ fn ls_and_why_never_write_the_snapshot() {
     let (home, checkout) = installed();
     let before = home.files();
 
-    assert_eq!(home.babylon(["ls"]).run().code, Some(0));
+    assert_eq!(home.installed_babylon(["ls"]).run().code, Some(0));
     assert_eq!(why(&home, &home.join("SMU/x-men")).code, Some(0));
     assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
 
     assert_silent(&read_hook(&home, "Elsewhere/unrelated"), "hook");
     replace_registry(&checkout, REGISTRY_WITH_ARGUS);
     let before = home.files();
-    assert_eq!(home.babylon(["ls"]).run().code, Some(0));
+    assert_eq!(home.installed_babylon(["ls"]).run().code, Some(0));
     assert_eq!(why(&home, &home.join("SMU/argus")).code, Some(0));
     assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
 }
@@ -288,7 +292,7 @@ fn an_invalid_registry_never_replaces_the_snapshot() {
     let before = home.files();
 
     assert_silent(&read_hook(&home, "Projects/dragunov"), "hook");
-    assert_eq!(home.babylon(["ls"]).run().code, Some(0));
+    assert_eq!(home.installed_babylon(["ls"]).run().code, Some(0));
 
     assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
 }
@@ -314,14 +318,14 @@ fn without_an_install_record_nothing_writes_or_reads_a_snapshot() {
     fs::remove_file(home.join(SNAPSHOT)).expect("remove the snapshot");
 
     // The development override serves `ls`, but leaves no snapshot.
-    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+    let out = home.installed_babylon(["ls"]).dev_override(&checkout).run();
     assert_eq!(out.code, Some(0), "{out:?}");
     assert!(fs::symlink_metadata(home.join(SNAPSHOT)).is_err());
 
     // A snapshot left in place is not read for the override's checkout.
     home.write(SNAPSHOT, &snapshot_of(INSTALLATION, REGISTRY));
     replace_registry(&checkout, BROKEN);
-    let out = home.babylon(["ls"]).dev_override(&checkout).run();
+    let out = home.installed_babylon(["ls"]).dev_override(&checkout).run();
     assert_eq!(out.code, Some(1), "{out:?}");
     assert_eq!(
         out.stderr,
@@ -353,7 +357,7 @@ fn a_hook_does_not_wait_for_the_lock_and_leaves_the_snapshot_to_a_later_hook() {
     folder.lock().expect("hold the lock");
 
     let out = home
-        .babylon(["hook"])
+        .installed_babylon(["hook"])
         .stdin(fixture(
             &home,
             "pre-tool-use-read",
@@ -401,7 +405,7 @@ fn with_an_unreadable_registry_hooks_ls_and_why_use_the_snapshot() {
     home.fifo("Projects/babylon/config/projects.toml");
 
     assert_silent(&read_hook(&home, "Projects/dragunov"), "hook");
-    let out = home.babylon(["ls"]).run_within(DEADLINE);
+    let out = home.installed_babylon(["ls"]).run_within(DEADLINE);
     assert_eq!(out.code, Some(0), "{out:?}");
     assert!(out.stdout.contains("nodal\t"), "{out:?}");
     assert!(
@@ -416,7 +420,7 @@ fn with_an_invalid_registry_ls_lists_the_snapshots_projects_with_a_warning() {
     replace_registry(&checkout, BROKEN);
     let h = home.path().display();
 
-    let out = home.babylon(["ls"]).run();
+    let out = home.installed_babylon(["ls"]).run();
 
     assert_eq!(out.code, Some(0), "{out:?}");
     assert_eq!(
@@ -429,7 +433,7 @@ fn with_an_invalid_registry_ls_lists_the_snapshots_projects_with_a_warning() {
     );
     assert_eq!(out.stderr, degraded_warning(&home, &checkout));
 
-    let json = home.babylon(["ls", "--json"]).run();
+    let json = home.installed_babylon(["ls", "--json"]).run();
     assert_eq!(json.code, Some(0), "{json:?}");
     assert_eq!(json.stderr, degraded_warning(&home, &checkout));
 }
@@ -465,7 +469,7 @@ fn projects_found_by_location_are_unaffected_by_a_degraded_registry() {
     let fresh = home.git_repo("Projects/fresh");
     let worktree = home.worktree(&fresh, "Trees/fresh-wt");
 
-    let ls = home.babylon(["ls"]).run();
+    let ls = home.installed_babylon(["ls"]).run();
     assert!(
         ls.stdout.contains(&format!("fresh\t{}\n", fresh.display())),
         "{ls:?}"
@@ -503,13 +507,13 @@ fn a_repaired_registry_is_used_again_at_once_and_replaces_the_snapshot() {
     let (home, checkout) = installed_with_snapshot();
     replace_registry(&checkout, BROKEN);
     assert!(
-        !home.babylon(["ls"]).run().stderr.is_empty(),
+        !home.installed_babylon(["ls"]).run().stderr.is_empty(),
         "degraded first"
     );
 
     replace_registry(&checkout, REGISTRY_WITH_ARGUS);
 
-    let out = home.babylon(["ls"]).run();
+    let out = home.installed_babylon(["ls"]).run();
     assert_eq!(out.stderr, "", "{out:?}");
     assert!(out.stdout.contains("argus\t"), "{out:?}");
     assert_silent(&read_hook(&home, "Elsewhere/unrelated"), "hook");
@@ -569,7 +573,7 @@ fn with_no_snapshot_an_invalid_registry_blocks_every_tool() {
             &format!("there is no snapshot at {}", home.join(SNAPSHOT).display()),
         ),
     );
-    let ls = home.babylon(["ls"]).run();
+    let ls = home.installed_babylon(["ls"]).run();
     assert_eq!(ls.code, Some(1), "{ls:?}");
     assert_eq!(ls.stdout, "");
 }
@@ -613,7 +617,7 @@ fn a_snapshot_from_another_installation_is_never_read_as_valid() {
             &checkout,
             &format!(
                 "{} belongs to installation `0.0.9-00000000000000aa`, not to the installed \
-                 `test-installation`",
+                 `0.1.0-00000000000000ab.00000000000000a1`",
                 path.display()
             ),
         ),
@@ -667,7 +671,7 @@ fn check_unusable_snapshot(make: impl Fn(&Home, &Path), problem: &str, replaced:
         out.stderr,
         neither_reason(&checkout, &format!("{} {problem}", path.display())),
     );
-    let ls = home.babylon(["ls"]).run_within(DEADLINE);
+    let ls = home.installed_babylon(["ls"]).run_within(DEADLINE);
     assert_eq!(ls.code, Some(1), "{ls:?}");
     assert!(ls.stderr.contains(problem), "{ls:?}");
 
@@ -826,7 +830,7 @@ fn add_and_rm_never_modify_the_snapshot() {
 
     let added = add(&home, &home.join("SMU/argus"));
     assert_eq!(added.code, Some(0), "{added:?}");
-    let removed = home.babylon(["rm", "argus"]).run();
+    let removed = home.installed_babylon(["rm", "argus"]).run();
     assert_eq!(removed.code, Some(0), "{removed:?}");
 
     assert_eq!(home.files().remove(Path::new(SNAPSHOT)), stamp);
@@ -840,7 +844,7 @@ fn add_and_rm_refuse_a_malformed_registry_and_change_neither_it_nor_the_snapshot
     let before = home.files();
 
     let added = add(&home, &home.join("SMU/argus"));
-    let removed = home.babylon(["rm", "nodal"]).run();
+    let removed = home.installed_babylon(["rm", "nodal"]).run();
 
     for (name, out) in [("add", added), ("rm", removed)] {
         assert_eq!(out.code, Some(1), "{name}: {out:?}");

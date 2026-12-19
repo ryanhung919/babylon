@@ -9,7 +9,7 @@
 //! ```text
 //! # Babylon's last-known-good copy of the registry. Babylon writes this file; do not edit it.
 //! # schema: 1
-//! # installation: <the release installed>
+//! # installation: <the installation identity: the release, a dot and a nonce>
 //! # length: <the registry's length in bytes>
 //! # fnv1a64: <a checksum of the registry, sixteen hexadecimal digits>
 //! <the registry, exactly as it was validated>
@@ -21,9 +21,15 @@
 //! - A snapshot is used only when the live registry cannot be, and only when
 //!   it is compatible: written for this schema and for the installation the
 //!   install record names, whole (its length and checksum match) and still a
-//!   valid registry. Anything else is never read as valid. A snapshot left
-//!   by another release, after an upgrade or a rollback, is therefore
-//!   incompatible, and so is any file that is not a snapshot at all.
+//!   valid registry. Anything else is never read as valid. Every install or
+//!   rollback that changes the active release writes a new installation
+//!   identity, so a snapshot written before one is incompatible after it,
+//!   even when the same release is made active again. So is any file that
+//!   is not a snapshot at all.
+//! - A program trusts the recorded identity only when it belongs to the
+//!   release that identity names (`checkout::Located`). A hook of a release
+//!   an interrupted install left active under the old record neither reads
+//!   nor writes the snapshot.
 //! - Using it is degraded: it cannot know entries that were never
 //!   validated. Projects found by location are unaffected, because finding
 //!   them reads the filesystem, not the snapshot (ADR 0018).
@@ -39,10 +45,11 @@
 //!   of writing, and writes happen one at a time, so a newer snapshot is
 //!   never replaced by an older observation. The file is replaced by an
 //!   atomic rename, so a reader sees a whole snapshot or none.
-//! - `babylon install` writes the first snapshot the same way: with the
-//!   lock held it reads the registry again and writes what is live then,
-//!   not what it checked before waiting for the lock. If the registry has
-//!   become invalid meanwhile, a compatible snapshot in place is kept.
+//! - `babylon install` and `babylon rollback` write the first snapshot of
+//!   an activation the same way: with the lock held they read the registry
+//!   again and write what is live then, not what was checked before waiting
+//!   for the lock. If the registry has become invalid meanwhile, a
+//!   compatible snapshot in place is kept.
 
 use std::fs;
 use std::io::{self, Read};
@@ -190,28 +197,39 @@ pub struct First {
     path: PathBuf,
     checkout: PathBuf,
     home: PathBuf,
-    installation: String,
-    /// The snapshot of the registry checked by [`First::prepare`].
+    /// The registry [`First::prepare`] checked, as text.
     checked: String,
 }
 
 impl First {
-    /// Validates the live registry of `checkout` and prepares its snapshot
-    /// for `installation`. Fails when the live registry cannot be used.
+    /// Validates the live registry of `checkout` and checks that a snapshot
+    /// of it can be written for `installation`. Fails when the live
+    /// registry cannot be used.
+    ///
+    /// The identity given here need not be the one written in the end: an
+    /// install that changes nothing keeps the identity already recorded.
+    /// Identities of one release are all the same length, so a registry
+    /// that fits here fits then.
     pub fn prepare(checkout: &Path, home: &Path, installation: &str) -> Result<First, String> {
         let (_, text) = read_live(checkout, home)?;
+        render(installation, &text)?;
         Ok(First {
             path: path(home),
             checkout: checkout.to_path_buf(),
             home: home.to_path_buf(),
-            installation: installation.to_string(),
-            checked: render(installation, &text)?,
+            checked: text,
         })
     }
 
-    /// Writes the snapshot of the live registry, atomically, unless it is
-    /// already in place. Returns whether anything was written. The caller
-    /// holds Babylon's lock, so no hook writes meanwhile.
+    /// The registry [`First::prepare`] validated, as text.
+    pub fn registry_text(&self) -> &str {
+        &self.checked
+    }
+
+    /// Writes the snapshot of the live registry for `installation`,
+    /// atomically, unless it is already in place. Returns whether anything
+    /// was written. The caller holds Babylon's lock, so no hook writes
+    /// meanwhile.
     ///
     /// The registry is read, validated and rendered again here, and the
     /// snapshot is written only if the registry still reads the same just
@@ -220,15 +238,16 @@ impl First {
     /// since it may be newer than what [`First::prepare`] checked; with
     /// none, that checked registry is the last known good one for this
     /// installation, and is written.
-    pub fn write(&self) -> Result<bool, String> {
+    pub fn write(&self, installation: &str) -> Result<bool, String> {
         for _ in 0..ATTEMPTS {
             let Ok((_, text)) = read_live(&self.checkout, &self.home) else {
-                if read(&self.path, &self.installation, &self.home).is_ok() {
+                if read(&self.path, installation, &self.home).is_ok() {
                     return Ok(false);
                 }
-                return files::put(&self.path, self.checked.as_bytes(), 0o644);
+                let checked = render(installation, &self.checked)?;
+                return files::put(&self.path, checked.as_bytes(), 0o644);
             };
-            let wanted = render(&self.installation, &text)?;
+            let wanted = render(installation, &text)?;
             if still_live(&self.checkout, &text) {
                 return files::put(&self.path, wanted.as_bytes(), 0o644);
             }
@@ -303,8 +322,11 @@ fn replace(
     let Some(_lock) = Lock::try_take(folder)? else {
         return Ok(());
     };
+    // `installation` was trusted when this hook started, and the program
+    // running has not changed since. What can have changed is the record:
+    // an install or rollback that finished meanwhile wrote another identity.
     let current = checkout::locate_installation(home)?;
-    if current.checkout != checkout || current.installation_id.as_deref() != Some(installation) {
+    if current.checkout != checkout || current.recorded_id.as_deref() != Some(installation) {
         return Ok(());
     }
     if !still_live(checkout, text) {
@@ -612,7 +634,10 @@ mod tests {
         home.registry(T2);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
-        assert!(!first.write().expect("write"), "nothing should change");
+        assert!(
+            !first.write(INSTALLATION).expect("write"),
+            "nothing should change"
+        );
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
     }
@@ -623,7 +648,7 @@ mod tests {
         let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
         home.registry(T2);
 
-        assert!(first.write().expect("write"));
+        assert!(first.write(INSTALLATION).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
     }
@@ -639,7 +664,10 @@ mod tests {
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
-        assert!(!first.write().expect("write"), "nothing should change");
+        assert!(
+            !first.write(INSTALLATION).expect("write"),
+            "nothing should change"
+        );
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
     }
@@ -654,7 +682,7 @@ mod tests {
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
-        assert!(first.write().expect("write"));
+        assert!(first.write(INSTALLATION).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
     }

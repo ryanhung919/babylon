@@ -90,9 +90,17 @@ After a first install there is no previous release, and install prints this inst
 ~/.local/bin/babylon uninstall
 ```
 
-That needs the current binary to start. The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the two entries whose `command` is `~/.local/bin/babylon hook`, one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`.
+That needs the current binary to start. If `~/.local/bin/babylon` cannot start, run the build in the checkout instead, which does the same:
 
-Install and rollback both rewrite the install record with the name of the release they make active. That name is the *installation identity* ([ADR 0009](docs/adr/0009-live-config-with-last-known-good-registry.md)): state Babylon keeps between runs carries it, and state carrying another release's name is not valid for the active binary.
+```sh
+<checkout>/target/release/babylon uninstall
+```
+
+The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the two entries whose `command` is `~/.local/bin/babylon hook`, one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`.
+
+Install and rollback both write a new *installation identity* into the install record each time they change which release is active ([ADR 0009](docs/adr/0009-live-config-with-last-known-good-registry.md)): the release's name, a dot and a number used once. State Babylon keeps between runs, such as the last-known-good registry snapshot, carries it, so state from before an install or rollback is never valid after it, even when the same release becomes active again. A hook also checks that the identity names the release it runs from, and trusts no kept state otherwise. One consequence: if the registry is already broken when you roll back, the hooks block until you repair it, because the snapshot belonged to the release you left.
+
+Install keeps the release that was active as the previous one only if it still starts (it must answer `--version`). Installing a fix over a broken release therefore leaves `babylon-previous` on the last release that worked.
 
 ## Before each commit
 

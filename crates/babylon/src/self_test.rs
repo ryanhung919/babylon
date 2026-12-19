@@ -10,8 +10,16 @@
 //! The candidate is not active yet, so it must not read or write anything
 //! the active release uses. It runs with an empty environment and a
 //! scratch home directory: a made-up Babylon checkout and an install
-//! record that names it. The payloads are compiled into this program, so
-//! nothing is read from the real checkout either.
+//! record that names it. The payloads are compiled into this program. The
+//! made-up checkout's registry is a copy of the real one, which install
+//! has already read and validated: a candidate that cannot cope with the
+//! owner's own registry must not pass.
+//!
+//! An enforcement payload must be answered with exit status 0 and not a
+//! byte of output. A lifecycle payload (`SessionStart`) must be answered
+//! with exit status 0; what the candidate prints for it is not checked,
+//! because a lifecycle hook may print a notice, and in a scratch home
+//! with nothing installed it has reason to.
 //!
 //! Nothing here uses a pipe. The candidate's standard input, output and
 //! error are plain files in the scratch folder, so a candidate that writes
@@ -27,8 +35,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::checkout;
-use crate::claude;
+use crate::claude::{self, Parsed};
 use crate::files;
+use crate::hook::HookKind;
 
 /// Builds the table of recorded payloads. `include_str!` copies a file's
 /// text into the program when it is compiled; this macro (a piece of code
@@ -80,8 +89,31 @@ const QUOTE_LIMIT: usize = 300;
 /// An error says what the candidate did wrong, or why the self-test could
 /// not be run, which counts as a failure too. The caller holds Babylon's
 /// lock, so no other self-test is using `scratch`.
-pub fn run(candidate: &Path, scratch: &Path, release: &str) -> Result<(), String> {
-    run_within(candidate, scratch, release, deadline())
+///
+/// `registry` is the text of the real checkout's registry, already
+/// validated by the program that is running. The made-up checkout gets a
+/// copy, so a candidate that cannot cope with the owner's own registry
+/// does not pass.
+pub fn run(candidate: &Path, scratch: &Path, release: &str, registry: &str) -> Result<(), String> {
+    run_within(candidate, scratch, release, registry, deadline())
+}
+
+/// Whether the `babylon` at `program` starts at all: it must answer
+/// `--version` with exit status 0 in the time a hook gets. Install asks
+/// this of the release that is active before keeping it as the previous
+/// one. `scratch` is used as in [`run`]. The error says what happened.
+pub fn starts(program: &Path, scratch: &Path) -> Result<(), String> {
+    let result = (|| {
+        clear(scratch)?;
+        files::create_folder(scratch, 0o700)?;
+        let ended = answer(program, "--version", scratch, scratch, b"", deadline())?;
+        match ended.status.code() {
+            Some(0) => Ok(()),
+            _ => Err(format!("asked for its version, {}", describe(ended.status))),
+        }
+    })();
+    let _ = clear(scratch);
+    result.map_err(|problem| format!("{} does not start: {problem}", program.display()))
 }
 
 /// The time a candidate gets for one payload: the shortest timeout the
@@ -101,9 +133,10 @@ fn run_within(
     candidate: &Path,
     scratch: &Path,
     release: &str,
+    registry: &str,
     deadline: Duration,
 ) -> Result<(), String> {
-    let result = exercise(candidate, scratch, release, deadline);
+    let result = exercise(candidate, scratch, release, registry, deadline);
     // Best effort: a scratch folder that stays is cleared by the next
     // install.
     let _ = clear(scratch);
@@ -133,6 +166,7 @@ fn exercise(
     candidate: &Path,
     scratch: &Path,
     release: &str,
+    registry: &str,
     deadline: Duration,
 ) -> Result<(), String> {
     let setup = |problem: String| format!("because it could not be set up: {problem}");
@@ -140,39 +174,101 @@ fn exercise(
     files::create_folder(scratch, 0o700).map_err(setup)?;
     let home = scratch.join("home");
     let made_up_checkout = home.join("Projects/babylon");
+    // A folder beside the scratch home, in no project of it.
+    let outside = scratch.join("outside");
     let record = checkout::record_text(&made_up_checkout, release, env!("CARGO_PKG_VERSION"))
         .map_err(setup)?;
     let written = (|| {
         fs::create_dir_all(made_up_checkout.join("config"))?;
-        fs::write(
-            made_up_checkout.join("config/projects.toml"),
-            "projects_root = \"~/Projects\"\n",
-        )?;
+        fs::write(made_up_checkout.join("config/projects.toml"), registry)?;
+        fs::create_dir_all(&outside)?;
         let record_path = checkout::record_path(&home);
         fs::create_dir_all(record_path.parent().unwrap_or(&home))?;
         fs::write(record_path, record)
     })();
     written.map_err(|error| setup(format!("cannot write under {}: {error}", scratch.display())))?;
-    let (Some(home_text), Some(checkout_text)) = (home.to_str(), made_up_checkout.to_str()) else {
+    let (Some(home_text), Some(checkout_text), Some(outside_text)) =
+        (home.to_str(), made_up_checkout.to_str(), outside.to_str())
+    else {
         return Err(setup(format!("{} is not UTF-8", scratch.display())));
     };
 
-    for (name, text) in RECORDED {
-        // The working directory is the made-up checkout, which is always
-        // in Babylon's scope (ADR 0009): the candidate goes all the way
-        // through reading the registry and deciding.
-        let payload = text
-            .replace("{CWD}", checkout_text)
-            .replace("{HOME}", home_text);
-        let case = format!("on the recorded payload `{name}`");
-        let ended = answer(candidate, scratch, &home, payload.as_bytes(), deadline)
-            .map_err(|problem| format!("{case}: {problem}"))?;
-        no_objection(&ended).map_err(|problem| format!("{case}: {problem}"))?;
+    // Every recorded payload with the made-up checkout as its working
+    // directory. The checkout is always in Babylon's scope (ADR 0009), so
+    // the candidate goes all the way through reading the registry and
+    // deciding. Then one payload from a folder outside every project,
+    // which a hook must leave alone just as quietly.
+    let in_checkout = RECORDED.iter().map(|(name, text)| {
+        (
+            format!("on the recorded payload `{name}`"),
+            text,
+            checkout_text,
+        )
+    });
+    let outside_any = RECORDED.iter().take(1).map(|(name, text)| {
+        let case = format!("on the recorded payload `{name}`, in a folder outside every project");
+        (case, text, outside_text)
+    });
+    for (case, text, cwd) in in_checkout.chain(outside_any) {
+        let payload = fill(text, cwd, home_text);
+        let ended = answer(
+            candidate,
+            "hook",
+            scratch,
+            &home,
+            payload.as_bytes(),
+            deadline,
+        )
+        .map_err(|problem| format!("{case}: {problem}"))?;
+        // Which rule applies is read from the payload by this program's
+        // own adapter, the one `babylon hook` uses.
+        let rule = match claude::parse(payload.as_bytes()) {
+            Parsed::Event {
+                kind: HookKind::Lifecycle,
+                ..
+            } => did_not_fail,
+            _ => no_objection,
+        };
+        rule(&ended).map_err(|problem| format!("{case}: {problem}"))?;
     }
     let case = "on a payload that is not valid JSON";
-    let ended = answer(candidate, scratch, &home, MALFORMED.as_bytes(), deadline)
-        .map_err(|problem| format!("{case}: {problem}"))?;
+    let ended = answer(
+        candidate,
+        "hook",
+        scratch,
+        &home,
+        MALFORMED.as_bytes(),
+        deadline,
+    )
+    .map_err(|problem| format!("{case}: {problem}"))?;
     blocked(&ended).map_err(|problem| format!("{case}: {problem}"))
+}
+
+/// A recorded payload with its placeholders filled in: `{CWD}` and `{HOME}`
+/// stand inside JSON strings, so each path goes in as JSON writes a string,
+/// with `"`, `\` and control characters escaped. A home directory whose
+/// name holds one of those would otherwise make the payload unreadable,
+/// and a good candidate would be blamed for blocking it.
+fn fill(text: &str, cwd: &str, home: &str) -> String {
+    text.replace("{CWD}", &json_string_body(cwd))
+        .replace("{HOME}", &json_string_body(home))
+}
+
+/// `text` as it is written inside a JSON string, without the quotes
+/// around it.
+fn json_string_body(text: &str) -> String {
+    let mut body = String::new();
+    for character in text.chars() {
+        match character {
+            '"' => body.push_str("\\\""),
+            '\\' => body.push_str("\\\\"),
+            control if control.is_control() => {
+                body.push_str(&format!("\\u{:04x}", u32::from(control)));
+            }
+            other => body.push(other),
+        }
+    }
+    body
 }
 
 /// How one run of the candidate ended.
@@ -182,10 +278,11 @@ struct Ended {
     stderr: Vec<u8>,
 }
 
-/// Runs `candidate hook` once with `payload` on standard input and waits
-/// for it, at most `deadline`.
+/// Runs `candidate <command>` once with `payload` on standard input and
+/// waits for it, at most `deadline`.
 fn answer(
     candidate: &Path,
+    command: &str,
     scratch: &Path,
     home: &Path,
     payload: &[u8],
@@ -209,7 +306,7 @@ fn answer(
         opened.map_err(|error| format!("cannot write under {}: {error}", scratch.display()))?;
 
     let mut child = Command::new(candidate)
-        .arg("hook")
+        .arg(command)
         // Nothing of the machine reaches the candidate but the scratch
         // home: no real HOME, no CLAUDE_CONFIG_DIR, no BABYLON_ROOT.
         .env_clear()
@@ -316,6 +413,22 @@ fn no_objection(ended: &Ended) -> Result<(), String> {
     Ok(())
 }
 
+/// The rule for a lifecycle payload, such as `SessionStart`: the candidate
+/// must end with exit status 0. A lifecycle hook may print a notice, and
+/// may well do so in this scratch home, where nothing of an installed
+/// Babylon is in place; what it prints is not the self-test's business.
+/// Failing is: a lifecycle hook fails open (ADR 0005), so any other exit
+/// status, or a crash, is a candidate that does not work.
+fn did_not_fail(ended: &Ended) -> Result<(), String> {
+    if ended.status.code() == Some(0) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}, where a lifecycle hook always exits with status 0",
+        describe(ended.status)
+    ))
+}
+
 /// What Claude Code reads as "block this operation": exit status 2, with
 /// the reason on standard error and nothing on standard output.
 fn blocked(ended: &Ended) -> Result<(), String> {
@@ -344,6 +457,10 @@ mod tests {
     use super::*;
     use crate::testing::{ANSWERS_AS_A_HOOK_SHOULD, Temp, executable, script};
 
+    /// The registry the made-up checkout is given, unless a test says
+    /// otherwise.
+    const REGISTRY: &str = "projects_root = \"~/Projects\"\n";
+
     /// Runs the self-test on a stand-in candidate whose script is `body`,
     /// and returns the result with the candidate's path taken out of the
     /// message.
@@ -357,7 +474,7 @@ mod tests {
         executable(&candidate, &script(body));
         let scratch = temp.join("state/self-test");
         fs::create_dir_all(temp.join("state")).expect("create the state folder");
-        let result = run_within(&candidate, &scratch, "0.1.0-test", deadline);
+        let result = run_within(&candidate, &scratch, "0.1.0-test", REGISTRY, deadline);
         assert!(!scratch.exists(), "the scratch folder was left behind");
         result.map_err(|problem| problem.replace(&candidate.display().to_string(), "CANDIDATE"))
     }
@@ -476,7 +593,7 @@ mod tests {
         let temp = Temp::new();
         let candidate = temp.join("babylon");
         executable(&candidate, b"\x00\x01garbage");
-        let problem = run(&candidate, &temp.join("self-test"), "0.1.0-test")
+        let problem = run(&candidate, &temp.join("self-test"), "0.1.0-test", REGISTRY)
             .expect_err("garbage does not pass");
         assert!(
             problem.starts_with(&format!(
@@ -490,13 +607,13 @@ mod tests {
         // A file nobody may execute.
         std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o644))
             .expect("take the execute permission away");
-        let problem = run(&candidate, &temp.join("self-test"), "0.1.0-test")
+        let problem = run(&candidate, &temp.join("self-test"), "0.1.0-test", REGISTRY)
             .expect_err("a file that cannot be executed does not pass");
         assert!(problem.contains("it could not be run: "), "{problem}");
 
         // Not there.
         let missing = temp.join("missing");
-        let problem = run(&missing, &temp.join("self-test"), "0.1.0-test")
+        let problem = run(&missing, &temp.join("self-test"), "0.1.0-test", REGISTRY)
             .expect_err("a missing file does not pass");
         assert!(problem.contains("it could not be run: "), "{problem}");
         assert!(!temp.join("self-test").exists());
@@ -551,7 +668,7 @@ mod tests {
         let scratch = temp.join("state/self-test");
         fs::create_dir_all(temp.join("state")).expect("create the state folder");
 
-        assert_eq!(run(&candidate, &scratch, "0.1.0-test"), Ok(()));
+        assert_eq!(run(&candidate, &scratch, "0.1.0-test", REGISTRY), Ok(()));
 
         let home = scratch.join("home");
         let seen = fs::read_to_string(seen).expect("the candidate ran");
@@ -585,18 +702,18 @@ mod tests {
             "checkout = \"/nowhere\"\n",
         );
         temp.write("self-test/stdout", "left over");
-        assert_eq!(run(&candidate, &scratch, "0.1.0-test"), Ok(()));
+        assert_eq!(run(&candidate, &scratch, "0.1.0-test", REGISTRY), Ok(()));
         assert!(!scratch.exists());
 
         // A file.
         temp.write("self-test", "not a folder");
-        assert_eq!(run(&candidate, &scratch, "0.1.0-test"), Ok(()));
+        assert_eq!(run(&candidate, &scratch, "0.1.0-test", REGISTRY), Ok(()));
         assert!(!scratch.exists());
 
         // A symlink to a folder that must not be emptied.
         let precious = temp.write("precious/file", "keep");
         std::os::unix::fs::symlink(temp.join("precious"), &scratch).expect("make the symlink");
-        assert_eq!(run(&candidate, &scratch, "0.1.0-test"), Ok(()));
+        assert_eq!(run(&candidate, &scratch, "0.1.0-test", REGISTRY), Ok(()));
         assert_eq!(fs::read_to_string(precious).expect("still there"), "keep");
     }
 
@@ -608,14 +725,170 @@ mod tests {
         // The scratch folder's parent is a file, so it cannot be created.
         temp.write("state", "a file");
 
-        let problem = run(&candidate, &temp.join("state/self-test"), "0.1.0-test")
-            .expect_err("no scratch folder, no self-test");
+        let problem = run(
+            &candidate,
+            &temp.join("state/self-test"),
+            "0.1.0-test",
+            REGISTRY,
+        )
+        .expect_err("no scratch folder, no self-test");
 
         assert!(
             problem.starts_with(&format!(
                 "the candidate {} failed its self-test because it could not be set up: ",
                 candidate.display()
             )),
+            "{problem}"
+        );
+    }
+
+    /// A path with a quotation mark and a backslash in it goes into the
+    /// payload as JSON writes it, so the payload still reads back.
+    #[test]
+    fn a_path_with_a_quote_or_a_backslash_is_escaped_in_the_payload() {
+        let payload = fill(
+            r#"{"transcript_path":"{HOME}/t.jsonl","cwd":"{CWD}"}"#,
+            "/h/we\"ird\\home/Projects/babylon",
+            "/h/we\"ird\\home\ttab",
+        );
+        assert_eq!(
+            payload,
+            r#"{"transcript_path":"/h/we\"ird\\home\u0009tab/t.jsonl","cwd":"/h/we\"ird\\home/Projects/babylon"}"#
+        );
+        let read: serde_json::Value = serde_json::from_str(&payload).expect("valid JSON");
+        assert_eq!(read["cwd"], "/h/we\"ird\\home/Projects/babylon");
+    }
+
+    /// What a lifecycle hook prints is its own business: ticket 19's
+    /// `SessionStart` notice appears exactly in a home like the scratch
+    /// one. It must still exit with status 0.
+    #[test]
+    fn a_lifecycle_payload_may_print_but_must_exit_with_status_0() {
+        let on_session_start = |then: &str| {
+            format!(
+                "read -r line\ncase \"$line\" in\n  \
+                 *'\"hook_event_name\":\"SessionStart\"'*) {then} ;;\n  \
+                 '{{\"session_id\"'*) exit 0 ;;\n  \
+                 *) echo 'cannot read the payload' >&2; exit 2 ;;\nesac"
+            )
+        };
+        assert_eq!(
+            self_test(&on_session_start(
+                "echo 'Babylon is not healthy'; echo 'see doctor' >&2; exit 0"
+            )),
+            Ok(())
+        );
+        for (then, ended) in [
+            ("exit 1", "it exited with status 1"),
+            ("echo no >&2; exit 2", "it exited with status 2"),
+            ("kill -SEGV $$", "it was killed by signal 11"),
+        ] {
+            assert_eq!(
+                self_test(&on_session_start(then)),
+                Err(format!(
+                    "the candidate CANDIDATE failed its self-test on the recorded payload \
+                     `session-start`: {ended}, where a lifecycle hook always exits with status 0"
+                ))
+            );
+        }
+    }
+
+    /// The made-up checkout holds the registry given, the owner's own, so a
+    /// candidate that crashes on it does not pass.
+    #[test]
+    fn a_candidate_that_crashes_on_the_registry_it_is_given_fails() {
+        let temp = Temp::new();
+        let candidate = temp.join("release/babylon");
+        let body = format!(
+            "read -r first < \"$HOME/Projects/babylon/config/projects.toml\"\n\
+             if [ \"$first\" = '# the registry that breaks it' ]; then kill -SEGV $$; fi\n\
+             {ANSWERS_AS_A_HOOK_SHOULD}"
+        );
+        executable(&candidate, &script(&body));
+        let scratch = temp.join("self-test");
+        let registry = "# the registry that breaks it\nprojects_root = \"~/Projects\"\n";
+
+        assert_eq!(run(&candidate, &scratch, "0.1.0-test", REGISTRY), Ok(()));
+        assert_eq!(
+            run(&candidate, &scratch, "0.1.0-test", registry),
+            Err(format!(
+                "the candidate {} failed its self-test on the recorded payload \
+                 `pre-tool-use-bash`: it was killed by signal 11, where a hook with no objection \
+                 exits with status 0",
+                candidate.display()
+            ))
+        );
+    }
+
+    /// After the ten recorded payloads in the made-up checkout comes one
+    /// whose working directory is outside every project, then the
+    /// malformed one. A candidate that objects outside a project fails.
+    #[test]
+    fn one_payload_comes_from_a_folder_outside_every_project() {
+        let temp = Temp::new();
+        let candidate = temp.join("release/babylon");
+        let seen = temp.join("seen");
+        let body = format!(
+            "if [ \"$1\" = hook ]; then\n  read -r line\n  echo \"$line\" >> '{}'\n  \
+             case \"$line\" in\n    *'/self-test/outside\"'*) echo 'not here' >&2; exit ${{OBJECT:-0}} ;;\n    \
+             '{{\"session_id\"'*) exit 0 ;;\n  esac\nfi\necho 'cannot read the payload' >&2; exit 2",
+            seen.display()
+        );
+        executable(&candidate, &script(&body));
+        let scratch = temp.join("self-test");
+
+        let result = run(&candidate, &scratch, "0.1.0-test", REGISTRY);
+
+        assert_eq!(
+            result,
+            Err(format!(
+                "the candidate {} failed its self-test on the recorded payload \
+                 `pre-tool-use-bash`, in a folder outside every project: it wrote `not here` to \
+                 standard error, where a hook with no objection writes nothing",
+                candidate.display()
+            ))
+        );
+        let seen = fs::read_to_string(seen).expect("the candidate ran");
+        let cwds: Vec<bool> = seen
+            .lines()
+            .map(|line| line.contains(&format!("\"cwd\":\"{}/outside\"", scratch.display())))
+            .collect();
+        let mut expected = vec![false; 10];
+        expected.push(true);
+        assert_eq!(cwds, expected);
+    }
+
+    /// Whether a release starts at all, which install asks before keeping
+    /// it as the previous one.
+    #[test]
+    fn a_program_starts_only_if_it_answers_version_with_status_0() {
+        let temp = Temp::new();
+        let program = temp.join("release/babylon");
+        let scratch = temp.join("self-test");
+
+        executable(&program, &script(ANSWERS_AS_A_HOOK_SHOULD));
+        assert_eq!(starts(&program, &scratch), Ok(()));
+        assert!(!scratch.exists());
+
+        executable(&program, &script("kill -ABRT $$"));
+        assert_eq!(
+            starts(&program, &scratch),
+            Err(format!(
+                "{} does not start: asked for its version, it was killed by signal 6",
+                program.display()
+            ))
+        );
+        executable(&program, &script("exit 3"));
+        assert_eq!(
+            starts(&program, &scratch),
+            Err(format!(
+                "{} does not start: asked for its version, it exited with status 3",
+                program.display()
+            ))
+        );
+        let problem = starts(&temp.join("missing"), &scratch).expect_err("nothing there");
+        assert!(
+            problem.contains("does not start: it could not be run: "),
             "{problem}"
         );
     }

@@ -6,7 +6,7 @@
 //! ```text
 //! ~/.local/share/babylon/releases/<release>/babylon      the binaries of one build
 //! ~/.local/share/babylon/releases/<release>/statusline
-//! ~/.local/share/babylon/releases/<release>/install.toml a copy of its install record
+//! ~/.local/share/babylon/releases/<release>/install.toml where its checkout is
 //! ~/.local/bin/babylon          -> the release's babylon      the stable symlinks
 //! ~/.local/bin/statusline       -> the release's statusline
 //! ~/.local/bin/babylon-previous -> the babylon of the release active before
@@ -37,19 +37,29 @@
 //! 1. The candidate is put in its release folder and self-tested there
 //!    (see `self_test`). A candidate that fails is removed again and
 //!    nothing else changes.
-//! 2. `babylon-previous` is pointed at the release that is active now, so
-//!    the way back exists before the way forward is taken.
+//! 2. `babylon-previous` is pointed at the release that is active now, if
+//!    that release still starts, so the way back exists before the way
+//!    forward is taken. A release that does not start is nothing to go
+//!    back to: `babylon-previous` then stays on the one before it.
 //! 3. The stable symlinks move to the candidate, each in one atomic step.
-//! 4. The install record is rewritten ([`record_activation`]).
+//! 4. The activation is written down ([`record_activation`]): the registry
+//!    snapshot and the install record, under a new installation identity.
 //! 5. Releases no stable symlink names are removed.
 //!
 //! `babylon rollback` repeats steps 3 and 4 for the release
 //! `babylon-previous` names. It leaves `babylon-previous` where it is, so
 //! running it twice ends on the same release as running it once.
+//!
+//! An install or rollback can be killed between steps 3 and 4. The new
+//! release then runs while the install record still carries the identity
+//! of the old one. A hook notices, because that identity names a release
+//! other than the one the hook runs from, and trusts no state tagged with
+//! it (see `checkout::Located`).
 
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::checkout;
 use crate::claude::settings;
@@ -67,8 +77,11 @@ const PREVIOUS: &str = "babylon-previous";
 /// Every stable symlink Babylon owns in `~/.local/bin`.
 const STABLE_SYMLINKS: [&str; 3] = [BINARIES[0], BINARIES[1], PREVIOUS];
 
-/// The copy of the install record kept inside each release folder. Rollback
-/// reads it when the install record itself is missing or damaged.
+/// A file in the install record's format kept inside each release folder,
+/// naming the checkout the release was installed from. Rollback reads the
+/// checkout from it when the install record itself is missing or damaged.
+/// Its `installation_id` is the release's bare name, which is not an
+/// installation identity: no state is ever trusted under it.
 const RELEASE_RECORD: &str = "install.toml";
 
 /// The command that recovers from a broken current binary when a previous
@@ -207,10 +220,15 @@ impl Layout {
 
     /// Removes every release that no stable symlink names: with one install
     /// after another, everything older than the current and the previous
-    /// release. Returns a warning for each thing that went wrong; none of
-    /// them undoes the install. The caller holds Babylon's lock, so no
-    /// symlink moves meanwhile.
-    fn prune(&self) -> Vec<String> {
+    /// release, and any folder an install killed part-way left. Returns
+    /// whether anything was removed, and a warning for each thing that went
+    /// wrong; none of them undoes the install. The caller holds Babylon's
+    /// lock, so no symlink moves meanwhile.
+    fn prune(&self) -> Pruned {
+        let nothing = |warning: String| Pruned {
+            removed: false,
+            warnings: vec![warning],
+        };
         let mut kept = Vec::new();
         for name in STABLE_SYMLINKS {
             match self.leads_to(name) {
@@ -220,35 +238,49 @@ impl Layout {
                 Ok(None) => {}
                 // What it names cannot be told, so no release is safe to
                 // remove.
-                Err(problem) => return vec![format!("no older release was removed: {problem}")],
+                Err(problem) => return nothing(format!("no older release was removed: {problem}")),
             }
         }
+        let mut pruned = Pruned {
+            removed: false,
+            warnings: Vec::new(),
+        };
         let entries = match fs::read_dir(&self.releases) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return pruned,
             Err(error) => {
-                return vec![format!(
+                return nothing(format!(
                     "no older release was removed: cannot read {}: {error}",
                     self.releases.display()
-                )];
+                ));
             }
         };
-        let mut warnings = Vec::new();
         for entry in entries.flatten() {
             // `file_type` describes a symlink itself, so one is never
             // followed out of the releases folder.
             let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
-            if is_folder
-                && !kept.contains(&entry.file_name())
-                && let Err(error) = fs::remove_dir_all(entry.path())
-            {
-                warnings.push(format!(
+            if !is_folder || kept.contains(&entry.file_name()) {
+                continue;
+            }
+            match fs::remove_dir_all(entry.path()) {
+                Ok(()) => pruned.removed = true,
+                Err(error) => pruned.warnings.push(format!(
                     "cannot remove the older release {}: {error}",
                     entry.path().display()
-                ));
+                )),
             }
         }
-        warnings
+        pruned
+    }
+
+    /// [`Layout::prune`], with its warnings printed. Returns whether
+    /// anything was removed.
+    fn prune_and_warn(&self) -> bool {
+        let pruned = self.prune();
+        for warning in pruned.warnings {
+            eprintln!("babylon: warning: {warning}");
+        }
+        pruned.removed
     }
 
     /// The lines install prints after its result: the one command that
@@ -273,18 +305,95 @@ impl Layout {
     }
 }
 
-/// Writes down which release is active. Install and rollback both call
-/// this, and nothing else does, right after the stable symlinks have moved.
+/// What [`Layout::prune`] did.
+struct Pruned {
+    removed: bool,
+    warnings: Vec<String>,
+}
+
+/// One activation: a release that the stable symlinks now lead to.
+struct Activation<'a> {
+    /// The canonical checkout, which holds the registry.
+    checkout: &'a Path,
+    release: &'a str,
+    version: &'a str,
+    /// Whether this run changed what the stable symlinks run: it moved
+    /// one, or wrote a byte of the release they lead to.
+    moved: bool,
+    /// The checkout's registry, validated, to keep as the activation's
+    /// first snapshot. `None` when it could not be validated.
+    snapshot: Option<&'a FirstSnapshot>,
+}
+
+/// What [`record_activation`] did.
+struct Recorded {
+    /// Whether the snapshot or the install record was written.
+    changed: bool,
+    /// Why the first snapshot could not be written, if it could not. The
+    /// install record was written all the same.
+    snapshot_problem: Option<String>,
+}
+
+/// Writes down which release is active: the registry snapshot, then the
+/// install record. Install and rollback both call this, and nothing else
+/// does, right after the stable symlinks have moved.
 ///
 /// This is the one place where state that may not fit the newly active
 /// binary is invalidated. State kept between runs is tagged with the
-/// installation identity (ADR 0009), which is the `installation_id` in the
-/// install record: the name of the active release. Rewriting the record
-/// with the new release's name therefore makes everything written under
-/// another release incompatible in one step. State that must be dropped
-/// outright, and not only left unreadable, is dropped here as well.
-fn record_activation(home: &Path, record: &str) -> Result<bool, String> {
-    files::put(&checkout::record_path(home), record.as_bytes(), 0o644)
+/// installation identity (ADR 0009), the `installation_id` in the install
+/// record. An activation that changed anything gets a new identity, made
+/// of the release's name and a nonce (`checkout::identity`), so everything
+/// written before it is incompatible in one step: state of another
+/// release, and also state this same release wrote the last time it was
+/// active, before another release ran in between. The registry snapshot is
+/// written here for the new identity, first, so the identity never names
+/// an installation whose snapshot is still to come. State that must be
+/// dropped outright, and not only left unreadable, is dropped here as well.
+///
+/// Only a run that moved nothing, and finds the install record already as
+/// it would write it, keeps the identity recorded: running install or
+/// rollback a second time writes nothing.
+fn record_activation(home: &Path, activation: &Activation) -> Result<Recorded, String> {
+    let path = checkout::record_path(home);
+    let recorded = if activation.moved {
+        None
+    } else {
+        checkout::recorded_identity_in(&path).filter(|identity| {
+            checkout::release_of(identity) == Some(activation.release)
+                && checkout::recorded_in(&path).as_deref() == Some(activation.checkout)
+        })
+    };
+    let identity = recorded.unwrap_or_else(|| checkout::identity(activation.release, nonce()));
+    let record = checkout::record_text(activation.checkout, &identity, activation.version)?;
+    let (snapshot_written, snapshot_problem) = match activation.snapshot {
+        None => (false, None),
+        Some(snapshot) => match snapshot.write(&identity) {
+            Ok(written) => (written, None),
+            Err(problem) => (false, Some(problem)),
+        },
+    };
+    let record_written = files::put(&path, record.as_bytes(), 0o644)?;
+    Ok(Recorded {
+        changed: snapshot_written || record_written,
+        snapshot_problem,
+    })
+}
+
+/// A number no earlier activation used, for the installation identity.
+/// It comes from the operating system's source of random numbers. Should
+/// that be unreadable, the clock and this process's ID stand in: the value
+/// only has to differ from the ones before it, not be secret.
+fn nonce() -> u64 {
+    let mut bytes = [0u8; 8];
+    let random =
+        fs::File::open("/dev/urandom").and_then(|mut source| source.read_exact(&mut bytes));
+    if random.is_ok() {
+        return u64::from_le_bytes(bytes);
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    (now.as_secs() << 30) ^ u64::from(now.subsec_nanos()) ^ (u64::from(std::process::id()) << 44)
 }
 
 /// What is at a stable symlink's path.
@@ -379,6 +488,9 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
 
     // More that can refuse with nothing changed yet.
     let release = build.release();
+    // An identity of the shape this install will record, to check with:
+    // the one written is made at the activation point.
+    let provisional = checkout::identity(&release, 0);
     // The hooks read the registry from this checkout. If it cannot be read
     // now, enforcement hooks could fail closed the moment they are
     // registered: a snapshot belongs to the release that wrote it, so after
@@ -387,12 +499,13 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     // install refuses an unusable registry either way. The registry is read
     // again once the lock is held, and what is live then becomes the
     // release's first snapshot (`FirstSnapshot::write`).
-    let snapshot = FirstSnapshot::prepare(&build.checkout, home, &release).map_err(|problem| {
-        format!(
-            "{} cannot serve as Babylon's checkout: {problem}",
-            build.checkout.display()
-        )
-    })?;
+    let snapshot =
+        FirstSnapshot::prepare(&build.checkout, home, &provisional).map_err(|problem| {
+            format!(
+                "{} cannot serve as Babylon's checkout: {problem}",
+                build.checkout.display()
+            )
+        })?;
     for name in STABLE_SYMLINKS {
         layout.check_not_foreign(
             name,
@@ -400,7 +513,10 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         )?;
     }
     settings::check_registrable(home)?;
-    let record = checkout::record_text(&build.checkout, &release, version)?;
+    // That the checkout's path can be recorded at all.
+    checkout::record_text(&build.checkout, &provisional, version)?;
+    // The release keeps where it was installed from, for rollback.
+    let release_record = checkout::record_text(&build.checkout, &release, version)?;
 
     // Then the changes, one Babylon command at a time.
     files::create_folder(&layout.state, 0o700)?;
@@ -415,7 +531,11 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         candidate_written |= files::put(&folder.join(name), bytes, 0o755)?;
     }
     let mut changed = candidate_written;
-    changed |= files::put(&folder.join(RELEASE_RECORD), record.as_bytes(), 0o644)?;
+    changed |= files::put(
+        &folder.join(RELEASE_RECORD),
+        release_record.as_bytes(),
+        0o644,
+    )?;
 
     // The self-test: the candidate must answer as a hook should before
     // anything runs it. Only a release that is already active, with not one
@@ -424,12 +544,15 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         fs::read_link(layout.bin.join(name)).is_ok_and(|target| target == folder.join(name))
     });
     if (candidate_written || !already_active)
-        && let Err(problem) = self_test::run(&folder.join(BINARIES[0]), &layout.self_test, &release)
+        && let Err(problem) = self_test::run(
+            &folder.join(BINARIES[0]),
+            &layout.self_test,
+            &release,
+            snapshot.registry_text(),
+        )
     {
         // The candidate's folder goes, unless a stable symlink names it.
-        for warning in layout.prune() {
-            eprintln!("babylon: warning: {warning}");
-        }
+        layout.prune_and_warn();
         return Err(format!(
             "{problem}; it was not activated, and the release that was active before, if any, \
              still is"
@@ -441,32 +564,69 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     }
     // The way back first: `babylon-previous` names the release that is
     // active now, so the recovery command works from the first instant the
-    // candidate is active. A current release that is damaged is not worth
-    // going back to; `babylon-previous` then stays where it was.
+    // candidate is active. Only a release that still starts is worth going
+    // back to: when the current one is damaged, or does not run (this
+    // install may be the fix for it), `babylon-previous` stays on the
+    // release before it, and the current one is removed below.
     if let Some(current) = layout.release_at(BINARIES[0])?
         && current != release
-        && layout.missing_from(&current).is_none()
     {
         let previous = layout.releases.join(&current).join(BINARIES[0]);
-        changed |= files::point_symlink(&layout.bin.join(PREVIOUS), &previous)?;
-    }
-    // Activation: each stable symlink moves to the new release in one
-    // atomic step, so it always names a complete binary.
-    for name in BINARIES {
-        changed |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
-    }
-    changed |= snapshot.write()?;
-    changed |= record_activation(home, &record)?;
-    // The hook entries: what they run is now in place.
-    let registered = settings::register(home, &layout.settings_backup)?;
-    changed |= registered.rewritten;
-    // Last, the releases nothing names any more. An install that changed
-    // nothing removes nothing either.
-    if changed {
-        for warning in layout.prune() {
-            eprintln!("babylon: warning: {warning}");
+        let starts = match layout.missing_from(&current) {
+            Some(missing) => Err(format!("there is no {}", missing.display())),
+            None => self_test::starts(&previous, &layout.self_test),
+        };
+        match starts {
+            Ok(()) => changed |= files::point_symlink(&layout.bin.join(PREVIOUS), &previous)?,
+            Err(problem) => eprintln!(
+                "babylon: warning: the release active until now, {current}, was not kept as the \
+                 previous release: {problem}"
+            ),
         }
     }
+
+    // From here on the candidate is, or may be, the active release. A
+    // failure must not leave the owner without the way back, so the error
+    // carries the recovery command.
+    let activated = (|| {
+        // Activation: each stable symlink moves to the new release in one
+        // atomic step, so it always names a complete binary.
+        let mut moved = candidate_written;
+        for name in BINARIES {
+            moved |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
+        }
+        let recorded = record_activation(
+            home,
+            &Activation {
+                checkout: &build.checkout,
+                release: &release,
+                version,
+                moved,
+                snapshot: Some(&snapshot),
+            },
+        )?;
+        if let Some(problem) = recorded.snapshot_problem {
+            return Err(problem);
+        }
+        // The hook entries: what they run is now in place.
+        let registered = settings::register(home, &layout.settings_backup)?;
+        Ok((
+            moved || recorded.changed || registered.rewritten,
+            registered,
+        ))
+    })();
+    let (activation_changed, registered) = activated.map_err(|problem: String| {
+        format!(
+            "{problem}\ninstall stopped after it began to make release {release} the active \
+             one; put that right and run `babylon install` again. Meanwhile, {}",
+            layout.recovery(&release).trim_end()
+        )
+    })?;
+    changed |= activation_changed;
+    // Last, the releases nothing names any more: older ones, and whatever
+    // an install killed part-way left. Every install that succeeds does
+    // this, also one that found nothing else to change.
+    changed |= layout.prune_and_warn();
 
     let user = settings::user_settings(home);
     if registered.duplicates > 0 {
@@ -500,9 +660,9 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
 /// This is the command the owner runs from a terminal when the current
 /// binary is broken, through the previous release's own symlink
 /// (`~/.local/bin/babylon-previous rollback`), so it is kept small: it
-/// moves the stable symlinks back and rewrites the install record. It does
-/// not touch Claude's settings, whose hook entries name the stable symlink
-/// and so follow it.
+/// moves the stable symlinks back and writes the activation down, as install
+/// does ([`record_activation`]). It does not touch Claude's settings, whose
+/// hook entries name the stable symlink and so follow it.
 pub fn rollback(home: &Path) -> Result<String, String> {
     let layout = Layout::new(home);
     // Everything that can refuse comes first, before even the state folder
@@ -517,22 +677,47 @@ pub fn rollback(home: &Path) -> Result<String, String> {
         layout.check_not_foreign(name, "it was not replaced and nothing was rolled back")?;
     }
     let folder = layout.releases.join(&release);
-    let mut changed = false;
+    let mut moved = false;
     for name in BINARIES {
-        changed |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
+        moved |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
     }
     // The install record names the release that is active and the checkout
     // that holds the registry. The checkout is the one recorded now, or,
     // when the record is missing or damaged, the one this release was
-    // installed with.
+    // installed from.
     let checkout = checkout::recorded_in(&checkout::record_path(home))
         .or_else(|| checkout::recorded_in(&folder.join(RELEASE_RECORD)));
-    let record = checkout
+    let recorded = checkout
         .ok_or_else(|| "it does not say where Babylon's checkout is".to_string())
-        .and_then(|checkout| checkout::record_text(&checkout, &release, &version))
-        .and_then(|record| record_activation(home, &record));
-    match record {
-        Ok(rewritten) => changed |= rewritten,
+        .and_then(|checkout| {
+            // The snapshot of the release that ran until now is not this
+            // activation's. A registry that is valid now becomes its first
+            // snapshot; one that is not leaves it without, and says so.
+            let provisional = checkout::identity(&release, 0);
+            let snapshot = FirstSnapshot::prepare(&checkout, home, &provisional);
+            let recorded = record_activation(
+                home,
+                &Activation {
+                    checkout: &checkout,
+                    release: &release,
+                    version: &version,
+                    moved,
+                    snapshot: snapshot.as_ref().ok(),
+                },
+            )?;
+            Ok((recorded, snapshot.err()))
+        });
+    let changed = match recorded {
+        Ok((recorded, registry_problem)) => {
+            if let Some(problem) = registry_problem.or(recorded.snapshot_problem) {
+                eprintln!(
+                    "babylon: warning: {problem}; this release has no last-known-good registry \
+                     snapshot to fall back on, so while the registry cannot be used Babylon's \
+                     hooks block"
+                );
+            }
+            moved || recorded.changed
+        }
         Err(problem) => {
             return Err(format!(
                 "release {release} is active again, but the install record {} could not be \
@@ -542,7 +727,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
                 checkout::record_path(home).display()
             ));
         }
-    }
+    };
     let result = if changed {
         format!("rolled back to babylon {version}, release {release}\n")
     } else {

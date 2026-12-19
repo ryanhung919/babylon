@@ -87,7 +87,9 @@ pub fn script(body: &str) -> Vec<u8> {
 
 /// A stand-in that answers as the hook contract says: no objection to a
 /// payload it can read, and a block, with a reason, for the malformed one.
+/// Asked for its version, it starts and says one.
 pub const ANSWERS_AS_A_HOOK_SHOULD: &str = "\
+if [ \"$1\" = --version ]; then echo 'babylon stand-in'; exit 0; fi
 read -r line
 case \"$line\" in
   '{\"session_id\"'*) exit 0 ;;

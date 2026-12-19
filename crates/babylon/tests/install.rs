@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use support::{Entry, Home, Outcome, changes};
+use support::{Entry, Home, Outcome, changes, nonce_of, without_nonce};
 
 /// The owner-shaped settings file, and the same file after install. Both
 /// are written by hand.
@@ -150,10 +150,12 @@ impl Machine {
             .run_within(DEADLINE)
     }
 
-    /// The install record's text for `release`, written out by hand.
+    /// The install record's text for `release`, written out by hand, with
+    /// `<nonce>` where the activation's nonce is: compare it with
+    /// [`without_nonce`] of the record.
     fn record(&self, release: &str) -> String {
         format!(
-            "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
+            "checkout = \"{}\"\ninstallation_id = \"{release}.<nonce>\"\nversion = \"0.1.0\"\n",
             self.checkout.display()
         )
     }
@@ -318,20 +320,23 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
     );
     // The install record names the checkout, the release and the version.
     assert_eq!(
-        contents(&after, RECORD).0,
+        without_nonce(&contents(&after, RECORD).0),
         format!(
-            "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
+            "checkout = \"{}\"\ninstallation_id = \"{release}.<nonce>\"\nversion = \"0.1.0\"\n",
             machine.checkout.display()
         )
     );
     // The first snapshot: the checkout's registry, validated, tagged with
     // the release. Twenty-nine bytes; the checksum worked out by hand.
+    // Its tag is the install record's identity, nonce and all.
+    let snapshot = contents(&after, SNAPSHOT);
+    assert_eq!(nonce_of(&snapshot.0), nonce_of(&contents(&after, RECORD).0));
     assert_eq!(
-        contents(&after, SNAPSHOT),
+        (without_nonce(&snapshot.0), snapshot.1),
         (
             format!(
                 "# Babylon's last-known-good copy of the registry. Babylon writes this file; \
-                 do not edit it.\n# schema: 1\n# installation: {release}\n# length: 29\n\
+                 do not edit it.\n# schema: 1\n# installation: {release}.<nonce>\n# length: 29\n\
                  # fnv1a64: 3f156e0e00a7f7dc\nprojects_root = \"~/Projects\"\n"
             ),
             0o644
@@ -435,9 +440,9 @@ fn a_build_in_a_linked_worktree_records_the_main_checkout() {
 
     let release = machine.release();
     assert_eq!(
-        home.read(RECORD),
+        without_nonce(&home.read(RECORD)),
         format!(
-            "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
+            "checkout = \"{}\"\ninstallation_id = \"{release}.<nonce>\"\nversion = \"0.1.0\"\n",
             machine.checkout.display()
         )
     );
@@ -1099,7 +1104,9 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
             format!("changed {RECORD}"),
             // A snapshot belongs to one installation (ADR 0009).
             format!("changed {SNAPSHOT}"),
-            // The new build itself, in the checkout.
+            // The new build itself, in the checkout: the test puts a new
+            // copy of the same `babylon` there, and another `statusline`.
+            "rewritten Projects/babylon/target/release/babylon".to_string(),
             "changed Projects/babylon/target/release/statusline".to_string(),
         ]
     );
@@ -1123,9 +1130,9 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
         home.join(&format!("{folder}/statusline"))
     );
     assert_eq!(
-        contents(&after, RECORD).0,
+        without_nonce(&contents(&after, RECORD).0),
         format!(
-            "checkout = \"{}\"\ninstallation_id = \"{second}\"\nversion = \"0.1.0\"\n",
+            "checkout = \"{}\"\ninstallation_id = \"{second}.<nonce>\"\nversion = \"0.1.0\"\n",
             machine.checkout.display()
         )
     );
@@ -1493,8 +1500,9 @@ fn an_install_gives_up_when_another_holds_the_lock_and_changes_nothing() {
         stderr,
         format!(
             "babylon: another process still holds the lock on {} after 10 seconds, so nothing \
-             was changed; if it is another `babylon install` or `babylon uninstall`, wait for \
-             it to finish or stop it if it is stuck, then run this command again\n",
+             was changed; if it is another `babylon install`, `babylon uninstall` or `babylon \
+             rollback`, wait for it to finish or stop it if it is stuck, then run this command \
+             again\n",
             state.display()
         )
     );
@@ -1543,7 +1551,10 @@ fn a_damaged_install_record_is_repaired_by_install_and_does_not_stop_uninstall()
 
     home.write(RECORD, "checkout = [\n");
     ok(machine.install());
-    assert_eq!(home.read(RECORD), record);
+    // The same record but for the nonce: what was tagged with the identity
+    // in the damaged record's place cannot be told, so a new one is made.
+    assert_eq!(without_nonce(&home.read(RECORD)), without_nonce(&record));
+    assert_ne!(nonce_of(&home.read(RECORD)), nonce_of(&record));
 
     home.write(RECORD, "\u{0}not a record");
     ok(machine.uninstall());
@@ -1666,9 +1677,9 @@ fn no_environment_variable_moves_what_install_writes() {
     let release = machine.release();
     assert_eq!(fs::read_dir(&elsewhere).expect("read").count(), 0);
     assert_eq!(
-        home.read(RECORD),
+        without_nonce(&home.read(RECORD)),
         format!(
-            "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
+            "checkout = \"{}\"\ninstallation_id = \"{release}.<nonce>\"\nversion = \"0.1.0\"\n",
             machine.checkout.display()
         )
     );
@@ -1804,7 +1815,11 @@ fn the_command_install_prints_recovers_from_a_broken_current_binary() {
         }
         // The install record names the release that is active again, and
         // the settings were not touched.
-        assert_eq!(home.read(RECORD), machine.record(&first), "{case}");
+        assert_eq!(
+            without_nonce(&home.read(RECORD)),
+            machine.record(&first),
+            "{case}"
+        );
         assert_eq!(home.read(SETTINGS), OWNER_INSTALLED, "{case}");
         assert_no_leftovers(&home.files());
 
@@ -1840,7 +1855,10 @@ fn after_a_rollback_the_newer_build_can_be_installed_again() {
     );
     assert_eq!(machine.release_at(".local/bin/babylon"), second);
     assert_eq!(machine.release_at(PREVIOUS), first);
-    assert_eq!(machine.home.read(RECORD), machine.record(&second));
+    assert_eq!(
+        without_nonce(&machine.home.read(RECORD)),
+        machine.record(&second)
+    );
 }
 
 /// On a first install there is nothing to go back to. The command install
@@ -1947,7 +1965,11 @@ fn rollback_repairs_a_damaged_or_missing_install_record() {
 
         ok(machine.shell("~/.local/bin/babylon-previous rollback"));
 
-        assert_eq!(home.read(RECORD), machine.record(&first), "{damage:?}");
+        assert_eq!(
+            without_nonce(&home.read(RECORD)),
+            machine.record(&first),
+            "{damage:?}"
+        );
         assert_no_objection(&machine.hook());
     }
 
@@ -2066,7 +2088,7 @@ fn a_failed_self_test_leaves_the_current_release_active_and_exits_1() {
         "{stderr}"
     );
     assert_eq!(machine.release_at(".local/bin/babylon"), first);
-    assert_eq!(home.read(RECORD), machine.record(&first));
+    assert_eq!(without_nonce(&home.read(RECORD)), machine.record(&first));
     assert_eq!(home.read(SETTINGS), settings);
     assert_eq!(machine.releases(), [first]);
     assert_no_scratch(home);
@@ -2122,7 +2144,7 @@ fn an_upgrade_killed_at_any_moment_leaves_a_release_that_runs_and_a_previous_one
     assert_no_leftovers(&home.files());
     assert_eq!(machine.releases().len(), 2, "{:?}", machine.releases());
     assert_eq!(
-        home.read(RECORD),
+        without_nonce(&home.read(RECORD)),
         machine.record(&machine.release_at(".local/bin/babylon"))
     );
 }
@@ -2152,9 +2174,240 @@ fn installs_racing_rollbacks_leave_the_record_naming_the_active_release() {
         });
         let active = machine.release_at(".local/bin/babylon");
         assert_eq!(machine.release_at(".local/bin/statusline"), active);
-        assert_eq!(home.read(RECORD), machine.record(&active));
+        assert_eq!(without_nonce(&home.read(RECORD)), machine.record(&active));
         assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
         assert_no_objection(&machine.hook());
     }
     assert_no_leftovers(&home.files());
+}
+
+// The installation identity of each activation.
+
+/// Breaks the registry, as an interrupted edit would.
+fn break_registry(machine: &Machine) {
+    machine
+        .home
+        .registry(&machine.checkout, "projects_root = [not toml\n");
+}
+
+/// A, then B, then back to A: what A wrote before the upgrade is not valid
+/// again, because B ran in between. Each activation records a new identity,
+/// and the snapshot is written again under it.
+#[test]
+fn every_activation_records_a_new_identity_and_state_from_before_it_is_never_valid_again() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    let first_record = home.read(RECORD);
+    let first_snapshot = home.read(SNAPSHOT);
+    assert_eq!(without_nonce(&first_record), machine.record(&first));
+
+    machine.install_build("statusline two\n");
+    let second_record = home.read(RECORD);
+    assert_ne!(nonce_of(&second_record), nonce_of(&first_record));
+    assert_eq!(nonce_of(&home.read(SNAPSHOT)), nonce_of(&second_record));
+
+    ok(machine.shell("~/.local/bin/babylon-previous rollback"));
+
+    // The first release again, under an identity it never had.
+    let third_record = home.read(RECORD);
+    assert_eq!(without_nonce(&third_record), machine.record(&first));
+    assert_ne!(nonce_of(&third_record), nonce_of(&first_record));
+    assert_ne!(nonce_of(&third_record), nonce_of(&second_record));
+    // Rollback wrote the activation's snapshot, as install does.
+    assert_eq!(
+        without_nonce(&home.read(SNAPSHOT)),
+        without_nonce(&first_snapshot)
+    );
+    assert_eq!(nonce_of(&home.read(SNAPSHOT)), nonce_of(&third_record));
+
+    // The snapshot from before the upgrade, put back, is another
+    // installation's: with the registry broken the hook blocks.
+    home.write(SNAPSHOT, &first_snapshot);
+    break_registry(&machine);
+    let blocked = machine.hook();
+    assert_eq!(blocked.code, Some(2), "{blocked:?}");
+    assert!(
+        blocked.stderr.contains(&format!(
+            "belongs to installation `{first}.{}`, not to the installed `{first}.{}`",
+            nonce_of(&first_record),
+            nonce_of(&third_record)
+        )),
+        "{blocked:?}"
+    );
+}
+
+/// An install or rollback killed after the stable symlinks moved and before
+/// the install record was rewritten leaves the new release running under
+/// the old release's record. Its hook trusts nothing tagged with that
+/// identity: it works from the live registry, does not write the snapshot,
+/// and blocks when the registry cannot be used. The next install records
+/// the release that runs.
+#[test]
+fn a_release_left_active_under_another_releases_record_trusts_no_tagged_state() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    let first_record = home.read(RECORD);
+    let first_snapshot = home.read(SNAPSHOT);
+    machine.install_build("statusline two\n");
+    let second = machine.release_at(".local/bin/babylon");
+    // What the kill leaves: the second release active, the first's record
+    // and snapshot.
+    home.write(RECORD, &first_record);
+    home.write(SNAPSHOT, &first_snapshot);
+
+    let before = home.files();
+    assert_no_objection(&machine.hook());
+    assert_eq!(home.files(), before);
+
+    break_registry(&machine);
+    let blocked = machine.hook();
+    assert_eq!(blocked.code, Some(2), "{blocked:?}");
+    assert_eq!(blocked.stdout, "", "{blocked:?}");
+    assert!(
+        blocked.stderr.ends_with(&format!(
+            "; and no last-known-good snapshot was consulted, because the install record {} \
+             names installation `{first}.{}`, which is not of the release this hook runs from, \
+             `{second}`\n",
+            home.join(RECORD).display(),
+            nonce_of(&first_record)
+        )),
+        "{blocked:?}"
+    );
+
+    home.registry(&machine.checkout, "projects_root = \"~/Projects\"\n");
+    assert_eq!(
+        ok(machine.install()),
+        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+    );
+    assert_eq!(without_nonce(&home.read(RECORD)), machine.record(&second));
+    assert_ne!(nonce_of(&home.read(RECORD)), nonce_of(&first_record));
+    assert_eq!(nonce_of(&home.read(SNAPSHOT)), nonce_of(&home.read(RECORD)));
+}
+
+/// A release folder no stable symlink names, as an install killed before
+/// activation leaves, is removed by the next install that succeeds, even
+/// one that has nothing else to do.
+#[test]
+fn a_release_folder_left_by_a_killed_install_is_removed_by_the_next_install() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let release = machine.release();
+    home.write(
+        ".local/share/babylon/releases/0.1.0-00000000000000ff/babylon",
+        "half an install\n",
+    );
+
+    assert_eq!(
+        ok(machine.install()),
+        format!("installed babylon 0.1.0 as release {release}\n{NO_PREVIOUS}")
+    );
+
+    assert_eq!(machine.releases(), [release]);
+}
+
+/// Installing a fix over a current release that does not start: the broken
+/// release is nothing to go back to, so `babylon-previous` stays on the
+/// good release before it, and the broken one is removed.
+#[test]
+fn a_current_release_that_does_not_start_never_becomes_the_previous_release() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let good = machine.release();
+    machine.install_build("statusline two\n");
+    let broken = machine.release_at(".local/bin/babylon");
+    let file = home.join(&format!(".local/share/babylon/releases/{broken}/babylon"));
+    fs::write(&file, "#!/bin/sh\nkill -ABRT $$\n").expect("break the current release");
+    home.release_build(&machine.checkout, "statusline three\n");
+
+    let outcome = machine.install();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(
+        outcome.stderr,
+        format!(
+            "babylon: warning: the release active until now, {broken}, was not kept as the \
+             previous release: {} does not start: asked for its version, it was killed by \
+             signal 6\n",
+            file.display()
+        )
+    );
+    let fixed = machine.release_at(".local/bin/babylon");
+    assert_eq!(
+        outcome.stdout,
+        format!("installed babylon 0.1.0 as release {fixed}\n{ROLL_BACK}")
+    );
+    assert_eq!(machine.release_at(PREVIOUS), good);
+    let mut kept = vec![good.clone(), fixed];
+    kept.sort();
+    assert_eq!(machine.releases(), kept);
+    // The way back works.
+    ok(machine.shell("~/.local/bin/babylon-previous rollback"));
+    assert_eq!(machine.release_at(".local/bin/babylon"), good);
+    assert_no_objection(&machine.hook());
+}
+
+/// An install that fails after the new release became active still says
+/// how to get back. Here the settings' backup cannot be written, which
+/// nothing checks before activation.
+#[test]
+fn an_install_that_fails_after_activation_still_prints_the_recovery_command() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    // The hooks are gone from the settings, so install must write them
+    // again, and a folder stands where the backup goes.
+    home.claude_settings(OWNER);
+    fs::remove_file(home.join(BACKUP)).expect("remove the backup");
+    home.write(&format!("{BACKUP}/in-the-way"), "");
+    home.release_build(&machine.checkout, "statusline two\n");
+
+    let stderr = failed(machine.install());
+
+    let second = machine.release_at(".local/bin/babylon");
+    assert_ne!(second, first);
+    assert!(
+        stderr.ends_with(&format!(
+            "\ninstall stopped after it began to make release {second} the active one; put \
+             that right and run `babylon install` again. Meanwhile, if this release breaks your \
+             agent's tools, go back to the previous one with:\n  \
+             ~/.local/bin/babylon-previous rollback\n"
+        )),
+        "{stderr}"
+    );
+    ok(machine.shell(printed_command(&stderr)));
+    assert_eq!(machine.release_at(".local/bin/babylon"), first);
+}
+
+/// The self-test writes the scratch home's path into JSON payloads. A home
+/// directory with a quotation mark and a backslash in its name must not
+/// make a good candidate fail it.
+#[test]
+fn a_home_directory_with_a_quote_and_a_backslash_in_its_name_installs() {
+    let outer = Home::new();
+    let odd = outer.folder("we\"ird\\home");
+    let checkout = outer.git_repo("we\"ird\\home/Projects/babylon");
+    outer.registry(&checkout, "projects_root = \"~/Projects\"\n");
+    let babylon = outer.release_build(&checkout, "statusline\n");
+
+    let stdout = ok(outer
+        .run(&babylon, ["install"])
+        .env("HOME", &odd)
+        .run_within(DEADLINE));
+
+    assert!(
+        stdout.starts_with("installed babylon 0.1.0 as release "),
+        "{stdout}"
+    );
+    let version = outer
+        .run(&odd.join(".local/bin/babylon"), ["--version"])
+        .env("HOME", &odd)
+        .run();
+    assert_eq!(ok(version), "babylon 0.1.0\n");
 }
