@@ -51,6 +51,7 @@ exempt 'Sent' '.*' 'bytes and signals sent between processes'
 exempt 'partial' '.*' 'a partly written line or snapshot'
 exempt 'loaded' '.*' 'a busy machine, and settings Claude Code loads'
 exempt 'Plugin' '.*' "Claude Code plugins in the owner's settings fixture"
+exempt 'parser' '.*' "a file format's parser, such as the toml crate's"
 
 # The phrases to look for, one per line: phrase, glossary term and allowed
 # pattern (empty if none), separated by tabs. An avoided phrase that is
