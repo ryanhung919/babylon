@@ -1062,6 +1062,40 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
+/// A handler that runs `babylon hook` under another spelling of the
+/// managed command, in the settings file `path`.
+pub struct OtherForm {
+    pub path: PathBuf,
+    pub event: String,
+    pub command: String,
+}
+
+/// The handlers in the user-level settings, then in the project settings
+/// files in `folders`, that run `babylon hook` under another spelling of
+/// the managed command. Such a handler is not a managed hook entry (ADR
+/// 0008), so uninstall leaves it, and it names a program that is gone once
+/// Babylon is. A file that cannot be read as JSON is left out.
+pub fn other_forms(home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
+    let user = user_settings(home);
+    let paths = std::iter::once(user).chain(project_files(home, folders));
+    let mut found = Vec::new();
+    for path in paths {
+        let Ok(Some(settings)) = read_settings(&path) else {
+            continue;
+        };
+        for handler in handlers(&settings) {
+            if is_other_form(handler.command, home) {
+                found.push(OtherForm {
+                    path: path.clone(),
+                    event: handler.event.to_string(),
+                    command: handler.command.to_string(),
+                });
+            }
+        }
+    }
+    found
+}
+
 /// The project settings files in `folders` that run `babylon hook` in any
 /// spelling, with what each holds. A file that cannot be read as JSON is
 /// left out: what Claude Code makes of it is not Babylon's to report.

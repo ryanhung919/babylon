@@ -1130,6 +1130,18 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     removed(&record, fs::remove_file(&record))?;
     let snapshot = projects::snapshot_path(home);
     removed(&snapshot, fs::remove_file(&snapshot))?;
+    // A handler that runs Babylon under another spelling is not a managed
+    // hook entry, so it stays, naming a program that is gone.
+    for handler in settings::other_forms(home, &search.folders) {
+        eprintln!(
+            "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is not \
+             Babylon's managed hook entry and was left in place; it will fail now that Babylon \
+             is gone, so delete it by hand",
+            handler.path.display(),
+            handler.event,
+            handler.command
+        );
+    }
     Ok(report + "uninstalled babylon\n")
 }
 

@@ -675,8 +675,69 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
         2
     );
 
-    ok(machine.uninstall());
+    // Uninstall leaves them too, and warns about each one that runs
+    // Babylon's hook, which will fail once Babylon is gone. The `args`
+    // form runs `~/.local/bin/babylon` with no `hook` in its command, so
+    // it is not recognised.
+    let outcome = machine.uninstall();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    let user = home.join(SETTINGS);
+    assert_eq!(
+        outcome.stderr,
+        [
+            format!("{command} --verbose"),
+            format!("{command} "),
+            "babylon hook".to_string(),
+            full,
+        ]
+        .iter()
+        .map(|handler| left_in_place(&user, "PreToolUse", handler))
+        .collect::<String>()
+    );
     assert_eq!(home.read(SETTINGS), theirs);
+}
+
+/// The warning uninstall prints for a handler in the settings file `path`
+/// that runs Babylon as `command`, which is not the managed command.
+fn left_in_place(path: &Path, event: &str, command: &str) -> String {
+    format!(
+        "babylon: warning: {} has a {event} handler that runs Babylon as `{command}`, which is \
+         not Babylon's managed hook entry and was left in place; it will fail now that Babylon \
+         is gone, so delete it by hand\n",
+        path.display()
+    )
+}
+
+#[test]
+fn uninstall_warns_about_a_projects_handlers_that_run_babylon_under_another_spelling() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    // A trailing space and the program's absolute path: each runs Babylon's
+    // hook, and neither is the managed command, so neither is Babylon's.
+    let absolute = format!("{}/.local/bin/babylon hook", home.path().display());
+    let theirs = format!(
+        r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"type":"command","command":"~/.local/bin/babylon hook "}},{{"type":"command","command":"{absolute}"}},{{"type":"command","command":"lint"}}]}}]}}}}"#
+    );
+    let project = home.write("Projects/app/.claude/settings.json", &theirs);
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(
+        outcome.stderr,
+        format!(
+            "{}{}",
+            left_in_place(&project, "PreToolUse", "~/.local/bin/babylon hook "),
+            left_in_place(&project, "PreToolUse", &absolute)
+        )
+    );
+    assert_eq!(home.read("Projects/app/.claude/settings.json"), theirs);
+    assert_eq!(home.read(SETTINGS), OWNER);
+    assert!(!home.join(".local/bin/babylon").exists());
 }
 
 #[test]
