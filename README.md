@@ -119,18 +119,18 @@ What is measured: the release `babylon hook`, fed a recorded Claude Code `PreToo
 
 ```text
 Work done (gated). The smallest of 15 runs: other programs can add instructions to a run, never remove them
-  instructions       15811528   hook, smallest run (gated); median of the runs 15851889
-                     12697477   an empty program, smallest run (the cost of starting any process)
-                      3114051   the hook's own work, the difference
+  instructions       17475246   hook, smallest run (gated); median of the runs 17519147
+                     12686366   an empty program, smallest run (the cost of starting any process)
+                      4788880   the hook's own work, the difference
   peak memory         1114448   bytes (1.06 MiB), cap 10000000 bytes
 
 Time. 300 runs each of the hook and an empty program, alternating
-  time ratio             1.18   hook / empty program, medians 1.77 ms / 1.49 ms (gated)
+  time ratio             1.25   hook / empty program, medians 1.87 ms / 1.49 ms (gated)
   Absolute times of the hook, never gated:
-    p50       1.76 ms
-    p95       1.97 ms   quiet-machine target 10 ms
-    p99       2.31 ms   quiet-machine target 20 ms
-    load average (1, 5, 15 minutes) when timing ended: 67.16 35.79 37.41
+    p50       1.87 ms
+    p95       1.91 ms   quiet-machine target 10 ms
+    p99       1.95 ms   quiet-machine target 20 ms
+    load average (1, 5, 15 minutes) when timing ended: 2.93 3.37 16.66
 
 Performance gate against the committed baseline (a regression beyond 10% fails)
   pass  instructions  ...
@@ -138,11 +138,13 @@ Performance gate against the committed baseline (a regression beyond 10% fails)
   pass  time ratio    ...
 ```
 
-- **Instructions** are how many CPU instructions the process executed, counted by the operating system and read from `/usr/bin/time -l` (which needs no special privileges). Load does not change how many instructions *this* program needs, but a busy machine can add some to a run (interrupts and page faults handled on the process's behalf). It can only add, never remove, so the performance gate uses the *smallest* of 15 runs, and the output prints the median of the same runs beside it to show how much noise that avoids. The count includes the cost of starting any process at all, so the output also shows an empty program's count and the difference, which is the hook's own work. The performance gate limits the *whole* count, as ADR 0017 says, so it is a coarse check: the hook's own work is about a fifth of it, and the whole count only crosses 10% when that work has grown by roughly half.
+- **Instructions** are how many CPU instructions the process executed, counted by the operating system and read from `/usr/bin/time -l` (which needs no special privileges). Load does not change how many instructions *this* program needs, but a busy machine can add some to a run (interrupts and page faults handled on the process's behalf). It can only add, never remove, so the performance gate uses the *smallest* of 15 runs, and the output prints the median of the same runs beside it to show how much noise that avoids. The count includes the cost of starting any process at all, so the output also shows an empty program's count and the difference, which is the hook's own work. The performance gate limits the *whole* count, as ADR 0017 says, so it is a coarse check: the hook's own work is a little over a quarter of it, and the whole count only crosses 10% when that work has grown by roughly a third.
 - **Peak memory** is the most memory the process held at once (macOS calls it the *peak memory footprint*). It must stay within 10% of the baseline and under an absolute cap of 10 MB (10,000,000 bytes).
 - **Time ratio** is the hook's median run time divided by an empty program's. The two are run alternately, hook, empty, empty, hook, and so on, so when the machine gets busy it slows both, and the ratio holds. It must stay within 10% of the baseline's.
 - **p50, p95 and p99** are the hook's median, 95th-percentile and 99th-percentile times: the time that 50%, 95% and 99% of runs finished within. They are printed with the load average and never fail the run, because on a busy machine they say more about the machine than about Babylon. Read them against the targets (p95 at most 10 ms, p99 at most 20 ms) only when the load average is low; when it is high, expect them to be several times slower than on a quiet machine. The *load average* is the average number of programs waiting for a CPU over the last 1, 5 and 15 minutes: above the number of CPU cores (8 here), the machine is busy.
 - **The performance gate** is the last block. Each line is `pass` or `FAIL` with what was measured and what was allowed. A failing run exits with status 1 and says what to do.
+
+**Known costs.** Part of the hook's cost is not its own work but the cost of starting the program. Since activation and rollback (the install self-test, in `crates/babylon/src/self_test.rs`), the `babylon` binary uses Rust's `std::process::Command` to start other programs. Linking it makes macOS's dynamic loader bind about 26 more system functions every time the program starts, hook runs included, though a hook never starts another program. That costs about 1.5 million instructions, about 0.1 ms, measured as the rise from 15.8 to 17.3 million instructions and from a time ratio of 1.18 to 1.25. The baseline, 17.5 million, also counts the comparison of the registry with its snapshot that every installed hook makes, about 0.2 million more, which the benchmark's fixture measures since it took the shape install leaves. The start-up cost was accepted and recorded in the baseline: avoiding it would need `unsafe` code or a separate hook binary, and `babylon doctor` must start programs anyway. The absolute quiet-machine targets still hold with a wide margin: p95 1.91 ms against 10 ms, and p99 1.95 ms against 20 ms, at a load average of about 3.
 
 The *baseline* is `crates/babylon/benches/baseline.toml`: the numbers a no-op hook measured when it was last recorded. It changes only through `just bench-baseline`, so a change to it is a deliberate commit that a reviewer sees. Run that recipe when the hook has genuinely become more expensive for a reason you accept, not to make a failing performance gate pass.
 
