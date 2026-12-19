@@ -1,0 +1,12 @@
+# The performance baseline for a no-op hook (ADR 0017).
+# Written by `just bench-baseline`; change it only by running that
+# recipe and committing the result, so a change shows up in review.
+
+# CPU instructions executed by one `babylon hook`, measured with
+# `/usr/bin/time -l` (median of several runs).
+instructions = 15623792
+# Peak memory of one hook run, in bytes.
+peak_memory = 1130832
+# The hook's median run time divided by an empty program's, from
+# runs interleaved in one session.
+time_ratio = 1.161
