@@ -31,7 +31,7 @@ just check   # build everything and run every check CI runs
 | The Rust version pinned in `rust-toolchain.toml`, with `clippy` and `rustfmt` | `~/.rustup/toolchains/` | The compiler (`rustc`), the build tool (`cargo`), the linter and the formatter. About 0.5 GB. |
 | `cargo-nextest`, `hyperfine` and `lefthook` | Homebrew (`/opt/homebrew/`) | Test runner, benchmarking tool and Git hook runner, installed as prebuilt binaries. |
 | One setting in the user-level Cargo configuration | `~/.cargo/config.toml` | Sends build files to one central folder (see below). If you already have this file, only that one setting is added; nothing else in it changes. |
-| A Git pre-commit hook | `.git/hooks/pre-commit` | Runs `lefthook` before each commit (see below). |
+| Git pre-commit and commit-msg hooks | `.git/hooks/pre-commit`, `.git/hooks/commit-msg` | Run `lefthook` before each commit and on its message (see below). |
 
 When `rustup` is installed for the first time, its installer also adds one line, `. "$HOME/.cargo/env"`, to your shell start-up files (`~/.zshenv`, `~/.profile`, `~/.bash_profile` if it exists, and `~/.tcshrc`) so that `cargo` and `rustc` are on your `PATH` in new terminals. Recipes in the `justfile` find them even before you open a new terminal.
 
@@ -144,7 +144,9 @@ The tests in `just check` run `babylon` against recorded Claude Code payloads. O
 
 ## Before each commit
 
-`lefthook` runs two checks on the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `clippy` when a staged file could change its result. Tests stay in `just check`. On a machine without `lefthook`, commits still go through, just unchecked.
+`lefthook` checks the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `just lint` when a staged file could change its result: `clippy`, with no function over 100 lines; no Rust file over 40,000 bytes; and no term `GLOSSARY.md` says to avoid in a file under `crates/`. *glossary* runs that last check alone when a staged file under `crates/` or the glossary changes. Tests stay in `just check`, which runs `lint` too.
+
+Then *message* checks the commit message: a Conventional Commit title (`type(scope): subject`; a merge is titled `merge: …`, never git's "Merge branch …") and no line crediting an AI. On a machine without `lefthook`, commits still go through, just unchecked.
 
 ## The performance gate
 
@@ -216,8 +218,9 @@ crates/statusline/    the statusline binary
 crates/babylon/benches/ the performance gate (hook.rs) and its committed baseline.toml
 config/projects.toml  the registry: projects outside ~/Projects, overrides, ignored folders
 justfile              setup, check, fmt, lint, test, build, bench and install recipes
-lefthook.yml          the pre-commit checks
+lefthook.yml          the pre-commit and commit-msg checks
 scripts/setup.sh      what `just setup` runs
+scripts/check-*.sh    the glossary and commit message checks
 ```
 
 ## Rust terms used here

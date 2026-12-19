@@ -32,6 +32,10 @@ unsafe_code = "forbid"
 all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
+# A function over 100 lines (clippy's default limit) is split into named
+# steps. Epic 1's install_build and rollback grew to 100-190 lines before a
+# review caught them.
+too_many_lines = "warn"
 
 # Release builds: small binaries that start fast (ADR 0014).
 [profile.release]

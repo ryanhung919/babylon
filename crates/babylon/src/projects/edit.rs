@@ -70,8 +70,48 @@ pub fn add(
     id: Option<&str>,
     description: Option<&str>,
 ) -> Result<Added, String> {
-    // The real folder: symlinks followed, so two spellings of one folder
-    // are one entry. A path that does not exist ends here.
+    let path = repository_to_add(path)?;
+    let explicit_id = id.is_some();
+    let id = match id {
+        Some(id) => id.to_string(),
+        None => folder_name_id(&path)?,
+    };
+    registry::check_id(&id)?;
+    if let Some(description) = description {
+        check_description(description)?;
+    }
+    let place = location(&path);
+    let written_path = registry_path(&path, roots.home)?;
+    let addition = Addition {
+        path: &path,
+        place,
+        id: &id,
+        explicit_id,
+        description,
+        written_path: &written_path,
+    };
+
+    edit_registry(roots, |file| {
+        addition.check_free(file)?;
+        let text = addition.appended_to(file)?;
+        let mut expected_ids: Vec<String> =
+            file.registry.entries.iter().map(|e| e.id.clone()).collect();
+        expected_ids.push(id.clone());
+        Ok(Plan {
+            text,
+            expected_ids,
+            by_hand: "Check the ID and description for characters TOML cannot hold, or add \
+                      the entry by hand"
+                .to_string(),
+        })
+    })?;
+    Ok(Added { id, path })
+}
+
+/// The real folder of the repository `add` was given: symlinks followed,
+/// so two spellings of one folder are one entry. A path that does not
+/// exist, is not a git repository or is a linked worktree ends here.
+fn repository_to_add(path: &Path) -> Result<PathBuf, String> {
     let path = fs::canonicalize(path)
         .map_err(|error| format!("cannot add {}: {error}", path.display()))?;
     if !is_git_repository(&path) {
@@ -86,28 +126,38 @@ pub fn add(
             path.display()
         ));
     }
-    let explicit_id = id.is_some();
-    let id = match id {
-        Some(id) => id.to_string(),
-        None => path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_string)
-            .ok_or_else(|| {
-                format!(
-                    "{} has no folder name to use as its ID; pass --id",
-                    path.display()
-                )
-            })?,
-    };
-    registry::check_id(&id)?;
-    if let Some(description) = description {
-        check_description(description)?;
-    }
-    let place = location(&path);
-    let written_path = registry_path(&path, roots.home)?;
+    Ok(path)
+}
 
-    edit_registry(roots, |file| {
+/// The ID `add` gives a repository when none is passed: its folder name.
+fn folder_name_id(path: &Path) -> Result<String, String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "{} has no folder name to use as its ID; pass --id",
+                path.display()
+            )
+        })
+}
+
+/// The entry `add` is about to list, checked and ready to write.
+struct Addition<'a> {
+    path: &'a Path,
+    place: Option<(u64, u64)>,
+    id: &'a str,
+    explicit_id: bool,
+    description: Option<&'a str>,
+    /// The path as the registry will hold it.
+    written_path: &'a str,
+}
+
+impl Addition<'_> {
+    /// Fails if the registry already lists this folder, or if the ID is
+    /// already taken by a listed project or one found by location.
+    fn check_free(&self, file: &RegistryFile) -> Result<(), String> {
+        let (path, place, id) = (self.path, self.place, self.id);
         if let Some(listed) = file
             .registry
             .entries
@@ -139,8 +189,8 @@ pub fn add(
             }
             // The same folder under the same ID: an override only if it
             // adds a description.
-            if description.is_none() {
-                let hint = if explicit_id {
+            if self.description.is_none() {
+                let hint = if self.explicit_id {
                     "pass --description or a different --id"
                 } else {
                     "pass --id or --description"
@@ -154,14 +204,18 @@ pub fn add(
         // A path at the same location under another ID is an override that
         // renames: allowed, and the listed entry replaces the discovered
         // one.
+        Ok(())
+    }
 
+    /// The registry's text with this entry's `[[project]]` block appended.
+    fn appended_to(&self, file: &RegistryFile) -> Result<String, String> {
         let eol = file.line_ending();
         let mut block = format!(
             "[[project]]{eol}id = {}{eol}path = {}{eol}",
-            quote(&id)?,
-            quote(&written_path)?
+            quote(self.id)?,
+            quote(self.written_path)?
         );
-        if let Some(description) = description {
+        if let Some(description) = self.description {
             block.push_str(&format!(
                 "description = {}{eol}",
                 quote(description.trim())?
@@ -181,19 +235,8 @@ pub fn add(
             text.push_str(eol);
         }
         text.push_str(&block);
-
-        let mut expected_ids: Vec<String> =
-            file.registry.entries.iter().map(|e| e.id.clone()).collect();
-        expected_ids.push(id.clone());
-        Ok(Plan {
-            text,
-            expected_ids,
-            by_hand: "Check the ID and description for characters TOML cannot hold, or add \
-                      the entry by hand"
-                .to_string(),
-        })
-    })?;
-    Ok(Added { id, path })
+        Ok(text)
+    }
 }
 
 /// Drops the listed project `id` from the registry of `roots`.

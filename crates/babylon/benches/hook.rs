@@ -157,7 +157,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     fixture.check_in_scope(&hook)?;
     fixture.check_snapshot(&hook)?;
     let empty = fixture.build_empty_program()?;
-    println!("Babylon hook performance, {}\n", binary.display());
+    println!("`babylon hook` performance, {}\n", binary.display());
 
     // Work done.
     let hook_work = measure_work(&fixture, &hook)?;

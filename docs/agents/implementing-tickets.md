@@ -27,6 +27,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 
 - `just check` must pass. Paste its final lines in the report. A failing or skipped check is reported as such.
 - Commit on the branch you were given, with Conventional Commits messages and no AI attribution. Merge the integration branch tip into it before reporting done. Do not push, open a pull request, or close or edit the issue.
+- Title a merge commit yourself, `git merge --no-ff -m 'merge: …'`: the commit-msg hook rejects git's default "Merge branch …" title.
 - The rule against pushing binds implementers only. See [The orchestrator](#the-orchestrator).
 - Report in this shape:
   - **Result:** done, partly done, or blocked.
