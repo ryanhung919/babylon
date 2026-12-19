@@ -27,7 +27,7 @@
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::files;
 
@@ -116,13 +116,22 @@ pub fn remove(home: &Path) -> Result<bool, String> {
 impl Job {
     /// The job for `home` whose installed build came from `checkout`. Errs
     /// when a path cannot be written into a job file, and for a home of
-    /// `/`: its job file would go in the agents folder of every user.
+    /// `/`: its job file would go in the agents folder of every user. A
+    /// home with a `..` step may be `/` too (`/Users/..`), and telling
+    /// where it leads would take the disk, so it is refused as well.
     pub fn new(home: &Path, checkout: &Path) -> Result<Job, String> {
         let home = normal(home);
         if home == Path::new("/") {
             return Err(format!(
                 "the home is the root folder `/`, and its job file would go in /{AGENTS}, which \
                  holds the jobs of every user"
+            ));
+        }
+        if home.components().any(|step| step == Component::ParentDir) {
+            return Err(format!(
+                "the home {} has a `..` step, and its job file could go in /{AGENTS}, which \
+                 holds the jobs of every user: a home is an absolute path with no `..`",
+                home.display()
             ));
         }
         let label = label(&home);
@@ -312,6 +321,26 @@ mod tests {
                     problem,
                     "the home is the root folder `/`, and its job file would go in \
                      /Library/LaunchAgents, which holds the jobs of every user"
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn a_home_with_a_parent_step_is_refused() {
+        // `/Users/..` is the root folder again, so its job file would go in
+        // /Library/LaunchAgents too. Telling where a `..` leads takes the
+        // disk (a symlink changes it), so any home holding one is refused.
+        for home in ["/Users/..", "/tmp/..", "/Users/ada/../..", "/Users/ada/.."] {
+            match Job::new(Path::new(home), Path::new("/Users/ada/Projects/babylon")) {
+                Ok(job) => panic!("a job was made for {home}: {}", job.file.display()),
+                Err(problem) => assert_eq!(
+                    problem,
+                    format!(
+                        "the home {home} has a `..` step, and its job file could go in \
+                         /Library/LaunchAgents, which holds the jobs of every user: a home is \
+                         an absolute path with no `..`"
+                    )
                 ),
             }
         }

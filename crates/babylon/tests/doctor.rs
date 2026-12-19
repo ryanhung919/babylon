@@ -864,3 +864,23 @@ fn a_claude_that_leaves_its_output_open_cannot_hold_doctor_past_the_deadline() {
         &["did not finish within 10 seconds, or a program it started kept its output open"],
     );
 }
+
+#[test]
+fn a_claude_whose_version_is_not_a_version_word_is_not_taken_for_one() {
+    // Bytes that are not UTF-8 are read as U+FFFD, and a word holding it,
+    // or anything but letters, digits, `.`, `-`, `+` and `_`, is no
+    // version: upkeep would record a pair for it.
+    for printed in [r"\377\376 x", r"2.1<352> (Claude Code)"] {
+        let (home, _) = healthy();
+        stub(&home, "claude", &format!("printf '{printed}\\n'"));
+
+        assert_fails(
+            &doctor(&home, &[]),
+            "claude-code-version",
+            &[&format!(
+                "problem: cannot tell the Claude Code version: `{} --version` printed nothing",
+                home.join("stubs/claude").display()
+            )],
+        );
+    }
+}
