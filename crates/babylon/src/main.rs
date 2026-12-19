@@ -18,6 +18,7 @@ mod self_test;
 #[cfg(test)]
 mod testing;
 mod toml_problem;
+mod upkeep;
 mod why;
 
 use std::ffi::OsString;
@@ -39,6 +40,8 @@ commands:
   install                                    install this build and register its hooks
   uninstall                                  remove the managed hook entries, then the installed build
   rollback                                   make the previous release the active one again
+  upkeep [--now]                             run the live suite when the installed release or
+                                             Claude Code changed, and record the result
   --version                                  print the version
   hook                                       (internal) answer a Claude Code hook; the
                                              payload comes on standard input";
@@ -67,6 +70,9 @@ enum Command {
     Install,
     Uninstall,
     Rollback,
+    Upkeep {
+        now: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -102,6 +108,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         Some("install") => no_more_arguments("install", rest).map(|()| Command::Install),
         Some("uninstall") => no_more_arguments("uninstall", rest).map(|()| Command::Uninstall),
         Some("rollback") => no_more_arguments("rollback", rest).map(|()| Command::Rollback),
+        Some("upkeep") => parse_upkeep(rest),
         _ => Err(format!(
             "unknown command `{}`",
             args.iter()
@@ -190,6 +197,18 @@ fn parse_add(args: &[OsString]) -> Result<Command, String> {
     })
 }
 
+/// `upkeep` takes only `--now`, at most once.
+fn parse_upkeep(rest: &[OsString]) -> Result<Command, String> {
+    let mut now = false;
+    for arg in rest {
+        match arg.to_str() {
+            Some("--now") if !now => now = true,
+            _ => return Err(unexpected_argument("upkeep", arg)),
+        }
+    }
+    Ok(Command::Upkeep { now })
+}
+
 fn parse_rm(args: &[OsString]) -> Result<Command, String> {
     let (id, rest) = args
         .split_first()
@@ -221,6 +240,7 @@ fn run(command: Command) -> ExitCode {
         Command::Install => manage_installation(install::install),
         Command::Uninstall => manage_installation(install::uninstall),
         Command::Rollback => manage_installation(install::rollback),
+        Command::Upkeep { now } => home().and_then(|home| print(&upkeep::upkeep(&home, now)?)),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,

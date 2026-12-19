@@ -112,7 +112,17 @@ Install keeps the release that was active as the previous one only if it still s
 
 The tests in `just check` run `babylon` against recorded Claude Code payloads. Only Claude Code itself can show what it does with a hook, so `just live` asks it: it builds a release, then starts eleven short headless Claude Code sessions (`claude -p`), each in a scratch folder with a temporary settings file, and checks what happened. The tests are in `crates/babylon/tests/live.rs`.
 
-**When to run it:** on demand, and after every Claude Code update. `babylon doctor` reports a failing `claude-code-version` check when the installed Claude Code is not the one the suite last passed on.
+**When it runs:** `babylon upkeep` runs it whenever the installed release or the Claude Code version changed since the suite last ran, and records the result for that pair in the upkeep record, `~/.local/state/babylon/upkeep.toml` ([ADR 0019](docs/adr/0019-upkeep-runs-from-a-launchd-job.md)). A pair that passed is not run again; one that failed is run again after six hours, or at once with `babylon upkeep --now`. The `claude-code-version` check, at session start and in `babylon doctor`, fails when the pair's suite failed, or when the pair has had no result for an hour after the later of the last Claude Code update and the last Babylon install. `just live` runs the suite in the checkout on demand and records nothing.
+
+**How upkeep runs it:**
+- **In a fresh clone of the installed commit**, `~/.local/state/babylon/upkeep/checkout`, made anew each run (`git clone --no-checkout`, then `git checkout --detach <commit>`). Uncommitted work or another branch in the checkout never reaches it; it has the `.git` that the suite's own `babylon install` needs; and since every file in it is new, Cargo builds it from scratch rather than reuse a build of another commit. That build makes a run take minutes rather than seconds.
+- **With a `PATH` of its own:** `~/.local/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, the system folders, then whatever `PATH` upkeep was started with. A launchd job starts with only the system folders, which hold neither `just` nor `cargo-nextest`.
+- **On the Claude Code version it records:** upkeep passes the version it read as `BABYLON_LIVE_CLAUDE_VERSION`, the `live` recipe uses it instead of asking `claude --version`, and the suite fails any session that ran on another version. `~/.local/bin` comes first on the `PATH` so that the `claude` the sessions start is the one upkeep read.
+- **For at most 20 minutes.** The suite runs in a process group of its own; past the limit upkeep stops the group, sessions and all, and records a failure that says so.
+- **One at a time.** An upkeep that finds another running exits at once and says where the running one's log is; run `babylon upkeep` again when it ends.
+- **Output** goes to `~/.local/state/babylon/upkeep/live.log`, replaced each run.
+
+**Accepted limit:** the 20 minutes are kept by upkeep itself. An upkeep that is killed (at logout, say) leaves its suite running with nothing to stop it at 20 minutes; only `cargo-nextest`'s own limit of ten minutes a case still applies. A second upkeep started meanwhile may run the suite alongside it. Neither is guarded against.
 
 **What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent and takes about 15 seconds; the sessions run in parallel.
 
@@ -130,7 +140,7 @@ The tests in `just check` run `babylon` against recorded Claude Code payloads. O
 | notice-healthy, notice-unhealthy | In a project, a healthy install gives the session no notice; with a session-start check failing, the notice reaches the model, which quotes it. |
 | payloads | The `SessionStart` and `PreToolUse` payloads still carry every field the adapter reads, and any field added or gone since the recorded contract fixtures is reported. |
 
-**Reading the output:** `cargo-nextest` prints a `PASS` or `FAIL` line for each case, with the test's own lines under it: the Claude Code version and cost of its session, then `PASS <case>: …` with the evidence (for a blocked call, the reason the model was told), or `RECORDED known-gap: …`. The summary line says how many passed. When every case passes, the recipe writes the Claude Code version into `config/claude-code-verified.txt`, which `doctor` reads; commit that change. When any case fails, the file is left alone and the failure says what Claude Code did instead: a change in Claude Code's hook behaviour that Babylon relies on, to look into before relying on the new version.
+**Reading the output:** `cargo-nextest` prints a `PASS` or `FAIL` line for each case, with the test's own lines under it: the Claude Code version and cost of its session, then `PASS <case>: …` with the evidence (for a blocked call, the reason the model was told), or `RECORDED known-gap: …`. The summary line says how many passed. When any case fails, the failure says what Claude Code did instead: a change in Claude Code's hook behaviour that Babylon relies on, to look into before relying on the new version. Upkeep keeps one line of a failed run as the summary the session-start notice names; the whole output is in its log.
 
 ## Before each commit
 
