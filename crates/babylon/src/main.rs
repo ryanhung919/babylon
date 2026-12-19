@@ -24,7 +24,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use projects::{Projects, Resolver};
+use projects::{Projects, Resolver, SnapshotUse};
 
 const USAGE: &str = "\
 usage: babylon <command>
@@ -215,17 +215,28 @@ fn run(command: Command) -> Result<(), String> {
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Ls { json } => {
             let home = home()?;
-            let checkout = agent_checkout(&home)?;
-            let projects = Projects::load(&checkout, &home)?;
-            for warning in &projects.warnings {
+            let located = agent_checkout(&home)?;
+            let projects = Projects::load(
+                &located.checkout,
+                &home,
+                SnapshotUse::read(located.installation_id.as_deref()),
+            )?;
+            for warning in projects.source.warning().iter().chain(&projects.warnings) {
                 eprintln!("babylon: warning: {warning}");
             }
             print(&ls::render(&projects, json)?)
         }
         Command::Why { path, json } => {
             let home = home()?;
-            let checkout = agent_checkout(&home)?;
-            let resolver = Resolver::load(&checkout, &home)?;
+            let located = agent_checkout(&home)?;
+            let resolver = Resolver::load(
+                &located.checkout,
+                &home,
+                SnapshotUse::read(located.installation_id.as_deref()),
+            )?;
+            if let Some(warning) = resolver.source().warning() {
+                eprintln!("babylon: warning: {warning}");
+            }
             // A relative path is taken from the current directory.
             let path = std::path::absolute(&path)
                 .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
@@ -237,7 +248,7 @@ fn run(command: Command) -> Result<(), String> {
             description,
         } => {
             let home = home()?;
-            let checkout = agent_checkout(&home)?;
+            let checkout = agent_checkout(&home)?.checkout;
             let added = projects::add(
                 &checkout,
                 &home,
@@ -249,7 +260,7 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Rm { id } => {
             let home = home()?;
-            let checkout = agent_checkout(&home)?;
+            let checkout = agent_checkout(&home)?.checkout;
             projects::remove(&checkout, &home, &id)?;
             print(&format!("removed {id}\n"))
         }
@@ -265,8 +276,9 @@ fn run(command: Command) -> Result<(), String> {
 /// `add`, `rm`). Such a command honours the development override,
 /// `BABYLON_ROOT`, when Babylon is not installed. This is the only place
 /// that reads it, so a hook never does: a hook must call `checkout::locate`
-/// with `None` instead.
-fn agent_checkout(home: &Path) -> Result<PathBuf, String> {
+/// with `None` instead. The installation identity comes with the checkout
+/// when the install record names it.
+fn agent_checkout(home: &Path) -> Result<checkout::Located, String> {
     let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);

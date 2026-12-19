@@ -11,6 +11,7 @@
 //! ~/.local/bin/statusline       -> the release's statusline
 //! ~/.local/bin/babylon-previous -> the babylon of the release active before
 //! ~/.local/state/babylon/install.toml                     the install record
+//! ~/.local/state/babylon/registry-snapshot.toml           the last-known-good registry
 //! ~/.local/state/babylon/claude-settings.backup.json      the settings before the last change
 //! ~/.local/state/babylon/self-test/                       scratch, only while install runs
 //! ~/.claude/settings.json                                 gains the managed hook entries
@@ -53,7 +54,7 @@ use std::path::{Path, PathBuf};
 use crate::checkout;
 use crate::claude::settings;
 use crate::files::{self, Lock};
-use crate::projects::{self, Projects, Resolver};
+use crate::projects::{self, FirstSnapshot, Projects, SnapshotUse};
 use crate::self_test;
 
 /// The binaries of a release, which are also the stable symlinks' names.
@@ -377,10 +378,16 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     let version = env!("CARGO_PKG_VERSION");
 
     // More that can refuse with nothing changed yet.
+    let release = build.release();
     // The hooks read the registry from this checkout. If it cannot be read
-    // now, every enforcement hook would fail closed the moment it is
-    // registered.
-    Resolver::load(&build.checkout, home).map_err(|problem| {
+    // now, enforcement hooks could fail closed the moment they are
+    // registered: a snapshot belongs to the release that wrote it, so after
+    // an upgrade or a rollback the one in place cannot stand in (ADR 0009).
+    // Only a re-install of the same release could fall back on it, and
+    // install refuses an unusable registry either way. The registry is read
+    // again once the lock is held, and what is live then becomes the
+    // release's first snapshot (`FirstSnapshot::write`).
+    let snapshot = FirstSnapshot::prepare(&build.checkout, home, &release).map_err(|problem| {
         format!(
             "{} cannot serve as Babylon's checkout: {problem}",
             build.checkout.display()
@@ -393,7 +400,6 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         )?;
     }
     settings::check_registrable(home)?;
-    let release = build.release();
     let record = checkout::record_text(&build.checkout, &release, version)?;
 
     // Then the changes, one Babylon command at a time.
@@ -449,6 +455,7 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     for name in BINARIES {
         changed |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
     }
+    changed |= snapshot.write()?;
     changed |= record_activation(home, &record)?;
     // The hook entries: what they run is now in place.
     let registered = settings::register(home, &layout.settings_backup)?;
@@ -598,7 +605,8 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
 
     let mut installed = !settings::registered_events(&user).is_empty()
         || fs::symlink_metadata(&layout.share).is_ok()
-        || fs::symlink_metadata(&record).is_ok();
+        || fs::symlink_metadata(&record).is_ok()
+        || fs::symlink_metadata(projects::snapshot_path(home)).is_ok();
     for name in STABLE_SYMLINKS {
         installed |= layout.stable_symlink(name)? == Standing::Ours;
     }
@@ -651,6 +659,8 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     // What an install killed during its self-test left.
     self_test::clear(&layout.self_test)?;
     removed(&record, fs::remove_file(&record))?;
+    let snapshot = projects::snapshot_path(home);
+    removed(&snapshot, fs::remove_file(&snapshot))?;
     Ok("uninstalled babylon\n".to_string())
 }
 
@@ -669,7 +679,7 @@ fn removed(path: &Path, result: io::Result<()>) -> Result<(), String> {
 /// unreadable registry only the checkout is looked at.
 fn project_folders(checkout: &Path, home: &Path) -> Vec<PathBuf> {
     let mut folders = vec![checkout.to_path_buf()];
-    if let Ok(projects) = Projects::load(checkout, home) {
+    if let Ok(projects) = Projects::load(checkout, home, SnapshotUse::LiveOnly) {
         folders.extend(projects.projects.into_iter().map(|project| project.path));
     }
     folders

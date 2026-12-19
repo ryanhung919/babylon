@@ -75,6 +75,21 @@ impl Lock {
             }
         }
     }
+
+    /// Takes the lock on `folder` only if nobody holds it, without waiting:
+    /// `Ok(None)` when another holder has it. For hooks, which must answer
+    /// at once and can leave their write to a later hook.
+    pub fn try_take(folder: &Path) -> Result<Option<Lock>, String> {
+        let handle = fs::File::open(folder)
+            .map_err(|error| format!("cannot open {} to lock it: {error}", folder.display()))?;
+        match handle.try_lock() {
+            Ok(()) => Ok(Some(Lock { _handle: handle })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => {
+                Err(format!("cannot lock {}: {error}", folder.display()))
+            }
+        }
+    }
 }
 
 /// Creates `folder` and any missing folders above it. Only `folder` itself

@@ -14,7 +14,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use super::{manifest, registry};
+use super::manifest;
+use super::snapshot::{self, Source, Use};
 
 /// Answers "where does this path belong?" for any number of paths, from one
 /// reading of the registry.
@@ -31,6 +32,8 @@ pub struct Resolver {
     /// repository.
     checkout: PathBuf,
     checkout_common_dir: Option<PathBuf>,
+    /// The live registry, or the snapshot standing in for it.
+    source: Source,
 }
 
 /// A symlink directly under the projects root. If it leads to a repository,
@@ -93,10 +96,12 @@ struct Worktree {
 }
 
 impl Resolver {
-    /// Reads the registry from the Babylon checkout. Fails only when the
-    /// registry cannot be read or is invalid; the error is one line.
-    pub fn load(checkout: &Path, home: &Path) -> Result<Resolver, String> {
-        let registry = registry::read(checkout, home)?;
+    /// Reads the registry from the Babylon checkout. `snapshot` says
+    /// whether a compatible snapshot may stand in for a live registry that
+    /// cannot be used (ADR 0009). Fails only when neither can be used; the
+    /// error is one line.
+    pub fn load(checkout: &Path, home: &Path, snapshot: Use) -> Result<Resolver, String> {
+        let (registry, source) = snapshot::load(checkout, home, snapshot)?;
         let listed = registry
             .entries
             .into_iter()
@@ -118,7 +123,13 @@ impl Resolver {
             checkout: real_path(checkout),
             checkout_common_dir: worktree_at(&real_path(checkout))
                 .map(|worktree| worktree.common_dir),
+            source,
         })
+    }
+
+    /// Which registry this resolver was built from.
+    pub fn source(&self) -> &Source {
+        &self.source
     }
 
     /// Whether the resolved path is inside the Babylon checkout the
@@ -413,7 +424,7 @@ mod tests {
         fs::create_dir_all(base.join("Elsewhere/other/.git")).expect("other repository");
         fs::create_dir_all(base.join("Projects")).expect("projects root");
 
-        let resolver = Resolver::load(&checkout, &base).expect("registry loads");
+        let resolver = Resolver::load(&checkout, &base, Use::LiveOnly).expect("registry loads");
         let inside = |path: &Path| resolver.in_checkout(&resolver.resolve(path));
 
         assert!(inside(&checkout));
