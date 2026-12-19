@@ -3,8 +3,9 @@
 //! Every test runs upkeep against a stand-in checkout: a scratch git
 //! repository whose `justfile` has a `live` recipe that only leaves marks
 //! in the scratch home, and waits while a file in that home says to. A
-//! failing suite is tested inside the binary (`upkeep::tests`), where the
-//! minute between its two runs can be shortened. Like the real recipe it
+//! failing suite, run and recorded, is tested inside the crate
+//! (`crates/babylon/src/upkeep/tests.rs`), where the minute between its
+//! two runs can be shortened. Like the real recipe it
 //! needs a `.git` (it asks git for the commit it runs on) and the `PATH`
 //! and Claude Code version upkeep gives it. No
 //! test starts a real Claude Code session: `~/.local/bin/claude` is a

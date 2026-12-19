@@ -24,6 +24,24 @@
 //! checkout = "<commit>"
 //! builds_same = true
 //! ```
+//!
+//! A suite that passed only on its second attempt keeps what the first
+//! failed on, and where that run's output was copied to:
+//!
+//! ```toml
+//! [suite]
+//! release = "0.1.0-00000000000000ab"
+//! claude_code = "2.1.353"
+//! result = "passed"
+//! finished_at = 1766000000
+//! first_failure = "one line"
+//! retried_log = "/Users/me/.local/state/babylon/upkeep/live-retried.log"
+//!
+//! [build]
+//! installed = "<commit>"
+//! checkout = "<commit>"
+//! builds_same = true
+//! ```
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,6 +85,14 @@ pub struct Suite {
     pub summary: Option<String>,
     /// For a failure: the run's whole output.
     pub log: Option<PathBuf>,
+    /// For a pass on the second attempt: one line saying what the first
+    /// attempt failed on. A record written before this field existed has
+    /// none.
+    pub first_failure: Option<String>,
+    /// For a pass on the second attempt: a copy of that run's whole output,
+    /// both attempts, which only the next pass on a second attempt
+    /// replaces.
+    pub retried_log: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -122,6 +148,15 @@ impl Record {
             }
             if let Some(log) = &suite.log {
                 text.push_str(&format!("log = {}\n", quoted(&log.to_string_lossy())));
+            }
+            if let Some(first_failure) = &suite.first_failure {
+                text.push_str(&format!("first_failure = {}\n", quoted(first_failure)));
+            }
+            if let Some(retried_log) = &suite.retried_log {
+                text.push_str(&format!(
+                    "retried_log = {}\n",
+                    quoted(&retried_log.to_string_lossy())
+                ));
             }
         }
         if let Some(build) = &self.build {
@@ -230,6 +265,8 @@ mod tests {
                 finished_at: 1_766_000_000,
                 summary: Some("a \"quoted\" \\ line\twith\ncontrols\u{1b}".to_string()),
                 log: Some(PathBuf::from("/tmp/a log.txt")),
+                first_failure: Some("case \"notice\"\n".to_string()),
+                retried_log: Some(PathBuf::from("/tmp/a \\ retried log.txt")),
             }),
             build: Some(Build {
                 installed: "a".repeat(40),
@@ -248,7 +285,26 @@ mod tests {
         assert!(suite.result == Verdict::Failed);
         assert_eq!(suite.log, Some(PathBuf::from("/tmp/a log.txt")));
         assert_eq!(suite.finished_at, 1_766_000_000);
+        assert_eq!(suite.first_failure.as_deref(), Some("case \"notice\"\n"));
+        assert_eq!(
+            suite.retried_log,
+            Some(PathBuf::from("/tmp/a \\ retried log.txt"))
+        );
         assert!(read.build.is_some_and(|build| build.builds_same));
+    }
+
+    #[test]
+    fn a_record_written_before_the_first_failure_was_kept_still_reads() {
+        let text = "[suite]\nrelease = \"0.1.0-00000000000000ab\"\nclaude_code = \"2.1.353\"\n\
+                    result = \"passed\"\nfinished_at = 1766000000\n";
+
+        let suite = toml::from_str::<Record>(text)
+            .expect("valid TOML")
+            .suite
+            .expect("the suite");
+
+        assert!(suite.result == Verdict::Passed);
+        assert_eq!((suite.first_failure, suite.retried_log), (None, None));
     }
 
     #[test]
