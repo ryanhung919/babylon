@@ -817,86 +817,38 @@ pub fn rollback(home: &Path) -> Result<String, String> {
     let _lock = Lock::take(&layout.state)?;
     // Read again under the lock: an install that finished in the meantime
     // may have moved `babylon-previous`.
-    let PreviousRelease { release, version } = previous_release(&layout)?;
+    let previous = previous_release(&layout)?;
+    let PreviousRelease { release, version } = &previous;
     for name in BINARIES {
         layout.check_not_foreign(name, "it was not replaced and nothing was rolled back")?;
     }
-    // The release moved away from is written down until an install
-    // succeeds, so `doctor` can say the newer build is not to be installed
-    // again as it is. A rollback that moves nothing keeps what is there.
-    let active = layout.release_at(BINARIES[0]).ok().flatten();
-    let record_path = checkout::record_path(home);
-    let folder = layout.releases.join(&release);
-    let provenance = checkout::Provenance {
-        commit: checkout::recorded_provenance_in(&folder.join(RELEASE_RECORD)).commit,
-        rolled_back_from: active
-            .filter(|active| *active != release)
-            .or_else(|| checkout::recorded_provenance_in(&record_path).rolled_back_from),
-    };
+    // Read before the stable symlinks move: it names the release they lead
+    // to now.
+    let provenance = rollback_provenance(home, &layout, release);
+    let folder = layout.releases.join(release);
     let mut moved = false;
     for name in BINARIES {
         moved |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
     }
-    // The install record names the release that is active and the checkout
-    // that holds the registry. The checkout is the one recorded now, or,
-    // when the record is missing or damaged, the one this release was
-    // installed from.
-    let checkout = checkout::recorded_in(&record_path)
-        .or_else(|| checkout::recorded_in(&folder.join(RELEASE_RECORD)));
-    let recorded = checkout
-        .ok_or_else(|| "it does not say where Babylon's checkout is".to_string())
-        .and_then(|checkout| {
-            // The snapshot of the release that ran until now is not this
-            // activation's. A registry that is valid now becomes its first
-            // snapshot. When it is not, the snapshot in place is carried
-            // over if this release accepts the registry it holds, so the
-            // hooks answer from it instead of blocking the agent's tools,
-            // the repair included.
-            let provisional = InstallationId::new(&release, 0);
-            let roots = Roots {
-                checkout: &checkout,
-                home,
-            };
-            let (snapshot, broken) = match FirstSnapshot::prepare(roots, &provisional) {
-                Ok(snapshot) => (Some(snapshot), None),
-                Err(live_problem) => match FirstSnapshot::carry_over(roots, &provisional) {
-                    Ok(snapshot) => (Some(snapshot), Some((live_problem, None))),
-                    Err(why) => (None, Some((live_problem, Some(why)))),
-                },
-            };
-            let recorded = record_activation(
-                home,
-                &Activation {
-                    checkout: &checkout,
-                    release: &release,
-                    version: &version,
-                    moved,
-                    snapshot: snapshot.as_ref(),
-                    provenance: &provenance,
-                },
-            )?;
-            Ok((recorded, broken, checkout))
-        });
-    let changed = match recorded {
-        Ok((recorded, broken, checkout)) => {
-            if let Some(warning) =
-                rollback_warning(&release, &checkout, broken, recorded.snapshot_problem)
-            {
-                eprintln!("babylon: warning: {warning}");
-            }
-            moved || recorded.changed
-        }
-        Err(problem) => {
-            return Err(format!(
+    let rolled_back =
+        record_rollback(home, &layout, &previous, moved, &provenance).map_err(|problem| {
+            format!(
                 "release {release} is active again, but the install record {} could not be \
                  repaired ({problem}), so Babylon's hooks will block until Babylon is installed \
                  again from its checkout; to remove Babylon's managed hook entries instead, run \
                  `{RECOVER_BY_UNINSTALL}`",
                 checkout::record_path(home).display()
-            ));
-        }
-    };
-    let result = if changed {
+            )
+        })?;
+    if let Some(warning) = rollback_warning(
+        release,
+        &rolled_back.checkout,
+        rolled_back.broken,
+        rolled_back.recorded.snapshot_problem,
+    ) {
+        eprintln!("babylon: warning: {warning}");
+    }
+    let result = if moved || rolled_back.recorded.changed {
         format!("rolled back to babylon {version}, release {release}\n")
     } else {
         format!("babylon {version}, release {release}, is already active: nothing changed\n")
@@ -907,21 +859,125 @@ pub fn rollback(home: &Path) -> Result<String, String> {
     ))
 }
 
+/// The provenance a rollback to `release` records: the commit that release
+/// was built from, and the release moved away from. That one is written
+/// down until an install succeeds, so `doctor` can say the newer build is
+/// not to be installed again as it is. A rollback that moves nothing keeps
+/// what is there.
+fn rollback_provenance(home: &Path, layout: &Layout, release: &str) -> checkout::Provenance {
+    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    let folder = layout.releases.join(release);
+    checkout::Provenance {
+        commit: checkout::recorded_provenance_in(&folder.join(RELEASE_RECORD)).commit,
+        rolled_back_from: active.filter(|active| active != release).or_else(|| {
+            checkout::recorded_provenance_in(&checkout::record_path(home)).rolled_back_from
+        }),
+    }
+}
+
+/// What [`record_rollback`] did.
+struct RecordedRollback {
+    recorded: Recorded,
+    /// The checkout the install record now names.
+    checkout: PathBuf,
+    /// Why the live registry could not serve the activation, if it could
+    /// not.
+    broken: Option<BrokenRegistry>,
+}
+
+/// Why the live registry could not give a rollback's activation its first
+/// snapshot.
+struct BrokenRegistry {
+    /// What is wrong with the live registry.
+    live_problem: String,
+    /// Why the snapshot in place could not be carried over to the release
+    /// rolled back to, or `None` when it was.
+    not_carried: Option<String>,
+}
+
+/// Writes down the activation of the release rolled back to, after the
+/// stable symlinks have moved (`moved` says whether one did).
+///
+/// The install record names the release that is active and the checkout
+/// that holds the registry. The checkout is the one recorded now, or, when
+/// the record is missing or damaged, the one this release was installed
+/// from.
+fn record_rollback(
+    home: &Path,
+    layout: &Layout,
+    previous: &PreviousRelease,
+    moved: bool,
+    provenance: &checkout::Provenance,
+) -> Result<RecordedRollback, String> {
+    let folder = layout.releases.join(&previous.release);
+    let checkout = checkout::recorded_in(&checkout::record_path(home))
+        .or_else(|| checkout::recorded_in(&folder.join(RELEASE_RECORD)))
+        .ok_or_else(|| "it does not say where Babylon's checkout is".to_string())?;
+    // The snapshot of the release that ran until now is not this
+    // activation's. A registry that is valid now becomes its first
+    // snapshot. When it is not, the snapshot in place is carried over if
+    // this release accepts the registry it holds, so the hooks answer from
+    // it instead of blocking the agent's tools, the repair included.
+    let provisional = InstallationId::new(&previous.release, 0);
+    let roots = Roots {
+        checkout: &checkout,
+        home,
+    };
+    let (snapshot, broken) = match FirstSnapshot::prepare(roots, &provisional) {
+        Ok(snapshot) => (Some(snapshot), None),
+        Err(live_problem) => match FirstSnapshot::carry_over(roots, &provisional) {
+            Ok(snapshot) => (
+                Some(snapshot),
+                Some(BrokenRegistry {
+                    live_problem,
+                    not_carried: None,
+                }),
+            ),
+            Err(why) => (
+                None,
+                Some(BrokenRegistry {
+                    live_problem,
+                    not_carried: Some(why),
+                }),
+            ),
+        },
+    };
+    let recorded = record_activation(
+        home,
+        &Activation {
+            checkout: &checkout,
+            release: &previous.release,
+            version: &previous.version,
+            moved,
+            snapshot: snapshot.as_ref(),
+            provenance,
+        },
+    )?;
+    Ok(RecordedRollback {
+        recorded,
+        checkout,
+        broken,
+    })
+}
+
 /// The one-line warning rollback prints about the registry, if any.
 ///
-/// `broken` is set when the live registry of `checkout` could not be used:
-/// its problem, and why the snapshot in place could not be carried over to
-/// `release`, or `None` when it was. `snapshot_problem` is why the
-/// activation's first snapshot could not be written, if it could not.
-/// When the hooks will block, the warning names the two ways out: neither
-/// can be done by the agent, whose own tools the hooks block.
+/// `broken` is set when the live registry of `checkout` could not be used.
+/// `snapshot_problem` is why the activation's first snapshot could not be
+/// written, if it could not. When the hooks will block, the warning names
+/// the two ways out: neither can be done by the agent, whose own tools the
+/// hooks block.
 fn rollback_warning(
     release: &str,
     checkout: &Path,
-    broken: Option<(String, Option<String>)>,
+    broken: Option<BrokenRegistry>,
     snapshot_problem: Option<String>,
 ) -> Option<String> {
-    let Some((live_problem, not_carried)) = broken else {
+    let Some(BrokenRegistry {
+        live_problem,
+        not_carried,
+    }) = broken
+    else {
         // The live registry serves the hooks; only a later breakage would
         // find no snapshot.
         return snapshot_problem.map(|problem| {
