@@ -715,8 +715,8 @@ fn tools(context: &Context) -> Vec<Problem> {
     )]
 }
 
-/// The version in the verified-version file's text: its one line that is
-/// neither blank nor a comment.
+/// The version in the text of `config/claude-code-verified.txt`: its one
+/// line that is neither blank nor a comment.
 fn verified_version(text: &str) -> Option<&str> {
     text.lines()
         .map(str::trim)

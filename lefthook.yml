@@ -19,3 +19,11 @@ pre-commit:
         - "Cargo.lock"
         - "rust-toolchain.toml"
       run: just lint
+
+    # The glossary check on its own, for a commit that changes no Rust: a
+    # test fixture, a test README or the glossary itself.
+    - name: glossary
+      glob:
+        - "crates/*"
+        - "GLOSSARY.md"
+      run: just glossary
