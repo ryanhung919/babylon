@@ -554,22 +554,60 @@ fn plan_unregister(original: &str, command: &str) -> Result<Plan, String> {
     Err(LOST.to_string())
 }
 
-/// Every managed handler in parsed settings: its event, its group and the
-/// handler itself.
-fn managed_in<'a>(settings: &'a Value, command: &str) -> Vec<(&'a str, &'a Value, &'a Value)> {
+/// A handler that has a command, found in parsed settings, with the event
+/// and group it stands in.
+struct FoundHandler<'a> {
+    event: &'a str,
+    group: &'a Value,
+    handler: &'a Value,
+    command: &'a str,
+}
+
+impl FoundHandler<'_> {
+    /// Whether this handler is written as `wanted`, a managed hook entry's
+    /// group, says: the same matcher and the same handler, and, alone in
+    /// its group, the whole group is Babylon's and must equal `wanted`.
+    fn is_written_as(&self, wanted: &Value) -> bool {
+        let alone = self
+            .group
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|handlers| handlers.len() == 1);
+        self.group.get("matcher") == wanted.get("matcher")
+            && Some(self.handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
+            && (!alone || self.group == wanted)
+    }
+}
+
+/// Every handler in parsed settings that has a command, in the order
+/// written.
+fn handlers(settings: &Value) -> Vec<FoundHandler<'_>> {
     let mut found = Vec::new();
     let events = settings.get("hooks").and_then(Value::as_object);
     for (event, groups) in events.into_iter().flatten() {
         for group in groups.as_array().into_iter().flatten() {
             let handlers = group.get("hooks").and_then(Value::as_array);
             for handler in handlers.into_iter().flatten() {
-                if is_managed(handler, command) {
-                    found.push((event.as_str(), group, handler));
+                if let Some(command) = handler.get("command").and_then(Value::as_str) {
+                    found.push(FoundHandler {
+                        event,
+                        group,
+                        handler,
+                        command,
+                    });
                 }
             }
         }
     }
     found
+}
+
+/// Every managed handler in parsed settings, in the order written.
+fn managed_in<'a>(settings: &'a Value, command: &str) -> Vec<FoundHandler<'a>> {
+    handlers(settings)
+        .into_iter()
+        .filter(|found| found.command == command)
+        .collect()
 }
 
 /// Parsed settings with every managed handler taken out, and with them
@@ -614,17 +652,9 @@ fn check(original: &str, planned: &str, command: &str, registered: bool) -> Resu
         found.len() == HOOKS.len()
             && HOOKS.iter().all(|hook| {
                 let wanted = as_value(&wanted_group(hook, command));
-                found.iter().any(|(event, group, handler)| {
-                    let alone = group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(|handlers| handlers.len() == 1);
-                    *event == hook.event
-                        && group.get("matcher") == wanted.get("matcher")
-                        && Some(*handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
-                        // Alone in its group, the whole group is Babylon's.
-                        && (!alone || **group == wanted)
-                })
+                found
+                    .iter()
+                    .any(|found| found.event == hook.event && found.is_written_as(&wanted))
             })
     } else {
         found.is_empty()
@@ -775,9 +805,9 @@ pub fn registered_events(path: &Path) -> Vec<String> {
 /// once, in the order written.
 fn events_in(settings: &Value) -> Vec<String> {
     let mut events: Vec<String> = Vec::new();
-    for (event, ..) in managed_in(settings, MANAGED_COMMAND) {
-        if !events.iter().any(|known| known == event) {
-            events.push(event.to_string());
+    for found in managed_in(settings, MANAGED_COMMAND) {
+        if !events.iter().any(|known| known == found.event) {
+            events.push(found.event.to_string());
         }
     }
     events
@@ -876,24 +906,6 @@ pub enum Finding {
     /// A managed hook entry in a project's settings: a second registration
     /// beside the user-level one.
     Elsewhere { event: String, command: String },
-}
-
-/// Every handler in parsed settings: its event, its group, the handler and
-/// its command.
-fn handlers(settings: &Value) -> Vec<(&str, &Value, &Value, &str)> {
-    let mut found = Vec::new();
-    let events = settings.get("hooks").and_then(Value::as_object);
-    for (event, groups) in events.into_iter().flatten() {
-        for group in groups.as_array().into_iter().flatten() {
-            let handlers = group.get("hooks").and_then(Value::as_array);
-            for handler in handlers.into_iter().flatten() {
-                if let Some(command) = handler.get("command").and_then(Value::as_str) {
-                    found.push((event.as_str(), group, handler, command));
-                }
-            }
-        }
-    }
-    found
 }
 
 /// Whether `command` runs `babylon hook` under a spelling other than the
@@ -1019,20 +1031,13 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     for hook in HOOKS {
         let mine: Vec<_> = all
             .iter()
-            .filter(|(event, .., command)| *event == hook.event && *command == MANAGED_COMMAND)
+            .filter(|found| found.event == hook.event && found.command == MANAGED_COMMAND)
             .collect();
         let wanted = as_value(&wanted_group(hook, MANAGED_COMMAND));
         match mine.as_slice() {
             [] => findings.push(Finding::Missing { event: hook.event }),
-            [(_, group, handler, _)] => {
-                let alone = group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .is_some_and(|handlers| handlers.len() == 1);
-                let as_wanted = group.get("matcher") == wanted.get("matcher")
-                    && Some(*handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
-                    && (!alone || **group == wanted);
-                if !as_wanted {
+            [found] => {
+                if !found.is_written_as(&wanted) {
                     findings.push(Finding::Misshapen { event: hook.event });
                 }
             }
@@ -1042,15 +1047,15 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
             }),
         }
     }
-    for (event, .., command) in &all {
-        if *command == MANAGED_COMMAND && HOOKS.iter().all(|hook| hook.event != *event) {
+    for found in &all {
+        if found.command == MANAGED_COMMAND && HOOKS.iter().all(|hook| hook.event != found.event) {
             findings.push(Finding::Stale {
-                event: event.to_string(),
+                event: found.event.to_string(),
             });
-        } else if is_other_form(command, home) {
+        } else if is_other_form(found.command, home) {
             findings.push(Finding::OtherForm {
-                event: event.to_string(),
-                command: command.to_string(),
+                event: found.event.to_string(),
+                command: found.command.to_string(),
             });
         }
     }
@@ -1068,8 +1073,8 @@ pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<
         };
         let findings: Vec<Finding> = handlers(&settings)
             .into_iter()
-            .filter_map(|(event, .., command)| {
-                let (event, command) = (event.to_string(), command.to_string());
+            .filter_map(|found| {
+                let (event, command) = (found.event.to_string(), found.command.to_string());
                 if command == MANAGED_COMMAND {
                     Some(Finding::Elsewhere { event, command })
                 } else if is_other_form(&command, home) {
