@@ -7,13 +7,13 @@
 //! check`. What it decides is pure arithmetic on numbers, and that is tested
 //! here with numbers written out by hand.
 
-// The gate's logic lives in a file both this test and the harness include.
+// The performance gate's logic lives in a file both this test and the harness include.
 // Each of them uses only part of it, hence the `allow`.
 #[allow(dead_code)]
-#[path = "../benches/gate/mod.rs"]
-mod gate;
+#[path = "../benches/perf_gate/mod.rs"]
+mod perf_gate;
 
-use gate::{Baseline, MEMORY_CAP, Measured, Outcome, parse_time_output, percentile};
+use perf_gate::{Baseline, MEMORY_CAP, Measured, Outcome, parse_time_output, percentile};
 
 /// What `/usr/bin/time -l` printed on this machine for a short command, with
 /// a line of the command's own output above it.
@@ -83,85 +83,81 @@ fn percentile_is_the_nearest_rank() {
     assert_eq!(percentile(&samples, 50.0), 10.0);
 }
 
-// The gate.
+// The performance gate.
 
 #[test]
 fn a_measurement_equal_to_the_baseline_passes_everything() {
-    let outcomes = gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.0), true);
+    let outcomes = perf_gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.0), true);
     assert_eq!(failed(&outcomes), Vec::<&str>::new());
     assert_eq!(outcomes.len(), 3);
 }
 
 #[test]
 fn instructions_may_grow_by_exactly_ten_percent_and_no_more() {
-    let at_limit = gate::judge(&baseline(), &measured(1_100_000, 2_000_000, 2.0), true);
+    let at_limit = perf_gate::judge(&baseline(), &measured(1_100_000, 2_000_000, 2.0), true);
     assert_eq!(failed(&at_limit), Vec::<&str>::new());
 
-    let over = gate::judge(&baseline(), &measured(1_100_001, 2_000_000, 2.0), true);
+    let over = perf_gate::judge(&baseline(), &measured(1_100_001, 2_000_000, 2.0), true);
     assert_eq!(failed(&over), vec!["instructions"]);
 }
 
 #[test]
 fn peak_memory_may_grow_by_exactly_ten_percent_and_no_more() {
-    let at_limit = gate::judge(&baseline(), &measured(1_000_000, 2_200_000, 2.0), true);
+    let at_limit = perf_gate::judge(&baseline(), &measured(1_000_000, 2_200_000, 2.0), true);
     assert_eq!(failed(&at_limit), Vec::<&str>::new());
 
-    let over = gate::judge(&baseline(), &measured(1_000_000, 2_200_001, 2.0), true);
+    let over = perf_gate::judge(&baseline(), &measured(1_000_000, 2_200_001, 2.0), true);
     assert_eq!(failed(&over), vec!["peak memory"]);
 }
 
 #[test]
-fn peak_memory_has_an_absolute_cap_of_ten_megabytes() {
+fn peak_memory_has_an_absolute_cap_of_ten_million_bytes() {
     // A baseline already near the cap: growth within 10% still fails past it.
     let near_cap = Baseline {
         peak_memory: MEMORY_CAP - 100,
         ..baseline()
     };
     let within_growth_but_over_cap =
-        gate::judge(&near_cap, &measured(1_000_000, MEMORY_CAP + 1, 2.0), true);
+        perf_gate::judge(&near_cap, &measured(1_000_000, MEMORY_CAP + 1, 2.0), true);
     assert_eq!(failed(&within_growth_but_over_cap), vec!["peak memory"]);
 
-    let at_cap = gate::judge(&near_cap, &measured(1_000_000, MEMORY_CAP, 2.0), true);
+    let at_cap = perf_gate::judge(&near_cap, &measured(1_000_000, MEMORY_CAP, 2.0), true);
     assert_eq!(failed(&at_cap), Vec::<&str>::new());
-    assert_eq!(MEMORY_CAP, 10 * 1024 * 1024);
+    assert_eq!(MEMORY_CAP, 10_000_000);
 }
 
 #[test]
 fn the_time_ratio_is_gated_only_when_time_is_asked_for() {
     let slow = measured(1_000_000, 2_000_000, 3.0);
 
-    let with_time = gate::judge(&baseline(), &slow, true);
+    let with_time = perf_gate::judge(&baseline(), &slow, true);
     assert_eq!(failed(&with_time), vec!["time ratio"]);
 
     // `just install` gates on work done only (ADR 0017).
-    let without_time = gate::judge(&baseline(), &slow, false);
+    let without_time = perf_gate::judge(&baseline(), &slow, false);
     assert_eq!(failed(&without_time), Vec::<&str>::new());
     assert_eq!(without_time.len(), 2);
 }
 
 #[test]
-fn the_time_ratio_may_grow_by_the_tolerance_and_no_more() {
-    let limit = baseline().time_ratio * (1.0 + gate::TIME_RATIO_TOLERANCE);
-    let at_limit = gate::judge(&baseline(), &measured(1_000_000, 2_000_000, limit), true);
+fn the_time_ratio_may_grow_by_ten_percent_and_no_more() {
+    // The baseline's ratio is 2.0, so 10% more is 2.2.
+    let at_limit = perf_gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.2), true);
     assert_eq!(failed(&at_limit), Vec::<&str>::new());
 
-    let over = gate::judge(
-        &baseline(),
-        &measured(1_000_000, 2_000_000, limit + 0.01),
-        true,
-    );
+    let over = perf_gate::judge(&baseline(), &measured(1_000_000, 2_000_000, 2.21), true);
     assert_eq!(failed(&over), vec!["time ratio"]);
 }
 
 #[test]
 fn faster_than_the_baseline_passes() {
-    let outcomes = gate::judge(&baseline(), &measured(500_000, 1_000_000, 1.0), true);
+    let outcomes = perf_gate::judge(&baseline(), &measured(500_000, 1_000_000, 1.0), true);
     assert_eq!(failed(&outcomes), Vec::<&str>::new());
 }
 
 #[test]
 fn every_failure_is_reported_not_only_the_first() {
-    let outcomes = gate::judge(&baseline(), &measured(2_000_000, 4_000_000, 4.0), true);
+    let outcomes = perf_gate::judge(&baseline(), &measured(2_000_000, 4_000_000, 4.0), true);
     assert_eq!(
         failed(&outcomes),
         vec!["instructions", "peak memory", "time ratio"]

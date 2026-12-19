@@ -3,10 +3,10 @@
 # recipe and committing the result, so a change shows up in review.
 
 # CPU instructions executed by one `babylon hook`, measured with
-# `/usr/bin/time -l` (median of several runs).
-instructions = 15623792
+# `/usr/bin/time -l` (smallest of several runs).
+instructions = 15811528
 # Peak memory of one hook run, in bytes.
-peak_memory = 1130832
+peak_memory = 1114448
 # The hook's median run time divided by an empty program's, from
 # runs interleaved in one session.
-time_ratio = 1.161
+time_ratio = 1.181

@@ -3,18 +3,21 @@
 //! baseline file and the pass-or-fail rule.
 //!
 //! This file is a module of two programs: the harness `benches/hook.rs`, and
-//! `tests/gate.rs`, which tests it with numbers written out by hand. A
-//! module in a folder, `gate/mod.rs`, because Cargo would treat a plain
-//! `benches/gate.rs` as a benchmark of its own.
+//! `tests/perf_gate.rs`, which tests it with numbers written out by hand. A
+//! module in a folder, `perf_gate/mod.rs`, because Cargo would treat a plain
+//! `benches/perf_gate.rs` as a benchmark of its own. Named `perf_gate`, not
+//! `gate`, because the glossary's "gate" is the first-touch instruction
+//! decision.
 
 use serde::Deserialize;
 
-/// A measure may grow this much over the baseline before the gate fails:
+/// A measure may grow this much over the baseline before the performance gate fails:
 /// 10%, written as a fraction of 100 so the check stays in whole numbers.
 const REGRESSION_PERCENT: u64 = 10;
 
-/// Peak memory may never exceed this, whatever the baseline says: 10 MiB.
-pub const MEMORY_CAP: u64 = 10 * 1024 * 1024;
+/// Peak memory may never exceed this, whatever the baseline says: 10 MB, read
+/// literally as 10,000,000 bytes.
+pub const MEMORY_CAP: u64 = 10_000_000;
 
 /// How far the time ratio may grow over the baseline's: the same 10% as the
 /// work measures. The ratio is of two timings taken in the same run, so load
@@ -102,7 +105,7 @@ impl Baseline {
              # recipe and committing the result, so a change shows up in review.\n\
              \n\
              # CPU instructions executed by one `babylon hook`, measured with\n\
-             # `/usr/bin/time -l` (median of several runs).\n\
+             # `/usr/bin/time -l` (smallest of several runs).\n\
              instructions = {}\n\
              # Peak memory of one hook run, in bytes.\n\
              peak_memory = {}\n\
@@ -122,7 +125,7 @@ pub struct Measured {
     pub time_ratio: f64,
 }
 
-/// One gate check and whether it passed.
+/// One performance-gate check and whether it passed.
 #[derive(Debug)]
 pub struct Outcome {
     pub name: &'static str,

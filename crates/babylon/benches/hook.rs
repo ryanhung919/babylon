@@ -12,8 +12,10 @@
 //! differently:
 //!
 //! - **Work done**: instructions executed and peak memory, read from
-//!   `/usr/bin/time -l`. Load barely moves them, so they are gated against
-//!   the baseline file.
+//!   `/usr/bin/time -l`, over several runs. A busy machine can only add
+//!   instructions to a run (interrupts and page faults handled on the
+//!   process's behalf), never remove them, so the gate takes the smallest
+//!   count of the runs and compares it with the baseline file.
 //! - **Relative time**: the hook and an empty program are run alternately,
 //!   so load slows both alike, and the ratio of their median times is gated.
 //! - **Absolute time**: the hook's p95 and p99, printed with the load average
@@ -33,13 +35,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Instant;
 
-mod gate;
+mod perf_gate;
 
-use gate::{Baseline, Measured, Usage};
+use perf_gate::{Baseline, Measured};
 
-/// How many runs the instruction and memory figures are the median of. The
-/// median of 15 runs stayed within about 0.3% of itself on a machine whose
-/// load average was above 100.
+/// How many runs the instruction and memory figures come from. The gated
+/// figure is the smallest of them: noise only ever adds instructions, and a
+/// median of 15 runs was seen jumping by about 6% on a busy machine, which
+/// the smallest did not.
 const WORK_RUNS: usize = 15;
 
 /// Runs of the hook and of the empty program, each, taken alternately.
@@ -52,6 +55,10 @@ const WARMUP_PAIRS: usize = 20;
 /// The quiet-machine targets, in milliseconds (ADR 0017). Shown, never gated.
 const P95_TARGET_MS: f64 = 10.0;
 const P99_TARGET_MS: f64 = 20.0;
+
+/// The project the payload's working directory is, and so the project the
+/// hook must find for the run to take the in-scope path.
+const PROJECT: &str = "dragunov";
 
 /// The recorded payload to feed the hook, and the registry its home holds.
 const PAYLOAD: &str = concat!(
@@ -126,6 +133,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     };
 
     let fixture = Fixture::new()?;
+    fixture.check_in_scope(binary)?;
     let empty = fixture.build_empty_program()?;
     println!("Babylon hook performance, {}\n", binary.display());
 
@@ -133,7 +141,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     let hook_work = measure_work(&fixture, binary)?;
     let empty_work = measure_work(&fixture, &empty)?;
 
-    // Time. Not needed for the install gate.
+    // Time. Not needed for the install gate (work done only).
     let timing = match mode {
         Mode::Work => None,
         Mode::Full | Mode::Record => Some(measure_time(&fixture, binary, &empty)?),
@@ -165,8 +173,10 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
             Ok(true)
         }
         Some(baseline) => {
-            let outcomes = gate::judge(&baseline, &measured, timing.is_some());
-            println!("\nGate against the committed baseline (a regression beyond 10% fails)");
+            let outcomes = perf_gate::judge(&baseline, &measured, timing.is_some());
+            println!(
+                "\nPerformance gate against the committed baseline (a regression beyond 10% fails)"
+            );
             let mut passed = true;
             for outcome in &outcomes {
                 let label = if outcome.passed { "pass" } else { "FAIL" };
@@ -174,10 +184,10 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                 passed &= outcome.passed;
             }
             if passed {
-                println!("\nGate passed.");
+                println!("\nPerformance gate passed.");
             } else {
                 println!(
-                    "\nGate FAILED. Find the regression. If the change is deliberate, record a new\nbaseline with `just bench-baseline` and commit it."
+                    "\nPerformance gate FAILED. Find the regression. If the change is deliberate, record a new\nbaseline with `just bench-baseline` and commit it."
                 );
             }
             Ok(passed)
@@ -229,7 +239,7 @@ impl Fixture {
 
     fn populate(&self) -> Result<(), String> {
         let checkout = self.home.join("Projects/babylon");
-        let project = self.home.join("Projects/dragunov");
+        let project = self.home.join("Projects").join(PROJECT);
         for folder in [&checkout, &project] {
             fs::create_dir_all(folder).map_err(|error| error.to_string())?;
             self.git_init(folder)?;
@@ -248,6 +258,35 @@ impl Fixture {
             .replace("{CWD}", &project.display().to_string())
             .replace("{HOME}", &self.home.display().to_string());
         write(&self.payload, &payload)
+    }
+
+    /// Fails unless `binary` says the payload's working directory is in the
+    /// project [`PROJECT`]. A hook that finds no project returns early, at a
+    /// fraction of the cost, so a fixture that quietly fell out of scope
+    /// would make the performance gate measure the wrong path.
+    fn check_in_scope(&self, binary: &Path) -> Result<(), String> {
+        let folder = self.home.join("Projects").join(PROJECT);
+        let output = Command::new(binary)
+            .env_clear()
+            .env("HOME", &self.home)
+            .current_dir(&self.home)
+            .arg("why")
+            .arg(&folder)
+            .output()
+            .map_err(|error| format!("cannot run {} why: {error}", binary.display()))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let expected = format!("project: {PROJECT}");
+        if output.status.success() && stdout.lines().any(|line| line == expected) {
+            return Ok(());
+        }
+        Err(format!(
+            "the benchmark's fixture is not in scope, so the hook would take the cheaper \
+             out-of-scope path and the performance gate would measure the wrong thing. \
+             `babylon why {}` should report `{expected}` and said (exit {:?}):\n{stdout}{}",
+            folder.display(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ))
     }
 
     fn git_init(&self, folder: &Path) -> Result<(), String> {
@@ -335,9 +374,19 @@ fn write(path: &Path, contents: &str) -> Result<(), String> {
 
 // Work done.
 
-/// The median instructions and peak memory of [`WORK_RUNS`] runs of
-/// `program hook` under `/usr/bin/time -l`.
-fn measure_work(fixture: &Fixture, program: &Path) -> Result<Usage, String> {
+/// What [`WORK_RUNS`] runs of a program used.
+struct Work {
+    /// The smallest instruction count of the runs: the figure that is gated.
+    instructions: u64,
+    /// The median instruction count of the same runs, printed beside it to
+    /// show how much noise the smallest avoids. Never gated.
+    median_instructions: u64,
+    /// The smallest peak memory of the runs, in bytes.
+    peak_memory: u64,
+}
+
+/// Runs `program hook` [`WORK_RUNS`] times under `/usr/bin/time -l`.
+fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
     let mut instructions = Vec::new();
     let mut memory = Vec::new();
     for _ in 0..WORK_RUNS {
@@ -369,21 +418,27 @@ fn measure_work(fixture: &Fixture, program: &Path) -> Result<Usage, String> {
                 String::from_utf8_lossy(&output.stdout)
             ));
         }
-        let usage = gate::parse_time_output(&stderr)?;
+        let usage = perf_gate::parse_time_output(&stderr)?;
         instructions.push(usage.instructions);
         memory.push(usage.peak_memory);
     }
-    Ok(Usage {
-        instructions: gate::median_u64(&mut instructions),
-        peak_memory: gate::median_u64(&mut memory),
+    Ok(Work {
+        instructions: *instructions.iter().min().expect("at least one run"),
+        median_instructions: perf_gate::median_u64(&mut instructions),
+        peak_memory: *memory.iter().min().expect("at least one run"),
     })
 }
 
-fn report_work(hook: &Usage, empty: &Usage) {
-    println!("Work done (gated; load barely moves these). Median of {WORK_RUNS} runs");
-    println!("  instructions   {:>12}   hook", hook.instructions);
+fn report_work(hook: &Work, empty: &Work) {
     println!(
-        "                 {:>12}   an empty program (the cost of starting any process)",
+        "Work done (gated). The smallest of {WORK_RUNS} runs: other programs can add instructions to a run, never remove them"
+    );
+    println!(
+        "  instructions   {:>12}   hook, smallest run (gated); median of the runs {}",
+        hook.instructions, hook.median_instructions
+    );
+    println!(
+        "                 {:>12}   an empty program, smallest run (the cost of starting any process)",
         empty.instructions
     );
     println!(
@@ -394,7 +449,7 @@ fn report_work(hook: &Usage, empty: &Usage) {
         "  peak memory    {:>12}   bytes ({:.2} MiB), cap {} bytes",
         hook.peak_memory,
         hook.peak_memory as f64 / (1024.0 * 1024.0),
-        gate::MEMORY_CAP
+        perf_gate::MEMORY_CAP
     );
 }
 
@@ -444,16 +499,16 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
     }
     let load_average = load_average();
 
-    let hook_median_ms = gate::median_f64(&mut hook_ms.clone());
-    let empty_median_ms = gate::median_f64(&mut empty_ms.clone());
+    let hook_median_ms = perf_gate::median_f64(&mut hook_ms.clone());
+    let empty_median_ms = perf_gate::median_f64(&mut empty_ms.clone());
     hook_ms.sort_unstable_by(f64::total_cmp);
     Ok(Timing {
         ratio: hook_median_ms / empty_median_ms,
         hook_median_ms,
         empty_median_ms,
-        p50_ms: gate::percentile(&hook_ms, 50.0),
-        p95_ms: gate::percentile(&hook_ms, 95.0),
-        p99_ms: gate::percentile(&hook_ms, 99.0),
+        p50_ms: perf_gate::percentile(&hook_ms, 50.0),
+        p95_ms: perf_gate::percentile(&hook_ms, 95.0),
+        p99_ms: perf_gate::percentile(&hook_ms, 99.0),
         load_average,
     })
 }
