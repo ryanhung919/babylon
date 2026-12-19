@@ -86,6 +86,13 @@ const PROGRAM_SYMLINK_LIMIT: usize = 8;
 /// one, one more to see there is no other) and starts no other program.
 /// Symlinks in the folders above the file are not resolved; they do not
 /// change the name of the folder the file is in.
+///
+/// An accepted race: the stable symlink is read when this runs, not when
+/// the program was started. A hook started under release A that gets here
+/// after an install of B has moved the symlink and rewritten the record
+/// finds B, and trusts B's identity. That is harmless: the only state
+/// tagged with an identity is the registry snapshot, which is registry text
+/// this program validates again before using it.
 pub fn running_release() -> Option<String> {
     let mut program = std::env::current_exe().ok()?;
     for _ in 0..PROGRAM_SYMLINK_LIMIT {
