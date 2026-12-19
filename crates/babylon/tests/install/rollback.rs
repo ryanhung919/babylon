@@ -176,7 +176,7 @@ fn with_no_previous_release_rollback_refuses_and_the_printed_command_removes_the
     );
     assert_eq!(home.files(), before);
 
-    assert_eq!(ok(machine.shell(command)), "uninstalled babylon\n");
+    assert_eq!(ok(machine.shell(command)), machine.uninstalled());
     assert_eq!(home.read(SETTINGS), OWNER);
 }
 
@@ -292,7 +292,7 @@ fn rollback_repairs_a_damaged_or_missing_install_record() {
     assert_eq!(machine.release_at(".local/bin/babylon"), first);
     assert_eq!(
         ok(machine.shell("~/.local/bin/babylon uninstall")),
-        "uninstalled babylon\n"
+        machine.uninstalled()
     );
     assert_eq!(home.read(SETTINGS), OWNER);
 }
@@ -308,7 +308,7 @@ fn uninstall_removes_the_previous_release_and_what_a_killed_self_test_left() {
         "by a killed run",
     );
 
-    assert_eq!(ok(machine.uninstall()), "uninstalled babylon\n");
+    assert_eq!(ok(machine.uninstall()), machine.uninstalled());
 
     assert!(fs::symlink_metadata(home.join(PREVIOUS)).is_err());
     assert!(!home.join(".local/share/babylon").exists());

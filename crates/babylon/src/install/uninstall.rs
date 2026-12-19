@@ -1,36 +1,58 @@
-//! `babylon uninstall`: the managed hook entries out first, then everything
-//! installed.
+//! `babylon uninstall`: the managed hook entries out first, then the upkeep
+//! job, then everything installed.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use super::layout::{Layout, Standing};
-use super::{RELEASE_RECORD, STABLE_SYMLINKS, check_settings_location};
+use super::{RELEASE_RECORD, STABLE_SYMLINKS, check_settings_location, upkeep_job};
 use crate::checkout;
 use crate::claude::settings;
 use crate::files::{self, Lock};
 use crate::projects::{self, Projects, Roots, SnapshotUse};
 use crate::self_test;
+use crate::upkeep::job;
 
-/// Runs `babylon uninstall` and returns what to print: a line for each
-/// project settings file it took a managed hook entry out of, then the
-/// result.
-pub fn uninstall(home: &Path) -> Result<String, String> {
-    check_settings_location(home)?;
-    let layout = Layout::new(home);
-    let user = settings::user_settings(home);
-    let record = checkout::record_path(home);
-
-    let mut installed = !settings::registered_events(&user).is_empty()
+/// Whether anything is left under `home` that uninstall removes.
+fn anything_installed(home: &Path, layout: &Layout) -> Result<bool, String> {
+    let mut installed = !settings::registered_events(&settings::user_settings(home)).is_empty()
         || fs::symlink_metadata(&layout.share).is_ok()
-        || fs::symlink_metadata(&record).is_ok()
-        || fs::symlink_metadata(projects::snapshot_path(home)).is_ok();
+        || fs::symlink_metadata(checkout::record_path(home)).is_ok()
+        || fs::symlink_metadata(projects::snapshot_path(home)).is_ok()
+        // The upkeep job file alone counts: an uninstall that could not
+        // remove it can be run again once the cause is put right.
+        || fs::symlink_metadata(job::file(home)).is_ok();
     for name in STABLE_SYMLINKS {
         installed |= layout.stable_symlink(name)? == Standing::Ours;
     }
-    if !installed {
-        return Ok("babylon is not installed: nothing to remove\n".to_string());
+    Ok(installed)
+}
+
+/// Runs `babylon uninstall` and returns what to print: a line for each
+/// project settings file it took a managed hook entry out of, a line for
+/// each part of the upkeep job it removed, then the result. With `launchd`,
+/// which is the `--launchd` flag, it also makes launchd drop the upkeep
+/// job; only then is `launchctl` started (ADR 0019).
+pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
+    check_settings_location(home)?;
+    let layout = Layout::new(home);
+    let record = checkout::record_path(home);
+
+    if !anything_installed(home, &layout)? {
+        // launchd may still hold a job whose file is gone, until the next
+        // login. Asked to, uninstall unloads it even with nothing else left.
+        let unloaded = if launchd {
+            upkeep_job::unload(home)
+        } else {
+            String::new()
+        };
+        let rest = if unloaded.is_empty() {
+            "nothing to remove"
+        } else {
+            "nothing else to remove"
+        };
+        return Ok(format!("{unloaded}babylon is not installed: {rest}\n"));
     }
     // A project's own settings file that holds a managed hook entry would
     // be left naming a program that is gone, and Claude Code blocks a tool
@@ -73,6 +95,10 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     }
     settings::unregister(home, &layout.settings_backup)
         .map_err(|problem| stopped_after(problem, &report))?;
+    // The hook entries are out, so nothing below can leave a tool call
+    // blocked. The upkeep job goes before the stable symlinks: it watches
+    // their folder and would start a `babylon` that is on its way out.
+    report.push_str(&upkeep_job::remove(home, launchd));
     for name in STABLE_SYMLINKS {
         let link = layout.bin.join(name);
         match layout.stable_symlink(name)? {

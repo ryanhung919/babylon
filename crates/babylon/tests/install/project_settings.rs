@@ -94,7 +94,7 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_
     assert_eq!(
         stdout,
         format!(
-            "{}{}uninstalled babylon\n",
+            "{}{}{}",
             removed_from(
                 &shared,
                 "PreToolUse, SessionStart",
@@ -105,6 +105,7 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_
                 "PreToolUse",
                 &project_backup(home, PROJECT_REGISTERED)
             ),
+            machine.uninstalled()
         )
     );
     assert!(!home.join(".local/bin/babylon").exists());
@@ -201,12 +202,13 @@ fn uninstall_waits_for_a_projects_settings_that_another_program_is_writing() {
     assert_eq!(
         stdout,
         format!(
-            "{}uninstalled babylon\n",
+            "{}{}",
             removed_from(
                 &path,
                 "PreToolUse",
                 &project_backup(home, PROJECT_REGISTERED)
-            )
+            ),
+            machine.uninstalled()
         )
     );
 }
@@ -227,7 +229,7 @@ fn uninstall_with_an_unreadable_install_record_still_searches_and_says_what_it_c
     break_registry(&machine);
     let outcome = machine.uninstall();
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
-    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(outcome.stdout, machine.uninstalled());
     let start = format!(
         "babylon: warning: the projects could not be found (the registry {} is invalid: ",
         machine.checkout.join("config/projects.toml").display()
@@ -268,12 +270,13 @@ fn uninstall_finds_the_projects_through_the_releases_record_or_the_snapshot() {
     assert_eq!(
         stdout,
         format!(
-            "{}uninstalled babylon\n",
+            "{}{}",
             removed_from(
                 &path,
                 "PreToolUse",
                 &project_backup(home, PROJECT_REGISTERED)
-            )
+            ),
+            machine.uninstalled()
         )
     );
 
@@ -289,12 +292,13 @@ fn uninstall_finds_the_projects_through_the_releases_record_or_the_snapshot() {
     assert_eq!(
         stdout,
         format!(
-            "{}uninstalled babylon\n",
+            "{}{}",
             removed_from(
                 &path,
                 "PreToolUse",
                 &project_backup(home, PROJECT_REGISTERED)
-            )
+            ),
+            machine.uninstalled()
         )
     );
 
@@ -313,7 +317,7 @@ fn uninstall_finds_the_projects_through_the_releases_record_or_the_snapshot() {
     fs::remove_file(home.join(&copy)).expect("remove the release's copy of the record");
     let outcome = machine.uninstall();
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
-    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(outcome.stdout, machine.uninstalled());
     assert_eq!(
         outcome.stderr,
         format!(

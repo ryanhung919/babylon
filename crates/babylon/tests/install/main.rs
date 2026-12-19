@@ -16,6 +16,7 @@ mod basics;
 mod concurrency;
 mod damage;
 mod identity;
+mod job;
 mod project_settings;
 mod refusals;
 mod rollback;
@@ -97,6 +98,24 @@ impl Machine {
         self.home
             .run(&self.babylon, ["uninstall"])
             .run_within(DEADLINE)
+    }
+
+    /// The line install prints when it wrote the upkeep job file, written
+    /// by hand.
+    fn wrote_job(&self) -> String {
+        format!(
+            "wrote the upkeep job file {}\n",
+            self.home.join(&job::job_file(&self.home)).display()
+        )
+    }
+
+    /// What uninstall prints after an install on this machine, written by
+    /// hand: the upkeep job file it removed, then the result.
+    fn uninstalled(&self) -> String {
+        format!(
+            "removed the upkeep job file {}\nuninstalled babylon\n",
+            self.home.join(&job::job_file(&self.home)).display()
+        )
     }
 
     /// The names of the releases installed.

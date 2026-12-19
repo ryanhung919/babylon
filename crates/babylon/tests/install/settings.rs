@@ -227,7 +227,7 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
     // it is not recognised.
     let outcome = machine.uninstall();
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
-    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(outcome.stdout, machine.uninstalled());
     let user = home.join(SETTINGS);
     assert_eq!(
         outcome.stderr,
@@ -272,7 +272,7 @@ fn uninstall_warns_about_a_projects_handlers_that_run_babylon_under_another_spel
     let outcome = machine.uninstall();
 
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
-    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(outcome.stdout, machine.uninstalled());
     assert_eq!(
         outcome.stderr,
         format!(

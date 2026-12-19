@@ -7,11 +7,7 @@
 //! `just live` in that clone. A failed suite is a result it records, not an
 //! error of its own: the session-start check reports it.
 
-// The job file and launchd are not wired into install, uninstall and
-// `doctor` yet (#52 part 2, in progress): until then nothing calls them.
-#[allow(dead_code)]
 pub mod job;
-#[allow(dead_code)]
 pub mod launchd;
 pub mod record;
 

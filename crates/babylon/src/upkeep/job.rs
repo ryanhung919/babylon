@@ -14,9 +14,12 @@
 //! itself, so two homes never share one: nothing done for a scratch home
 //! can name the job of the owner's home.
 //!
-//! The file sets no environment for the job. launchd gives a job in the
-//! login session `HOME`, `USER` and `LOGNAME`, and a headless Claude Code
-//! session signs in only when `USER` is set.
+//! The file sets one environment variable for the job: `HOME`, the home
+//! the job was made for. Upkeep finds everything under `HOME`, so a job
+//! can only ever act on its own home, whoever loads it. It sets nothing
+//! else: launchd gives a job in the login session `USER` and `LOGNAME`,
+//! and a headless Claude Code session signs in only when `USER` is the
+//! one launchd set.
 
 use std::fs;
 use std::io;
@@ -48,6 +51,10 @@ pub struct Job {
 }
 
 /// How the job file on disk compares with what install would write.
+// For the `upkeep-job` check of `babylon doctor` (#52 part 2), which is
+// not written yet. `expect` fails the build once something uses this, so
+// the line cannot outlive its reason.
+#[expect(dead_code)]
 pub enum Standing {
     /// It holds exactly what install would write.
     AsWritten,
@@ -115,6 +122,11 @@ impl Job {
              edit it. -->\n\
              <plist version=\"1.0\">\n\
              <dict>\n\
+             \t<key>EnvironmentVariables</key>\n\
+             \t<dict>\n\
+             \t\t<key>HOME</key>\n\
+             \t\t<string>{home}</string>\n\
+             \t</dict>\n\
              \t<key>Label</key>\n\
              \t<string>{label}</string>\n\
              \t<key>ProgramArguments</key>\n\
@@ -133,6 +145,7 @@ impl Job {
              \t</array>\n\
              </dict>\n\
              </plist>\n",
+            home = xml_text(&home)?,
             program = xml_text(&bin.join("babylon"))?,
             bin = xml_text(&bin)?,
             head_log = xml_text(&checkout.join(".git/logs/HEAD"))?,
@@ -159,6 +172,10 @@ impl Job {
     /// file and starts no program, so a hook may call it. Nothing but a
     /// regular file is ever opened, and a file of another length is not
     /// read at all.
+    // For the `upkeep-job` check of `babylon doctor` (#52 part 2), which is
+    // not written yet. `expect` fails the build once something uses this, so
+    // the line cannot outlive its reason.
+    #[expect(dead_code)]
     pub fn standing(&self) -> Standing {
         let unreadable = |error: io::Error| {
             Standing::Unreadable(format!("cannot read {}: {error}", self.file.display()))
@@ -275,8 +292,19 @@ mod tests {
             "{}",
             job.text
         );
-        // Whatever the paths hold, the job sets no environment variable.
-        assert!(!job.text.contains("EnvironmentVariables"), "{}", job.text);
+        // The job is given one environment variable, the home it was made
+        // for, and nothing else: `USER` must come from launchd.
+        assert!(
+            job.text.contains(
+                "\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>HOME</key>\n\t\t\
+                 <string>/Users/a&amp;b</string>\n\t</dict>\n"
+            ),
+            "{}",
+            job.text
+        );
+        // Label, ProgramArguments, RunAtLoad, StartInterval, WatchPaths,
+        // EnvironmentVariables and the one variable in it.
+        assert_eq!(job.text.matches("<key>").count(), 7, "{}", job.text);
 
         let refused = |home: &Path, checkout: &Path, why: &str| match Job::new(home, checkout) {
             Ok(job) => panic!("a job was made: {}", job.text),
