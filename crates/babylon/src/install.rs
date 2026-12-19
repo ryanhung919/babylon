@@ -45,7 +45,9 @@
 //! 3. The stable symlinks move to the candidate, each in one atomic step.
 //! 4. The activation is written down ([`record_activation`]): the registry
 //!    snapshot and the install record, under a new installation identity.
-//! 5. Releases no stable symlink names are removed.
+//! 5. Releases that no stable symlink names, and that none named when the
+//!    install began, are removed. A release this install moved a stable
+//!    symlink off stays until the next one ([`Layout::prune`]).
 //!
 //! `babylon rollback` repeats steps 3 and 4 for the release
 //! `babylon-previous` names. It leaves `babylon-previous` where it is, so
@@ -57,6 +59,7 @@
 //! other than the one the hook runs from, and trusts no state tagged with
 //! it (see `checkout::Located`).
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -231,29 +234,54 @@ impl Layout {
             .find(|path| !fs::symlink_metadata(path).is_ok_and(|file| file.is_file()))
     }
 
-    /// Removes every release that no stable symlink names: with one install
-    /// after another, everything older than the current and the previous
-    /// release, and any folder an install killed part-way left. Returns
-    /// whether anything was removed, and a warning for each thing that went
-    /// wrong; none of them undoes the install. The caller holds Babylon's
-    /// lock, so no symlink moves meanwhile.
-    fn prune(&self) -> Pruned {
+    /// The folders, below the releases folder, of the releases the stable
+    /// symlinks name at this moment. The caller holds Babylon's lock, so no
+    /// symlink moves meanwhile.
+    fn named_releases(&self) -> Result<Vec<OsString>, String> {
+        let mut named = Vec::new();
+        for name in STABLE_SYMLINKS {
+            // Whatever the symlink names below a release's folder, that
+            // folder counts.
+            if let Some(below) = self.leads_to(name)? {
+                named.extend(below.iter().next().map(|part| part.to_os_string()));
+            }
+        }
+        Ok(named)
+    }
+
+    /// Removes every release that no stable symlink names now and none
+    /// named when this run began (`named_before`): with one install after
+    /// another, everything older than the current and the previous release,
+    /// and any folder an install killed part-way left. Returns whether
+    /// anything was removed, and a warning for each thing that went wrong;
+    /// none of them undoes the install. The caller holds Babylon's lock, so
+    /// no symlink moves meanwhile.
+    ///
+    /// A release this run moved a stable symlink off is left for a later
+    /// run. A program that runs `~/.local/bin/babylon` reaches the file in
+    /// two steps: it reads the name the symlink holds, then looks that name
+    /// up. One that read the old name an instant before the symlink moved
+    /// is still on its way to the old release, and install cannot see it.
+    /// Were the folder removed now, that program would find nothing, and a
+    /// hook that cannot be run blocks the tool call (ADR 0005).
+    ///
+    /// So a later run removes the folder, at the earliest. That does not
+    /// close the gap for good, and nothing can while releases are removed
+    /// at all: a program that the operating system holds up between its two
+    /// steps until a whole later `babylon install` has run still finds
+    /// nothing. It only makes the wait that long.
+    fn prune(&self, named_before: &[OsString]) -> Pruned {
         let nothing = |warning: String| Pruned {
             removed: false,
             warnings: vec![warning],
         };
-        let mut kept = Vec::new();
-        for name in STABLE_SYMLINKS {
-            match self.leads_to(name) {
-                // Whatever the symlink names below a release's folder, that
-                // folder stays.
-                Ok(Some(below)) => kept.extend(below.iter().next().map(|part| part.to_os_string())),
-                Ok(None) => {}
-                // What it names cannot be told, so no release is safe to
-                // remove.
-                Err(problem) => return nothing(format!("no older release was removed: {problem}")),
-            }
-        }
+        let mut kept = match self.named_releases() {
+            Ok(named) => named,
+            // What the symlinks name cannot be told, so no release is safe
+            // to remove.
+            Err(problem) => return nothing(format!("no older release was removed: {problem}")),
+        };
+        kept.extend_from_slice(named_before);
         let mut pruned = Pruned {
             removed: false,
             warnings: Vec::new(),
@@ -288,8 +316,8 @@ impl Layout {
 
     /// [`Layout::prune`], with its warnings printed. Returns whether
     /// anything was removed.
-    fn prune_and_warn(&self) -> bool {
-        let pruned = self.prune();
+    fn prune_and_warn(&self, named_before: &[OsString]) -> bool {
+        let pruned = self.prune(named_before);
         for warning in pruned.warnings {
             eprintln!("babylon: warning: {warning}");
         }
@@ -525,17 +553,21 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     // Then the changes, one Babylon command at a time.
     files::create_folder(&layout.state, 0o700)?;
     let _lock = Lock::take(&layout.state)?;
+    // Read before any stable symlink moves: the releases a program may be
+    // on its way to, which this run must not remove ([`Layout::prune`]).
+    let named_before = layout.named_releases()?;
     let candidate = write_candidate(&layout, build, &checked)?;
-    self_test_candidate(&layout, &checked, candidate.written)?;
+    self_test_candidate(&layout, &checked, candidate.written, &named_before)?;
     for name in STABLE_SYMLINKS {
         layout.check_not_foreign(name, "it was not replaced and nothing was activated")?;
     }
     let kept_previous = keep_way_back(&layout, release)?;
     let activated = activate_candidate(home, &layout, build, &checked, candidate.written)?;
-    // Last, the releases nothing names any more: older ones, and whatever
-    // an install killed part-way left. Every install that succeeds does
-    // this, also one that found nothing else to change.
-    let pruned = layout.prune_and_warn();
+    // Last, the releases nothing names and nothing named when this run
+    // began: older ones, and whatever an install killed part-way left.
+    // Every install that succeeds does this, also one that found nothing
+    // else to change.
+    let pruned = layout.prune_and_warn(&named_before);
 
     warn_about_registrations(home, &build.checkout, &activated.registered);
     let changed = candidate.changed || kept_previous || activated.changed || pruned;
@@ -657,6 +689,7 @@ fn self_test_candidate(
     layout: &Layout,
     checked: &CheckedInstall,
     candidate_written: bool,
+    named_before: &[OsString],
 ) -> Result<(), String> {
     let folder = layout.releases.join(&checked.release);
     let already_active = BINARIES.iter().all(|name| {
@@ -671,7 +704,7 @@ fn self_test_candidate(
         )
     {
         // The candidate's folder goes, unless a stable symlink names it.
-        layout.prune_and_warn();
+        layout.prune_and_warn(named_before);
         return Err(format!(
             "{problem}; it was not activated, and the release that was active before, if any, \
              still is"

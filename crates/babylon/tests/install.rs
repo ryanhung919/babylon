@@ -12,7 +12,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use support::{Entry, Home, Outcome, changes, nonce_of, without_nonce};
@@ -1494,6 +1494,49 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
     );
 }
 
+/// A program that runs a stable symlink reaches the file in two steps: it
+/// reads the name the symlink holds, then looks that name up. This test is
+/// such a program, held up between the two steps while two more builds are
+/// installed. The second install moves `babylon-previous` off the release
+/// the program is on its way to, and must leave that release in place.
+#[test]
+fn a_program_held_up_while_following_a_stable_symlink_finds_its_file_two_installs_later() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    // The first step: the names the stable symlinks hold.
+    let named = [".local/bin/babylon", ".local/bin/statusline"]
+        .map(|link| fs::read_link(home.join(link)).expect("a symlink"));
+
+    machine.install_build("statusline two\n");
+    machine.install_build("statusline three\n");
+
+    // The second step, two installs later.
+    for file in &named {
+        assert!(
+            fs::metadata(file).is_ok_and(|file| file.is_file()),
+            "{} is gone",
+            file.display()
+        );
+    }
+}
+
+/// What a program sees that runs `~/.local/bin/statusline` while one build
+/// after another is installed, as Claude Code does with the hook entries.
+///
+/// The stable symlink itself is never missing: each install renames a new
+/// symlink over it in one step.
+///
+/// The file it leads to takes two steps to reach: read the name the
+/// symlink holds, then look that name up. The operating system may pause a
+/// program between the two for as long as it likes, and install cannot see
+/// a program that is paused there. So what install promises has an end. A
+/// release that a stable symlink named when an install began is still there
+/// when that install ends, and the release that was active stays as the
+/// previous one through the install after it. The file can therefore be
+/// gone only for a look so slow that two installs ended while it was under
+/// way. Such a look is let pass; any other look that finds no file fails
+/// the test.
 #[test]
 fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
     let machine = Machine::with_owner_settings();
@@ -1501,6 +1544,8 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
     ok(machine.install());
     let link = home.join(".local/bin/statusline");
     let done = AtomicBool::new(false);
+    // How many of the installs below have ended.
+    let ended = AtomicU32::new(0);
 
     std::thread::scope(|scope| {
         // The scope ends only when the watcher does, and the watcher only
@@ -1510,24 +1555,39 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
         let watcher = scope.spawn(|| {
             let mut looks = 0u64;
             while !done.load(Ordering::Relaxed) {
+                let ended_before = ended.load(Ordering::SeqCst);
                 // `metadata` follows the symlink: it fails if the link, or
                 // the file it names, is missing even for an instant.
                 let found = fs::metadata(&link);
+                let ended_after = ended.load(Ordering::SeqCst);
+                // `symlink_metadata` looks at the link itself, in one step.
+                let itself = fs::symlink_metadata(&link);
                 assert!(
-                    found.is_ok_and(|file| file.is_file()),
-                    "after {looks} looks"
+                    itself.as_ref().is_ok_and(|link| link.is_symlink()),
+                    "after {looks} looks the stable symlink itself was missing: {itself:?}"
                 );
+                if !found.as_ref().is_ok_and(|file| file.is_file()) {
+                    assert!(
+                        ended_after - ended_before >= 2,
+                        "after {looks} looks, a look during which {} installs ended found no \
+                         file: {found:?}; the symlink now names {:?} and the releases are {:?}",
+                        ended_after - ended_before,
+                        fs::read_link(&link),
+                        machine.releases()
+                    );
+                }
                 looks += 1;
             }
         });
         for round in 0..6 {
             home.release_build(&machine.checkout, &format!("statusline {round}\n"));
             ok(machine.install());
+            ended.fetch_add(1, Ordering::SeqCst);
         }
         drop(finish);
         watcher
             .join()
-            .expect("the watcher saw the symlink every time");
+            .expect("the watcher found the program every time");
     });
 }
 
@@ -2135,8 +2195,12 @@ fn a_settings_symlink_that_leads_nowhere_yet_gets_its_file_and_stays_a_symlink()
 
 // Activation, the previous release and rollback.
 
+/// A release older than the current and the previous one is removed, but
+/// not by the install that moved the last stable symlink off it. A program
+/// that read that symlink a moment before the move is still on its way to
+/// the file, so the release stays until the install after.
 #[test]
-fn releases_older_than_the_current_and_the_previous_one_are_removed() {
+fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_install() {
     let machine = Machine::with_owner_settings();
     ok(machine.install());
     let first = machine.release();
@@ -2145,13 +2209,35 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed() {
 
     machine.install_build("statusline three\n");
 
+    // `babylon-previous` named the first release when the third install
+    // began, so that install left it.
     let third = machine.release_at(".local/bin/babylon");
+    assert!(first != second && second != third && first != third);
+    let mut all = vec![first, second.clone(), third.clone()];
+    all.sort();
+    assert_eq!(machine.releases(), all);
+    assert_eq!(machine.release_at(PREVIOUS), second);
+    assert_eq!(machine.release_at(".local/bin/statusline"), third);
+
+    // The next install has nothing else to do, and removes it.
+    assert_eq!(
+        ok(machine.install()),
+        format!("installed babylon 0.1.0 as release {third}\n{ROLL_BACK}")
+    );
+
     let mut kept = vec![second.clone(), third.clone()];
     kept.sort();
     assert_eq!(machine.releases(), kept);
-    assert!(first != second && second != third && first != third);
     assert_eq!(machine.release_at(PREVIOUS), second);
     assert_eq!(machine.release_at(".local/bin/statusline"), third);
+    // And the one after that finds nothing to remove.
+    assert_eq!(
+        ok(machine.install()),
+        format!(
+            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{ROLL_BACK}"
+        )
+    );
+    assert_eq!(machine.releases(), kept);
 }
 
 /// The acceptance test of the recovery path: the current binary is broken
@@ -2531,7 +2617,10 @@ fn an_upgrade_killed_at_any_moment_leaves_a_release_that_runs_and_a_previous_one
             assert_no_objection(&machine.hook());
         }
     }
-    // The next complete install tidies up after the killed ones.
+    // The next complete install tidies up after the killed ones. The last
+    // round ended with a rollback, which leaves all three stable symlinks
+    // on one release, so that one and the build installed here are the two
+    // this install must keep.
     ok(machine.install());
     assert_no_scratch(home);
     assert_no_leftovers(&home.files());
@@ -2880,7 +2969,9 @@ fn a_release_folder_left_by_a_killed_install_is_removed_by_the_next_install() {
 
 /// Installing a fix over a current release that does not start: the broken
 /// release is nothing to go back to, so `babylon-previous` stays on the
-/// good release before it, and the broken one is removed.
+/// good release before it. The broken one is removed by the install after:
+/// the stable symlinks named it when this install began, and a program that
+/// read one of them just before it moved is still on its way to the file.
 #[test]
 fn a_current_release_that_does_not_start_never_becomes_the_previous_release() {
     let machine = Machine::with_owner_settings();
@@ -2911,6 +3002,14 @@ fn a_current_release_that_does_not_start_never_becomes_the_previous_release() {
         format!("installed babylon 0.1.0 as release {fixed}\n{ROLL_BACK}")
     );
     assert_eq!(machine.release_at(PREVIOUS), good);
+    let mut all = vec![good.clone(), broken, fixed.clone()];
+    all.sort();
+    assert_eq!(machine.releases(), all);
+    // The next install has nothing else to do, and removes the broken one.
+    assert_eq!(
+        ok(machine.install()),
+        format!("installed babylon 0.1.0 as release {fixed}\n{ROLL_BACK}")
+    );
     let mut kept = vec![good.clone(), fixed];
     kept.sort();
     assert_eq!(machine.releases(), kept);
