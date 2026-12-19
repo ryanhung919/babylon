@@ -48,6 +48,7 @@ When `rustup` is installed for the first time, its installer also adds one line,
 | `just build` | Builds optimised release binaries into `target/release/`. |
 | `just bench` | Measures the no-op hook against the committed baseline and fails on a regression (see [Reading the benchmark output](#reading-the-benchmark-output)). |
 | `just bench-baseline` | Records the current measurements as the new baseline. Run it only when a change to the hook's cost is deliberate, then commit the file. |
+| `just live` | Runs the live suite against the installed Claude Code. It costs tokens, so `just check` never runs it (see [The live suite](#the-live-suite)). |
 | `just install` | Builds a release, runs `just check` and the instructions-and-memory part of the performance gate, then runs `target/release/babylon install` (see [Installing and uninstalling](#installing-and-uninstalling)). Any step failing stops the rest. It does not gate on time. |
 
 Run `just` on its own to list the recipes.
@@ -104,6 +105,30 @@ The last resort, when no Babylon binary runs at all: open `~/.claude/settings.js
 Install and rollback both write a new *installation identity* into the install record each time they change which release is active ([ADR 0009](docs/adr/0009-live-config-with-last-known-good-registry.md)): the release's name, a dot and a number used once. State Babylon keeps between runs, such as the last-known-good registry snapshot, carries it, so state from before an install or rollback is never valid after it, even when the same release becomes active again. A hook also checks that the identity names the release it runs from, and trusts no kept state otherwise. If the registry is already broken when you roll back, the snapshot belongs to the release you left, so rollback carries it over: the release you roll back to checks the registry the snapshot holds by its own rules, and if that registry passes, it becomes the snapshot of the rolled-back release and the hooks keep answering from it. If it does not pass (a newer release may accept a registry an older one rejects), or there is no snapshot, nothing is carried over, the hooks block, and rollback's warning names the two ways out, neither of which your agent can take, because its tools are blocked: repair `config/projects.toml` in the checkout from a terminal outside the agent, or run `~/.local/bin/babylon uninstall`.
 
 Install keeps the release that was active as the previous one only if it still starts (it must answer `--version`). Installing a fix over a broken release therefore leaves `babylon-previous` on the last release that worked.
+
+## The live suite
+
+The tests in `just check` run `babylon` against recorded Claude Code payloads. Only Claude Code itself can show what it does with a hook, so `just live` asks it: it builds a release, then starts eleven short headless Claude Code sessions (`claude -p`), each in a scratch folder with a temporary settings file, and checks what happened. The tests are in `crates/babylon/tests/live.rs`.
+
+**When to run it:** on demand, and after every Claude Code update. `babylon doctor` reports a failing `claude-code-version` check when the installed Claude Code is not the one the suite last passed on.
+
+**What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent and takes about 15 seconds; the sessions run in parallel.
+
+**What it leaves alone:** the sessions load no user-level settings (`--setting-sources project`), so none of your own hooks run, and no MCP servers, save no transcript and write no memory. Your `~/.claude/settings.json` is never read or written. Claude Code still signs in as usual, so the sessions keep your real `HOME`; the cases that need an installed Babylon run `babylon install` into a scratch home and reach it with a hook command that sets `HOME` to it first. Scratch folders go in the system's temporary folder; a failing case keeps its folder and prints where it is.
+
+**The cases:**
+
+| Case | What it shows |
+| --- | --- |
+| crash, hang, missing, schema-invalid | A `PreToolUse` hook registered exactly as install registers it (matcher `*`, `onFailure: "block"`, timeout 5) that crashes, hangs past its timeout, names a program that is not there, or prints JSON the hook schema rejects, blocks the tool call, and the model is told why ([ADR 0005](docs/adr/0005-enforcement-hooks-fail-closed.md)). |
+| known-gap | Records what Claude Code does with malformed JSON (`{bad`) printed with exit status 0. On 2.1.332 it was taken as plain text and the call ran even with blocking set, and it still was on 2.1.353. Babylon never prints it. This case reports the behaviour and never fails on it. |
+| lifecycle | A failing `SessionStart` hook does not stop the session: the tool call after it runs. |
+| tilde | Claude Code runs hook commands through a shell that expands a leading `~`, which the managed command `~/.local/bin/babylon hook` relies on. |
+| unrelated | With the real release build installed, a session in a folder outside every project is unaffected: both hooks exit 0 and write nothing, so nothing reaches the model, and the tool call runs. |
+| notice-healthy, notice-unhealthy | In a project, a healthy install gives the session no notice; with a session-start check failing, the notice reaches the model, which quotes it. |
+| payloads | The `SessionStart` and `PreToolUse` payloads still carry every field the adapter reads, and any field added or gone since the recorded contract fixtures is reported. |
+
+**Reading the output:** `cargo-nextest` prints a `PASS` or `FAIL` line for each case, with the test's own lines under it: the Claude Code version and cost of its session, then `PASS <case>: …` with the evidence (for a blocked call, the reason the model was told), or `RECORDED known-gap: …`. The summary line says how many passed. When every case passes, the recipe writes the Claude Code version into `config/claude-code-verified.txt`, which `doctor` reads; commit that change. When any case fails, the file is left alone and the failure says what Claude Code did instead: a change in Claude Code's hook behaviour that Babylon relies on, to look into before relying on the new version.
 
 ## Before each commit
 

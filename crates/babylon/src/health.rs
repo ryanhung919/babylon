@@ -821,9 +821,20 @@ mod tests {
     }
 
     #[test]
-    fn the_committed_verified_version_is_the_one_the_fixtures_were_recorded_on() {
+    /// `just live` rewrites the file whenever the live suite passes, so
+    /// the version itself is not pinned here: only that `doctor` can read
+    /// one from the committed file.
+    fn the_committed_verified_version_file_names_one_version() {
         let text = include_str!("../../../config/claude-code-verified.txt");
-        assert_eq!(verified_version(text), Some("2.1.352"));
+        let version = verified_version(text).expect("the file names a version");
+        let parts: Vec<&str> = version.split('.').collect();
+        assert_eq!(parts.len(), 3, "{version}");
+        assert!(
+            parts
+                .iter()
+                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
+            "{version}"
+        );
     }
 
     #[test]
