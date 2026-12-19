@@ -26,6 +26,14 @@ fmt:
 fmt-check:
     cargo fmt --all --check
 
+# The pre-commit format check (lefthook.yml): only the files given, the
+# staged ones. Through `just`, so rustfmt is found by the PATH above even
+# where ~/.cargo/bin is not on the shell's PATH.
+[private]
+[positional-arguments]
+fmt-staged +files:
+    rustfmt --edition 2024 --check "$@"
+
 # Lint all crates and tests with clippy; any warning fails
 lint:
     cargo clippy --workspace --all-targets --locked -- -D warnings
