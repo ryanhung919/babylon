@@ -27,3 +27,11 @@ pre-commit:
         - "crates/*"
         - "GLOSSARY.md"
       run: just glossary
+
+commit-msg:
+  jobs:
+    # A Conventional Commit title (a merge's is `merge: ...`, never git's
+    # "Merge branch ..."), and no line crediting an AI. `{1}` is the file
+    # git passes holding the message.
+    - name: message
+      run: scripts/check-commit-msg.sh {1}
