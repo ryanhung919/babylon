@@ -103,15 +103,19 @@ fn assert_healthy(home: &Home) {
 }
 
 /// A healthy home: Babylon installed, its hooks registered, the registry
-/// valid, the checkout's last verified Claude Code version 2.1.352, and a
-/// stand-in folder holding every tool and a `claude` that is 2.1.352.
+/// valid, the upkeep record saying the live suite passed on the installed
+/// release with Claude Code 2.1.352, and a stand-in folder holding every
+/// tool and a `claude` that is 2.1.352.
 fn healthy() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, REGISTRY);
     home.write(
-        "Projects/babylon/config/claude-code-verified.txt",
-        "# a comment\n2.1.352\n",
+        ".local/state/babylon/upkeep.toml",
+        &format!(
+            "[suite]\nrelease = \"{RELEASE}\"\nclaude_code = \"2.1.352\"\nresult = \"passed\"\n\
+             finished_at = 1\n"
+        ),
     );
     home.healthy_install(&checkout);
     home.git_repo("Projects/dragunov");
@@ -473,10 +477,17 @@ fn a_project_registering_the_hook_again_fails_doctor_but_not_session_start() {
 
 #[test]
 fn missing_tools_and_an_unverified_claude_code_fail_doctor_but_not_session_start() {
-    let (home, checkout) = healthy();
+    let (home, _) = healthy();
     fs::remove_file(home.join("stubs/lefthook")).expect("remove lefthook");
     fs::remove_file(home.join("stubs/just")).expect("remove just");
     stub(&home, "claude", "echo '2.1.400 (Claude Code)'");
+    // Installed long ago, so the unverified pair is past its hour.
+    let status = std::process::Command::new("/usr/bin/touch")
+        .args(["-h", "-t", "202001010000"])
+        .arg(home.join(".local/bin/babylon"))
+        .status()
+        .expect("touch runs");
+    assert!(status.success());
 
     let out = doctor(&home, &[]);
 
@@ -493,14 +504,11 @@ fn missing_tools_and_an_unverified_claude_code_fail_doctor_but_not_session_start
         &out,
         "claude-code-version",
         &[
-            "Claude Code 2.1.400 is installed, and Babylon was last verified against 2.1.352",
             &format!(
-                "fix: only the owner, or an agent the owner asks, runs `cd {} && just live`: \
-                 the live suite, a headless Claude Code session that costs tokens, verifies \
-                 Babylon against Claude Code 2.1.400 and, when it passes, records that version \
-                 in config/claude-code-verified.txt",
-                checkout.display()
+                "Babylon has not been verified against Claude Code 2.1.400 with release \
+                 {RELEASE}"
             ),
+            "fix: run `~/.local/bin/babylon upkeep --now`: it runs the live suite",
         ],
     );
     assert_session_start_silent(&home);

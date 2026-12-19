@@ -95,22 +95,16 @@ bench-baseline: build
 bench-work: build
     cargo bench -p babylon --locked --bench hook -- work --binary "{{ justfile_directory() }}/target/release/babylon"
 
-# Run the live suite: headless Claude Code sessions that cost tokens (see README); on a pass, record the Claude Code version
+# Run the live suite: headless Claude Code sessions that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
 live: build
     #!/usr/bin/env bash
     set -euo pipefail
-    version="$(claude --version | cut -d' ' -f1)"
+    # Upkeep names the version it verifies; run by hand, ask `claude`.
+    version="${BABYLON_LIVE_CLAUDE_VERSION:-$(claude --version | cut -d' ' -f1)}"
     echo "live suite: Claude Code ${version}"
     BABYLON_LIVE_CLAUDE_VERSION="${version}" cargo nextest run -p babylon --locked \
         --test live --run-ignored only --no-fail-fast \
         --success-output immediate --failure-output immediate
-    # Reached only when every case passed: `set -e` stops the recipe on a failure.
-    file="{{ justfile_directory() }}/config/claude-code-verified.txt"
-    awk -v version="${version}" \
-        '/^#/ || /^[[:space:]]*$/ || done { print; next } { print version; done = 1 }' \
-        "${file}" > "${file}.tmp"
-    mv "${file}.tmp" "${file}"
-    echo "live suite passed on Claude Code ${version}; recorded in config/claude-code-verified.txt"
 
 # Build a release, run check and the performance gate's work-done part, then activate the release
 install: build check bench-work

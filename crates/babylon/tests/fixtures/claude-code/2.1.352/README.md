@@ -48,9 +48,9 @@ Tests replace `{CWD}` and `{HOME}` with folders in their temporary home.
 - The `SessionStart` payload carries no Claude Code version, and on this
   start no `model` either: only `session_id`, `transcript_path`, `cwd`,
   `hook_event_name` and `source`. No other payload carries the version.
-  The Claude Code version check is therefore `babylon doctor`'s alone: it
-  runs `claude --version` and compares it with
-  `config/claude-code-verified.txt`. Session start never checks it.
+  The Claude Code version check therefore reads the version from the
+  `~/.local/bin/claude` symlink, or for `babylon doctor` from
+  `claude --version`, and compares it with the upkeep record (ADR 0019).
 - `PreToolUse` payloads carry `model`, `permission_mode`, `effort`,
   `context_window`, `prompt_id` and `tool_use_id` besides the documented
   fields. An MCP call adds `mcp_server` (`name`, `source`).

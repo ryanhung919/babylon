@@ -4,21 +4,17 @@
 //! Each check in [`CHECKS`] says whether it runs at session start. Those
 //! that do must stay within the hook's performance budget (ADR 0017): they
 //! read a few small files and look at a few symlinks, and never start a
-//! program or walk a folder. The others (missing tools, the Claude Code
-//! version, and the settings of every project) are `doctor`'s alone.
+//! program or walk a folder. The others (missing tools and the settings of
+//! every project) are `doctor`'s alone. The Claude Code version check runs
+//! in both, and starts `claude --version` only for `doctor`.
 //!
 //! A failing check gives one or more problems, each with its fix: a
 //! command an agent can run without being asked anything, or a plain
 //! statement that only the owner can act.
 
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -26,11 +22,11 @@ use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
 use crate::install::{self, SymlinkFix};
 use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
+use crate::upkeep;
 
-/// The committed file, inside the Babylon checkout, that holds the Claude
-/// Code version Babylon was last verified against. Its one line that is not
-/// a comment is the version; the live suite rewrites that line.
-pub const VERIFIED: &str = "config/claude-code-verified.txt";
+mod claude_code;
+
+pub use claude_code::version_of;
 
 /// The command that shows the detail, named in the session-start notice. It
 /// runs the stable symlink, which needs nothing on `PATH`.
@@ -51,9 +47,6 @@ const TOOLS: &[&str] = &[
 
 /// The tools `just setup` cannot install: the owner does.
 const OWNER_TOOLS: &[&str] = &["git", "just"];
-
-/// How long `claude --version` may take before `doctor` gives up on it.
-const VERSION_DEADLINE: Duration = Duration::from_secs(10);
 
 /// One thing wrong, and what fixes it.
 #[derive(Serialize)]
@@ -78,6 +71,9 @@ pub struct Context {
     pub checkout: Option<PathBuf>,
     /// The registry, as the hooks would read it.
     pub registry: RegistryState,
+    /// Whether a check may start a program: for `doctor`, not for the
+    /// `SessionStart` hook.
+    pub starts_programs: bool,
 }
 
 /// Which registry the hooks would read, as `doctor` reports it.
@@ -155,8 +151,8 @@ pub const CHECKS: &[Check] = &[
     },
     Check {
         name: "claude-code-version",
-        at_session_start: false,
-        run: claude_code_version,
+        at_session_start: true,
+        run: claude_code::claude_code_version,
     },
 ];
 
@@ -233,6 +229,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
         not_installed,
         checkout,
         registry,
+        starts_programs: true,
     }
 }
 
@@ -250,6 +247,7 @@ pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Conte
         installed: Ok(installed),
         not_installed: false,
         registry: RegistryState::of(source),
+        starts_programs: false,
     }
 }
 
@@ -604,7 +602,9 @@ fn installed_build(context: &Context) -> Vec<Problem> {
     let Some(head) = checkout::head_commit(checkout) else {
         return Vec::new();
     };
-    if head == *installed {
+    // A commit that changes no build input, as upkeep found, builds the
+    // same program (ADR 0019).
+    if head == *installed || upkeep::record::read(&context.home).builds_same(installed, &head) {
         return Vec::new();
     }
     vec![problem(
@@ -662,7 +662,7 @@ fn project_settings(context: &Context) -> Vec<Problem> {
 
 /// The folders a program is looked for in: `PATH`, then Cargo's own folder,
 /// which `just` puts on `PATH` for its recipes.
-fn search_path(home: &Path) -> Vec<PathBuf> {
+pub fn search_path(home: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
@@ -671,7 +671,7 @@ fn search_path(home: &Path) -> Vec<PathBuf> {
 }
 
 /// The program `name` as a search of `folders` finds it.
-fn find_program(folders: &[PathBuf], name: &str) -> Option<PathBuf> {
+pub fn find_program(folders: &[PathBuf], name: &str) -> Option<PathBuf> {
     folders.iter().map(|folder| folder.join(name)).find(|path| {
         fs::metadata(path)
             .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
@@ -715,165 +715,9 @@ fn tools(context: &Context) -> Vec<Problem> {
     )]
 }
 
-/// The version in the text of `config/claude-code-verified.txt`: its one
-/// line that is neither blank nor a comment.
-fn verified_version(text: &str) -> Option<&str> {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#'))
-}
-
-/// The installed Claude Code is the version Babylon was last verified
-/// against. Starts `claude --version`.
-fn claude_code_version(context: &Context) -> Vec<Problem> {
-    // With no checkout known the install-record check has failed, and
-    // there is no last verified version to compare with.
-    let Some(checkout) = &context.checkout else {
-        return Vec::new();
-    };
-    let file = checkout.join(VERIFIED);
-    let restore = format!(
-        "run `git -C {} checkout -- {VERIFIED}` to restore it",
-        shell_word(checkout)
-    );
-    let text = match fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(error) => {
-            return vec![problem(
-                format!(
-                    "cannot read the last verified Claude Code version from {}: {error}",
-                    file.display()
-                ),
-                restore,
-            )];
-        }
-    };
-    let Some(verified) = verified_version(&text) else {
-        return vec![problem(
-            format!("{} names no Claude Code version", file.display()),
-            restore,
-        )];
-    };
-    let Some(claude) = find_program(&search_path(&context.home), "claude") else {
-        return vec![problem(
-            format!(
-                "Claude Code (`claude`) is not on PATH, so its version cannot be compared with \
-                 {verified}, the last verified one"
-            ),
-            format!("run `{DOCTOR}` where `claude` is on PATH"),
-        )];
-    };
-    let installed = match version_of(&claude) {
-        Ok(version) => version,
-        Err(text) => {
-            return vec![problem(
-                format!("cannot tell the Claude Code version: {text}"),
-                format!(
-                    "run `{} --version` to see what is wrong with it",
-                    claude.display()
-                ),
-            )];
-        }
-    };
-    if installed == verified {
-        return Vec::new();
-    }
-    vec![problem(
-        format!(
-            "Claude Code {installed} is installed, and Babylon was last verified against {verified}"
-        ),
-        format!(
-            "only the owner, or an agent the owner asks, runs `cd {} && just live`: the live \
-             suite, a headless Claude Code session that costs tokens, verifies Babylon against \
-             Claude Code {installed} and, when it passes, records that version in {VERIFIED}",
-            shell_word(checkout)
-        ),
-    )]
-}
-
-/// The version `claude --version` prints, the first word of its output.
-/// One deadline covers both the program's run and the reading of its
-/// output: a `claude` that exits while a program it started still holds its
-/// standard output open would otherwise keep the read waiting for ever.
-fn version_of(claude: &Path) -> Result<String, String> {
-    let shown = claude.display();
-    let mut child = Command::new(claude)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("cannot run {shown}: {error}"))?;
-    let started = Instant::now();
-    let too_slow = || {
-        format!(
-            "`{shown} --version` did not finish within {} seconds, or a program it started \
-             kept its output open",
-            VERSION_DEADLINE.as_secs()
-        )
-    };
-    // The output is read on a thread of its own, so the wait for it can
-    // end. A thread still waiting when `doctor` exits ends with it.
-    let (sender, output) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stdout.read_to_string(&mut text);
-            let _ = sender.send(text);
-        });
-    }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < VERSION_DEADLINE => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(too_slow());
-            }
-            Err(error) => return Err(format!("cannot wait for {shown}: {error}")),
-        }
-    };
-    let left = VERSION_DEADLINE.saturating_sub(started.elapsed());
-    let output = output.recv_timeout(left).map_err(|_| too_slow())?;
-    if !status.success() {
-        return Err(format!("`{shown} --version` failed ({status})"));
-    }
-    output
-        .split_whitespace()
-        .next()
-        .map(str::to_string)
-        .ok_or_else(|| format!("`{shown} --version` printed nothing"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_verified_version_is_the_one_line_that_is_not_a_comment() {
-        assert_eq!(verified_version("# note\n\n  2.1.352  \n"), Some("2.1.352"));
-        assert_eq!(verified_version("# only a comment\n"), None);
-    }
-
-    #[test]
-    /// `just live` rewrites the file whenever the live suite passes, so
-    /// the version itself is not pinned here: only that `doctor` can read
-    /// one from the committed file.
-    fn the_committed_verified_version_file_names_one_version() {
-        let text = include_str!("../../../config/claude-code-verified.txt");
-        let version = verified_version(text).expect("the file names a version");
-        let parts: Vec<&str> = version.split('.').collect();
-        assert_eq!(parts.len(), 3, "{version}");
-        assert!(
-            parts
-                .iter()
-                .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())),
-            "{version}"
-        );
-    }
 
     #[test]
     fn only_checks_that_start_no_program_and_walk_no_folder_run_at_session_start() {
@@ -889,7 +733,8 @@ mod tests {
                 "symlinks",
                 "hooks",
                 "registry",
-                "installed-build"
+                "installed-build",
+                "claude-code-version"
             ]
         );
     }
