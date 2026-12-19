@@ -33,7 +33,7 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 mod perf_gate;
 
@@ -44,6 +44,9 @@ use perf_gate::{Baseline, Measured};
 /// median of 15 runs was seen jumping by about 6% on a busy machine, which
 /// the smallest did not.
 const WORK_RUNS: usize = 15;
+
+/// How long to wait before measuring the work again after a failure.
+const REMEASURE_WAIT_SECONDS: u64 = 10;
 
 /// Runs of the hook and of the empty program, each, taken alternately.
 const TIMED_PAIRS: usize = 300;
@@ -173,18 +176,42 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
             Ok(true)
         }
         Some(baseline) => {
-            let outcomes = perf_gate::judge(&baseline, &measured, timing.is_some());
+            let verdict = perf_gate::judge_with_remeasure(
+                &baseline,
+                &measured,
+                timing.is_some(),
+                || {
+                    println!(
+                        "\nFirst attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)"
+                    );
+                    std::thread::sleep(Duration::from_secs(REMEASURE_WAIT_SECONDS));
+                    let again = measure_work(&fixture, binary)?;
+                    println!(
+                        "  second attempt: instructions {} (median {}), peak memory {} bytes",
+                        again.instructions, again.median_instructions, again.peak_memory
+                    );
+                    Ok(Measured {
+                        instructions: again.instructions,
+                        peak_memory: again.peak_memory,
+                        time_ratio: measured.time_ratio,
+                    })
+                },
+            )?;
             println!(
                 "\nPerformance gate against the committed baseline (a regression beyond 10% fails)"
             );
             let mut passed = true;
-            for outcome in &outcomes {
+            for outcome in &verdict.outcomes {
                 let label = if outcome.passed { "pass" } else { "FAIL" };
                 println!("  {label}  {:<13} {}", outcome.name, outcome.detail);
                 passed &= outcome.passed;
             }
             if passed {
-                println!("\nPerformance gate passed.");
+                if verdict.remeasured {
+                    println!("\nPerformance gate passed, on the second attempt.");
+                } else {
+                    println!("\nPerformance gate passed.");
+                }
             } else {
                 println!(
                     "\nPerformance gate FAILED. Find the regression. If the change is deliberate, record a new\nbaseline with `just bench-baseline` and commit it."

@@ -185,3 +185,45 @@ pub fn judge(baseline: &Baseline, measured: &Measured, with_time: bool) -> Vec<O
     }
     outcomes
 }
+
+/// The outcomes of a run, and whether the work measures were taken again.
+#[derive(Debug)]
+pub struct Verdict {
+    pub outcomes: Vec<Outcome>,
+    /// The first measurement failed an instructions or memory check, so
+    /// `outcomes` come from a second one.
+    pub remeasured: bool,
+}
+
+/// [`judge`], but a failing instructions or peak-memory check is measured
+/// once more, from scratch, by calling `remeasure`: a busy machine can
+/// disturb a run for a while, while a real regression fails again. The
+/// second measurement decides those two checks. The time ratio is never
+/// measured again: its outcome always comes from `first`. `remeasure` is
+/// not called when the first measurement passes the work checks.
+pub fn judge_with_remeasure(
+    baseline: &Baseline,
+    first: &Measured,
+    with_time: bool,
+    remeasure: impl FnOnce() -> Result<Measured, String>,
+) -> Result<Verdict, String> {
+    let outcomes = judge(baseline, first, with_time);
+    let work_failed = outcomes
+        .iter()
+        .any(|outcome| !outcome.passed && outcome.name != "time ratio");
+    if !work_failed {
+        return Ok(Verdict {
+            outcomes,
+            remeasured: false,
+        });
+    }
+    let second = remeasure()?;
+    let again = Measured {
+        time_ratio: first.time_ratio,
+        ..second
+    };
+    Ok(Verdict {
+        outcomes: judge(baseline, &again, with_time),
+        remeasured: true,
+    })
+}

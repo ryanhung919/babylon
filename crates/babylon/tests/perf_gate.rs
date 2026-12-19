@@ -13,6 +13,8 @@
 #[path = "../benches/perf_gate/mod.rs"]
 mod perf_gate;
 
+use std::cell::Cell;
+
 use perf_gate::{Baseline, MEMORY_CAP, Measured, Outcome, parse_time_output, percentile};
 
 /// What `/usr/bin/time -l` printed on this machine for a short command, with
@@ -162,6 +164,87 @@ fn every_failure_is_reported_not_only_the_first() {
         failed(&outcomes),
         vec!["instructions", "peak memory", "time ratio"]
     );
+}
+
+// The re-measure: a failing work check is measured once more.
+
+/// Judges `first`, with `second` as the answer to a re-measure, and says how
+/// many times the re-measure was asked for.
+fn with_remeasure(first: Measured, second: Measured) -> (perf_gate::Verdict, usize) {
+    let asked = Cell::new(0);
+    let verdict = perf_gate::judge_with_remeasure(&baseline(), &first, true, || {
+        asked.set(asked.get() + 1);
+        Ok(second)
+    })
+    .expect("no error");
+    (verdict, asked.get())
+}
+
+#[test]
+fn a_passing_first_measurement_is_not_measured_again() {
+    let (verdict, asked) = with_remeasure(
+        measured(1_000_000, 2_000_000, 2.0),
+        measured(9_000_000, 9_000_000, 2.0),
+    );
+    assert_eq!(asked, 0);
+    assert!(!verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), Vec::<&str>::new());
+}
+
+#[test]
+fn a_failure_that_does_not_repeat_passes_and_says_it_was_measured_again() {
+    // Instructions 10% and one over the first time, the baseline's own the
+    // second time.
+    let (verdict, asked) = with_remeasure(
+        measured(1_100_001, 2_000_000, 2.0),
+        measured(1_000_000, 2_000_000, 2.0),
+    );
+    assert_eq!(asked, 1);
+    assert!(verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), Vec::<&str>::new());
+}
+
+#[test]
+fn a_failure_that_repeats_fails() {
+    let (verdict, asked) = with_remeasure(
+        measured(1_000_000, 2_200_001, 2.0),
+        measured(1_000_000, 2_300_000, 2.0),
+    );
+    assert_eq!(asked, 1);
+    assert!(verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), vec!["peak memory"]);
+}
+
+#[test]
+fn the_time_ratio_is_not_measured_again() {
+    // Only the time ratio fails: nothing to re-measure, and the ratio stands.
+    let (verdict, asked) = with_remeasure(
+        measured(1_000_000, 2_000_000, 3.0),
+        measured(1_000_000, 2_000_000, 1.0),
+    );
+    assert_eq!(asked, 0);
+    assert!(!verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), vec!["time ratio"]);
+
+    // Work fails the first time and passes the second, with the ratio still
+    // over: the ratio from the first measurement is the one judged.
+    let (verdict, asked) = with_remeasure(
+        measured(2_000_000, 2_000_000, 3.0),
+        measured(1_000_000, 2_000_000, 1.0),
+    );
+    assert_eq!(asked, 1);
+    assert_eq!(failed(&verdict.outcomes), vec!["time ratio"]);
+}
+
+#[test]
+fn an_error_while_measuring_again_is_an_error() {
+    let result = perf_gate::judge_with_remeasure(
+        &baseline(),
+        &measured(2_000_000, 2_000_000, 2.0),
+        false,
+        || Err("could not run".to_string()),
+    );
+    assert_eq!(result.expect_err("an error"), "could not run");
 }
 
 // The baseline file.
