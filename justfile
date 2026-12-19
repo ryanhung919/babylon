@@ -46,21 +46,26 @@ file-size:
     #!/usr/bin/env bash
     set -euo pipefail
     limit=40000
-    over=()
-    while IFS= read -r -d '' file; do
-        # A tracked file deleted in the working tree has no size to check.
-        [[ -f "${file}" ]] || continue
-        size=$(( $(wc -c < "${file}") ))
-        if (( size > limit )); then
-            over+=("  ${file}: ${size} bytes")
+    # A pipe, not `< <(git ls-files ...)`: with pipefail a failing git fails
+    # the recipe, where a process substitution's failure goes unseen and
+    # an empty list passes.
+    git ls-files -z -- 'crates/*.rs' | {
+        over=()
+        while IFS= read -r -d '' file; do
+            # A tracked file deleted in the working tree has no size to check.
+            [[ -f "${file}" ]] || continue
+            size=$(( $(wc -c < "${file}") ))
+            if (( size > limit )); then
+                over+=("  ${file}: ${size} bytes")
+            fi
+        done
+        if (( ${#over[@]} > 0 )); then
+            echo "error: these Rust files are over ${limit} bytes, too big for an agent to read whole:" >&2
+            printf '%s\n' "${over[@]}" >&2
+            echo "Split each one by concern into files under ${limit} bytes, each opening with a //! line saying what it holds." >&2
+            exit 1
         fi
-    done < <(git ls-files -z -- 'crates/*.rs')
-    if (( ${#over[@]} > 0 )); then
-        echo "error: these Rust files are over ${limit} bytes, too big for an agent to read whole:" >&2
-        printf '%s\n' "${over[@]}" >&2
-        echo "Split each one by concern into files under ${limit} bytes, each opening with a //! line saying what it holds." >&2
-        exit 1
-    fi
+    }
 
 # Fails when a tracked file under crates/ uses a term GLOSSARY.md says to
 # avoid, naming each line and the term to use instead. Epic 1 shipped "has
