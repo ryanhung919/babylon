@@ -29,6 +29,7 @@ const COMMAND: &str = "~/.local/bin/babylon hook";
 const SETTINGS: &str = ".claude/settings.json";
 const RECORD: &str = ".local/state/babylon/install.toml";
 const BACKUP: &str = ".local/state/babylon/claude-settings.backup.json";
+const SNAPSHOT: &str = ".local/state/babylon/registry-snapshot.toml";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// A temporary home with a Babylon checkout at `Projects/babylon` and a
@@ -187,6 +188,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
             "created .local/state/babylon".to_string(),
             format!("created {BACKUP}"),
             format!("created {RECORD}"),
+            format!("created {SNAPSHOT}"),
         ]
     );
     // The release holds the build's two binaries, executable.
@@ -220,6 +222,19 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
         format!(
             "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
             machine.checkout.display()
+        )
+    );
+    // The first snapshot: the checkout's registry, validated, tagged with
+    // the release. Twenty-nine bytes; the checksum worked out by hand.
+    assert_eq!(
+        contents(&after, SNAPSHOT),
+        (
+            format!(
+                "# Babylon's last-known-good copy of the registry. Babylon writes this file; \
+                 do not edit it.\n# schema: 1\n# installation: {release}\n# length: 29\n\
+                 # fnv1a64: 3f156e0e00a7f7dc\nprojects_root = \"~/Projects\"\n"
+            ),
+            0o644
         )
     );
     // The settings gained Babylon's two entries and nothing else changed;
@@ -978,6 +993,8 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
             format!("created {folder}/babylon"),
             format!("created {folder}/statusline"),
             format!("changed {RECORD}"),
+            // A snapshot belongs to one installation (ADR 0009).
+            format!("changed {SNAPSHOT}"),
             // The new build itself, in the checkout.
             "changed Projects/babylon/target/release/statusline".to_string(),
         ]

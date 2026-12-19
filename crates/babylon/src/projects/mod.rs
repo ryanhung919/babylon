@@ -4,16 +4,19 @@
 //! the registry ignores its folder, plus any repository the registry lists.
 //! Its ID is its folder name unless the registry gives another. How that is
 //! worked out (registry parsing, discovery by location, the ignore list,
-//! manifest descriptions, git common directories) stays inside this module;
-//! callers see only [`Projects`], for what the projects are, and
-//! [`Resolver`], for which project and worktree a path belongs to.
+//! manifest descriptions, git common directories, the last-known-good
+//! snapshot) stays inside this module; callers see only [`Projects`], for
+//! what the projects are, and [`Resolver`], for which project and worktree a
+//! path belongs to, each with the [`Source`] of the registry it used.
 
 mod edit;
 mod manifest;
 mod registry;
 mod resolve;
+mod snapshot;
 
 pub use resolve::{Resolution, Resolver, WorktreeKind, main_checkout_of};
+pub use snapshot::{First as FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
 
 pub use edit::{add, remove};
 
@@ -41,6 +44,8 @@ pub struct Projects {
     /// Problems that did not stop the listing, such as a listed path that
     /// does not exist. One line each.
     pub warnings: Vec<String>,
+    /// The live registry, or the snapshot standing in for it.
+    pub source: Source,
 }
 
 /// Whether finding the projects also reads each repository's manifest for
@@ -58,11 +63,14 @@ enum Manifests {
 impl Projects {
     /// Reads the registry from the Babylon checkout and finds every project.
     ///
-    /// Fails only when the registry cannot be read or is invalid; the error
-    /// is one line naming the problem.
-    pub fn load(checkout: &Path, home: &Path) -> Result<Projects, String> {
-        let registry = registry::read(checkout, home)?;
-        Ok(Projects::find(&registry, Manifests::Read))
+    /// `snapshot` says whether a compatible snapshot may stand in for a live
+    /// registry that cannot be used (ADR 0009). Fails only when neither can
+    /// be used; the error is one line naming the problem.
+    pub fn load(checkout: &Path, home: &Path, snapshot: SnapshotUse) -> Result<Projects, String> {
+        let (registry, source) = snapshot::load(checkout, home, snapshot)?;
+        let mut projects = Projects::find(&registry, Manifests::Read);
+        projects.source = source;
+        Ok(projects)
     }
 
     /// Finds every project a validated `registry` gives: the ones it lists
@@ -158,6 +166,7 @@ impl Projects {
         Projects {
             projects: by_id.into_values().collect(),
             warnings,
+            source: Source::Live,
         }
     }
 }

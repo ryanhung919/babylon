@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use crate::checkout;
 use crate::claude::{self, Parsed};
-use crate::projects::Resolver;
+use crate::projects::{Resolver, SnapshotUse};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,10 +144,21 @@ pub fn main(args: &[OsString]) -> ExitCode {
 /// Whether any of the event's targets is in a project or a greenfield
 /// directory. The registry is found through the install record only: hooks
 /// never honour the development override (ADR 0009).
+///
+/// A valid live registry that differs from the last-known-good snapshot
+/// replaces it. While the live registry is invalid or unreadable, a
+/// compatible snapshot answers instead, and a target is judged by it. When neither can be used
+/// this fails, whatever the targets: without a registry nothing says where
+/// the projects root is or which repositories are listed, so no target can
+/// be shown to be outside every project.
 fn in_scope(event: &Event) -> Result<bool, String> {
     let home = crate::home()?;
-    let checkout = checkout::locate_installed(&home)?;
-    let resolver = Resolver::load(&checkout, &home)?;
+    let installed = checkout::locate_installation(&home)?;
+    let resolver = Resolver::load(
+        &installed.checkout,
+        &home,
+        SnapshotUse::keep(installed.installation_id.as_deref()),
+    )?;
     Ok(event.targets().iter().any(|target| {
         let resolution = resolver.resolve(target);
         resolution.project.is_some()
