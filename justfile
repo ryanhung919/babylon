@@ -87,7 +87,8 @@ bench-work: build
 live: build
     #!/usr/bin/env bash
     set -euo pipefail
-    version="$(claude --version | cut -d' ' -f1)"
+    # Upkeep names the version it verifies; run by hand, ask `claude`.
+    version="${BABYLON_LIVE_CLAUDE_VERSION:-$(claude --version | cut -d' ' -f1)}"
     echo "live suite: Claude Code ${version}"
     BABYLON_LIVE_CLAUDE_VERSION="${version}" cargo nextest run -p babylon --locked \
         --test live --run-ignored only --no-fail-fast \

@@ -667,7 +667,7 @@ impl Session {
             assert_eq!(
                 self.version(),
                 expected,
-                "the session ran on another Claude Code version than `claude --version` named"
+                "the session ran on another Claude Code version than `just live` named"
             );
         }
     }
