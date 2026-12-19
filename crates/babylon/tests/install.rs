@@ -29,7 +29,22 @@ const COMMAND: &str = "~/.local/bin/babylon hook";
 const SETTINGS: &str = ".claude/settings.json";
 const RECORD: &str = ".local/state/babylon/install.toml";
 const BACKUP: &str = ".local/state/babylon/claude-settings.backup.json";
+const PREVIOUS: &str = ".local/bin/babylon-previous";
 const DEADLINE: Duration = Duration::from_secs(60);
+
+/// What install prints after its result, written by hand: the one command
+/// that recovers from a broken current binary. With a previous release
+/// kept, it goes back to it; on a first install it removes the hooks.
+const ROLL_BACK: &str = "if this release breaks your agent's tools, go back to the previous one \
+with:\n  ~/.local/bin/babylon-previous rollback\n";
+const NO_PREVIOUS: &str = "there is no previous release to go back to; if this release breaks your \
+agent's tools, remove Babylon's hooks with:\n  ~/.local/bin/babylon uninstall\nthat works only \
+while ~/.local/bin/babylon can start; if it cannot, see \"Recovering from a broken Babylon\" in \
+the README\n";
+
+/// What rollback prints after its result, written by hand.
+const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its hooks with:\n  \
+~/.local/bin/babylon uninstall\n";
 
 /// A temporary home with a Babylon checkout at `Projects/babylon` and a
 /// build in it.
@@ -91,6 +106,57 @@ impl Machine {
         names
     }
 
+    /// Puts another build in the checkout (another `statusline` makes it
+    /// another release), installs it and returns install's output.
+    fn install_build(&self, statusline: &str) -> String {
+        self.home.release_build(&self.checkout, statusline);
+        ok(self.install())
+    }
+
+    /// The release the stable symlink at `link` leads into.
+    fn release_at(&self, link: &str) -> String {
+        let target = fs::read_link(self.home.join(link)).expect("a symlink");
+        let folder = target.parent().expect("inside a release folder");
+        assert_eq!(
+            folder.parent(),
+            Some(self.home.join(".local/share/babylon/releases").as_path())
+        );
+        folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("UTF-8")
+            .to_string()
+    }
+
+    /// Runs a command line the way the owner pastes it into a terminal:
+    /// through a shell, which reads `~` as the home directory.
+    fn shell(&self, line: &str) -> Outcome {
+        self.home
+            .run(Path::new("/bin/sh"), ["-c", line])
+            .run_within(DEADLINE)
+    }
+
+    /// What Claude Code does before a tool call in the checkout: runs the
+    /// managed command through a shell with a `PreToolUse` payload.
+    fn hook(&self) -> Outcome {
+        let payload = format!(
+            r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+            cwd = self.checkout.display()
+        );
+        self.home
+            .run(Path::new("/bin/sh"), ["-c", COMMAND])
+            .stdin(payload)
+            .run_within(DEADLINE)
+    }
+
+    /// The install record's text for `release`, written out by hand.
+    fn record(&self, release: &str) -> String {
+        format!(
+            "checkout = \"{}\"\ninstallation_id = \"{release}\"\nversion = \"0.1.0\"\n",
+            self.checkout.display()
+        )
+    }
+
     /// The one release installed.
     fn release(&self) -> String {
         let releases = self.releases();
@@ -134,6 +200,38 @@ fn target(snapshot: &BTreeMap<PathBuf, Entry>, path: &str) -> PathBuf {
     }
 }
 
+/// The command install or rollback printed: the one line set in by two
+/// spaces.
+#[track_caller]
+fn printed_command(stdout: &str) -> &str {
+    let commands: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .collect();
+    assert_eq!(commands.len(), 1, "{stdout}");
+    commands[0]
+}
+
+/// The hook has no objection and says nothing.
+#[track_caller]
+fn assert_no_objection(outcome: &Outcome) {
+    assert_eq!(
+        (
+            outcome.code,
+            outcome.stdout.as_str(),
+            outcome.stderr.as_str()
+        ),
+        (Some(0), "", ""),
+    );
+}
+
+/// No temporary file of Babylon's is left anywhere, nor the self-test's
+/// scratch folder.
+#[track_caller]
+fn assert_no_scratch(home: &Home) {
+    assert!(!home.join(".local/state/babylon/self-test").exists());
+}
+
 /// No temporary file of Babylon's is left anywhere.
 #[track_caller]
 fn assert_no_leftovers(snapshot: &BTreeMap<PathBuf, Entry>) {
@@ -164,8 +262,9 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
     );
     assert_eq!(
         stdout,
-        format!("installed babylon 0.1.0 as release {release}\n")
+        format!("installed babylon 0.1.0 as release {release}\n{NO_PREVIOUS}")
     );
+    assert_no_scratch(home);
 
     let after = home.files();
     let folder = format!(".local/share/babylon/releases/{release}");
@@ -182,6 +281,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
             "created .local/share/babylon/releases".to_string(),
             format!("created {folder}"),
             format!("created {folder}/babylon"),
+            format!("created {folder}/install.toml"),
             format!("created {folder}/statusline"),
             "created .local/state".to_string(),
             "created .local/state/babylon".to_string(),
@@ -250,7 +350,10 @@ fn a_second_install_writes_nothing() {
 
     assert_eq!(
         stdout,
-        format!("babylon 0.1.0 is already installed as release {release}: nothing changed\n")
+        format!(
+            "babylon 0.1.0 is already installed as release {release}: nothing changed\n\
+             {NO_PREVIOUS}"
+        )
     );
     // Equal stamps too: no file, symlink or folder was written again.
     assert_eq!(machine.home.files(), before);
@@ -957,8 +1060,7 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
     let first = machine.release();
     let before = home.files();
 
-    home.release_build(&machine.checkout, "#!/bin/sh\necho statusline two\n");
-    ok(machine.install());
+    let stdout = machine.install_build("#!/bin/sh\necho statusline two\n");
 
     let releases = machine.releases();
     assert_eq!(releases.len(), 2, "{releases:?}");
@@ -973,17 +1075,32 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
         changes(&before, &after),
         [
             "changed .local/bin/babylon".to_string(),
+            format!("created {PREVIOUS}"),
             "changed .local/bin/statusline".to_string(),
             format!("created {folder}"),
             format!("created {folder}/babylon"),
+            format!("created {folder}/install.toml"),
             format!("created {folder}/statusline"),
             format!("changed {RECORD}"),
             // The new build itself, in the checkout.
             "changed Projects/babylon/target/release/statusline".to_string(),
         ]
     );
-    // The release it replaced is still there.
+    // The release it replaced is still there, reachable through its own
+    // stable symlink, and install says how to go back to it.
     assert!(releases.contains(&first));
+    assert_eq!(
+        target(&after, PREVIOUS),
+        home.join(&format!(".local/share/babylon/releases/{first}/babylon"))
+    );
+    assert_eq!(
+        ok(home.run(&home.join(PREVIOUS), ["--version"]).run()),
+        "babylon 0.1.0\n"
+    );
+    assert_eq!(
+        stdout,
+        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+    );
     assert_eq!(
         target(&after, ".local/bin/statusline"),
         home.join(&format!("{folder}/statusline"))
@@ -1101,7 +1218,14 @@ fn a_run_killed_at_any_moment_leaves_whole_settings_and_no_hook_without_its_bina
             .spawn()
             .expect("babylon starts")
     };
-    for round in 0..40u64 {
+    // How long a whole install takes here. It now runs the candidate a
+    // dozen times, so the kills are spread over this, not a fixed time:
+    // the last rounds must still reach the settings being written.
+    let started = Instant::now();
+    ok(machine.install());
+    let whole = started.elapsed();
+    ok(machine.uninstall());
+    for round in 0..40u32 {
         // Install from nothing on even rounds, uninstall on odd ones, each
         // killed a little later than the round before.
         let name = if round % 2 == 0 {
@@ -1110,7 +1234,7 @@ fn a_run_killed_at_any_moment_leaves_whole_settings_and_no_hook_without_its_bina
             "uninstall"
         };
         let mut child = start(name);
-        std::thread::sleep(Duration::from_micros(round * 3000));
+        std::thread::sleep(whole * round / 32);
         let _ = child.kill();
         child.wait().expect("babylon ended");
         assert_consistent(&machine);
@@ -1591,4 +1715,429 @@ fn a_settings_symlink_that_leads_nowhere_yet_gets_its_file_and_stays_a_symlink()
         COMMAND
     );
     assert_eq!(home.mode("dotfiles/claude.json"), 0o600);
+}
+
+// Activation, the previous release and rollback.
+
+#[test]
+fn releases_older_than_the_current_and_the_previous_one_are_removed() {
+    let machine = Machine::with_owner_settings();
+    ok(machine.install());
+    let first = machine.release();
+    machine.install_build("statusline two\n");
+    let second = machine.release_at(".local/bin/babylon");
+
+    machine.install_build("statusline three\n");
+
+    let third = machine.release_at(".local/bin/babylon");
+    let mut kept = vec![second.clone(), third.clone()];
+    kept.sort();
+    assert_eq!(machine.releases(), kept);
+    assert!(first != second && second != third && first != third);
+    assert_eq!(machine.release_at(PREVIOUS), second);
+    assert_eq!(machine.release_at(".local/bin/statusline"), third);
+}
+
+/// The acceptance test of the recovery path: the current binary is broken
+/// in three ways, and each time the command install printed, pasted into a
+/// shell, brings the previous release back.
+#[test]
+fn the_command_install_prints_recovers_from_a_broken_current_binary() {
+    type Break = fn(&Machine, &str);
+    let breaks: [(&str, Break); 3] = [
+        ("its file is garbage", |machine, release| {
+            let file = format!(".local/share/babylon/releases/{release}/babylon");
+            fs::write(machine.home.join(&file), b"\x00\x01not a program").expect("overwrite");
+        }),
+        ("its release folder is gone", |machine, release| {
+            let folder = format!(".local/share/babylon/releases/{release}");
+            fs::remove_dir_all(machine.home.join(&folder)).expect("remove the release");
+        }),
+        ("it crashes as soon as it starts", |machine, release| {
+            let file = format!(".local/share/babylon/releases/{release}/babylon");
+            fs::write(machine.home.join(&file), "#!/bin/sh\nkill -ABRT $$\n").expect("overwrite");
+        }),
+    ];
+    for (case, break_it) in breaks {
+        let machine = Machine::with_owner_settings();
+        let home = &machine.home;
+        ok(machine.install());
+        let first = machine.release();
+        let stdout = machine.install_build("statusline two\n");
+        let second = machine.release_at(".local/bin/babylon");
+        let command = printed_command(&stdout);
+        assert_eq!(command, "~/.local/bin/babylon-previous rollback", "{case}");
+        assert_no_objection(&machine.hook());
+
+        break_it(&machine, &second);
+        // Broken: the hook no longer answers, so Claude Code would block.
+        let broken = machine.hook();
+        assert_ne!(broken.code, Some(0), "{case}: {broken:?}");
+
+        let recovered = machine.shell(command);
+
+        assert_eq!(
+            ok(recovered),
+            format!("rolled back to babylon 0.1.0, release {first}\n{STILL_BLOCKED}"),
+            "{case}"
+        );
+        assert_no_objection(&machine.hook());
+        for link in [".local/bin/babylon", ".local/bin/statusline", PREVIOUS] {
+            assert_eq!(machine.release_at(link), first, "{case}: {link}");
+        }
+        // The install record names the release that is active again, and
+        // the settings were not touched.
+        assert_eq!(home.read(RECORD), machine.record(&first), "{case}");
+        assert_eq!(home.read(SETTINGS), OWNER_INSTALLED, "{case}");
+        assert_no_leftovers(&home.files());
+
+        // The panic button can be pressed twice: the same release stays
+        // active and nothing is written.
+        let before = home.files();
+        assert_eq!(
+            ok(machine.shell(command)),
+            format!(
+                "babylon 0.1.0, release {first}, is already active: nothing changed\n\
+                 {STILL_BLOCKED}"
+            ),
+            "{case}"
+        );
+        assert_eq!(home.files(), before, "{case}");
+    }
+}
+
+#[test]
+fn after_a_rollback_the_newer_build_can_be_installed_again() {
+    let machine = Machine::with_owner_settings();
+    ok(machine.install());
+    let first = machine.release();
+    machine.install_build("statusline two\n");
+    let second = machine.release_at(".local/bin/babylon");
+    ok(machine.shell("~/.local/bin/babylon-previous rollback"));
+
+    let stdout = ok(machine.install());
+
+    assert_eq!(
+        stdout,
+        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+    );
+    assert_eq!(machine.release_at(".local/bin/babylon"), second);
+    assert_eq!(machine.release_at(PREVIOUS), first);
+    assert_eq!(machine.home.read(RECORD), machine.record(&second));
+}
+
+/// On a first install there is nothing to go back to. The command install
+/// prints then takes Babylon's hooks out, and `rollback` refuses.
+#[test]
+fn with_no_previous_release_rollback_refuses_and_the_printed_command_removes_the_hooks() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    let stdout = ok(machine.install());
+    let command = printed_command(&stdout);
+    assert_eq!(command, "~/.local/bin/babylon uninstall");
+    let before = home.files();
+
+    let stderr = failed(machine.shell("~/.local/bin/babylon rollback"));
+
+    assert_eq!(
+        stderr,
+        format!(
+            "babylon: there is no previous release to roll back to ({} does not exist), so \
+             nothing was changed; to remove Babylon's hooks instead, run \
+             `~/.local/bin/babylon uninstall`\n",
+            home.join(PREVIOUS).display()
+        )
+    );
+    assert_eq!(home.files(), before);
+
+    assert_eq!(ok(machine.shell(command)), "uninstalled babylon\n");
+    assert_eq!(home.read(SETTINGS), OWNER);
+}
+
+#[test]
+fn rollback_refuses_a_previous_release_it_cannot_run_with_nothing_changed() {
+    // On a machine that never had Babylon, not even a folder is created.
+    let machine = Machine::with_owner_settings();
+    let before = machine.home.files();
+    let outcome = machine.home.run(&machine.babylon, ["rollback"]).run();
+    assert!(failed(outcome).contains("there is no previous release to roll back to"));
+    assert_eq!(machine.home.files(), before);
+
+    // Something that is not Babylon's stands at the symlink's path.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    home.write(PREVIOUS, "someone else's program\n");
+    let before = home.files();
+    let stderr = failed(machine.shell("~/.local/bin/babylon rollback"));
+    assert_eq!(
+        stderr,
+        format!(
+            "babylon: {} is not Babylon's symlink, so nothing was changed; to remove Babylon's \
+             hooks instead, run `~/.local/bin/babylon uninstall`\n",
+            home.join(PREVIOUS).display()
+        )
+    );
+    assert_eq!(home.files(), before);
+
+    // The previous release lost a binary.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    machine.install_build("statusline two\n");
+    let lost = home.join(&format!(".local/share/babylon/releases/{first}/statusline"));
+    fs::remove_file(&lost).expect("remove the binary");
+    let before = home.files();
+    let stderr = failed(machine.shell("~/.local/bin/babylon rollback"));
+    assert_eq!(
+        stderr,
+        format!(
+            "babylon: the previous release is incomplete: there is no {}, so nothing was \
+             changed; to remove Babylon's hooks instead, run `~/.local/bin/babylon uninstall`\n",
+            lost.display()
+        )
+    );
+    assert_eq!(home.files(), before);
+
+    // It takes no arguments.
+    let outcome = home.run(&machine.babylon, ["rollback", "--force"]).run();
+    assert_eq!(outcome.code, Some(2), "{outcome:?}");
+    assert!(
+        outcome
+            .stderr
+            .starts_with("babylon: unexpected argument `--force` for rollback\n"),
+        "{outcome:?}"
+    );
+}
+
+/// Rollback puts back an install record that is damaged or gone, from the
+/// copy kept in the release folder. With both unusable it still makes the
+/// previous release active, and says what is left to do.
+#[test]
+fn rollback_repairs_a_damaged_or_missing_install_record() {
+    for damage in [Some("checkout = [\n"), Some(""), None] {
+        let machine = Machine::with_owner_settings();
+        let home = &machine.home;
+        ok(machine.install());
+        let first = machine.release();
+        machine.install_build("statusline two\n");
+        match damage {
+            Some(text) => drop(home.write(RECORD, text)),
+            None => fs::remove_file(home.join(RECORD)).expect("remove the record"),
+        }
+        assert_eq!(machine.hook().code, Some(2), "{damage:?}");
+
+        ok(machine.shell("~/.local/bin/babylon-previous rollback"));
+
+        assert_eq!(home.read(RECORD), machine.record(&first), "{damage:?}");
+        assert_no_objection(&machine.hook());
+    }
+
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    machine.install_build("statusline two\n");
+    home.write(RECORD, "checkout = [\n");
+    home.write(
+        &format!(".local/share/babylon/releases/{first}/install.toml"),
+        "\u{0}",
+    );
+
+    let stderr = failed(machine.shell("~/.local/bin/babylon-previous rollback"));
+
+    assert_eq!(
+        stderr,
+        format!(
+            "babylon: release {first} is active again, but the install record {} could not be \
+             repaired (it does not say where Babylon's checkout is), so Babylon's hooks will \
+             block until Babylon is installed again from its checkout; to remove the hooks \
+             instead, run `~/.local/bin/babylon uninstall`\n",
+            home.join(RECORD).display()
+        )
+    );
+    assert_eq!(machine.release_at(".local/bin/babylon"), first);
+    assert_eq!(
+        ok(machine.shell("~/.local/bin/babylon uninstall")),
+        "uninstalled babylon\n"
+    );
+    assert_eq!(home.read(SETTINGS), OWNER);
+}
+
+#[test]
+fn uninstall_removes_the_previous_release_and_what_a_killed_self_test_left() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    machine.install_build("statusline two\n");
+    home.write(
+        ".local/state/babylon/self-test/home/left",
+        "by a killed run",
+    );
+
+    assert_eq!(ok(machine.uninstall()), "uninstalled babylon\n");
+
+    assert!(fs::symlink_metadata(home.join(PREVIOUS)).is_err());
+    assert!(!home.join(".local/share/babylon").exists());
+    assert_no_scratch(home);
+    assert_eq!(home.read(SETTINGS), OWNER);
+
+    // A scratch folder alone is cleared by the next install.
+    home.write(".local/state/babylon/self-test/stdout", "left");
+    ok(machine.install());
+    assert_no_scratch(home);
+}
+
+/// A self-test that fails leaves the current release active and install
+/// exits 1. Seen from outside, the candidate is always a copy of a working
+/// binary, so two things around it are broken instead: the scratch folder
+/// cannot be made, and the candidate's file may not be executed. What
+/// install does with a candidate that answers wrongly is in the unit tests
+/// of `src/install.rs` and `src/self_test.rs`.
+#[test]
+fn a_failed_self_test_leaves_the_current_release_active_and_exits_1() {
+    // The state folder is read-only, so the self-test cannot be set up.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    home.release_build(&machine.checkout, "statusline two\n");
+    let before = home.files();
+    home.set_mode(".local/state/babylon", 0o500);
+
+    let stderr = failed(machine.install());
+
+    home.set_mode(".local/state/babylon", 0o700);
+    assert!(
+        stderr.contains("failed its self-test because it could not be set up: ")
+            && stderr.ends_with(
+                "; it was not activated, and the release that was active before, if any, \
+                 still is\n"
+            ),
+        "{stderr}"
+    );
+    // Nothing differs: the candidate's folder is gone again.
+    assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
+    assert_eq!(machine.releases(), std::slice::from_ref(&first));
+    assert_no_objection(&machine.hook());
+
+    // The candidate's file may not be executed. An access control entry
+    // forbids it without changing the file's bytes or mode, so install
+    // finds the file as it wants it and goes on to run it.
+    let second_stdout = ok(machine.install());
+    let second = machine.release_at(".local/bin/babylon");
+    assert!(second_stdout.ends_with(ROLL_BACK));
+    ok(machine.shell("~/.local/bin/babylon-previous rollback"));
+    let candidate = home.join(&format!(".local/share/babylon/releases/{second}/babylon"));
+    let denied = Command::new("/bin/chmod")
+        .args(["+a", "everyone deny execute"])
+        .arg(&candidate)
+        .status()
+        .expect("chmod runs");
+    assert!(denied.success(), "cannot forbid executing the candidate");
+    let settings = home.read(SETTINGS);
+
+    let stderr = failed(machine.install());
+
+    assert!(
+        stderr.starts_with(&format!(
+            "babylon: the candidate {} failed its self-test on the recorded payload \
+             `pre-tool-use-bash`: it could not be run: ",
+            candidate.display()
+        )),
+        "{stderr}"
+    );
+    assert_eq!(machine.release_at(".local/bin/babylon"), first);
+    assert_eq!(home.read(RECORD), machine.record(&first));
+    assert_eq!(home.read(SETTINGS), settings);
+    assert_eq!(machine.releases(), [first]);
+    assert_no_scratch(home);
+    assert_no_objection(&machine.hook());
+}
+
+/// An upgrade killed at any moment: the stable symlink still runs a whole
+/// binary, `babylon-previous` never names a release that is gone, the
+/// settings keep their entries, and the hook still answers.
+#[test]
+fn an_upgrade_killed_at_any_moment_leaves_a_release_that_runs_and_a_previous_one_that_exists() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let started = Instant::now();
+    machine.install_build("statusline 0\n");
+    let whole = started.elapsed();
+
+    for round in 1..=30u32 {
+        home.release_build(&machine.checkout, &format!("statusline {round}\n"));
+        let mut child = Command::new(&machine.babylon)
+            .env_clear()
+            .env("HOME", home.path())
+            .current_dir(home.path())
+            .arg("install")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("babylon starts");
+        std::thread::sleep(whole * round / 26);
+        let _ = child.kill();
+        child.wait().expect("babylon ended");
+
+        for link in [".local/bin/babylon", ".local/bin/statusline", PREVIOUS] {
+            assert!(
+                fs::metadata(home.join(link)).is_ok_and(|file| file.is_file()),
+                "round {round}: {link} names nothing"
+            );
+        }
+        assert_eq!(home.read(SETTINGS), OWNER_INSTALLED, "round {round}");
+        let answer = machine.hook();
+        assert_eq!(answer.code, Some(0), "round {round}: {answer:?}");
+        // The recovery command works whatever the killed run left.
+        if round % 10 == 0 {
+            ok(machine.shell("~/.local/bin/babylon-previous rollback"));
+            assert_no_objection(&machine.hook());
+        }
+    }
+    // The next complete install tidies up after the killed ones.
+    ok(machine.install());
+    assert_no_scratch(home);
+    assert_no_leftovers(&home.files());
+    assert_eq!(machine.releases().len(), 2, "{:?}", machine.releases());
+    assert_eq!(
+        home.read(RECORD),
+        machine.record(&machine.release_at(".local/bin/babylon"))
+    );
+}
+
+/// Installs and rollbacks at the same time take turns. However they
+/// interleave, every one succeeds and the install record names the release
+/// the stable symlink leads to.
+#[test]
+fn installs_racing_rollbacks_leave_the_record_naming_the_active_release() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    machine.install_build("statusline two\n");
+
+    for _ in 0..3 {
+        std::thread::scope(|scope| {
+            let runs = [
+                scope.spawn(|| machine.install()),
+                scope.spawn(|| machine.shell("~/.local/bin/babylon-previous rollback")),
+                scope.spawn(|| machine.install()),
+                scope.spawn(|| machine.shell("~/.local/bin/babylon-previous rollback")),
+            ];
+            for run in runs {
+                let outcome = run.join().expect("ran");
+                assert_eq!(outcome.code, Some(0), "{outcome:?}");
+            }
+        });
+        let active = machine.release_at(".local/bin/babylon");
+        assert_eq!(machine.release_at(".local/bin/statusline"), active);
+        assert_eq!(home.read(RECORD), machine.record(&active));
+        assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
+        assert_no_objection(&machine.hook());
+    }
+    assert_no_leftovers(&home.files());
 }

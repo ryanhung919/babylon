@@ -13,6 +13,9 @@ mod install;
 mod json_edit;
 mod ls;
 mod projects;
+mod self_test;
+#[cfg(test)]
+mod testing;
 mod toml_problem;
 mod why;
 
@@ -33,6 +36,7 @@ commands:
   rm <id>                                    drop a listed project
   install                                    install this build and register its hooks
   uninstall                                  remove the hooks, then the installed build
+  rollback                                   make the previous release the active one again
   --version                                  print the version
   hook                                       (internal) answer a Claude Code hook; the
                                              payload comes on standard input";
@@ -57,6 +61,7 @@ enum Command {
     },
     Install,
     Uninstall,
+    Rollback,
 }
 
 fn main() -> ExitCode {
@@ -109,13 +114,14 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         Some("why") => parse_why(rest),
         Some("add") => parse_add(rest),
         Some("rm") => parse_rm(rest),
-        Some(name @ ("install" | "uninstall")) => match rest.first() {
+        Some(name @ ("install" | "uninstall" | "rollback")) => match rest.first() {
             Some(extra) => Err(format!(
                 "unexpected argument `{}` for {name}",
                 extra.to_string_lossy()
             )),
             None if name == "install" => Ok(Command::Install),
-            None => Ok(Command::Uninstall),
+            None if name == "uninstall" => Ok(Command::Uninstall),
+            None => Ok(Command::Rollback),
         },
         _ => Err(format!(
             "unknown command `{}`",
@@ -247,10 +253,11 @@ fn run(command: Command) -> Result<(), String> {
             projects::remove(&checkout, &home, &id)?;
             print(&format!("removed {id}\n"))
         }
-        // Neither honours the development override: what is installed is
-        // found under the home directory alone.
+        // None of these honours the development override: what is
+        // installed is found under the home directory alone.
         Command::Install => print(&install::install(&home()?)?),
         Command::Uninstall => print(&install::uninstall(&home()?)?),
+        Command::Rollback => print(&install::rollback(&home()?)?),
     }
 }
 

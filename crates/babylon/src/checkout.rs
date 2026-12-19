@@ -65,6 +65,15 @@ pub fn record_text(
     }
 }
 
+/// The canonical checkout named by the install record at `path`, or by a
+/// copy of one, when it can be read: `None` when nothing is there, it is
+/// not a regular file, or it is not a valid record.
+pub fn recorded_in(path: &Path) -> Option<PathBuf> {
+    let bytes = crate::files::read(path).ok().flatten()?;
+    let record: InstallRecord = toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
+    record.checkout.is_absolute().then_some(record.checkout)
+}
+
 /// Returns the canonical checkout.
 ///
 /// `dev_override` is the development override's value, or `None` when the
