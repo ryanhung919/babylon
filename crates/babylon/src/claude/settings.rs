@@ -28,7 +28,7 @@ use serde_json::Value;
 use super::{HOOKS, Hook};
 use crate::files::{self, Updated};
 use crate::hook::HookKind;
-use crate::json_edit::{self, Span};
+use crate::json_edit::{self, Lookup, Span};
 
 /// The user-level settings file's path inside the home directory.
 const USER_SETTINGS: &str = ".claude/settings.json";
@@ -304,7 +304,7 @@ impl GroupView {
         if json_edit::kind(text, item) != Some(b'{') {
             return Ok(None);
         }
-        let Some(hooks) = json_edit::member(text, item, "hooks").ok_or(LOST)? else {
+        let Lookup::Found(hooks) = json_edit::member(text, item, "hooks").ok_or(LOST)? else {
             return Ok(None);
         };
         if json_edit::kind(text, &hooks.value) != Some(b'[') {

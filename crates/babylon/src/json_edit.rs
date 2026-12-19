@@ -142,16 +142,23 @@ pub fn members(text: &str, object: &Span) -> Option<Vec<Member>> {
     }
 }
 
+/// What looking for a key in an object found.
+pub enum Lookup {
+    /// The member with the key.
+    Found(Member),
+    /// The object has no member with the key.
+    Absent,
+}
+
 /// The member of the object at `object` with the key `key`. When a key is
 /// written twice the last one counts, as it does for Claude Code and every
 /// other JSON reader.
-pub fn member(text: &str, object: &Span, key: &str) -> Option<Option<Member>> {
-    Some(
-        members(text, object)?
-            .into_iter()
-            .rev()
-            .find(|member| member.key == key),
-    )
+pub fn member(text: &str, object: &Span, key: &str) -> Option<Lookup> {
+    let found = members(text, object)?
+        .into_iter()
+        .rev()
+        .find(|member| member.key == key);
+    Some(found.map_or(Lookup::Absent, Lookup::Found))
 }
 
 /// The spans of the items of the array at `array`, in order.
@@ -293,7 +300,9 @@ mod tests {
             ]
         );
         // The later of two equal keys counts.
-        let a = member(text, &root, "a").expect("scans").expect("found");
+        let Lookup::Found(a) = member(text, &root, "a").expect("scans") else {
+            panic!("no member `a`");
+        };
         assert_eq!(&text[a.value], "null");
         let items = items(text, &members[1].value).expect("items");
         let found: Vec<&str> = items.iter().map(|item| &text[item.clone()]).collect();
@@ -331,10 +340,12 @@ mod tests {
     fn appending_follows_the_layout_already_there() {
         let render = |indent: &str| format!("{{\n{indent}  \"n\": 1\n{indent}}}");
         let spread = "{\n    \"list\": [\n        0\n    ]\n}";
-        let array = member(spread, &root(spread).expect("root"), "list")
-            .expect("scans")
-            .expect("found")
-            .value;
+        let Lookup::Found(list) =
+            member(spread, &root(spread).expect("root"), "list").expect("scans")
+        else {
+            panic!("no member `list`");
+        };
+        let array = list.value;
         let entries = items(spread, &array).expect("items");
         assert_eq!(
             append(spread, &array, &entries, "    ", render).as_deref(),
@@ -344,10 +355,12 @@ mod tests {
         );
 
         let empty = "{\n    \"list\": []\n}";
-        let array = member(empty, &root(empty).expect("root"), "list")
-            .expect("scans")
-            .expect("found")
-            .value;
+        let Lookup::Found(list) =
+            member(empty, &root(empty).expect("root"), "list").expect("scans")
+        else {
+            panic!("no member `list`");
+        };
+        let array = list.value;
         assert_eq!(
             append(empty, &array, &[], "    ", |_| "0".to_string()).as_deref(),
             Some("{\n    \"list\": [\n        0\n    ]\n}")

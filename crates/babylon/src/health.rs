@@ -76,10 +76,34 @@ pub struct Context {
     /// also when the install record names a folder that is not there, so
     /// no fix points into it.
     pub checkout: Option<PathBuf>,
-    /// The registry: `Ok(None)` for the live one, `Ok(Some(warning))` in
-    /// degraded mode, when the snapshot stands in, and `Err` when neither
-    /// can be used.
-    pub registry: Result<Option<String>, String>,
+    /// The registry, as the hooks would read it.
+    pub registry: RegistryState,
+}
+
+/// Which registry the hooks would read, as `doctor` reports it.
+pub enum RegistryState {
+    /// No checkout is known, so there was no registry to read. The
+    /// install-record check says why.
+    Unread,
+    /// The live registry is valid.
+    Live,
+    /// Degraded mode: the snapshot stands in for a live registry that
+    /// cannot be used. `warning` says why, and which snapshot.
+    Degraded { warning: String },
+    /// Neither the live registry nor a snapshot can be used. `problem`
+    /// says why.
+    Unusable { problem: String },
+}
+
+impl RegistryState {
+    /// The state of a registry that was read from `source`.
+    fn of(source: &Source) -> RegistryState {
+        source
+            .warning()
+            .map_or(RegistryState::Live, |warning| RegistryState::Degraded {
+                warning,
+            })
+    }
 }
 
 /// One health check.
@@ -144,12 +168,20 @@ pub struct Outcome {
     pub problems: Vec<Problem>,
 }
 
-/// Runs every check, or with `session_start` only those that may run at
-/// session start.
-pub fn run(context: &Context, session_start: bool) -> Vec<Outcome> {
+/// Which checks to run.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Checks {
+    /// Every one, for `babylon doctor`.
+    All,
+    /// Only those that may run at session start.
+    SessionStart,
+}
+
+/// Runs the `which` checks.
+pub fn run(context: &Context, which: Checks) -> Vec<Outcome> {
     CHECKS
         .iter()
-        .filter(|check| check.at_session_start || !session_start)
+        .filter(|check| check.at_session_start || which == Checks::All)
         .map(|check| {
             let problems = (check.run)(context);
             Outcome {
@@ -174,7 +206,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
     let registry = match &checkout {
         // The install-record check has failed and says why; there is no
         // registry to report on apart from that.
-        None => Ok(None),
+        None => RegistryState::Unread,
         Some(checkout) => {
             // The snapshot the hooks would fall back on: the install
             // record's, trusted when it names the release the hooks run,
@@ -189,8 +221,10 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
                 checkout,
                 home: &home,
             };
-            Resolver::load(roots, SnapshotUse::read(trusted))
-                .map(|resolver| registry_state(resolver.source()))
+            match Resolver::load(roots, SnapshotUse::read(trusted)) {
+                Ok(resolver) => RegistryState::of(resolver.source()),
+                Err(problem) => RegistryState::Unusable { problem },
+            }
         }
     };
     Context {
@@ -215,12 +249,8 @@ pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Conte
         home,
         installed: Ok(installed),
         not_installed: false,
-        registry: Ok(registry_state(source)),
+        registry: RegistryState::of(source),
     }
-}
-
-fn registry_state(source: &Source) -> Option<String> {
-    source.warning()
 }
 
 /// The session-start notice when the hook cannot tell which directories
@@ -530,9 +560,11 @@ fn registry(context: &Context) -> Vec<Problem> {
         checkout.join(projects::REGISTRY_PATH).display()
     );
     match &context.registry {
-        Ok(None) => Vec::new(),
-        Ok(Some(warning)) => vec![problem(format!("degraded mode: {warning}"), fix)],
-        Err(text) => {
+        RegistryState::Unread | RegistryState::Live => Vec::new(),
+        RegistryState::Degraded { warning } => {
+            vec![problem(format!("degraded mode: {warning}"), fix)]
+        }
+        RegistryState::Unusable { problem: text } => {
             let blocked = if hooks_registered(context) {
                 ", so every tool call is blocked"
             } else {

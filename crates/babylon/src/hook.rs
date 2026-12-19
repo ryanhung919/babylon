@@ -220,7 +220,7 @@ fn decide(event: &Event, loaded: Loaded) -> Decision {
         Event::SessionStart { .. } => {
             let context =
                 health::hook_context(loaded.home, loaded.installed, loaded.resolver.source());
-            match health::notice(&health::run(&context, true)) {
+            match health::notice(&health::run(&context, health::Checks::SessionStart)) {
                 Some(notice) => Decision::Notice(notice),
                 None => Decision::Allow,
             }

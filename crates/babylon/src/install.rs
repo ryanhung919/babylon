@@ -716,7 +716,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
     let _lock = Lock::take(&layout.state)?;
     // Read again under the lock: an install that finished in the meantime
     // may have moved `babylon-previous`.
-    let (release, version) = previous_release(&layout)?;
+    let PreviousRelease { release, version } = previous_release(&layout)?;
     for name in BINARIES {
         layout.check_not_foreign(name, "it was not replaced and nothing was rolled back")?;
     }
@@ -846,9 +846,17 @@ fn rollback_warning(
     }
 }
 
-/// The release `babylon-previous` names and its version, or why there is
-/// nothing to roll back to. Nothing is changed.
-fn previous_release(layout: &Layout) -> Result<(String, String), String> {
+/// The release `babylon-previous` names.
+struct PreviousRelease {
+    /// The release's name: its version, a hyphen and the fingerprint.
+    release: String,
+    /// The version part of that name.
+    version: String,
+}
+
+/// The release `babylon-previous` names, or why there is nothing to roll
+/// back to. Nothing is changed.
+fn previous_release(layout: &Layout) -> Result<PreviousRelease, String> {
     let link = layout.bin.join(PREVIOUS);
     let instead = format!(
         "so nothing was changed; to remove Babylon's managed hook entries instead, run `{RECOVER_BY_UNINSTALL}`"
@@ -885,7 +893,7 @@ fn previous_release(layout: &Layout) -> Result<(String, String), String> {
             missing.display()
         ));
     }
-    Ok((release, version))
+    Ok(PreviousRelease { release, version })
 }
 
 /// Runs `babylon uninstall` and returns what to print: a line for each
