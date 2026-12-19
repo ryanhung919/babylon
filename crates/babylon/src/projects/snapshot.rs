@@ -518,6 +518,7 @@ mod tests {
     //! outside this code.
 
     use super::*;
+    use crate::testing::Temp;
 
     /// The installation the install record names, unless a test says
     /// otherwise.
@@ -555,21 +556,18 @@ mod tests {
     /// `~/Dev/babylon`, whose registry is `registry`, with no snapshot yet.
     /// Deleted when the test ends.
     struct Home {
-        home: PathBuf,
+        temp: Temp,
         checkout: PathBuf,
     }
 
     impl Home {
-        fn new(name: &str, installation: &str, registry: &str) -> Home {
-            let home = std::env::temp_dir()
-                .join(format!("babylon-snapshot-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&home);
-            fs::create_dir_all(home.join("Projects")).expect("projects root");
-            let home = fs::canonicalize(&home).expect("canonical home");
-            let checkout = home.join("Dev/babylon");
-            let made = Home { home, checkout };
+        fn new(installation: &str, registry: &str) -> Home {
+            let temp = Temp::new();
+            fs::create_dir_all(temp.join("Projects")).expect("projects root");
+            let checkout = temp.join("Dev/babylon");
+            let made = Home { temp, checkout };
             made.registry(registry);
-            made.write(
+            made.temp.write(
                 ".local/state/babylon/install.toml",
                 &format!(
                     "checkout = \"{}\"\ninstallation_id = \"{installation}\"\n\
@@ -580,10 +578,8 @@ mod tests {
             made
         }
 
-        fn write(&self, relative: &str, contents: &str) {
-            let path = self.home.join(relative);
-            fs::create_dir_all(path.parent().expect("has a parent")).expect("create folder");
-            fs::write(path, contents).expect("write file");
+        fn path(&self) -> &Path {
+            self.temp.path()
         }
 
         /// Replaces the live registry, as `babylon add` or an edit would.
@@ -594,12 +590,12 @@ mod tests {
         }
 
         fn snapshot(&self) -> PathBuf {
-            path(&self.home)
+            path(self.path())
         }
 
         /// Puts `contents` at the snapshot, as an earlier writer would.
         fn put_snapshot(&self, contents: &str) {
-            self.write(PATH, contents);
+            self.temp.write(PATH, contents);
         }
 
         fn read_snapshot(&self) -> String {
@@ -607,22 +603,16 @@ mod tests {
         }
     }
 
-    impl Drop for Home {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.home);
-        }
-    }
-
     // `replace`, which hooks use.
 
     #[test]
     fn replace_writes_what_is_still_live() {
-        let home = Home::new("replace-live", INSTALLATION, T2);
+        let home = Home::new(INSTALLATION, T2);
         home.put_snapshot(SNAPSHOT_I1_T1);
 
         replace(
             &home.snapshot(),
-            &home.home,
+            home.path(),
             INSTALLATION,
             &home.checkout,
             T2,
@@ -637,12 +627,12 @@ mod tests {
     /// snapshotted T2. The first hook's write must not bring T1 back.
     #[test]
     fn replace_carrying_an_older_registry_leaves_the_newer_snapshot() {
-        let home = Home::new("replace-older", INSTALLATION, T2);
+        let home = Home::new(INSTALLATION, T2);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
         replace(
             &home.snapshot(),
-            &home.home,
+            home.path(),
             INSTALLATION,
             &home.checkout,
             T1,
@@ -657,12 +647,12 @@ mod tests {
     /// of another release, which now holds the install record.
     #[test]
     fn replace_for_an_installation_the_record_no_longer_names_writes_nothing() {
-        let home = Home::new("replace-installation", OTHER, T1);
+        let home = Home::new(OTHER, T1);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
         replace(
             &home.snapshot(),
-            &home.home,
+            home.path(),
             INSTALLATION,
             &home.checkout,
             T1,
@@ -680,8 +670,8 @@ mod tests {
     /// install writes what is live, so T2 stays.
     #[test]
     fn install_writes_the_registry_live_once_it_holds_the_lock_not_the_one_it_checked() {
-        let home = Home::new("first-newer", INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        let home = Home::new(INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
         home.registry(T2);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
@@ -695,8 +685,8 @@ mod tests {
 
     #[test]
     fn install_writes_a_newer_live_registry_when_no_snapshot_holds_it() {
-        let home = Home::new("first-fresh", INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        let home = Home::new(INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
         home.registry(T2);
 
         assert!(first.write(INSTALLATION).expect("write"));
@@ -710,8 +700,8 @@ mod tests {
     /// stays.
     #[test]
     fn install_keeps_a_compatible_snapshot_when_the_registry_breaks_while_it_waits() {
-        let home = Home::new("first-broken-kept", INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        let home = Home::new(INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
@@ -728,8 +718,8 @@ mod tests {
     /// installation.
     #[test]
     fn install_writes_what_it_checked_when_the_registry_breaks_and_no_snapshot_is_compatible() {
-        let home = Home::new("first-broken-other", INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        let home = Home::new(INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
@@ -744,11 +734,11 @@ mod tests {
     /// registry another installation's snapshot holds.
     #[test]
     fn rollback_carries_over_the_registry_of_another_installations_snapshot() {
-        let home = Home::new("carry", OTHER, BROKEN);
+        let home = Home::new(OTHER, BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
         let first =
-            First::carry_over(&home.checkout, &home.home, INSTALLATION).expect("carry over");
+            First::carry_over(&home.checkout, home.path(), INSTALLATION).expect("carry over");
         assert!(first.write(INSTALLATION).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
@@ -758,11 +748,11 @@ mod tests {
     /// carried over, however valid that registry looks.
     #[test]
     fn rollback_carries_over_no_damaged_snapshot() {
-        let home = Home::new("carry-damaged", OTHER, BROKEN);
+        let home = Home::new(OTHER, BROKEN);
         let damaged = SNAPSHOT_I2_T1.replace("~/Projects", "~/Projectz");
         home.put_snapshot(&damaged);
 
-        let problem = First::carry_over(&home.checkout, &home.home, INSTALLATION)
+        let problem = First::carry_over(&home.checkout, home.path(), INSTALLATION)
             .err()
             .expect("refused");
 
@@ -780,10 +770,10 @@ mod tests {
     /// writing it: what is live then is written.
     #[test]
     fn rollback_writes_a_registry_repaired_meanwhile_over_the_one_carried() {
-        let home = Home::new("carry-repaired", OTHER, BROKEN);
+        let home = Home::new(OTHER, BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
         let first =
-            First::carry_over(&home.checkout, &home.home, INSTALLATION).expect("carry over");
+            First::carry_over(&home.checkout, home.path(), INSTALLATION).expect("carry over");
         home.registry(T2);
 
         assert!(first.write(INSTALLATION).expect("write"));

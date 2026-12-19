@@ -485,40 +485,7 @@ fn update_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A temporary folder, deleted when the test ends.
-    struct Temp(PathBuf);
-
-    impl Temp {
-        fn new(name: &str) -> Temp {
-            let path =
-                std::env::temp_dir().join(format!("babylon-files-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create the temporary folder");
-            Temp(path)
-        }
-
-        fn names(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(&self.0)
-                .expect("read the temporary folder")
-                .map(|entry| {
-                    entry
-                        .expect("entry")
-                        .file_name()
-                        .into_string()
-                        .expect("UTF-8")
-                })
-                .collect();
-            names.sort();
-            names
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testing::Temp;
 
     /// What was read, as text.
     fn text(bytes: Option<&[u8]>) -> Option<String> {
@@ -536,9 +503,9 @@ mod tests {
     /// changes.
     #[test]
     fn a_change_made_between_the_read_and_the_rename_is_kept_and_the_edit_is_made_again() {
-        let temp = Temp::new("retry");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
         fs::write(&file, "original").expect("write");
         let mut edits = Vec::new();
 
@@ -564,15 +531,15 @@ mod tests {
         );
         // The backup is what the file held just before Babylon replaced it.
         assert_eq!(fs::read_to_string(&backup).expect("read"), "theirs");
-        assert_eq!(temp.names(), ["backup", "settings.json"]);
+        assert_eq!(temp.names(""), ["backup", "settings.json"]);
     }
 
     /// The other program deleting the file, or creating it, is a change too.
     #[test]
     fn a_file_deleted_or_created_between_the_read_and_the_rename_is_noticed() {
-        let temp = Temp::new("appear");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
 
         let result = update_with(&file, &backup, append_ours, |attempt| {
             if attempt == 0 {
@@ -597,11 +564,11 @@ mod tests {
     /// the file the link names now and leaves the old one as it was.
     #[test]
     fn a_symlink_pointed_at_another_file_between_the_read_and_the_rename_is_followed_again() {
-        let temp = Temp::new("repoint");
-        let link = temp.0.join("settings.json");
-        let old = temp.0.join("old.json");
-        let new = temp.0.join("new.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let link = temp.join("settings.json");
+        let old = temp.join("old.json");
+        let new = temp.join("new.json");
+        let backup = temp.join("backup");
         fs::write(&old, "old").expect("write");
         fs::write(&new, "new").expect("write");
         std::os::unix::fs::symlink("old.json", &link).expect("make the symlink");
@@ -622,7 +589,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&backup).expect("read"), "new");
         assert_eq!(
-            temp.names(),
+            temp.names(""),
             ["backup", "new.json", "old.json", "settings.json"]
         );
     }
@@ -632,9 +599,9 @@ mod tests {
     /// temporary file.
     #[test]
     fn a_file_that_changes_during_every_attempt_is_left_as_the_other_program_wrote_it() {
-        let temp = Temp::new("give-up");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
         fs::write(&file, "original").expect("write");
         let mut attempts = 0;
 
@@ -653,16 +620,16 @@ mod tests {
         );
         assert_eq!(attempts, 5);
         assert_eq!(fs::read_to_string(&file).expect("read"), "theirs 4");
-        assert_eq!(temp.names(), ["backup", "settings.json"]);
+        assert_eq!(temp.names(""), ["backup", "settings.json"]);
     }
 
     /// An edit that fails, or that asks for no change, writes nothing: no
     /// temporary file, no backup.
     #[test]
     fn an_edit_that_fails_or_changes_nothing_writes_nothing() {
-        let temp = Temp::new("nothing");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
         fs::write(&file, "original").expect("write");
 
         let failed = update(&file, &backup, |_| Err("no".to_string()));
@@ -672,6 +639,6 @@ mod tests {
         assert_eq!(failed, Err("no".to_string()));
         assert_eq!(declined, Ok(Updated::Unchanged));
         assert_eq!(same, Ok(Updated::Unchanged));
-        assert_eq!(temp.names(), ["settings.json"]);
+        assert_eq!(temp.names(""), ["settings.json"]);
     }
 }
