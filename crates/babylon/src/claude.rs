@@ -79,13 +79,19 @@ pub fn silent() -> ExitCode {
 
 /// Ends the hook with `decision`. The whole response exists before its
 /// first byte is written, so a failure part-way through can never leave
-/// half of it on standard output. A failed write blocks an enforcement
-/// event; on a lifecycle event it exits 1, which is non-zero (so whatever
-/// did reach standard output is not taken as an answer) but never blocks.
+/// half of it on standard output. A response that cannot be written blocks
+/// an enforcement event; on a lifecycle event it exits 1, which is non-zero
+/// (so whatever did reach standard output is not taken as an answer) but
+/// never blocks.
 pub fn answer(decision: &Decision, kind: HookKind) -> ExitCode {
     let response = response(decision);
-    let mut stdout = io::stdout().lock();
-    let written = stdout.write_all(&response).and_then(|()| stdout.flush());
+    // With nothing to say, exit status 0 alone is the answer, and standard
+    // output is not touched.
+    let written = if response.is_empty() {
+        Ok(())
+    } else {
+        write_whole(&response)
+    };
     match (written, kind) {
         (Ok(()), _) => ExitCode::SUCCESS,
         (Err(error), HookKind::Enforcement) => block(&format!(
@@ -96,6 +102,50 @@ pub fn answer(decision: &Decision, kind: HookKind) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Writes all of `response` to standard output, or says why it could not.
+fn write_whole(response: &[u8]) -> io::Result<()> {
+    if stdout_was_closed() {
+        return Err(io::Error::other("it was closed when the hook started"));
+    }
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(response)?;
+    stdout.flush()
+}
+
+/// Whether this program was started with standard output closed, so that
+/// nobody can receive what is written to it.
+///
+/// A write would not show it. When a standard stream is closed at startup,
+/// Rust's runtime opens the null device in its place, for reading and
+/// writing, so that a file opened later cannot land on the stream's number
+/// and be written to by mistake. Every write then succeeds and reaches
+/// nobody. So this looks at what standard output is: the null device, open
+/// for reading too, is the runtime's stand-in. A shell's `> /dev/null`
+/// opens it for writing only, which is someone's choice to discard the
+/// answer and no failure. When it cannot tell, it says no, and the write
+/// decides.
+fn stdout_was_closed() -> bool {
+    use std::fs::{self, File};
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    // A second handle on the same open file, so that dropping it does not
+    // close standard output itself.
+    let Ok(copy) = io::stdout().as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    let mut copy = File::from(copy);
+    let (Ok(stdout), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
+        return false;
+    };
+    stdout.file_type().is_char_device()
+        && stdout.rdev() == null.rdev()
+        // Reading the null device gives end-of-file at once; a stream open
+        // for writing only refuses the read.
+        && copy.read(&mut [0u8; 1]).is_ok()
 }
 
 /// What a payload turned out to be.
