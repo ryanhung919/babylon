@@ -18,10 +18,11 @@
 //! 3. The edited text is validated by the same rules `ls` applies before
 //!    anything is written, and must hold exactly the projects expected. If
 //!    the text surgery misjudged the file, nothing is written.
-//! 4. The file is replaced atomically: the new text goes to a temporary file
-//!    beside it, which is then renamed over it. A reader sees the old
-//!    registry or the new one, never half of one. A run killed before the
-//!    rename leaves only its temporary file, which the next edit deletes.
+//! 4. The file is replaced atomically, as every file Babylon writes is
+//!    (`files.rs`, ADR 0008): the new text goes to a temporary file beside
+//!    it, which is then renamed over it. A reader sees the old registry or
+//!    the new one, never half of one. A run killed before the rename leaves
+//!    only its temporary file, which the next edit deletes.
 //! 5. The replacement is compare-and-replace. Just before the rename the
 //!    registry is read again; if another edit changed it since this one was
 //!    planned, this one is planned again from the new text, a bounded
@@ -34,14 +35,13 @@
 //! multi-line string, since such a line can look like a header or a
 //! comment. [`open_string_after`] tracks that.
 
-use std::fs::{self, TryLockError};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::registry::{self, Registry};
-use super::{Manifests, Projects, is_git_repository, location, read_regular_file};
+use super::{Manifests, Projects, is_git_repository, location};
+use crate::files::{self, Lock, Untaken};
 
 /// How many times an edit is planned again after another edit changed the
 /// registry underneath it. Each retry follows another command's successful
@@ -52,9 +52,6 @@ const ATTEMPTS: usize = 10;
 /// registry's folder before it gives up. An edit holds the lock for a few
 /// milliseconds, so a wait this long means the holder is stuck.
 const LOCK_WAIT: Duration = Duration::from_secs(5);
-
-/// How long a waiting edit sleeps between two tries at the lock.
-const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// What `add` listed.
 pub struct Added {
@@ -254,13 +251,13 @@ fn edit_registry(
     mut plan: impl FnMut(&RegistryFile) -> Result<Plan, String>,
 ) -> Result<(), String> {
     // Held until this function returns.
-    let lock = RegistryLock::take(checkout, home)?;
+    let (_lock, folder) = lock_registry(checkout, home)?;
 
     for _ in 0..ATTEMPTS {
         let file = RegistryFile::read(checkout, home)?;
         // The lock covers one folder. A registry that is a symlink could
         // have been pointed somewhere else since the lock was taken.
-        if file.target.parent() != Some(lock.folder.as_path()) {
+        if file.target.parent() != Some(folder.as_path()) {
             return Err(format!(
                 "the registry {} was moved while this edit was starting, so nothing was \
                  written; run the command again",
@@ -269,13 +266,10 @@ fn edit_registry(
         }
         let planned = plan(&file)?;
         file.check_edit(&planned, home)?;
-        let replaced =
-            write_atomically(&file.target, &file.text, &planned.text).map_err(|error| {
-                format!(
-                    "cannot write the registry {}: {error}",
-                    file.target.display()
-                )
-            })?;
+        // The lock on this folder means no other edit is running, so every
+        // temporary file in it is one a killed run left.
+        files::clear_earlier_leftovers(&file.target);
+        let replaced = files::replace(&file.target, file.text.as_bytes(), planned.text.as_bytes())?;
         if replaced {
             return Ok(());
         }
@@ -287,87 +281,52 @@ fn edit_registry(
     ))
 }
 
-/// The exclusive lock that lets one Babylon edit run at a time. It is on
-/// the folder the registry is really in: when the registry is a symlink,
-/// the folder of the file it leads to. That is where the temporary file is
-/// written, and two checkouts that share one registry through a symlink
-/// take the same lock.
+/// Takes the exclusive lock that lets one Babylon edit run at a time, and
+/// returns it with the folder it is on. It is on the folder the registry is
+/// really in: when the registry is a symlink, the folder of the file it
+/// leads to. That is where the temporary file is written, and two checkouts
+/// that share one registry through a symlink take the same lock. The lock
+/// is held for as long as the returned [`Lock`] lives.
 ///
-/// The lock is held for as long as this value lives. The operating system
-/// drops it when the process dies, so it can never be left stale, and it
-/// creates no file in the checkout.
-struct RegistryLock {
-    /// The open folder. Closing it, which dropping this value does,
-    /// releases the lock.
-    _handle: fs::File,
-    /// The locked folder, with symlinks followed.
-    folder: PathBuf,
-}
-
-impl RegistryLock {
-    /// Takes the lock, waiting for another edit to finish if one holds it.
-    ///
-    /// The wait is bounded: after [`LOCK_WAIT`] the edit fails instead of
-    /// leaving the agent that ran it waiting on a command that may never
-    /// end.
-    fn take(checkout: &Path, home: &Path) -> Result<RegistryLock, String> {
-        let registry = checkout.join(registry::PATH);
-        // Following the symlinks opens nothing, so it cannot wait on a
-        // named pipe standing where the registry or its folder should be.
-        // The folder of a path that exists is a real folder.
-        let folder = match fs::canonicalize(&registry) {
-            Ok(target) => target.parent().map(Path::to_path_buf),
-            Err(_) => None,
-        };
-        let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
-            // There is no registry to edit. Say why in the words `ls` uses.
-            registry::read(checkout, home)?;
-            return Err(format!(
-                "cannot edit the registry {}: the folder it is in cannot be found",
-                registry.display()
-            ));
-        };
-        let handle = fs::File::open(&folder).map_err(|error| {
-            format!(
-                "cannot edit the registry {}: its folder {} cannot be opened to lock it: {error}",
-                registry.display(),
+/// The wait is bounded: after [`LOCK_WAIT`] the edit fails instead of
+/// leaving the agent that ran it waiting on a command that may never end.
+fn lock_registry(checkout: &Path, home: &Path) -> Result<(Lock, PathBuf), String> {
+    let registry = checkout.join(registry::PATH);
+    // Following the symlinks opens nothing, so it cannot wait on a named
+    // pipe standing where the registry or its folder should be. The folder
+    // of a path that exists is a real folder.
+    let folder = match fs::canonicalize(&registry) {
+        Ok(target) => target.parent().map(Path::to_path_buf),
+        Err(_) => None,
+    };
+    let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
+        // There is no registry to edit. Say why in the words `ls` uses.
+        registry::read(checkout, home)?;
+        return Err(format!(
+            "cannot edit the registry {}: the folder it is in cannot be found",
+            registry.display()
+        ));
+    };
+    let lock = Lock::wait(&folder, LOCK_WAIT).map_err(|untaken| {
+        let problem = match untaken {
+            Untaken::Held => format!(
+                "another process still holds the lock on {} after {} seconds, so nothing was \
+                 written; if it is another `babylon add` or `babylon rm`, wait for it to \
+                 finish or stop it if it is stuck, then run this command again",
+                folder.display(),
+                LOCK_WAIT.as_secs()
+            ),
+            Untaken::Open(error) => format!(
+                "its folder {} cannot be opened to lock it: {error}",
                 folder.display()
-            )
-        })?;
-        let started = Instant::now();
-        loop {
-            // `try_lock` returns at once: with the lock, or with
-            // `WouldBlock` when another handle holds it.
-            match handle.try_lock() {
-                Ok(()) => break,
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    thread::sleep(LOCK_RETRY);
-                }
-                Err(TryLockError::WouldBlock) => {
-                    return Err(format!(
-                        "cannot edit the registry {}: another process still holds the lock \
-                         on {} after {} seconds, so nothing was written; if it is another \
-                         `babylon add` or `babylon rm`, wait for it to finish or stop it if \
-                         it is stuck, then run this command again",
-                        registry.display(),
-                        folder.display(),
-                        LOCK_WAIT.as_secs()
-                    ));
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(format!(
-                        "cannot edit the registry {}: its folder {} cannot be locked: {error}",
-                        registry.display(),
-                        folder.display()
-                    ));
-                }
+            ),
+            Untaken::Refused(error) => {
+                format!("its folder {} cannot be locked: {error}", folder.display())
             }
-        }
-        Ok(RegistryLock {
-            _handle: handle,
-            folder,
-        })
-    }
+        };
+        format!("cannot edit the registry {}: {problem}", registry.display())
+    })?;
+    Ok((lock, folder))
 }
 
 /// The message for an ID that is not a listed project.
@@ -620,80 +579,6 @@ fn block_range(lines: &[Line], header: usize) -> (usize, usize) {
         start -= 1;
     }
     (start, end)
-}
-
-/// Replaces `target`, whose text is `expected`, with `text`, so a reader
-/// sees the old file or the new one. The new file keeps the old one's
-/// permissions.
-///
-/// `target` must have its symlinks followed already, and the caller must
-/// hold the lock on its folder.
-///
-/// Returns `false`, having written nothing, when `target` no longer holds
-/// `expected`: another command changed it first.
-fn write_atomically(target: &Path, expected: &str, text: &str) -> std::io::Result<bool> {
-    let name = target
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    // Beside the registry, so the rename stays on one filesystem. Named
-    // after this process, so two running commands never share one.
-    let temporary = target.with_file_name(temporary_name(&name, std::process::id()));
-
-    // A run killed between creating its temporary file and renaming it
-    // leaves the file behind. The lock on this folder means no other edit
-    // is running, so every temporary file in it is such a leftover.
-    if let Some(folder) = target.parent() {
-        clear_leftovers(folder, &name);
-    }
-
-    let result = (|| {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.set_permissions(fs::metadata(target)?.permissions())?;
-        file.write_all(text.as_bytes())?;
-        // Reach the disk before the rename makes the file the registry.
-        file.sync_all()?;
-        // Compare, then replace: as late as possible, so the window in
-        // which another command's write could go unseen is as short as it
-        // can be.
-        if read_regular_file(target)? != expected {
-            return Ok(false);
-        }
-        fs::rename(&temporary, target).map(|()| true)
-    })();
-    if !matches!(result, Ok(true)) {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
-}
-
-/// The name of the temporary file process `pid` writes for the file `name`.
-fn temporary_name(name: &str, pid: u32) -> String {
-    format!(".{name}.{pid}.tmp")
-}
-
-/// Deletes every temporary file for the file `name` that a killed run left
-/// in `folder`: those named as [`temporary_name`] names them, whatever the
-/// process ID. Best effort: one that cannot be deleted is left.
-fn clear_leftovers(folder: &Path, name: &str) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    let prefix = format!(".{name}.");
-    for entry in entries.flatten() {
-        let is_leftover = entry
-            .file_name()
-            .to_str()
-            .and_then(|file| file.strip_prefix(&prefix))
-            .and_then(|file| file.strip_suffix(".tmp"))
-            .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
-        if is_leftover {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
 }
 
 /// How the registry spells `path`: `~/...` inside the home directory,

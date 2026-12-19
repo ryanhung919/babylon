@@ -1707,6 +1707,34 @@ fn an_edit_clears_temporary_files_left_by_killed_runs() {
 }
 
 #[test]
+fn an_edit_clears_temporary_files_named_as_every_other_babylon_write_names_them() {
+    // Babylon names the temporary file of every file it replaces the same
+    // way, the registry's included.
+    for args in [&["add", "Code/atlas"][..], &["rm", "argus"][..]] {
+        let (home, checkout) = commented_home();
+        home.git_repo("Code/atlas");
+        let left = home.write(
+            "Projects/babylon/config/.projects.toml.babylon-4242.tmp",
+            "projects_ro",
+        );
+        let unrelated = home.write(
+            "Projects/babylon/config/.projects.toml.babylon-old.tmp",
+            "someone's",
+        );
+
+        let out = home.babylon(args).dev_override(&checkout).run();
+
+        assert_eq!(out.stderr, "", "{args:?}");
+        assert_eq!(out.code, Some(0), "{args:?}");
+        assert!(
+            !left.exists(),
+            "{args:?} left a killed run's temporary file"
+        );
+        assert!(unrelated.exists(), "{args:?} deleted someone's file");
+    }
+}
+
+#[test]
 fn an_edit_replaces_a_temporary_file_a_killed_run_left_under_its_own_process_id() {
     let (home, checkout) = home_with_registry(ROOT_ONLY);
     home.git_repo("Work/argus");
