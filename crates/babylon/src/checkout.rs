@@ -71,14 +71,33 @@ pub fn release_of(identity: &str) -> Option<&str> {
     (sixteen_hex_digits && !release.is_empty()).then_some(release)
 }
 
+/// How many symlinks [`running_release`] follows from the program's path.
+/// Babylon's stable symlink leads straight to the release's file: one.
+const PROGRAM_SYMLINK_LIMIT: usize = 8;
+
 /// The release the running program belongs to: the name of the folder its
-/// file is in, once every symlink on the way is resolved. For a hook run
-/// through the stable symlink `~/.local/bin/babylon` that is the release
-/// folder the symlink leads into. `None` when the program's own path cannot
-/// be found. This costs a few file lookups and starts no other program.
+/// file is in, once the symlinks at the program's own path are followed.
+/// For a hook run through the stable symlink `~/.local/bin/babylon` that
+/// is the release folder the symlink leads into. `None` when the program's
+/// path cannot be found or the symlinks do not end.
+///
+/// This runs in every hook, so it does the least that answers the
+/// question: it reads the symlink at the path (one lookup when there is
+/// one, one more to see there is no other) and starts no other program.
+/// Symlinks in the folders above the file are not resolved; they do not
+/// change the name of the folder the file is in.
 pub fn running_release() -> Option<String> {
-    let program = std::env::current_exe().and_then(fs::canonicalize).ok()?;
-    program.parent()?.file_name()?.to_str().map(str::to_string)
+    let mut program = std::env::current_exe().ok()?;
+    for _ in 0..PROGRAM_SYMLINK_LIMIT {
+        // `read_link` fails on anything that is not a symlink: the file.
+        let Ok(target) = fs::read_link(&program) else {
+            return program.parent()?.file_name()?.to_str().map(str::to_string);
+        };
+        // A relative target is relative to the symlink's folder; `join`
+        // keeps an absolute one as it is.
+        program = program.parent()?.join(target);
+    }
+    None
 }
 
 /// The recorded installation identity, if the program that is running may
