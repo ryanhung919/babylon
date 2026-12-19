@@ -20,6 +20,9 @@
 //! else: launchd gives a job in the login session `USER` and `LOGNAME`,
 //! and a headless Claude Code session signs in only when `USER` is the
 //! one launchd set.
+//!
+//! What a run started by launchd prints, its one line and any error, is
+//! added to the end of one file, [`OUTPUT`], so it can be read afterwards.
 
 use std::fs;
 use std::io;
@@ -35,6 +38,11 @@ const LABEL_PREFIX: &str = "dev.babylon.upkeep";
 /// job files from at login.
 const AGENTS: &str = "Library/LaunchAgents";
 
+/// The file, under the home directory, that a run started by launchd adds
+/// its standard output and standard error to. It sits in upkeep's own
+/// folder, beside the suite's log.
+const OUTPUT: &str = ".local/state/babylon/upkeep/job.log";
+
 /// How often launchd starts upkeep when nothing it watches changed, in
 /// seconds: six hours, the time upkeep leaves a failed pair alone. A pair
 /// that failed because the machine was offline is tried again by this.
@@ -48,6 +56,8 @@ pub struct Job {
     pub file: PathBuf,
     /// What the job file holds.
     pub text: String,
+    /// The file a run started by launchd prints to.
+    output: PathBuf,
 }
 
 /// How the job file on disk compares with what install would write.
@@ -110,6 +120,7 @@ impl Job {
         let home = normal(home);
         let label = label(&home);
         let bin = home.join(".local/bin");
+        let output = home.join(OUTPUT);
         let text = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
@@ -132,6 +143,10 @@ impl Job {
              \t</array>\n\
              \t<key>RunAtLoad</key>\n\
              \t<true/>\n\
+             \t<key>StandardErrorPath</key>\n\
+             \t<string>{output}</string>\n\
+             \t<key>StandardOutPath</key>\n\
+             \t<string>{output}</string>\n\
              \t<key>StartInterval</key>\n\
              \t<integer>{INTERVAL_SECONDS}</integer>\n\
              \t<key>WatchPaths</key>\n\
@@ -144,21 +159,30 @@ impl Job {
             home = xml_text(&home)?,
             program = xml_text(&bin.join("babylon"))?,
             bin = xml_text(&bin)?,
+            output = xml_text(&output)?,
             head_log = xml_text(&checkout.join(".git/logs/HEAD"))?,
         );
         Ok(Job {
             file: file(&home),
             label,
             text,
+            output,
         })
     }
 
     /// Writes the job file, atomically, creating its folder when that is
-    /// missing. Says whether anything was written: a file that already
-    /// holds exactly this is left untouched.
+    /// missing, and the folder of [`OUTPUT`]. Says whether anything was
+    /// written: a file that already holds exactly this is left untouched.
     pub fn write(&self) -> Result<bool, String> {
         if let Some(folder) = self.file.parent() {
             files::create_folder(folder, 0o755)?;
+        }
+        // launchd creates the output file but not a missing folder above
+        // it, and upkeep makes its folder only once it runs: the first run,
+        // the one loading the job starts, needs it already there. Private,
+        // as upkeep makes it.
+        if let Some(folder) = self.output.parent() {
+            files::create_folder(folder, 0o700)?;
         }
         // launchd refuses a job file others may write.
         files::put(&self.file, self.text.as_bytes(), 0o644)
@@ -294,9 +318,20 @@ mod tests {
             "{}",
             job.text
         );
-        // Label, ProgramArguments, RunAtLoad, StartInterval, WatchPaths,
-        // EnvironmentVariables and the one variable in it.
-        assert_eq!(job.text.matches("<key>").count(), 7, "{}", job.text);
+        // What a run prints goes to one file in upkeep's folder.
+        assert!(
+            job.text.contains(
+                "\t<key>StandardErrorPath</key>\n\t<string>/Users/a&amp;b/.local/state/babylon/\
+                 upkeep/job.log</string>\n\t<key>StandardOutPath</key>\n\t<string>/Users/a&amp;b/\
+                 .local/state/babylon/upkeep/job.log</string>\n"
+            ),
+            "{}",
+            job.text
+        );
+        // Label, ProgramArguments, RunAtLoad, StandardErrorPath,
+        // StandardOutPath, StartInterval, WatchPaths, EnvironmentVariables
+        // and the one variable in it.
+        assert_eq!(job.text.matches("<key>").count(), 9, "{}", job.text);
 
         let refused = |home: &Path, checkout: &Path, why: &str| match Job::new(home, checkout) {
             Ok(job) => panic!("a job was made: {}", job.text),

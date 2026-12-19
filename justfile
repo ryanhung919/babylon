@@ -106,6 +106,10 @@ live: build
         --test live --run-ignored only --no-fail-fast \
         --success-output immediate --failure-output immediate
 
-# Build a release, run check and the performance gate's work-done part, then activate the release
+# Build a release, run check and the performance gate's work-done part, then activate the release and load the upkeep job
 install: build check bench-work
-    target/release/babylon install
+    target/release/babylon install --launchd
+
+# Unload the upkeep job, then remove Babylon's hooks, job file and installed releases
+uninstall:
+    ~/.local/bin/babylon uninstall --launchd

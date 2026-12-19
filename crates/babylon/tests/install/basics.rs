@@ -31,10 +31,8 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
         "{release}"
     );
     let wrote = machine.wrote_job();
-    assert_eq!(
-        stdout,
-        format!("installed babylon 0.1.0 as release {release}\n{wrote}{NO_PREVIOUS}")
-    );
+    let installed = format!("installed babylon 0.1.0 as release {release}\n");
+    assert_eq!(stdout, format!("{installed}{wrote}{NO_PREVIOUS}"));
     assert_no_scratch(home);
 
     let after = home.files();
@@ -59,6 +57,8 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
             format!("created {BACKUP}"),
             format!("created {RECORD}"),
             format!("created {SNAPSHOT}"),
+            // Upkeep's folder, for the job's output: launchd does not make it.
+            "created .local/state/babylon/upkeep".to_string(),
             "created Library".to_string(),
             "created Library/LaunchAgents".to_string(),
             format!("created {}", job_file(home)),
@@ -173,6 +173,8 @@ fn uninstall_leaves_the_settings_as_they_were_and_removes_what_install_added() {
             "created .local/state".to_string(),
             "created .local/state/babylon".to_string(),
             format!("created {BACKUP}"),
+            // Like the state folder above it, upkeep's folder stays.
+            "created .local/state/babylon/upkeep".to_string(),
             // The folder launchd reads stays: other programs' jobs live
             // there too. The job file itself is gone.
             "created Library".to_string(),

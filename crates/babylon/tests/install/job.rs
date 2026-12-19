@@ -122,6 +122,8 @@ pub fn assert_job_file(machine: &Machine) {
             "Label": label(machine.home.path()),
             "ProgramArguments": [format!("{home}/.local/bin/babylon"), "upkeep"],
             "RunAtLoad": true,
+            "StandardErrorPath": format!("{home}/.local/state/babylon/upkeep/job.log"),
+            "StandardOutPath": format!("{home}/.local/state/babylon/upkeep/job.log"),
             "StartInterval": 21600,
             "WatchPaths": [
                 format!("{home}/.local/bin"),

@@ -115,6 +115,10 @@ pub fn upkeep_job_text(home: &Path, checkout: &Path) -> String {
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
+	<key>StandardErrorPath</key>
+	<string>{home_text}/.local/state/babylon/upkeep/job.log</string>
+	<key>StandardOutPath</key>
+	<string>{home_text}/.local/state/babylon/upkeep/job.log</string>
 	<key>StartInterval</key>
 	<integer>21600</integer>
 	<key>WatchPaths</key>
