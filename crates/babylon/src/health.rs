@@ -25,6 +25,7 @@ use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
 use crate::upkeep;
 
 mod claude_code;
+mod upkeep_job;
 
 pub use claude_code::version_of;
 
@@ -153,6 +154,11 @@ pub const CHECKS: &[Check] = &[
         name: "claude-code-version",
         at_session_start: true,
         run: claude_code::claude_code_version,
+    },
+    Check {
+        name: "upkeep-job",
+        at_session_start: true,
+        run: upkeep_job::upkeep_job,
     },
 ];
 
@@ -734,7 +740,8 @@ mod tests {
                 "hooks",
                 "registry",
                 "installed-build",
-                "claude-code-version"
+                "claude-code-version",
+                "upkeep-job"
             ]
         );
     }

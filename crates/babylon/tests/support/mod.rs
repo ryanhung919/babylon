@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -61,6 +62,72 @@ pub const MANAGED_HOOKS: &str = r#"{
   }
 }
 "#;
+
+/// The label of the upkeep job of `home`, worked out here by the rule and
+/// not by Babylon: the prefix, then the home's path with each `/` as a `.`,
+/// letters, digits, `_` and `-` as themselves, and any other byte as `%`
+/// and two hexadecimal digits.
+pub fn upkeep_label(home: &Path) -> String {
+    let mut label = String::from("dev.babylon.upkeep");
+    for byte in home.as_os_str().as_bytes() {
+        if *byte == b'/' {
+            label.push('.');
+        } else if byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-' {
+            label.push(char::from(*byte));
+        } else {
+            label.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    label
+}
+
+/// The upkeep job file of `home`, as a path inside it.
+pub fn upkeep_job_file(home: &Path) -> String {
+    format!("Library/LaunchAgents/{}.plist", upkeep_label(home))
+}
+
+/// The upkeep job file `babylon install` writes for `home` and `checkout`,
+/// written out by hand. Both paths must hold nothing XML would escape.
+pub fn upkeep_job_text(home: &Path, checkout: &Path) -> String {
+    let home_text = home.to_str().expect("UTF-8");
+    let checkout_text = checkout.to_str().expect("UTF-8");
+    assert!(
+        !format!("{home_text}{checkout_text}").contains(['&', '<', '>']),
+        "a path XML would escape"
+    );
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Babylon's upkeep job (ADR 0019). `babylon install` writes this file: do not edit it. -->
+<plist version="1.0">
+<dict>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>HOME</key>
+		<string>{home_text}</string>
+	</dict>
+	<key>Label</key>
+	<string>{label}</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{home_text}/.local/bin/babylon</string>
+		<string>upkeep</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StartInterval</key>
+	<integer>21600</integer>
+	<key>WatchPaths</key>
+	<array>
+		<string>{home_text}/.local/bin</string>
+		<string>{checkout_text}/.git/logs/HEAD</string>
+	</array>
+</dict>
+</plist>
+"#,
+        label = upkeep_label(home),
+    )
+}
 
 /// The end of the session-start notice when Babylon is broken and no
 /// previous release is kept. Written by hand.
@@ -332,8 +399,9 @@ impl Home {
     /// Makes this home one where Babylon is installed and healthy, as far as
     /// the session-start checks see: [`Home::installed_release`], plus the
     /// release's `statusline`, the stable symlinks `~/.local/bin/babylon`
-    /// and `~/.local/bin/statusline` leading into it, and user-level Claude
-    /// settings holding [`MANAGED_HOOKS`].
+    /// and `~/.local/bin/statusline` leading into it, user-level Claude
+    /// settings holding [`MANAGED_HOOKS`], and the upkeep job file install
+    /// writes for this home and `checkout`.
     pub fn healthy_install(&self, checkout: &Path) -> PathBuf {
         let record = self.installed_release(checkout);
         let release = format!(".local/share/babylon/releases/{RELEASE}");
@@ -347,6 +415,10 @@ impl Home {
             ".local/bin/statusline",
         );
         self.claude_settings(MANAGED_HOOKS);
+        self.write(
+            &upkeep_job_file(&self.root),
+            &upkeep_job_text(&self.root, checkout),
+        );
         record
     }
 

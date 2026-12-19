@@ -6,13 +6,12 @@
 //! the whole of it. What may go wrong around the job is in `job_failures`.
 
 use std::fs;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{DEADLINE, Machine, NO_PREVIOUS, ok};
-use crate::support::{Home, Outcome};
+use crate::support::{Home, Outcome, upkeep_job_file, upkeep_job_text};
 
 /// The folder launchd reads a user's own job files from.
 pub const AGENTS: &str = "Library/LaunchAgents";
@@ -20,27 +19,11 @@ pub const AGENTS: &str = "Library/LaunchAgents";
 /// Where Babylon keeps the text of the job file launchd was last given.
 pub const NOTE: &str = ".local/state/babylon/upkeep-job.loaded";
 
-/// The label of the upkeep job of `home`, worked out here by the rule and
-/// not by Babylon: the prefix, then the home's path with each `/` as a `.`,
-/// letters, digits, `_` and `-` as themselves, and any other byte as `%`
-/// and two hexadecimal digits.
-pub fn label(home: &Path) -> String {
-    let mut label = String::from("dev.babylon.upkeep");
-    for byte in home.as_os_str().as_bytes() {
-        if *byte == b'/' {
-            label.push('.');
-        } else if byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-' {
-            label.push(char::from(*byte));
-        } else {
-            label.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    label
-}
+pub use crate::support::upkeep_label as label;
 
 /// The job file of `home`, as a path inside it.
 pub fn job_file(home: &Home) -> String {
-    format!("{AGENTS}/{}.plist", label(home.path()))
+    upkeep_job_file(home.path())
 }
 
 /// The launchd domain the job of `home` belongs in: the login session of
@@ -148,6 +131,12 @@ pub fn assert_job_file(machine: &Machine) {
     );
     // launchd refuses a job file that others may write.
     assert_eq!(machine.home.mode(&job_file(&machine.home)), 0o644);
+    // Byte for byte what the tests' healthy homes hold, which is what the
+    // `upkeep-job` check compares with.
+    assert_eq!(
+        machine.home.read(&job_file(&machine.home)),
+        upkeep_job_text(machine.home.path(), &machine.checkout)
+    );
 }
 
 #[test]

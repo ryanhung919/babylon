@@ -51,10 +51,6 @@ pub struct Job {
 }
 
 /// How the job file on disk compares with what install would write.
-// For the `upkeep-job` check of `babylon doctor` (#52 part 2), which is
-// not written yet. `expect` fails the build once something uses this, so
-// the line cannot outlive its reason.
-#[expect(dead_code)]
 pub enum Standing {
     /// It holds exactly what install would write.
     AsWritten,
@@ -172,10 +168,6 @@ impl Job {
     /// file and starts no program, so a hook may call it. Nothing but a
     /// regular file is ever opened, and a file of another length is not
     /// read at all.
-    // For the `upkeep-job` check of `babylon doctor` (#52 part 2), which is
-    // not written yet. `expect` fails the build once something uses this, so
-    // the line cannot outlive its reason.
-    #[expect(dead_code)]
     pub fn standing(&self) -> Standing {
         let unreadable = |error: io::Error| {
             Standing::Unreadable(format!("cannot read {}: {error}", self.file.display()))

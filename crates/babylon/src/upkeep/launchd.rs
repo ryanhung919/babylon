@@ -90,15 +90,6 @@ impl Launchd {
         })
     }
 
-    /// The command that unloads the job `label`, for a person to paste.
-    // For the `upkeep-job` check of `babylon doctor` (#52 part 2), which is
-    // not written yet. `expect` fails the build once something uses this, so
-    // the line cannot outlive its reason.
-    #[expect(dead_code)]
-    pub fn unload_command(&self, label: &str) -> String {
-        format!("launchctl bootout {}/{label}", self.domain)
-    }
-
     /// Whether launchd has the job `label` loaded. Only the exit status of
     /// `launchctl print` is used: what it prints is no stable format.
     pub fn is_loaded(&self, label: &str) -> Result<bool, String> {
