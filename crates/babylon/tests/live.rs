@@ -61,6 +61,11 @@ const ASK_FOR_NOTICE: &str = "Does your context contain a notice from Babylon (a
                               additional context)? If it does, reply with that notice copied \
                               word for word. If it does not, reply with exactly: NO NOTICE";
 
+/// How many sessions the notice case starts at most before it decides the
+/// model never saw the notice. Only the model's reply is asked again: what
+/// the hook did is checked in every session.
+const NOTICE_SESSIONS: usize = 3;
+
 /// The contract fixtures the payload shapes are compared with.
 const FIXTURES: &str = "tests/fixtures/claude-code/2.1.352";
 
@@ -298,30 +303,102 @@ fn the_health_notice_reaches_the_model_when_a_check_fails() {
     // The symlinks check fails; the hook itself still runs.
     fs::remove_file(case.home.join(".local/bin/statusline")).expect("remove the symlink");
     let project = case.project();
-    let session = case.run_in(&project, &settings, ASK_FOR_NOTICE);
+    // What the hook did is read from each session's own events and must
+    // hold in every session. Whether the model quotes the notice is its
+    // own judgement, which can miss once though the notice was delivered,
+    // so only that is asked again.
+    let asked = quoted_within(NOTICE_SESSIONS, || {
+        let session = case.run_in(&project, &settings, ASK_FOR_NOTICE);
+        let responses = session.hook_responses("SessionStart");
+        let notice = responses
+            .iter()
+            .filter_map(|response| response["stdout"].as_str())
+            .find_map(|stdout| {
+                let output: Value = serde_json::from_str(stdout.trim()).ok()?;
+                output["hookSpecificOutput"]["additionalContext"]
+                    .as_str()
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| {
+                panic!("babylon hook gave no notice at session start: {responses:?}")
+            });
+        assert!(
+            notice.starts_with("Babylon is unhealthy (symlinks)"),
+            "{notice}"
+        );
+        session.assert_finished();
+        session.reply()
+    });
+    match asked {
+        Ok((sessions, reply)) => case.pass(&format!(
+            "the model quoted it in session {sessions} of at most {NOTICE_SESSIONS}: {}",
+            one_line(&reply)
+        )),
+        Err(replies) => panic!(
+            "the hook delivered the notice in each of {NOTICE_SESSIONS} sessions, but the model \
+             quoted it in none; it said: {}",
+            replies
+                .iter()
+                .enumerate()
+                .map(|(at, reply)| format!("{}. {}", at + 1, one_line(reply)))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        ),
+    }
+}
 
-    let responses = session.hook_responses("SessionStart");
-    let notice = responses
-        .iter()
-        .filter_map(|response| response["stdout"].as_str())
-        .find_map(|stdout| {
-            let output: Value = serde_json::from_str(stdout.trim()).ok()?;
-            output["hookSpecificOutput"]["additionalContext"]
-                .as_str()
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| panic!("babylon hook gave no notice at session start: {responses:?}"));
-    assert!(
-        notice.starts_with("Babylon is unhealthy (symlinks)"),
-        "{notice}"
+/// Whether a reply quotes Babylon's notice.
+fn quotes_notice(reply: &str) -> bool {
+    reply.contains("Babylon is unhealthy")
+}
+
+/// Asks `ask` for a reply at most `sessions` times, stopping at the first
+/// that quotes the notice. Gives that reply and how many were asked for, or
+/// every reply when none quoted it.
+fn quoted_within(
+    sessions: usize,
+    mut ask: impl FnMut() -> String,
+) -> Result<(usize, String), Vec<String>> {
+    let mut replies = Vec::new();
+    for asked in 1..=sessions {
+        let reply = ask();
+        if quotes_notice(&reply) {
+            return Ok((asked, reply));
+        }
+        replies.push(reply);
+    }
+    Err(replies)
+}
+
+/// Not live: the notice case's asking again, over replies written by hand.
+#[test]
+fn the_notice_case_asks_again_until_a_reply_quotes_the_notice() {
+    let quoted = "Babylon is unhealthy (symlinks): a symlink is missing.";
+    let over = |replies: &[&str]| {
+        let mut asked = 0;
+        let result = quoted_within(3, || {
+            asked += 1;
+            replies[asked - 1].to_string()
+        });
+        (result, asked)
+    };
+
+    assert_eq!(over(&[quoted]), (Ok((1, quoted.to_string())), 1));
+    assert_eq!(
+        over(&["NO NOTICE", quoted, "never asked"]),
+        (Ok((2, quoted.to_string())), 2)
     );
-    let reply = session.reply();
-    assert!(
-        reply.contains("Babylon is unhealthy"),
-        "the model did not see the notice {notice:?}; it said: {reply}"
+    assert_eq!(
+        over(&["NO NOTICE", "I see nothing", "NO NOTICE", "never asked"]),
+        (
+            Err(vec![
+                "NO NOTICE".to_string(),
+                "I see nothing".to_string(),
+                "NO NOTICE".to_string()
+            ]),
+            3
+        )
     );
-    session.assert_finished();
-    case.pass(&format!("the model quoted it: {}", one_line(&reply)));
 }
 
 // ---------------------------------------------------------------------------

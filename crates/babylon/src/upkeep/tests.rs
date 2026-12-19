@@ -1,0 +1,450 @@
+//! The time limit, the second attempt and what upkeep records of a failing
+//! suite, tested here rather than through the binary: the binary's limit
+//! is twenty minutes, its wait one minute and its retry limit five, and
+//! nothing outside it can shorten them, so no setting a test could use
+//! reaches the owner's upkeep. `upkeep_within` is `babylon upkeep` with
+//! those times as values; its tests set up a scratch home as the binary's
+//! tests do.
+
+use super::*;
+use crate::testing::Temp;
+
+/// A scratch checkout whose `justfile` is `justfile`, committed.
+fn checkout(temp: &Temp, justfile: &str) -> (PathBuf, String) {
+    let checkout = temp.join("checkout");
+    temp.write("checkout/justfile", justfile);
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", temp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&checkout)
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).expect("UTF-8")
+    };
+    git(&["init", "--quiet", "--initial-branch=main"]);
+    git(&["add", "--all"]);
+    git(&[
+        "-c",
+        "user.name=Babylon Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--quiet",
+        "--message",
+        "a stand-in suite",
+    ]);
+    let commit = git(&["rev-parse", "HEAD"]).trim().to_string();
+    (checkout, commit)
+}
+
+/// Upkeep's folders in a scratch home, the folders it finds programs in
+/// (the test's own `PATH` first, for `just`), and the pair it verifies
+/// with the installed commit of `checkout`.
+fn upkeep_in(temp: &Temp, checkout: PathBuf, commit: String) -> (Layout, Vec<PathBuf>, Observed) {
+    let layout = Layout::new(&temp.join("home"));
+    files::create_folder(&layout.folder, 0o700).expect("the upkeep folder");
+    let folders: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .chain(FIXED_FOLDERS.iter().map(PathBuf::from))
+        .collect();
+    let observed = Observed {
+        checkout,
+        commit,
+        pair: Pair {
+            release: "0.1.0-00000000000000ab".to_string(),
+            claude_code: "2.1.353".to_string(),
+        },
+    };
+    (layout, folders, observed)
+}
+
+/// Times no run reaches, a wait of `pause`, and a failed first attempt
+/// run again whatever it took.
+fn times(pause: Duration) -> Times {
+    Times {
+        limit: Limit {
+            run: Duration::from_secs(30),
+            grace: Duration::from_secs(1),
+        },
+        pause,
+        retried_within: Duration::from_secs(30),
+    }
+}
+
+/// A stand-in `live` recipe that adds a line to `runs` each time it
+/// runs, touches `started-<run>` and `ended-<run>` beside `runs` as the
+/// run starts and ends, leaves a file named for the run in the folder it
+/// runs in, sleeps `seconds`, and fails its first `fails` runs, naming the
+/// run.
+fn counting(runs: &Path, fails: usize, seconds: &str) -> String {
+    format!(
+        "live:\n    echo ran >> '{runs}'; n=$(( $(wc -l < '{runs}') )); touch \"{marks}/started-$n\"; \
+         touch \"left-by-run-$n\"; sleep {seconds}; \
+         if [ \"$n\" -le {fails} ]; then echo \"case lifecycle: run $n failed\"; \
+         touch \"{marks}/ended-$n\"; exit 1; fi; \
+         echo \"run $n passed\"; touch \"{marks}/ended-$n\"\n",
+        runs = runs.display(),
+        marks = runs.parent().expect("the scratch folder").display()
+    )
+}
+
+/// How many times the stand-in recipe ran, from the scratch folder's
+/// `runs` file.
+fn times_run(temp: &Temp) -> usize {
+    fs::read_to_string(temp.join("runs"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+/// When the stand-in recipe touched the mark `name`.
+fn marked(temp: &Temp, name: &str) -> SystemTime {
+    fs::metadata(temp.join(name))
+        .and_then(|meta| meta.modified())
+        .unwrap_or_else(|error| panic!("the mark {name}: {error}"))
+}
+
+/// Runs the stand-in suite that sleeps `seconds` a run and fails its first
+/// `fails` runs, given `times`.
+fn run_counting(fails: usize, seconds: &str, times: Times) -> (Temp, Layout, Ran) {
+    let temp = Temp::new();
+    let runs = temp.join("runs");
+    let (checkout, commit) = checkout(&temp, &counting(&runs, fails, seconds));
+    let (layout, folders, observed) = upkeep_in(&temp, checkout, commit);
+    let ran = run_suite(&layout, &folders, &observed, times).expect("the export");
+    (temp, layout, ran)
+}
+
+#[test]
+fn a_suite_that_passes_runs_once() {
+    let (temp, _layout, ran) = run_counting(0, "0", times(Duration::from_millis(100)));
+
+    assert!(ran.suite.result == Verdict::Passed);
+    assert_eq!((ran.attempts, times_run(&temp)), (1, 1));
+}
+
+#[test]
+fn a_suite_that_fails_once_then_passes_is_recorded_as_passed_from_the_same_clone() {
+    let (temp, layout, ran) = run_counting(1, "0", times(Duration::from_millis(100)));
+
+    assert!(ran.suite.result == Verdict::Passed);
+    assert_eq!((ran.suite.summary, ran.suite.log), (None, None));
+    assert_eq!(
+        ran.suite.first_failure.as_deref(),
+        Some("case lifecycle: run 1 failed")
+    );
+    assert_eq!((ran.attempts, times_run(&temp)), (2, 2));
+    // No new clone: the first run's file is still there for the second.
+    assert!(layout.export.join("left-by-run-1").exists());
+    let logged = fs::read_to_string(&layout.log).expect("the log");
+    for line in ["case lifecycle: run 1 failed", "run 2 passed"] {
+        assert!(logged.contains(line), "{line:?} not in {logged}");
+    }
+}
+
+#[test]
+fn a_suite_that_fails_twice_is_recorded_as_failed_with_the_second_run_s_summary_and_both_in_the_log()
+ {
+    let pause = Duration::from_secs(1);
+
+    let (temp, layout, ran) = run_counting(2, "0", times(pause));
+
+    // Measured between the runs, not around them: the clone and the two
+    // runs alone take longer than the wait.
+    let gap = marked(&temp, "started-2")
+        .duration_since(marked(&temp, "ended-1"))
+        .expect("the second run started after the first ended");
+    assert!(gap >= pause, "only {gap:?} between the runs");
+    assert!(ran.suite.result == Verdict::Failed);
+    assert_eq!(
+        ran.suite.summary.as_deref(),
+        Some("case lifecycle: run 2 failed")
+    );
+    assert_eq!(ran.suite.log.as_deref(), Some(layout.log.as_path()));
+    assert_eq!(ran.suite.first_failure, None);
+    assert_eq!((ran.attempts, times_run(&temp)), (2, 2));
+    assert!(layout.export.join("left-by-run-1").exists());
+    let logged = fs::read_to_string(&layout.log).expect("the log");
+    for line in [
+        "case lifecycle: run 1 failed",
+        "case lifecycle: run 2 failed",
+    ] {
+        assert!(logged.contains(line), "{line:?} not in {logged}");
+    }
+}
+
+#[test]
+fn a_first_attempt_that_ran_longer_than_the_retry_limit_before_failing_is_not_run_again() {
+    let quick = Times {
+        retried_within: Duration::from_millis(100),
+        ..times(Duration::from_millis(100))
+    };
+
+    let (temp, layout, ran) = run_counting(1, "0.5", quick);
+
+    assert!(ran.suite.result == Verdict::Failed);
+    assert_eq!(
+        ran.suite.summary.as_deref(),
+        Some("case lifecycle: run 1 failed")
+    );
+    assert_eq!((ran.attempts, times_run(&temp)), (1, 1));
+    let logged = fs::read_to_string(&layout.log).expect("the log");
+    assert!(
+        logged.contains("after running for more than 0.1 seconds, so it is not run again"),
+        "{logged}"
+    );
+}
+
+#[test]
+fn a_first_attempt_that_failed_within_the_retry_limit_is_run_again() {
+    let patient = Times {
+        retried_within: Duration::from_secs(10),
+        ..times(Duration::from_millis(100))
+    };
+
+    let (temp, _layout, ran) = run_counting(1, "0.5", patient);
+
+    assert!(ran.suite.result == Verdict::Passed);
+    assert_eq!((ran.attempts, times_run(&temp)), (2, 2));
+}
+
+/// Whether process `pid` is still running. One that has exited but not
+/// yet been waited for by its parent counts as gone.
+fn running(pid: &str) -> bool {
+    let output = Command::new("/bin/ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .expect("ps runs");
+    let state = String::from_utf8_lossy(&output.stdout);
+    !state.trim().is_empty() && !state.trim().starts_with('Z')
+}
+
+#[test]
+fn a_suite_past_its_limit_is_stopped_with_everything_it_started_recorded_as_failed_and_run_once() {
+    let temp = Temp::new();
+    let pid = temp.join("pid");
+    let runs = temp.join("runs");
+    // A `live` recipe that starts a program that ignores `SIGTERM` and
+    // runs for a minute, writes its process ID to `pid`, and waits for
+    // it.
+    let (checkout, commit) = checkout(
+        &temp,
+        &format!(
+            "live:\n    echo ran >> '{}'\n    sh -c 'trap \"\" TERM; sleep 60 & echo $! > {}; wait'\n",
+            runs.display(),
+            pid.display()
+        ),
+    );
+    let (layout, folders, observed) = upkeep_in(&temp, checkout, commit);
+    let limit = Limit {
+        run: Duration::from_millis(1500),
+        grace: Duration::from_millis(300),
+    };
+    let started = Instant::now();
+
+    let ran = run_suite(
+        &layout,
+        &folders,
+        &observed,
+        Times {
+            limit,
+            ..times(Duration::from_millis(100))
+        },
+    )
+    .expect("the export");
+
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(ran.suite.result == Verdict::Failed);
+    assert_eq!(
+        ran.suite.summary.as_deref(),
+        Some("the live suite did not finish within 1.5 seconds, so upkeep stopped it")
+    );
+    assert_eq!((ran.attempts, times_run(&temp)), (1, 1));
+    let pid = fs::read_to_string(&pid).expect("the recipe started its program");
+    let pid = pid.trim();
+    let stopping = Instant::now();
+    while running(pid) {
+        assert!(
+            stopping.elapsed() < Duration::from_secs(5),
+            "process {pid}, started by the suite, outlived it"
+        );
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Points `~/.local/bin/claude` at Claude Code `version`, as its installer
+/// does. Upkeep reads the version from the link and never runs it.
+fn claude_code(home: &Path, version: &str) {
+    let link = home.join(".local/bin/claude");
+    let _ = fs::remove_file(&link);
+    fs::create_dir_all(home.join(".local/bin")).expect("the bin folder");
+    std::os::unix::fs::symlink(
+        home.join(".local/share/claude/versions").join(version),
+        &link,
+    )
+    .expect("the claude symlink");
+}
+
+/// A scratch home with release 0.1.0-00000000000000ab installed from the
+/// stand-in checkout's commit, and Claude Code 2.1.353; the stand-in suite
+/// sleeps nothing and fails its first `fails` runs.
+fn installed(temp: &Temp, fails: usize) -> PathBuf {
+    let (checkout, commit) = checkout(temp, &counting(&temp.join("runs"), fails, "0"));
+    temp.write(
+        "home/.local/state/babylon/install.toml",
+        &format!(
+            "checkout = \"{}\"\ninstallation_id = \"0.1.0-00000000000000ab.00000000000000a1\"\n\
+             version = \"0.1.0\"\ncommit = \"{commit}\"\n",
+            checkout.display()
+        ),
+    );
+    let home = temp.join("home");
+    claude_code(&home, "2.1.353");
+    home
+}
+
+/// The upkeep record's text.
+fn record_text(home: &Path) -> String {
+    fs::read_to_string(home.join(".local/state/babylon/upkeep.toml")).expect("the upkeep record")
+}
+
+#[test]
+fn upkeep_records_a_suite_that_fails_twice_as_failed_with_the_second_run_s_summary() {
+    let temp = Temp::new();
+    let home = installed(&temp, 2);
+
+    let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
+
+    let log = home.join(".local/state/babylon/upkeep/live.log");
+    assert_eq!(
+        said,
+        format!(
+            "upkeep: the live suite failed twice on Claude Code 2.1.353 with release \
+             0.1.0-00000000000000ab: case lifecycle: run 2 failed; log in {}\n",
+            log.display()
+        )
+    );
+    let text = record_text(&home);
+    for line in [
+        "result = \"failed\"".to_string(),
+        "summary = \"case lifecycle: run 2 failed\"".to_string(),
+        format!("log = \"{}\"", log.display()),
+    ] {
+        assert!(text.contains(&line), "{line:?} not in {text}");
+    }
+    assert!(!text.contains("first_failure"), "{text}");
+}
+
+#[test]
+fn upkeep_keeps_a_pass_on_the_second_attempt_with_the_first_failure_and_a_log_the_next_run_leaves()
+{
+    let temp = Temp::new();
+    let home = installed(&temp, 1);
+    let kept = home.join(".local/state/babylon/upkeep/live-retried.log");
+
+    let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
+
+    assert_eq!(
+        said,
+        format!(
+            "upkeep: the live suite passed on Claude Code 2.1.353 with release \
+             0.1.0-00000000000000ab, on its second attempt; the first failed: case lifecycle: \
+             run 1 failed; log of both in {}\n",
+            kept.display()
+        )
+    );
+    let text = record_text(&home);
+    for line in [
+        "result = \"passed\"".to_string(),
+        "first_failure = \"case lifecycle: run 1 failed\"".to_string(),
+        format!("retried_log = \"{}\"", kept.display()),
+    ] {
+        assert!(text.contains(&line), "{line:?} not in {text}");
+    }
+    let first = fs::read_to_string(&kept).expect("the kept log");
+    for line in ["case lifecycle: run 1 failed", "run 2 passed"] {
+        assert!(first.contains(line), "{line:?} not in {first}");
+    }
+
+    // A new Claude Code version: the suite runs again, and passes at once.
+    claude_code(&home, "2.1.354");
+    let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
+
+    assert_eq!(
+        said,
+        "upkeep: the live suite passed on Claude Code 2.1.354 with release \
+         0.1.0-00000000000000ab\n"
+    );
+    let text = record_text(&home);
+    assert!(text.contains("result = \"passed\""), "{text}");
+    assert!(
+        !text.contains("first_failure") && !text.contains("retried_log"),
+        "{text}"
+    );
+    assert_eq!(fs::read_to_string(&kept).expect("the kept log"), first);
+    let logged = fs::read_to_string(home.join(".local/state/babylon/upkeep/live.log"));
+    assert!(logged.expect("the log").contains("run 3 passed"));
+}
+
+/// A program run by `sh`, in a folder that exists.
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]).stdin(Stdio::null());
+    command
+}
+
+#[test]
+fn a_program_that_ends_during_the_last_wait_before_the_limit_has_exited() {
+    // Shorter than one look at the program, so the only look after the
+    // first comes at the limit itself.
+    let limit = Limit {
+        run: POLL / 2,
+        grace: Duration::from_secs(30),
+    };
+    let mut exited = 0;
+    for _ in 0..20 {
+        match run_within(&mut shell("exit 3"), limit).expect("sh runs") {
+            Ended::Exited(status) => {
+                assert_eq!(status.code(), Some(3));
+                exited += 1;
+            }
+            Ended::Stopped => {}
+        }
+    }
+    // Without the last look every one of these is stopped; a loaded
+    // machine may still be too slow to start `sh` for a few.
+    assert!(exited >= 10, "only {exited} of 20 were seen to exit");
+}
+
+#[test]
+fn the_grace_ends_as_soon_as_the_stopped_group_is_gone() {
+    let limit = Limit {
+        run: Duration::from_millis(300),
+        grace: Duration::from_secs(60),
+    };
+    let started = Instant::now();
+
+    let ended = run_within(&mut shell("exec sleep 120"), limit).expect("sh runs");
+
+    assert!(matches!(ended, Ended::Stopped));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_program_is_still_stopped_when_the_signals_cannot_be_sent() {
+    let limit = Limit {
+        run: Duration::from_millis(300),
+        grace: Duration::from_millis(300),
+    };
+    let started = Instant::now();
+
+    let ended = run_within_using(&mut shell("exec sleep 120"), limit, "/nonexistent/kill")
+        .expect("sh runs");
+
+    assert!(matches!(ended, Ended::Stopped));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}

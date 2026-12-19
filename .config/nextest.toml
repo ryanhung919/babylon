@@ -11,7 +11,8 @@
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
 # A live case waits up to four minutes for one headless Claude Code session
-# (`SESSION_DEADLINE` in tests/live.rs), so it gets ten minutes instead.
+# (`SESSION_DEADLINE` in tests/live.rs), and the notice case may start three
+# (`NOTICE_SESSIONS`), so a case gets fifteen minutes instead.
 [[profile.default.overrides]]
 filter = 'binary(live)'
-slow-timeout = { period = "60s", terminate-after = 10, grace-period = "10s" }
+slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
