@@ -176,11 +176,17 @@ configure_build_dir() {
     say "Cargo: added the central build directory to $config"
 }
 
-# 5. Git hooks: lefthook's pre-commit hook checks format and lint.
+# 5. Git hooks: lefthook's pre-commit hook checks format, lint and the
+# glossary; its commit-msg hook checks the message.
 activate_git_hooks() {
-    local hook
-    hook="$(git rev-parse --git-path hooks/pre-commit)"
-    if [ -f "$hook" ] && grep -q lefthook "$hook"; then
+    local name hook active=true
+    for name in pre-commit commit-msg; do
+        hook="$(git rev-parse --git-path "hooks/$name")"
+        if ! { [ -f "$hook" ] && grep -q lefthook "$hook"; }; then
+            active=false
+        fi
+    done
+    if [ "$active" = true ]; then
         say "Git hooks: already active"
         return
     fi
