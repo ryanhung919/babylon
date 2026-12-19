@@ -115,9 +115,16 @@ pub fn remove(home: &Path) -> Result<bool, String> {
 
 impl Job {
     /// The job for `home` whose installed build came from `checkout`. Errs
-    /// when a path cannot be written into a job file.
+    /// when a path cannot be written into a job file, and for a home of
+    /// `/`: its job file would go in the agents folder of every user.
     pub fn new(home: &Path, checkout: &Path) -> Result<Job, String> {
         let home = normal(home);
+        if home == Path::new("/") {
+            return Err(format!(
+                "the home is the root folder `/`, and its job file would go in /{AGENTS}, which \
+                 holds the jobs of every user"
+            ));
+        }
         let label = label(&home);
         let bin = home.join(".local/bin");
         let output = home.join(OUTPUT);
@@ -291,6 +298,23 @@ mod tests {
             Path::new("/tmp/scratch/Library/LaunchAgents/dev.babylon.upkeep.tmp.scratch.plist")
         );
         assert_eq!(job.label, "dev.babylon.upkeep.tmp.scratch");
+    }
+
+    #[test]
+    fn a_home_of_the_root_folder_is_refused() {
+        // Its job file would go in /Library/LaunchAgents, the folder of
+        // the jobs launchd runs for every user. Each spelling of `/` is
+        // the same home.
+        for home in ["/", "//", "/./"] {
+            match Job::new(Path::new(home), Path::new("/Users/ada/Projects/babylon")) {
+                Ok(job) => panic!("a job was made for {home}: {}", job.file.display()),
+                Err(problem) => assert_eq!(
+                    problem,
+                    "the home is the root folder `/`, and its job file would go in \
+                     /Library/LaunchAgents, which holds the jobs of every user"
+                ),
+            }
+        }
     }
 
     #[test]
