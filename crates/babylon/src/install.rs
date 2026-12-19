@@ -908,10 +908,78 @@ fn removed(path: &Path, result: io::Result<()>) -> Result<(), String> {
     }
 }
 
+/// The release `~/.local/bin/babylon` runs: the one the hooks run. `None`
+/// when that symlink is missing, is not Babylon's or names no release.
+pub fn active_release(home: &Path) -> Option<String> {
+    Layout::new(home).release_at(BINARIES[0]).ok().flatten()
+}
+
+/// What is wrong with the stable symlinks, one sentence each, for `babylon
+/// doctor` and the session-start notice. `babylon` and `statusline` must
+/// lead into one complete release. `babylon-previous` may be missing (a
+/// first install has nothing to go back to), but if it is there it must
+/// lead to a complete release, or the recovery command install printed
+/// does not work. A few `lstat` and `readlink` calls; nothing is opened.
+pub fn symlink_problems(home: &Path) -> Vec<String> {
+    let layout = Layout::new(home);
+    let mut problems = Vec::new();
+    let path = |name: &str| layout.bin.join(name).display().to_string();
+    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    match &active {
+        Some(release) => {
+            if let Some(missing) = layout.missing_from(release) {
+                problems.push(format!(
+                    "{} leads to release {release}, which is incomplete: {} is missing",
+                    path(BINARIES[0]),
+                    missing.display()
+                ));
+            }
+        }
+        None => problems.push(match layout.stable_symlink(BINARIES[0]) {
+            Ok(Standing::Nothing) => format!("{} does not exist", path(BINARIES[0])),
+            Ok(Standing::Foreign) => format!("{} is not Babylon's symlink", path(BINARIES[0])),
+            Ok(Standing::Ours) => format!(
+                "{} does not lead to the babylon of a release in {}",
+                path(BINARIES[0]),
+                layout.releases.display()
+            ),
+            Err(problem) => problem,
+        }),
+    }
+    if let Some(release) = &active {
+        let wanted = Path::new(release).join(BINARIES[1]);
+        if layout.leads_to(BINARIES[1]).ok().flatten().as_deref() != Some(wanted.as_path()) {
+            problems.push(format!(
+                "{} does not lead to the statusline of release {release}, which {} runs",
+                path(BINARIES[1]),
+                path(BINARIES[0])
+            ));
+        }
+    }
+    match layout.stable_symlink(PREVIOUS) {
+        Ok(Standing::Nothing) => {}
+        Ok(Standing::Ours) => {
+            let previous = layout.release_at(PREVIOUS).ok().flatten();
+            if previous.is_none_or(|previous| layout.missing_from(&previous).is_some()) {
+                problems.push(format!(
+                    "{} does not lead to a complete release, so `{RECOVER_BY_ROLLBACK}` would \
+                     not recover a broken release",
+                    path(PREVIOUS)
+                ));
+            }
+        }
+        Ok(Standing::Foreign) => {
+            problems.push(format!("{} is not Babylon's symlink", path(PREVIOUS)));
+        }
+        Err(problem) => problems.push(problem),
+    }
+    problems
+}
+
 /// The folders whose own Claude settings could register Babylon's hook a
 /// second time: the checkout and every project. Best effort: with an
 /// unreadable registry only the checkout is looked at.
-fn project_folders(checkout: &Path, home: &Path) -> Vec<PathBuf> {
+pub fn project_folders(checkout: &Path, home: &Path) -> Vec<PathBuf> {
     let mut folders = vec![checkout.to_path_buf()];
     if let Ok(projects) = Projects::load(checkout, home, SnapshotUse::LiveOnly) {
         folders.extend(projects.projects.into_iter().map(|project| project.path));

@@ -718,8 +718,20 @@ pub struct Elsewhere {
 /// Code merges those with the user-level file, so an entry there is a
 /// second registration of the same hook.
 pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> {
-    // A session started in the home directory reads the user-level file as
-    // its project file too; that is one registration, not two.
+    let mut found = Vec::new();
+    for path in project_files(home, folders) {
+        let events = registered_events(&path);
+        if !events.is_empty() {
+            found.push(Elsewhere { path, events });
+        }
+    }
+    found
+}
+
+/// Every project settings file in `folders` that exists, each once, leaving
+/// out the user-level file: a session started in the home directory reads
+/// that as its project file too, which is one registration, not two.
+fn project_files(home: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
     let user = fs::canonicalize(user_settings(home)).ok();
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut found = Vec::new();
@@ -732,11 +744,146 @@ pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> 
             if Some(&real) == user.as_ref() || seen.contains(&real) {
                 continue;
             }
-            let events = registered_events(&path);
             seen.push(real);
-            if !events.is_empty() {
-                found.push(Elsewhere { path, events });
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// The end of every way of writing Babylon's hook command that runs the
+/// stable symlink: the managed command string itself, and other spellings
+/// of it such as `/Users/<name>/.local/bin/babylon hook`.
+const ANY_FORM: &str = "/.local/bin/babylon hook";
+
+/// Something wrong with Babylon's hook entries in a settings file, for
+/// `babylon doctor` and the session-start notice.
+pub enum Finding {
+    /// The hook table's event has no managed hook entry.
+    Missing { event: &'static str },
+    /// The hook table's event has `count` managed hook entries, not one.
+    Repeated { event: &'static str, count: usize },
+    /// The event's managed hook entry is not written as the hook table
+    /// says: another matcher, timeout or failure rule.
+    Misshapen { event: &'static str },
+    /// A managed hook entry under an event the hook table does not have.
+    Stale { event: String },
+    /// A handler that runs Babylon's hook under another spelling of the
+    /// command, which no install, update or uninstall recognises as
+    /// Babylon's.
+    OtherForm { event: String, command: String },
+    /// A managed hook entry in a project's settings: a second registration
+    /// beside the user-level one.
+    Elsewhere { event: String, command: String },
+}
+
+/// Every handler in parsed settings: its event, its group, the handler and
+/// its command.
+fn handlers(settings: &Value) -> Vec<(&str, &Value, &Value, &str)> {
+    let mut found = Vec::new();
+    let events = settings.get("hooks").and_then(Value::as_object);
+    for (event, groups) in events.into_iter().flatten() {
+        for group in groups.as_array().into_iter().flatten() {
+            let handlers = group.get("hooks").and_then(Value::as_array);
+            for handler in handlers.into_iter().flatten() {
+                if let Some(command) = handler.get("command").and_then(Value::as_str) {
+                    found.push((event.as_str(), group, handler, command));
+                }
             }
+        }
+    }
+    found
+}
+
+/// Whether `command` runs Babylon's hook under a spelling other than the
+/// managed command string.
+fn is_other_form(command: &str) -> bool {
+    command != MANAGED_COMMAND && command.trim().ends_with(ANY_FORM)
+}
+
+/// Reads a settings file as JSON: `None` when it does not exist.
+fn read_settings(path: &Path) -> Result<Option<Value>, String> {
+    let Some(bytes) = files::read(path)? else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))
+}
+
+/// What is wrong with Babylon's hook entries in the user-level settings:
+/// every row of the hook table must have exactly one managed hook entry,
+/// written as the table says, and nothing else may run Babylon's hook. The
+/// error says why the file cannot be read.
+pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
+    let settings = read_settings(&user_settings(home))?.unwrap_or(Value::Null);
+    let all = handlers(&settings);
+    let mut findings = Vec::new();
+    for hook in HOOKS {
+        let mine: Vec<_> = all
+            .iter()
+            .filter(|(event, .., command)| *event == hook.event && *command == MANAGED_COMMAND)
+            .collect();
+        let wanted = as_value(&wanted_group(hook, MANAGED_COMMAND));
+        match mine.as_slice() {
+            [] => findings.push(Finding::Missing { event: hook.event }),
+            [(_, group, handler, _)] => {
+                let alone = group
+                    .get("hooks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|handlers| handlers.len() == 1);
+                let as_wanted = group.get("matcher") == wanted.get("matcher")
+                    && Some(*handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
+                    && (!alone || **group == wanted);
+                if !as_wanted {
+                    findings.push(Finding::Misshapen { event: hook.event });
+                }
+            }
+            more => findings.push(Finding::Repeated {
+                event: hook.event,
+                count: more.len(),
+            }),
+        }
+    }
+    for (event, .., command) in &all {
+        if *command == MANAGED_COMMAND && HOOKS.iter().all(|hook| hook.event != *event) {
+            findings.push(Finding::Stale {
+                event: event.to_string(),
+            });
+        } else if is_other_form(command) {
+            findings.push(Finding::OtherForm {
+                event: event.to_string(),
+                command: command.to_string(),
+            });
+        }
+    }
+    Ok(findings)
+}
+
+/// The project settings files in `folders` that run Babylon's hook in any
+/// spelling, with what each holds. A file that cannot be read as JSON is
+/// left out: what Claude Code makes of it is not Babylon's to report.
+pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<Finding>)> {
+    let mut found = Vec::new();
+    for path in project_files(home, folders) {
+        let Ok(Some(settings)) = read_settings(&path) else {
+            continue;
+        };
+        let findings: Vec<Finding> = handlers(&settings)
+            .into_iter()
+            .filter_map(|(event, .., command)| {
+                let (event, command) = (event.to_string(), command.to_string());
+                if command == MANAGED_COMMAND {
+                    Some(Finding::Elsewhere { event, command })
+                } else if is_other_form(&command) {
+                    Some(Finding::OtherForm { event, command })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !findings.is_empty() {
+            found.push((path, findings));
         }
     }
     found

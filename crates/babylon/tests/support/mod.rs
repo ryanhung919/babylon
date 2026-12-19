@@ -39,6 +39,29 @@ pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
 pub const RELEASE: &str = "0.1.0-00000000000000ab";
 pub const INSTALLATION: &str = "0.1.0-00000000000000ab.00000000000000a1";
 
+/// User-level Claude Code settings holding exactly Babylon's managed hook
+/// entries, as the spec's hook table asks for them. Written by hand.
+pub const MANAGED_HOOKS: &str = r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block" }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
 /// `text` with the nonce of the one installation identity in it replaced
 /// by `<nonce>`, so that an install record or a snapshot can be compared
 /// with text written by hand. The nonce differs from run to run; this
@@ -267,6 +290,27 @@ impl Home {
             checkout.display()
         );
         self.write(INSTALL_RECORD, &record)
+    }
+
+    /// Makes this home one where Babylon is installed and healthy, as far as
+    /// the session-start checks see: [`Home::installed_release`], plus the
+    /// release's `statusline`, the stable symlinks `~/.local/bin/babylon`
+    /// and `~/.local/bin/statusline` leading into it, and user-level Claude
+    /// settings holding [`MANAGED_HOOKS`].
+    pub fn healthy_install(&self, checkout: &Path) -> PathBuf {
+        let record = self.installed_release(checkout);
+        let release = format!(".local/share/babylon/releases/{RELEASE}");
+        self.write(&format!("{release}/statusline"), "statusline\n");
+        self.symlink(
+            &self.join(&format!("{release}/babylon")),
+            ".local/bin/babylon",
+        );
+        self.symlink(
+            &self.join(&format!("{release}/statusline")),
+            ".local/bin/statusline",
+        );
+        self.claude_settings(MANAGED_HOOKS);
+        record
     }
 
     /// Prepares a run of the copy [`Home::installed_release`] put in the

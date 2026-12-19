@@ -82,7 +82,7 @@ fn installed() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, REGISTRY);
-    home.installed_release(&checkout);
+    home.healthy_install(&checkout);
     home.git_repo("Projects/dragunov");
     home.write("Projects/dragunov/package.json", "{}\n");
     home.git_repo("SMU/x-men");
@@ -390,9 +390,26 @@ fn with_an_invalid_registry_hooks_use_the_snapshot_in_every_directory() {
         "Projects/scratch",
         "Projects/babylon",
     ] {
-        for name in TOOL_FIXTURES.iter().chain(&["session-start"]) {
+        for name in TOOL_FIXTURES {
             let out = hook(&home, fixture(&home, name, &home.join(dir)));
             assert_silent(&out, &format!("{name} in {dir}"));
+        }
+        // Degraded mode is a failed health check: a session start in scope
+        // gets the one-line notice (ADR 0016), and still exits 0.
+        let start = hook(&home, fixture(&home, "session-start", &home.join(dir)));
+        assert_eq!((start.code, start.stderr.as_str()), (Some(0), ""), "{dir}");
+        if dir == "Elsewhere/unrelated" {
+            assert_eq!(start.stdout, "", "session start in {dir}");
+        } else {
+            assert_eq!(start.stdout.lines().count(), 1, "{dir}: {}", start.stdout);
+            assert!(
+                start.stdout.contains("\"hookEventName\":\"SessionStart\"")
+                    && start
+                        .stdout
+                        .contains("Babylon is unhealthy (registry): degraded mode"),
+                "{dir}: {}",
+                start.stdout
+            );
         }
     }
 }

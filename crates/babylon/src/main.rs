@@ -8,6 +8,7 @@
 mod checkout;
 mod claude;
 mod files;
+mod health;
 mod hook;
 mod install;
 mod json_edit;
@@ -34,6 +35,7 @@ commands:
   why <path> [--json]                        say which project and worktree a path belongs to
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
+  doctor [--json]                            check Babylon's health and say what fixes it
   install                                    install this build and register its hooks
   uninstall                                  remove the hooks, then the installed build
   rollback                                   make the previous release the active one again
@@ -59,6 +61,9 @@ enum Command {
     Rm {
         id: String,
     },
+    Doctor {
+        json: bool,
+    },
     Install,
     Uninstall,
     Rollback,
@@ -81,6 +86,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // `doctor` exits 1 when a check fails, after printing its report.
+    if let Command::Doctor { json } = command {
+        return doctor(json);
+    }
     match run(command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
@@ -96,20 +105,24 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     };
     match first.to_str() {
         Some("--version") if rest.is_empty() => Ok(Command::Version),
-        Some("ls") => {
+        Some(name @ ("ls" | "doctor")) => {
             let mut json = false;
             for arg in rest {
                 match arg.to_str() {
                     Some("--json") if !json => json = true,
                     _ => {
                         return Err(format!(
-                            "unexpected argument `{}` for ls",
+                            "unexpected argument `{}` for {name}",
                             arg.to_string_lossy()
                         ));
                     }
                 }
             }
-            Ok(Command::Ls { json })
+            Ok(if name == "ls" {
+                Command::Ls { json }
+            } else {
+                Command::Doctor { json }
+            })
         }
         Some("why") => parse_why(rest),
         Some("add") => parse_add(rest),
@@ -266,9 +279,44 @@ fn run(command: Command) -> Result<(), String> {
         }
         // None of these honours the development override: what is
         // installed is found under the home directory alone.
+        // Run apart, by `main`.
+        Command::Doctor { .. } => Ok(()),
         Command::Install => print(&install::install(&home()?)?),
         Command::Uninstall => print(&install::uninstall(&home()?)?),
         Command::Rollback => print(&install::rollback(&home()?)?),
+    }
+}
+
+/// Runs `babylon doctor`: every health check, with what fixes each
+/// failure. Exit status 0 when all pass, 1 when any fails or the report
+/// cannot be written.
+fn doctor(json: bool) -> ExitCode {
+    let home = match home() {
+        Ok(home) => home,
+        Err(problem) => {
+            eprintln!("babylon: {problem}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // Like `ls`, `doctor` honours the development override when Babylon
+    // is not installed, to find the checkout.
+    let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    let context = health::doctor_context(home, dev_override.as_deref());
+    let outcomes = health::run(&context, false);
+    let report = if json {
+        health::render_json(&outcomes)
+    } else {
+        Ok(health::render_text(&outcomes))
+    };
+    match report.and_then(|report| print(&report)) {
+        Ok(()) if outcomes.iter().all(|outcome| outcome.passed) => ExitCode::SUCCESS,
+        Ok(()) => ExitCode::FAILURE,
+        Err(problem) => {
+            eprintln!("babylon: {problem}");
+            ExitCode::FAILURE
+        }
     }
 }
 

@@ -19,8 +19,9 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use crate::checkout;
+use crate::checkout::{self, Located};
 use crate::claude::{self, Parsed};
+use crate::health;
 use crate::projects::{Resolver, SnapshotUse};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
@@ -73,6 +74,9 @@ pub enum Tool {
 pub enum Decision {
     /// No objection, and nothing to say.
     Allow,
+    /// No objection, and one line for the agent: the session-start health
+    /// notice.
+    Notice(String),
 }
 
 impl Event {
@@ -127,31 +131,39 @@ pub fn main(args: &[OsString]) -> ExitCode {
 
     // Scope first: an operation that touches no project or greenfield
     // directory is none of Babylon's business, and nothing else is tried.
-    match in_scope(&event) {
-        Ok(true) => {}
-        Ok(false) => return claude::silent(),
+    let loaded = match load() {
+        Ok(loaded) => loaded,
         Err(problem) => {
             return fail(
                 Some(kind),
                 &format!("cannot tell whether this operation is in a project: {problem}"),
             );
         }
+    };
+    if !in_scope(&event, &loaded.resolver) {
+        return claude::silent();
     }
 
-    claude::answer(&decide(&event), kind)
+    claude::answer(&decide(&event, loaded), kind)
 }
 
-/// Whether any of the event's targets is in a project or a greenfield
-/// directory. The registry is found through the install record only: hooks
-/// never honour the development override (ADR 0009).
+/// What a hook reads before it can decide scope.
+struct Loaded {
+    home: PathBuf,
+    installed: Located,
+    resolver: Resolver,
+}
+
+/// Reads the registry, found through the install record only: hooks never
+/// honour the development override (ADR 0009).
 ///
 /// A valid live registry that differs from the last-known-good snapshot
 /// replaces it. While the live registry is invalid or unreadable, a
-/// compatible snapshot answers instead, and a target is judged by it. When neither can be used
-/// this fails, whatever the targets: without a registry nothing says where
-/// the projects root is or which repositories are listed, so no target can
-/// be shown to be outside every project.
-fn in_scope(event: &Event) -> Result<bool, String> {
+/// compatible snapshot answers instead. When neither can be used this
+/// fails, whatever the targets: without a registry nothing says where the
+/// projects root is or which repositories are listed, so no target can be
+/// shown to be outside every project.
+fn load() -> Result<Loaded, String> {
     let home = crate::home()?;
     let installed = checkout::locate_installation(&home)?;
     let resolver = Resolver::load(
@@ -174,17 +186,39 @@ fn in_scope(event: &Event) -> Result<bool, String> {
             checkout::why_untrusted(&installed)
         ),
     })?;
-    Ok(event.targets().iter().any(|target| {
+    Ok(Loaded {
+        home,
+        installed,
+        resolver,
+    })
+}
+
+/// Whether any of the event's targets is in a project or a greenfield
+/// directory, or in the Babylon checkout.
+fn in_scope(event: &Event, resolver: &Resolver) -> bool {
+    event.targets().iter().any(|target| {
         let resolution = resolver.resolve(target);
         resolution.project.is_some()
             || resolution.greenfield.is_some()
             || resolver.in_checkout(&resolution)
-    }))
+    })
 }
 
-/// Babylon's decision for an in-scope event. Nothing is decided yet.
-fn decide(_event: &Event) -> Decision {
-    Decision::Allow
+/// Babylon's decision for an in-scope event. A session start says, in
+/// one line, what is wrong with Babylon, if anything: only the checks cheap
+/// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
+fn decide(event: &Event, loaded: Loaded) -> Decision {
+    match event {
+        Event::SessionStart { .. } => {
+            let context =
+                health::hook_context(loaded.home, loaded.installed, loaded.resolver.source());
+            match health::notice(&health::run(&context, true)) {
+                Some(notice) => Decision::Notice(notice),
+                None => Decision::Allow,
+            }
+        }
+        Event::ToolUse { .. } => Decision::Allow,
+    }
 }
 
 /// The outcome of a failure: an enforcement event, or one whose kind is

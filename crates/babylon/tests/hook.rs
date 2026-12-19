@@ -70,7 +70,7 @@ fn installed() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, REGISTRY);
-    home.install_record(&checkout);
+    home.healthy_install(&checkout);
     home.git_repo("Projects/dragunov");
     home.write("Projects/dragunov/package.json", "{}\n");
     home.git_repo("SMU/x-men");
@@ -185,7 +185,7 @@ fn the_canonical_checkout_outside_the_root_and_its_worktrees_are_answered() {
     let home = Home::new();
     let checkout = home.git_repo("Dev/babylon");
     home.registry(&checkout, REGISTRY);
-    home.install_record(&checkout);
+    home.healthy_install(&checkout);
     let worktree = home.worktree(&checkout, "Trees/babylon-wt");
 
     for cwd in [&checkout, &worktree] {
