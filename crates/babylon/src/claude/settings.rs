@@ -368,26 +368,57 @@ fn whole(bytes: Option<&[u8]>) -> Result<&str, String> {
     Ok(text)
 }
 
+/// Filled in by an attempt of [`when_whole`] that found the settings file
+/// not whole.
+#[derive(Default)]
+struct NotWhole {
+    /// What the file held.
+    seen: Option<Vec<u8>>,
+}
+
+impl NotWhole {
+    /// Records that the file held `bytes` and was not whole.
+    fn saw(&mut self, bytes: Option<&[u8]>) {
+        self.seen = Some(bytes.unwrap_or_default().to_vec());
+    }
+}
+
 /// Runs `attempt`, and runs it again for as long as it reports that the
 /// settings file it read was not whole, up to [`SETTLE_WAIT`]. `attempt`
-/// reports that by setting the flag it is given before it returns its
-/// error.
-fn when_whole<T>(mut attempt: impl FnMut(&mut bool) -> Result<T, String>) -> Result<T, String> {
+/// reports that by calling [`NotWhole::saw`] before it returns its error.
+///
+/// When the wait runs out, the error says which it was. A file that
+/// changed meanwhile, or is empty as a program writing in place leaves
+/// it, may be another program's write in progress. A file that held the
+/// same text all along is damaged: no write is going to finish it.
+fn when_whole<T>(mut attempt: impl FnMut(&mut NotWhole) -> Result<T, String>) -> Result<T, String> {
     let started = Instant::now();
+    let mut first: Option<Vec<u8>> = None;
+    let mut changed = false;
     loop {
-        let mut not_whole = false;
+        let mut not_whole = NotWhole::default();
         let result = attempt(&mut not_whole);
         let Err(problem) = result else {
             return result;
         };
-        if !not_whole {
+        let Some(seen) = not_whole.seen else {
             return Err(problem);
-        }
+        };
+        let first = first.get_or_insert_with(|| seen.clone());
+        changed |= *first != seen;
         if started.elapsed() >= SETTLE_WAIT {
-            return Err(format!(
-                "{problem}; a file looks like that while another program is writing it, and \
-                 it was still not whole a second later, so it was left as it is"
-            ));
+            let blank = std::str::from_utf8(&seen).is_ok_and(|text| text.trim().is_empty());
+            return Err(if changed || blank {
+                format!(
+                    "{problem}; a file looks like that while another program is writing it, \
+                     and it was still not whole a second later, so it was left as it is"
+                )
+            } else {
+                format!(
+                    "{problem}; it was still the same a second later, so it is not a write in \
+                     progress but a damaged file, and it was left as it is"
+                )
+            });
         }
         thread::sleep(SETTLE_RETRY);
     }
@@ -629,7 +660,7 @@ pub fn check_registrable(home: &Path) -> Result<(), String> {
     when_whole(|not_whole| {
         let target = files::follow_symlinks(&path)?;
         let seen = files::read(&target)?;
-        let original = whole(seen.as_deref()).inspect_err(|_| *not_whole = true)?;
+        let original = whole(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
         let plan = plan_register(original, MANAGED_COMMAND)?;
         if seen
             .as_deref()
@@ -687,7 +718,7 @@ fn removable_at(path: &Path) -> Result<Vec<String>, String> {
     when_whole(|not_whole| {
         let target = files::follow_symlinks(path)?;
         let seen = files::read(&target)?;
-        let original = whole(seen.as_deref()).inspect_err(|_| *not_whole = true)?;
+        let original = whole(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
         let plan = plan_unregister(original, MANAGED_COMMAND)?;
         if seen
             .as_deref()
@@ -712,7 +743,7 @@ fn edit(
         files::update(path, backup, |bytes| {
             // An error here stops `update` before it writes anything, so a
             // file that is not whole never reaches the backup.
-            let original = whole(bytes).inspect_err(|_| *not_whole = true)?;
+            let original = whole(bytes).inspect_err(|_| not_whole.saw(bytes))?;
             let planned = plan(original, MANAGED_COMMAND)?;
             duplicates = planned.duplicates;
             // A missing file is not created just to hold `{}`.
@@ -1053,4 +1084,31 @@ pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that is not whole and changes while Babylon waits may be
+    /// another program's write in progress, so the refusal says so.
+    #[test]
+    fn a_file_that_keeps_changing_but_never_becomes_whole_may_be_a_write_in_progress() {
+        let mut writes = 0;
+        let result: Result<(), String> = when_whole(|not_whole| {
+            writes += 1;
+            let text = format!("{{\"half\": {writes}");
+            whole(Some(text.as_bytes()))
+                .inspect_err(|_| not_whole.saw(Some(text.as_bytes())))
+                .map(drop)
+        });
+        let problem = result.expect_err("never whole");
+        assert!(
+            problem.ends_with(
+                "; a file looks like that while another program is writing it, and it was \
+                 still not whole a second later, so it was left as it is"
+            ),
+            "{problem}"
+        );
+    }
 }

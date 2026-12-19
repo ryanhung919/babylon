@@ -793,6 +793,39 @@ fn an_empty_or_blank_settings_file_is_refused_with_nothing_changed() {
     assert_eq!(home.files(), before);
 }
 
+/// A file that is not JSON and does not change while Babylon waits is not
+/// a write in progress, so the refusal says the file is damaged instead of
+/// blaming another program.
+#[test]
+fn settings_that_stay_invalid_json_are_refused_as_damaged() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    let too_deep = "[".repeat(200);
+    for (text, error) in [
+        ("\u{feff}{}", "expected value at line 1 column 1"),
+        (
+            too_deep.as_str(),
+            "recursion limit exceeded at line 1 column 128",
+        ),
+    ] {
+        home.claude_settings(text);
+        let before = home.files();
+
+        let stderr = failed(machine.install());
+
+        assert_eq!(
+            stderr,
+            format!(
+                "babylon: cannot change the Claude Code settings {}: it is not valid JSON \
+                 ({error}); it was still the same a second later, so it is not a write in \
+                 progress but a damaged file, and it was left as it is\n",
+                home.join(SETTINGS).display()
+            )
+        );
+        assert_eq!(home.files(), before);
+    }
+}
+
 #[test]
 fn settings_emptied_by_a_program_that_then_writes_them_whole_are_waited_for() {
     let machine = Machine::with_owner_settings();
