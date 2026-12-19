@@ -1,7 +1,7 @@
 ---
 # Generated from docs/agents/roles.toml by scripts/sync_agents.py.
 name: implementer
-description: "Default agent for implementing one Babylon ticket end to end. Use for any ticket not claimed by implementer-core or implementer-routine, which today means #11, #12, #13, #15, #18, #19, #21, #24, #25, #26, #27, #30, #33, #35, #36, #37, #40, #41, #42, #43, #47, #48. Give it one ticket number."
+description: "Default agent for implementing one Babylon ticket end to end. Use for any ticket implementer-core does not claim. Give it one ticket number."
 model: opus
 effort: high
 isolation: worktree

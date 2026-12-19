@@ -1,7 +1,7 @@
 ---
 # Generated from docs/agents/roles.toml by scripts/sync_agents.py.
 name: merger
-description: "Merges one finished ticket branch into the integration branch during an implement-spec run. Give it the ticket branch and the integration branch."
+description: "Merges one ticket branch into the integration branch when that merge conflicts. The orchestrator makes clean merges itself. Give it the ticket branch and the integration branch."
 model: sonnet
 effort: medium
 ---

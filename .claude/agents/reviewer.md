@@ -15,7 +15,7 @@ You review one implemented Babylon ticket. You did not write the code and you ch
 4. Judge the change on three things:
    - **Acceptance criteria:** each one met or not, and whether a test actually shows it. A test that would pass with the behaviour missing does not count.
    - **Correctness:** defects you can state as a concrete input or state leading to a wrong result, a crash or a blocked agent. For hooks, check every failure path against ADR 0005.
-   - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test.
+   - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test, logic that re-implements something the base branch already has (name the existing function).
 
 Probe in a scratch home directory, never the real one. Before reporting, stop every process you started (stress runs, load generators, hung tests) and say so.
 

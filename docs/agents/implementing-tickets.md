@@ -8,11 +8,12 @@ The procedure every implementer agent follows. The orchestrating session picks t
 2. Read its parent epic, which holds the spec: the sections that bear on the ticket, plus Testing Decisions and Out of Scope.
 3. Read `GLOSSARY.md` and the ADRs the spec names. Use glossary terms in code, tests and messages.
 4. Confirm your worktree is based on the integration branch the orchestrator named, and reset onto it if not. Check the ticket's blockers are merged there. If not, stop and report.
-5. Look up current documentation with the `ctx7` CLI for any crate, Cargo feature or Claude Code hook behaviour you rely on. Do not write these from memory.
+5. Index your worktree with `codegraph init .` (about a second). Find code with `codegraph explore "<symbol names or a question>"`: it returns the relevant symbols' source, line-numbered, and what calls them. Read a file range only for what that leaves out.
+6. Look up current documentation with the `ctx7` CLI for any crate, Cargo feature or Claude Code hook behaviour you rely on. Do not write these from memory.
 
 ## While working
 
-- Budget your context. Read the ticket, the spec sections that bear on it and the code you will change, then start on tests. An implementer that reads the whole codebase first runs out before it writes anything. Commit each working step. If context runs low, stop at a passing commit and report **partly done** with what is left; do not hand the rest to a sub-agent of your own.
+- Budget your context. Read the ticket, the spec sections that bear on it and the symbols you will change, then start on tests. Epic 1's implementers that read whole files first ran out before writing anything. Commit each working step. If context runs low, stop at a passing commit and report **partly done** with what is left; do not hand the rest to a sub-agent of your own.
 
 - Work test-first with the `mattpocock-skills:tdd` skill. Test at the seam the spec names: the built binary run against a temporary home directory, or the pure render function for the statusline. Write expected results by hand, never derive them from the code under test.
 - Build only what the acceptance criteria ask for. A decision the ticket and spec leave open is the orchestrator's: stop and ask, do not guess.
@@ -38,8 +39,10 @@ The procedure every implementer agent follows. The orchestrating session picks t
 
 Babylon is a solo project: the owner and agents are its only contributors. The orchestrating session merges and pushes without asking.
 
-- After a ticket passes review, merge it into the integration branch and push that branch. No pull request is opened: nobody reviews one. CI runs on every push and is checked once, on the final commit.
-- An epic is complete when every ticket has merged, the final code review's findings are fixed, the integration branch is merged into `main` and pushed, CI passes on `main`, and the owner's local `main` matches `origin/main`. Then close each ticket with a comment naming the commit that resolved it, and remove the ticket worktrees and branches.
+- Before an epic starts, split any ticket whose acceptance criteria span more than one command or seam. Epic 1's #17 held four (self-test, previous release, rollback, installation identity) and took five implementer runs.
+- After a ticket passes review, merge it into the integration branch yourself: `git merge --no-ff`, then `just check`, then `git push`. Start a `merger` only when the merge conflicts. No pull request is opened: nobody reviews one. CI runs on `main` only and is checked on its final commit.
+- Code you write yourself gets a reviewer run before it merges, like any ticket.
+- An epic is complete when every ticket has merged, the final code review's findings are fixed, the integration branch is merged into `main` and pushed, CI passes on `main`, the owner's local `main` matches `origin/main`, and the installed build is `main`'s (`just install`, then `babylon doctor` reports healthy). Then close each ticket with a comment naming the commit that resolved it, and remove the ticket worktrees and branches.
 - Every implementer run is followed by a reviewer run. After a fix pass, review again when the fix touched concurrency, the hook path or the owner's settings, or when its author says it was not fully verified; otherwise a fix whose tests were shown to fail without it may merge on the first review.
 - A ticket that comes back from review, or stops on its context budget, continues on a new branch cut from the old one (`ticket/17-x-2`), in a fresh agent given the findings and the earlier agent's notes. Only the last branch is merged.
 - A ticket that fails review twice on one implementer is retaken by `implementer-core`.

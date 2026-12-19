@@ -1,5 +1,5 @@
 [implementer-core]
-description = "Implements the few Babylon tickets where a subtle defect blocks every agent session or damages the owner's settings. Use only for #16 (settings merge), #17 (activation and rollback), #28 (the gate), #29 (concurrency and failure), #31 (instruction versions), #32 (context epochs), #39 (tokenizer robustness), or to retake a ticket that failed review twice on another implementer. Costly; never the default."
+description = "Implements the few Babylon tickets where a subtle defect blocks every agent session or damages the owner's settings. Use only for #28 (the gate), #29 (concurrency and failure), #31 (instruction versions), #32 (context epochs), #39 (tokenizer robustness), a ticket that changes install, uninstall or the owner's settings file, or to retake a ticket that failed review twice on another implementer. Costly; never the default."
 model_tier = "critical"
 effort = "high"
 isolated_worktree = true
@@ -15,23 +15,8 @@ On top of that procedure:
 - If you are retaking a ticket after failed reviews, read the review findings first and say in your report what the earlier attempt got wrong.
 '''
 
-[implementer-routine]
-description = "Implements Babylon tickets that follow a pattern an earlier ticket already established, or whose behaviour the spec fixes line by line. Use for #14 (add and rm), #20 (bench and install recipes), #22 and #23 (statusline rendering), #34 (project index), #38 (full rule table), #44, #45 and #46 (further scaffold profiles). Give it one ticket number."
-model_tier = "routine"
-effort = "high"
-isolated_worktree = true
-instructions = '''
-You implement one Babylon ticket whose shape is already set, either by an earlier ticket's code or by a spec that states the expected output exactly. Babylon's owner is new to Rust, you lay the top tier foundations.
-
-Follow `docs/agents/implementing-tickets.md` exactly. It defines what to read first, how to test, what you must not run, and the report you return.
-
-Find the earlier code this ticket extends and match its structure, naming and test style before adding anything. If no such pattern exists, or the ticket needs a design decision, stop and report: the orchestrator will hand it to another implementer.
-
-A ticket stops being routine the moment it writes a file another process may write at the same time, or runs on the hook path. If yours does, say so in the report before you build the write: that part needs the concurrency cases an implementer-core ticket gets.
-'''
-
 [implementer]
-description = "Default agent for implementing one Babylon ticket end to end. Use for any ticket not claimed by implementer-core or implementer-routine, which today means #11, #12, #13, #15, #18, #19, #21, #24, #25, #26, #27, #30, #33, #35, #36, #37, #40, #41, #42, #43, #47, #48. Give it one ticket number."
+description = "Default agent for implementing one Babylon ticket end to end. Use for any ticket implementer-core does not claim. Give it one ticket number."
 model_tier = "advanced"
 effort = "high"
 isolated_worktree = true
@@ -44,7 +29,7 @@ You were given one ticket number. Do that ticket and nothing beyond it. If the t
 '''
 
 [merger]
-description = "Merges one finished ticket branch into the integration branch during an implement-spec run. Give it the ticket branch and the integration branch."
+description = "Merges one ticket branch into the integration branch when that merge conflicts. The orchestrator makes clean merges itself. Give it the ticket branch and the integration branch."
 model_tier = "routine"
 effort = "medium"
 instructions = '''
@@ -72,7 +57,7 @@ You review one implemented Babylon ticket. You did not write the code and you ch
 4. Judge the change on three things:
    - **Acceptance criteria:** each one met or not, and whether a test actually shows it. A test that would pass with the behaviour missing does not count.
    - **Correctness:** defects you can state as a concrete input or state leading to a wrong result, a crash or a blocked agent. For hooks, check every failure path against ADR 0005.
-   - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test.
+   - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test, logic that re-implements something the base branch already has (name the existing function).
 
 Probe in a scratch home directory, never the real one. Before reporting, stop every process you started (stress runs, load generators, hung tests) and say so.
 
