@@ -17,6 +17,7 @@ mod concurrency;
 mod damage;
 mod identity;
 mod job;
+mod job_failures;
 mod project_settings;
 mod refusals;
 mod rollback;
