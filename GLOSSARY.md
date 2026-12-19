@@ -132,3 +132,11 @@ _Avoid_: Manifest, project list
 **Managed hook entry**:
 A hook registration in provider configuration whose command exactly matches one in Babylon's canonical hook table. Only managed entries are added, updated or removed by install and uninstall.
 _Avoid_: Babylon hook, owned hook
+
+**Upkeep**:
+The work that keeps an installed Babylon verified without anyone running a command: `babylon upkeep`, started by a launchd job, runs the live suite whenever the installed release or the Claude Code version changes and records the result. Upkeep never installs.
+_Avoid_: Maintenance, auto-update, self-update
+
+**Upkeep record**:
+The file under `~/.local/state/babylon/` where upkeep keeps what it found: the pair of installed release and Claude Code version the live suite last passed or failed on, and whether the checkout's commit builds the same as the installed one.
+_Avoid_: Verified-version file
