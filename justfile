@@ -112,4 +112,13 @@ install: build check bench-work
 
 # Unload the upkeep job, then remove Babylon's hooks, job file and installed releases
 uninstall:
-    ~/.local/bin/babylon uninstall --launchd
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # After a plain `babylon uninstall` the installed program is gone, but
+    # launchd may still hold the job: the checkout's build unloads it then.
+    babylon="${HOME}/.local/bin/babylon"
+    if [[ ! -x "${babylon}" ]]; then
+        cargo build -p babylon --release --locked
+        babylon="{{ justfile_directory() }}/target/release/babylon"
+    fi
+    "${babylon}" uninstall --launchd

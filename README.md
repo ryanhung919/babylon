@@ -50,7 +50,7 @@ When `rustup` is installed for the first time, its installer also adds one line,
 | `just bench-baseline` | Records the current measurements as the new baseline. Run it only when a change to the hook's cost is deliberate, then commit the file. |
 | `just live` | Runs the live suite against the installed Claude Code. It costs tokens, so `just check` never runs it (see [The live suite](#the-live-suite)). |
 | `just install` | Builds a release, runs `just check` and the instructions-and-memory part of the performance gate, then runs `target/release/babylon install --launchd`, which also loads the upkeep job (see [Installing and uninstalling](#installing-and-uninstalling)). Any step failing stops the rest. It does not gate on time. |
-| `just uninstall` | Runs `~/.local/bin/babylon uninstall --launchd`: unloads the upkeep job, then removes everything install added. |
+| `just uninstall` | Runs `~/.local/bin/babylon uninstall --launchd`, or the checkout's `target/release/babylon` (building it) when Babylon is no longer installed, so a job launchd still holds is unloaded even then: unloads the upkeep job, then removes everything install added. |
 
 Run `just` on its own to list the recipes.
 
