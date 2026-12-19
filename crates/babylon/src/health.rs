@@ -37,7 +37,9 @@ pub const VERIFIED: &str = "config/claude-code-verified.txt";
 const DOCTOR: &str = "~/.local/bin/babylon doctor";
 
 /// The tools working on Babylon needs, besides Claude Code: the ones `just
-/// setup` installs, and the two it needs already there.
+/// setup` installs, and the two it needs already there. `just setup` also
+/// installs `hyperfine`, but no recipe or check runs it, so it is not
+/// required.
 const TOOLS: &[&str] = &[
     "git",
     "just",
@@ -45,7 +47,6 @@ const TOOLS: &[&str] = &[
     "cargo",
     "cargo-nextest",
     "lefthook",
-    "hyperfine",
 ];
 
 /// The tools `just setup` cannot install: the owner does.

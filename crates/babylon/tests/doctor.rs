@@ -17,6 +17,8 @@ use support::{BROKEN_ROLLBACK, BROKEN_UNINSTALL, Home, INSTALL_RECORD, Outcome, 
 const REGISTRY: &str = "projects_root = \"~/Projects\"\n";
 
 /// The tools `doctor` looks for besides `claude`, written out by hand.
+/// `hyperfine` is not one: `just setup` installs it, but nothing Babylon
+/// runs needs it, so a healthy machine may lack it.
 const TOOLS: &[&str] = &[
     "git",
     "just",
@@ -24,7 +26,6 @@ const TOOLS: &[&str] = &[
     "cargo",
     "cargo-nextest",
     "lefthook",
-    "hyperfine",
 ];
 
 const DEADLINE: Duration = Duration::from_secs(30);
