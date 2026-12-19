@@ -1,11 +1,15 @@
 //! `babylon upkeep` and the checks that read its record (ADR 0019).
 //!
 //! Every test runs upkeep against a stand-in checkout: a scratch git
-//! repository whose `justfile` has a `live` recipe that only leaves a mark
+//! repository whose `justfile` has a `live` recipe that only leaves marks
 //! in the scratch home, and passes, fails or waits as files in that home
-//! say. No test starts a real Claude Code session: the Claude Code version
-//! comes from a stand-in `~/.local/bin/claude` symlink into a `versions`
-//! folder, and `PATH` holds only the real `just` and the system folders.
+//! say. Like the real recipe it needs a `.git` (it asks git for the commit
+//! it runs on) and the `PATH` and Claude Code version upkeep gives it. No
+//! test starts a real Claude Code session: `~/.local/bin/claude` is a
+//! symlink into a `versions` folder, as Claude Code's installer makes it,
+//! to a script that only prints its version. Upkeep starts with only the
+//! system folders on `PATH`, as a launchd job does, and finds `just` in
+//! `~/.local/bin`.
 
 mod support;
 
@@ -13,7 +17,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use support::{Home, INSTALL_RECORD, INSTALLATION, Outcome, RELEASE};
@@ -27,13 +31,27 @@ const RECORD: &str = ".local/state/babylon/upkeep.toml";
 const OTHER_RELEASE: &str = "0.1.1-00000000000000cd";
 const OTHER_INSTALLATION: &str = "0.1.1-00000000000000cd.00000000000000b2";
 
+/// The `PATH` a launchd job starts with.
+const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
 /// The stand-in `live` recipe. It appends the stamp file of the folder it
-/// runs in to `~/live-runs`, then fails when `~/live-fails` exists, and
-/// waits while `~/live-holds` exists.
+/// runs in to `~/live-runs` and the commit git sees there to
+/// `~/live-commits`, writes down the `PATH`, `BABYLON_LIVE_CLAUDE_VERSION`
+/// and `claude --version` it was given, then fails when `~/live-fails`
+/// exists, and waits while `~/live-holds` exists.
 const JUSTFILE: &str = "live:\n    cat stamp.txt >> \"$HOME/live-runs\"\n    \
+                        git rev-parse HEAD >> \"$HOME/live-commits\"\n    \
+                        printf '%s\\n' \"$PATH\" > \"$HOME/live-path\"\n    \
+                        printf '%s\\n' \"${BABYLON_LIVE_CLAUDE_VERSION:-unset}\" \
+                        > \"$HOME/live-version\"\n    \
+                        claude --version > \"$HOME/live-claude\"\n    \
                         test ! -e \"$HOME/live-fails\" || { echo \"case lifecycle: the tool call \
                         did not run\"; exit 1; }\n    \
                         while [ -e \"$HOME/live-holds\" ]; do sleep 0.05; done\n";
+
+/// When every commit of the stand-in checkout was made, long before any
+/// test runs: an export that kept commit times would show it.
+const COMMITTED_AT: &str = "2020-01-01T00:00:00Z";
 
 /// A scratch home with Babylon installed from the stand-in checkout's
 /// first commit, whose stamp reads `installed`, and Claude Code 2.1.353.
@@ -58,8 +76,7 @@ impl Machine {
         home.write("Projects/babylon/README.md", "Babylon\n");
         home.healthy_install(&checkout);
         home.git_repo("Projects/dragunov");
-        let tools = home.folder("tools");
-        std::os::unix::fs::symlink(real_program("just"), tools.join("just")).expect("link just");
+        home.symlink(&real_program("just"), ".local/bin/just");
         let machine = Machine {
             installed: String::new(),
             home,
@@ -96,6 +113,8 @@ impl Machine {
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_DATE", COMMITTED_AT)
+            .env("GIT_COMMITTER_DATE", COMMITTED_AT)
             .current_dir(&self.checkout)
             .args(args)
             .output()
@@ -118,11 +137,14 @@ impl Machine {
     }
 
     /// Points `~/.local/bin/claude` at Claude Code `version`, as Claude
-    /// Code's own updater does.
+    /// Code's own updater does. The version is a script that prints it.
     fn claude_code(&self, version: &str) {
-        let target = self
-            .home
-            .write(&format!(".local/share/claude/versions/{version}"), "");
+        let relative = format!(".local/share/claude/versions/{version}");
+        let target = self.home.write(
+            &relative,
+            &format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
+        );
+        self.home.set_mode(&relative, 0o755);
         let _ = fs::remove_file(self.home.join(".local/bin/claude"));
         self.home.symlink(&target, ".local/bin/claude");
     }
@@ -139,22 +161,28 @@ impl Machine {
         assert!(status.success());
     }
 
+    /// Runs upkeep with only the system folders on `PATH`.
     fn upkeep(&self, args: &[&str]) -> Outcome {
+        self.upkeep_with_path(SYSTEM_PATH, args)
+    }
+
+    fn upkeep_with_path(&self, path: &str, args: &[&str]) -> Outcome {
         let mut all = vec!["upkeep"];
         all.extend_from_slice(args);
         self.home
             .babylon(all)
-            .env("PATH", self.path())
+            .env("PATH", path)
             .run_within(DEADLINE)
-    }
-
-    fn path(&self) -> String {
-        format!("{}:/usr/bin:/bin", self.home.join("tools").display())
     }
 
     /// The stamps the `live` recipe left, one for each run.
     fn runs(&self) -> Vec<String> {
-        fs::read_to_string(self.home.join("live-runs"))
+        self.lines("live-runs")
+    }
+
+    /// The lines of a file the `live` recipe wrote, none when it did not.
+    fn lines(&self, name: &str) -> Vec<String> {
+        fs::read_to_string(self.home.join(name))
             .unwrap_or_default()
             .lines()
             .map(str::to_string)
@@ -203,6 +231,23 @@ fn real_program(name: &str) -> PathBuf {
         .unwrap_or_else(|| panic!("{name} is not on the test's PATH"))
 }
 
+fn seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs()
+}
+
+/// When `path` was last modified, in whole seconds since 1970.
+fn modified(path: &std::path::Path) -> u64 {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .expect("read the modification time")
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs()
+}
+
 #[track_caller]
 fn assert_succeeds(out: &Outcome, says: &str) {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
@@ -218,6 +263,7 @@ fn a_passing_suite_is_recorded_and_not_run_again_for_the_same_pair() {
 
     assert_succeeds(&first, "passed");
     assert_eq!(machine.runs(), ["installed"]);
+    assert_eq!(machine.lines("live-commits"), [machine.installed.as_str()]);
     let record = machine.home.read(RECORD);
     for line in [
         &format!("release = \"{RELEASE}\""),
@@ -304,13 +350,61 @@ fn the_suite_runs_in_an_export_of_the_installed_commit() {
         .home
         .write("Projects/babylon/stamp.txt", "uncommitted\n");
 
+    let started = seconds_now();
+
     assert_succeeds(&machine.upkeep(&[]), "passed");
 
     assert_eq!(machine.runs(), ["installed"]);
+    // The export is a checkout of its own, on the installed commit.
+    assert_eq!(machine.lines("live-commits"), [machine.installed.as_str()]);
     assert_eq!(
         machine.home.read("Projects/babylon/stamp.txt"),
         "uncommitted\n"
     );
+    // Its files are new, not dated as their commit was: a build tool that
+    // compares modification times builds them again.
+    let exported = machine
+        .home
+        .join(".local/state/babylon/upkeep/checkout/stamp.txt");
+    assert!(
+        modified(&exported) >= started,
+        "{exported:?} kept its commit time"
+    );
+
+    // A second run of a new pair gets a new export, not the old files.
+    thread::sleep(Duration::from_millis(1100));
+    let again = seconds_now();
+    machine.claude_code("2.1.354");
+    assert_succeeds(&machine.upkeep(&[]), "passed");
+    assert!(modified(&exported) >= again, "{exported:?} was reused");
+}
+
+#[test]
+fn the_suite_gets_a_path_of_its_own_and_the_claude_code_version_upkeep_read() {
+    let machine = Machine::new();
+    // Another `claude`, of another version, in a folder the caller had on
+    // `PATH`.
+    machine.home.write(
+        "elsewhere/claude",
+        "#!/bin/sh\necho '9.9.9 (Claude Code)'\n",
+    );
+    machine.home.set_mode("elsewhere/claude", 0o755);
+    let elsewhere = machine.home.join("elsewhere");
+    let inherited = format!("{SYSTEM_PATH}:{}", elsewhere.display());
+
+    assert_succeeds(&machine.upkeep_with_path(&inherited, &[]), "passed");
+
+    let home = machine.home.path().display();
+    assert_eq!(
+        machine.lines("live-path"),
+        [format!(
+            "{home}/.local/bin:{home}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:\
+             /usr/bin:/bin:/usr/sbin:/sbin:{}",
+            elsewhere.display()
+        )]
+    );
+    assert_eq!(machine.lines("live-version"), ["2.1.353"]);
+    assert_eq!(machine.lines("live-claude"), ["2.1.353 (Claude Code)"]);
 }
 
 #[test]
@@ -336,7 +430,7 @@ fn a_new_claude_code_version_or_a_new_release_makes_the_next_run_start_the_suite
 fn a_second_upkeep_while_one_runs_exits_at_once_without_running_the_suite() {
     let machine = Machine::new();
     machine.home.write("live-holds", "");
-    let first = machine.home.babylon(["upkeep"]).env("PATH", machine.path());
+    let first = machine.home.babylon(["upkeep"]).env("PATH", SYSTEM_PATH);
     let first = thread::spawn(move || first.run_within(DEADLINE));
     let started = Instant::now();
     while machine.runs().is_empty() {
@@ -351,7 +445,13 @@ fn a_second_upkeep_while_one_runs_exits_at_once_without_running_the_suite() {
     let second = machine.upkeep(&[]);
 
     assert!(second_started.elapsed() < Duration::from_secs(10));
-    assert_succeeds(&second, "another upkeep");
+    assert_succeeds(&second, "another upkeep is running");
+    let log = machine.home.join(".local/state/babylon/upkeep/live.log");
+    assert!(
+        second.stdout.contains(&log.display().to_string()),
+        "{second:?}"
+    );
+    assert!(second.stdout.contains("again when it ends"), "{second:?}");
     fs::remove_file(machine.home.join("live-holds")).expect("release the first");
     assert_succeeds(&first.join().expect("the first upkeep"), "passed");
     assert_eq!(machine.runs(), ["installed"]);

@@ -3,16 +3,18 @@
 //! the upkeep record.
 //!
 //! It never installs and never touches Claude Code's settings. It may start
-//! programs: git, to export the installed commit and to compare commits,
-//! and `just live` in that export. A failed suite is a result it records,
-//! not an error of its own: the session-start check reports it.
+//! programs: git, to clone the installed commit and to compare commits, and
+//! `just live` in that clone. A failed suite is a result it records, not an
+//! error of its own: the session-start check reports it.
 
 pub mod record;
 
 use std::fs::{self, File};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::process::{Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::checkout;
 use crate::files::{self, Lock};
@@ -23,9 +25,30 @@ use record::{Build, Pair, Record, Suite, Verdict};
 /// builds the same program as the commit before it.
 const BUILD_INPUTS: &[&str] = &["crates", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml"];
 
-/// The folders every macOS program may rely on. A launchd job's `PATH` is
-/// only these.
-const SYSTEM_FOLDERS: &[&str] = &["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+/// The folders upkeep looks for programs in, and the start of the `PATH`
+/// it gives the suite, after `~/.local/bin` and `~/.cargo/bin`: Homebrew's
+/// (where `just` and `cargo-nextest` are), then the folders every macOS
+/// program may rely on, which are all a launchd job's `PATH` holds.
+const FIXED_FOLDERS: &[&str] = &[
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+];
+
+/// How long the suite may run before upkeep stops it and records a
+/// failure. A full run takes a few minutes.
+const SUITE_LIMIT: Limit = Limit {
+    run: Duration::from_secs(20 * 60),
+    grace: Duration::from_secs(30),
+};
+
+/// The variable that names the Claude Code version the suite must run on.
+/// The `live` recipe passes it on to the suite, which fails a session that
+/// ran on another version.
+const VERSION_VARIABLE: &str = "BABYLON_LIVE_CLAUDE_VERSION";
 
 /// How long a failed pair is left alone before upkeep runs it again,
 /// unless asked with `--now`.
@@ -43,7 +66,8 @@ struct Layout {
     /// `~/.local/state/babylon/upkeep`: the folder locked while upkeep
     /// runs, holding the export and the log.
     folder: PathBuf,
-    /// The export of the installed commit the suite runs in.
+    /// The clone of the checkout, on the installed commit, that the suite
+    /// runs in.
     export: PathBuf,
     /// The output of the last suite run.
     log: PathBuf,
@@ -77,7 +101,11 @@ pub fn upkeep(home: &Path, now: bool) -> Result<String, String> {
     // Upkeep has a lock of its own: a suite takes minutes, and an install
     // must not wait for it.
     let Some(_lock) = Lock::try_take(&layout.folder)? else {
-        return Ok("upkeep: another upkeep is running, so this one did nothing\n".to_string());
+        return Ok(format!(
+            "upkeep: another upkeep is running, so this one did nothing; its suite writes to \
+             {}; run `babylon upkeep` again when it ends\n",
+            layout.log.display()
+        ));
     };
     let folders = program_folders(home);
     let mut said = Vec::new();
@@ -101,7 +129,7 @@ pub fn upkeep(home: &Path, now: bool) -> Result<String, String> {
             said.push(skip);
             break;
         }
-        let suite = run_suite(&layout, &folders, &observed)?;
+        let suite = run_suite(&layout, &folders, &observed, SUITE_LIMIT)?;
         said.push(match suite.result {
             Verdict::Passed => format!(
                 "the live suite passed on Claude Code {} with release {}",
@@ -222,9 +250,23 @@ fn record_build(
     )
 }
 
+/// How long a program may run, and how long it is given to stop once
+/// asked to.
+#[derive(Clone, Copy)]
+struct Limit {
+    run: Duration,
+    grace: Duration,
+}
+
 /// Exports the installed commit and runs `just live` in it, its output in
-/// the log. Errs only when the export cannot be made.
-fn run_suite(layout: &Layout, folders: &[PathBuf], observed: &Observed) -> Result<Suite, String> {
+/// the log, on the pair's Claude Code version, for at most `limit`. Errs
+/// only when the export cannot be made.
+fn run_suite(
+    layout: &Layout,
+    folders: &[PathBuf],
+    observed: &Observed,
+    limit: Limit,
+) -> Result<Suite, String> {
     export(layout, folders, observed)?;
     let log = File::create(&layout.log)
         .map_err(|error| format!("cannot write {}: {error}", layout.log.display()))?;
@@ -247,31 +289,95 @@ fn run_suite(layout: &Layout, folders: &[PathBuf], observed: &Observed) -> Resul
     let errors = log
         .try_clone()
         .map_err(|error| format!("cannot write {}: {error}", layout.log.display()))?;
-    let status = Command::new(&just)
+    let mut command = Command::new(&just);
+    command
         .arg("live")
         .current_dir(&layout.export)
         .env("PATH", joined(folders))
+        .env(VERSION_VARIABLE, &observed.pair.claude_code)
         .stdin(Stdio::null())
         .stdout(log)
-        .stderr(errors)
-        .status();
-    match status {
-        Ok(status) if status.success() => Ok(Suite {
+        .stderr(errors);
+    match run_within(&mut command, limit) {
+        Ok(Ended::Exited(status)) if status.success() => Ok(Suite {
             result: Verdict::Passed,
             summary: None,
             log: None,
             ..failed(String::new())
         }),
-        Ok(status) => Ok(failed(summary(&layout.log).unwrap_or_else(|| {
-            format!("`just live` failed ({status}) and printed nothing")
-        }))),
+        Ok(Ended::Exited(status)) => {
+            Ok(failed(summary(&layout.log).unwrap_or_else(|| {
+                format!("`just live` failed ({status}) and printed nothing")
+            })))
+        }
+        Ok(Ended::Stopped) => Ok(failed(format!(
+            "the live suite did not finish within {}, so upkeep stopped it",
+            spoken(limit.run)
+        ))),
         Err(error) => Ok(failed(format!("cannot run {}: {error}", just.display()))),
     }
 }
 
-/// Replaces the export with the files of the installed commit, as
-/// `git archive` gives them: no uncommitted change and no other branch
-/// reaches it.
+/// How a program run with [`run_within`] ended.
+enum Ended {
+    Exited(ExitStatus),
+    /// It ran past its limit and was stopped.
+    Stopped,
+}
+
+/// Runs `command` in a process group of its own. When it is still running
+/// after `limit.run`, the whole group is asked to stop (`SIGTERM`), given
+/// `limit.grace`, then killed (`SIGKILL`). The group matters: `just` starts
+/// `cargo nextest`, which starts the tests, which start Claude Code
+/// sessions; stopping only `just` would leave them running. `cargo nextest`
+/// puts each test in a group of its own and stops them itself when asked
+/// to, which is what the grace is for.
+fn run_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended> {
+    let mut child = command.process_group(0).spawn()?;
+    let started = Instant::now();
+    while started.elapsed() < limit.run {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Ended::Exited(status));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    // The group's ID is the child's process ID. The child is not waited for
+    // until the group has been killed: until then its ID cannot be given to
+    // another process, so the signals reach no one else.
+    let group = format!("-{}", child.id());
+    signal(&group, "TERM");
+    thread::sleep(limit.grace);
+    signal(&group, "KILL");
+    let _ = child.wait();
+    Ok(Ended::Stopped)
+}
+
+/// Sends `name` to the process or group `target` with `/bin/kill`. A target
+/// already gone is no error worth reporting.
+fn signal(target: &str, name: &str) {
+    let _ = Command::new("/bin/kill")
+        .args(["-s", name, "--", target])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// A limit as a person would say it: whole minutes, or else seconds.
+fn spoken(limit: Duration) -> String {
+    let seconds = limit.as_secs();
+    if seconds >= 60 && seconds.is_multiple_of(60) {
+        format!("{} minutes", seconds / 60)
+    } else {
+        format!("{:.1} seconds", limit.as_secs_f64())
+    }
+}
+
+/// Replaces the export with a clone of the checkout, on the installed
+/// commit: only committed files reach it, whatever branch the checkout is
+/// on, and it has the `.git` the suite's own `babylon install` needs. Every
+/// file is written anew, so a build in it never takes another commit's
+/// files for up to date.
 fn export(layout: &Layout, folders: &[PathBuf], observed: &Observed) -> Result<(), String> {
     let cannot = |why: String| format!("cannot export commit {}: {why}", observed.commit);
     match fs::remove_dir_all(&layout.export) {
@@ -284,54 +390,61 @@ fn export(layout: &Layout, folders: &[PathBuf], observed: &Observed) -> Result<(
             )));
         }
     }
-    files::create_folder(&layout.export, 0o700)?;
-    let program = |name: &str| {
-        health::find_program(folders, name)
-            .ok_or_else(|| cannot(format!("`{name}` was not found in {}", joined(folders))))
+    let git = health::find_program(folders, "git")
+        .ok_or_else(|| cannot(format!("`git` was not found in {}", joined(folders))))?;
+    let run = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(&git)
+            .args(args)
+            .env("PATH", joined(folders))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|error| cannot(format!("cannot run git: {error}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&output.stderr);
+        Err(cannot(format!(
+            "`git {}` failed ({}): {}",
+            args.first()
+                .map(|arg| arg.to_string_lossy())
+                .unwrap_or_default(),
+            output.status,
+            said.trim()
+        )))
     };
-    let mut git = Command::new(program("git")?)
-        .arg("-C")
-        .arg(&observed.checkout)
-        .args(["archive", "--format=tar", &observed.commit])
-        .env("PATH", joined(folders))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| cannot(format!("cannot run git: {error}")))?;
-    let archive = git
-        .stdout
-        .take()
-        .ok_or_else(|| cannot("git gave no output".to_string()))?;
-    let tar = Command::new(program("tar")?)
-        .args(["-x", "-f", "-", "-C"])
-        .arg(&layout.export)
-        .stdin(archive)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let git = git.wait();
-    match (git, tar) {
-        (Ok(git), Ok(tar)) if git.success() && tar.success() => Ok(()),
-        (Ok(git), _) if !git.success() => Err(cannot(format!(
-            "`git archive` failed ({git}) in {}",
-            observed.checkout.display()
-        ))),
-        (Err(error), _) => Err(cannot(format!("cannot wait for git: {error}"))),
-        (_, Ok(tar)) => Err(cannot(format!("`tar` failed ({tar})"))),
-        (_, Err(error)) => Err(cannot(format!("cannot run tar: {error}"))),
-    }
+    run(&[
+        "clone".as_ref(),
+        "--quiet".as_ref(),
+        "--no-checkout".as_ref(),
+        observed.checkout.as_os_str(),
+        layout.export.as_os_str(),
+    ])?;
+    run(&[
+        "-C".as_ref(),
+        layout.export.as_os_str(),
+        "checkout".as_ref(),
+        "--quiet".as_ref(),
+        "--detach".as_ref(),
+        observed.commit.as_ref(),
+    ])
 }
 
 /// The folders upkeep looks for programs in, and gives the suite as its
-/// `PATH`: those `doctor` searches, where Claude Code's installer puts
-/// `claude`, then the system ones. Each once, in that order.
+/// `PATH`: `~/.local/bin` first, where Claude Code's installer puts the
+/// `claude` whose version upkeep read; then `~/.cargo/bin` and
+/// [`FIXED_FOLDERS`]; then the `PATH` upkeep was started with. Each once,
+/// in that order. A launchd job's `PATH` holds only the system folders.
 fn program_folders(home: &Path) -> Vec<PathBuf> {
     let mut folders = Vec::new();
-    let all = health::search_path(home)
+    let inherited: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let all = [home.join(".local/bin"), home.join(".cargo/bin")]
         .into_iter()
-        .chain([home.join(".local/bin")])
-        .chain(SYSTEM_FOLDERS.iter().map(PathBuf::from));
+        .chain(FIXED_FOLDERS.iter().map(PathBuf::from))
+        .chain(inherited);
     for folder in all {
         if !folders.contains(&folder) {
             folders.push(folder);
@@ -372,4 +485,110 @@ fn seconds_now() -> u64 {
 /// future counts as now.
 fn age(finished_at: u64) -> Duration {
     Duration::from_secs(seconds_now().saturating_sub(finished_at))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The time limit, tested here rather than through the binary: the
+    //! binary's limit is twenty minutes and nothing outside it can shorten
+    //! it, so no setting a test could use reaches the owner's upkeep.
+
+    use super::*;
+    use crate::testing::Temp;
+
+    /// A scratch checkout whose `live` recipe starts a program that ignores
+    /// `SIGTERM` and runs for a minute, writes its process ID to `pid`, and
+    /// waits for it.
+    fn checkout(temp: &Temp, pid: &Path) -> (PathBuf, String) {
+        let checkout = temp.join("checkout");
+        temp.write(
+            "checkout/justfile",
+            &format!(
+                "live:\n    sh -c 'trap \"\" TERM; sleep 60 & echo $! > {}; wait'\n",
+                pid.display()
+            ),
+        );
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("HOME", temp.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .current_dir(&checkout)
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).expect("UTF-8")
+        };
+        git(&["init", "--quiet", "--initial-branch=main"]);
+        git(&["add", "--all"]);
+        git(&[
+            "-c",
+            "user.name=Babylon Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--quiet",
+            "--message",
+            "a suite that never ends",
+        ]);
+        let commit = git(&["rev-parse", "HEAD"]).trim().to_string();
+        (checkout, commit)
+    }
+
+    /// Whether process `pid` is still running. One that has exited but not
+    /// yet been waited for by its parent counts as gone.
+    fn running(pid: &str) -> bool {
+        let output = Command::new("/bin/ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("ps runs");
+        let state = String::from_utf8_lossy(&output.stdout);
+        !state.trim().is_empty() && !state.trim().starts_with('Z')
+    }
+
+    #[test]
+    fn a_suite_past_its_limit_is_stopped_with_everything_it_started_and_recorded_as_failed() {
+        let temp = Temp::new();
+        let pid = temp.join("pid");
+        let (checkout, commit) = checkout(&temp, &pid);
+        let layout = Layout::new(&temp.join("home"));
+        files::create_folder(&layout.folder, 0o700).expect("the upkeep folder");
+        let folders: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+            .chain(FIXED_FOLDERS.iter().map(PathBuf::from))
+            .collect();
+        let observed = Observed {
+            checkout,
+            commit,
+            pair: Pair {
+                release: "0.1.0-00000000000000ab".to_string(),
+                claude_code: "2.1.353".to_string(),
+            },
+        };
+        let limit = Limit {
+            run: Duration::from_millis(1500),
+            grace: Duration::from_millis(300),
+        };
+        let started = Instant::now();
+
+        let suite = run_suite(&layout, &folders, &observed, limit).expect("the export");
+
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(suite.result == Verdict::Failed);
+        assert_eq!(
+            suite.summary.as_deref(),
+            Some("the live suite did not finish within 1.5 seconds, so upkeep stopped it")
+        );
+        let pid = fs::read_to_string(&pid).expect("the recipe started its program");
+        let pid = pid.trim();
+        let stopping = Instant::now();
+        while running(pid) {
+            assert!(
+                stopping.elapsed() < Duration::from_secs(5),
+                "process {pid}, started by the suite, outlived it"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
 }
