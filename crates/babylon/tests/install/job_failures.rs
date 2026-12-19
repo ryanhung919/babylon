@@ -295,8 +295,15 @@ fn a_launchctl_that_never_answers_does_not_stop_uninstall() {
              it with: launchctl bootout gui/{uid}/{label}\n"
         )
     );
-    // Everything else went as it does.
-    assert_eq!(stdout, machine.uninstalled());
+    // Everything else went as it does. The warning already says how to
+    // unload the job, so standard output does not say it again.
+    assert_eq!(
+        stdout,
+        format!(
+            "removed the upkeep job file {}\nuninstalled babylon\n",
+            home.join(&job_file(home)).display()
+        )
+    );
     assert_eq!(home.read(SETTINGS), OWNER);
     assert!(!home.join(".local/bin/babylon").exists());
     assert_eq!(agents(&machine), Vec::<String>::new());

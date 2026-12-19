@@ -103,27 +103,35 @@ impl Written {
 /// finish whatever happens here: a failure is a warning.
 pub fn remove(home: &Path, unload_it: bool) -> String {
     // Read first: unloading forgets it.
-    let mut loaded = launchd::may_be_loaded(home);
+    let noted = launchd::may_be_loaded(home);
     let mut report = String::new();
     if unload_it {
         report.push_str(&unload(home));
-        loaded = false;
     }
-    match job::remove(home) {
-        Ok(true) => report.push_str(&format!(
-            "removed the upkeep job file {}\n",
-            job::file(home).display()
-        )),
-        Ok(false) => {}
-        Err(problem) => eprintln!(
-            "babylon: warning: the upkeep job file was not removed: {problem}; delete it by hand"
-        ),
-    }
+    let removed = match job::remove(home) {
+        Ok(true) => {
+            report.push_str(&format!(
+                "removed the upkeep job file {}\n",
+                job::file(home).display()
+            ));
+            true
+        }
+        Ok(false) => false,
+        Err(problem) => {
+            eprintln!(
+                "babylon: warning: the upkeep job file was not removed: {problem}; delete it \
+                 by hand"
+            );
+            false
+        }
+    };
     launchd::forget(home);
-    if loaded {
+    if !unload_it && (noted || removed) {
         // Without the flag no program is started, so the owner is told.
-        // With no job file left, launchd drops the job at the next login
-        // anyway.
+        // The note is not the only sign of a loaded job: launchd loads
+        // every file in the folder at login by itself, and no note is
+        // written then. With no job file left, launchd drops the job at
+        // the next login anyway.
         report.push_str(&format!(
             "launchd may still have the upkeep job loaded; unload it with: {}\n",
             by_hand(home)

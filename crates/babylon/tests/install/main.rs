@@ -111,11 +111,15 @@ impl Machine {
     }
 
     /// What uninstall prints after an install on this machine, written by
-    /// hand: the upkeep job file it removed, then the result.
+    /// hand: the upkeep job file it removed, how to unload the job launchd
+    /// may have loaded from it at login, then the result.
     fn uninstalled(&self) -> String {
         format!(
-            "removed the upkeep job file {}\nuninstalled babylon\n",
-            self.home.join(&job::job_file(&self.home)).display()
+            "removed the upkeep job file {}\nlaunchd may still have the upkeep job loaded; \
+             unload it with: launchctl bootout {}/{}\nuninstalled babylon\n",
+            self.home.join(&job::job_file(&self.home)).display(),
+            job::domain(&self.home),
+            job::label(self.home.path())
         )
     }
 

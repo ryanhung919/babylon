@@ -28,7 +28,7 @@ pub fn job_file(home: &Home) -> String {
 
 /// The launchd domain the job of `home` belongs in: the login session of
 /// the user who owns the home.
-fn domain(home: &Home) -> String {
+pub fn domain(home: &Home) -> String {
     let uid = fs::metadata(home.path()).expect("the home").uid();
     format!("gui/{uid}")
 }
@@ -218,13 +218,7 @@ fn uninstall_removes_the_job_file_and_leaves_another_programs_job_alone() {
     let file = machine.home.join(&job_file(&machine.home));
     assert!(file.exists());
 
-    assert_eq!(
-        ok(machine.uninstall()),
-        format!(
-            "removed the upkeep job file {}\nuninstalled babylon\n",
-            file.display()
-        )
-    );
+    assert_eq!(ok(machine.uninstall()), machine.uninstalled());
 
     assert!(!file.exists());
     let after = machine.home.files();
@@ -393,6 +387,41 @@ fn a_plain_uninstall_says_how_to_unload_a_job_that_may_still_be_loaded() {
         )
     );
     assert!(!launchctl.is_loaded());
+}
+
+#[test]
+fn a_plain_uninstall_says_how_to_unload_a_job_launchd_loaded_at_login_by_itself() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    let launchctl = Launchctl::new(home);
+    let label = label(home.path());
+    ok(run(&machine, &["install"], Some(&launchctl)));
+    // launchd loads every file in the folder at the next login, and no
+    // note is written when it does.
+    assert!(!home.join(NOTE).exists());
+
+    let stdout = ok(run(&machine, &["uninstall"], Some(&launchctl)));
+
+    assert_eq!(
+        stdout,
+        format!(
+            "removed the upkeep job file {}\nlaunchd may still have the upkeep job loaded; \
+             unload it with: launchctl bootout {}/{label}\nuninstalled babylon\n",
+            home.join(&job_file(home)).display(),
+            domain(home)
+        )
+    );
+    assert_eq!(launchctl.calls(), Vec::<String>::new());
+}
+
+#[test]
+fn a_plain_uninstall_with_neither_job_file_nor_note_says_nothing_about_launchd() {
+    let machine = Machine::with_owner_settings();
+    ok(machine.install());
+    fs::remove_file(machine.home.join(&job_file(&machine.home))).expect("the job file");
+    assert!(!machine.home.join(NOTE).exists());
+
+    assert_eq!(ok(machine.uninstall()), "uninstalled babylon\n");
 }
 
 #[test]
