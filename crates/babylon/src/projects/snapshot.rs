@@ -39,6 +39,10 @@
 //!   of writing, and writes happen one at a time, so a newer snapshot is
 //!   never replaced by an older observation. The file is replaced by an
 //!   atomic rename, so a reader sees a whole snapshot or none.
+//! - `babylon install` writes the first snapshot the same way: with the
+//!   lock held it reads the registry again and writes what is live then,
+//!   not what it checked before waiting for the lock. If the registry has
+//!   become invalid meanwhile, a compatible snapshot in place is kept.
 
 use std::fs;
 use std::io::{self, Read};
@@ -169,11 +173,26 @@ pub fn load(checkout: &Path, home: &Path, snapshot: Use) -> Result<(Registry, So
     }
 }
 
+/// How many times [`First::write`] reads the live registry again after
+/// finding it changed between reading it and writing its snapshot.
+const ATTEMPTS: usize = 5;
+
 /// The snapshot `babylon install` writes first, for a build it is about to
 /// install.
+///
+/// It is checked twice. [`First::prepare`] runs before install takes the
+/// lock, so that an unusable registry refuses the install with nothing
+/// changed. [`First::write`] runs with the lock held, which can be seconds
+/// later: by then `babylon add` may have changed the registry and a hook
+/// may have snapshotted the newer one, so it reads the registry again and
+/// writes what is live then, never what was checked before.
 pub struct First {
     path: PathBuf,
-    contents: String,
+    checkout: PathBuf,
+    home: PathBuf,
+    installation: String,
+    /// The snapshot of the registry checked by [`First::prepare`].
+    checked: String,
 }
 
 impl First {
@@ -183,15 +202,47 @@ impl First {
         let (_, text) = read_live(checkout, home)?;
         Ok(First {
             path: path(home),
-            contents: render(installation, &text)?,
+            checkout: checkout.to_path_buf(),
+            home: home.to_path_buf(),
+            installation: installation.to_string(),
+            checked: render(installation, &text)?,
         })
     }
 
-    /// Writes it, atomically, unless it is already in place. Returns
-    /// whether anything was written. The caller holds Babylon's lock.
+    /// Writes the snapshot of the live registry, atomically, unless it is
+    /// already in place. Returns whether anything was written. The caller
+    /// holds Babylon's lock, so no hook writes meanwhile.
+    ///
+    /// The registry is read, validated and rendered again here, and the
+    /// snapshot is written only if the registry still reads the same just
+    /// before the write: the compare-and-replace hooks use. If the registry
+    /// is no longer valid, a compatible snapshot already in place is kept,
+    /// since it may be newer than what [`First::prepare`] checked; with
+    /// none, that checked registry is the last known good one for this
+    /// installation, and is written.
     pub fn write(&self) -> Result<bool, String> {
-        files::put(&self.path, self.contents.as_bytes(), 0o644)
+        for _ in 0..ATTEMPTS {
+            let Ok((_, text)) = read_live(&self.checkout, &self.home) else {
+                if read(&self.path, &self.installation, &self.home).is_ok() {
+                    return Ok(false);
+                }
+                return files::put(&self.path, self.checked.as_bytes(), 0o644);
+            };
+            let wanted = render(&self.installation, &text)?;
+            if still_live(&self.checkout, &text) {
+                return files::put(&self.path, wanted.as_bytes(), 0o644);
+            }
+        }
+        // The registry changed on every attempt. Writing nothing is safe:
+        // the first hook to see it valid writes its snapshot.
+        Ok(false)
     }
+}
+
+/// Whether the live registry of `checkout` still reads `text`. A registry
+/// that cannot be read no longer does.
+fn still_live(checkout: &Path, text: &str) -> bool {
+    registry::read_text(&checkout.join(registry::PATH)).is_ok_and(|live| live == text)
 }
 
 /// The live registry of `checkout`, validated, and its text.
@@ -256,7 +307,7 @@ fn replace(
     if current.checkout != checkout || current.installation_id.as_deref() != Some(installation) {
         return Ok(());
     }
-    if registry::read_text(&checkout.join(registry::PATH))? != text {
+    if !still_live(checkout, text) {
         return Ok(());
     }
     files::put(path, wanted.as_bytes(), 0o644).map(|_| ())
@@ -383,4 +434,228 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+mod tests {
+    //! The compare-and-replace guards, called directly. Process tests
+    //! cannot reach them reliably: the race they close needs another writer
+    //! to act between a hook's read and its write. Expected snapshots are
+    //! written out by hand; their lengths and checksums were worked out
+    //! outside this code.
+
+    use super::*;
+
+    /// The installation the install record names, unless a test says
+    /// otherwise.
+    const INSTALLATION: &str = "0.1.0-00000000000000i1";
+
+    /// Another installation of Babylon.
+    const OTHER: &str = "0.1.0-00000000000000i2";
+
+    /// The older registry.
+    const T1: &str = "projects_root = \"~/Projects\"\n";
+
+    /// The newer registry.
+    const T2: &str = "projects_root = \"~/Projects\"\nignore = [\"old\"]\n";
+
+    /// The snapshot of [`T1`] for [`INSTALLATION`].
+    const SNAPSHOT_I1_T1: &str = "# Babylon's last-known-good copy of the registry. Babylon \
+        writes this file; do not edit it.\n# schema: 1\n# installation: 0.1.0-00000000000000i1\n\
+        # length: 29\n# fnv1a64: 3f156e0e00a7f7dc\nprojects_root = \"~/Projects\"\n";
+
+    /// The snapshot of [`T2`] for [`INSTALLATION`].
+    const SNAPSHOT_I1_T2: &str = "# Babylon's last-known-good copy of the registry. Babylon \
+        writes this file; do not edit it.\n# schema: 1\n# installation: 0.1.0-00000000000000i1\n\
+        # length: 46\n# fnv1a64: be2924b0d241d8a4\nprojects_root = \"~/Projects\"\n\
+        ignore = [\"old\"]\n";
+
+    /// The snapshot of [`T1`] for [`OTHER`].
+    const SNAPSHOT_I2_T1: &str = "# Babylon's last-known-good copy of the registry. Babylon \
+        writes this file; do not edit it.\n# schema: 1\n# installation: 0.1.0-00000000000000i2\n\
+        # length: 29\n# fnv1a64: 3f156e0e00a7f7dc\nprojects_root = \"~/Projects\"\n";
+
+    /// Not TOML: a registry an interrupted edit left behind.
+    const BROKEN: &str = "projects_root = [not toml\n";
+
+    /// A home where `installation` is installed from the checkout at
+    /// `~/Dev/babylon`, whose registry is `registry`, with no snapshot yet.
+    /// Deleted when the test ends.
+    struct Home {
+        home: PathBuf,
+        checkout: PathBuf,
+    }
+
+    impl Home {
+        fn new(name: &str, installation: &str, registry: &str) -> Home {
+            let home = std::env::temp_dir()
+                .join(format!("babylon-snapshot-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&home);
+            fs::create_dir_all(home.join("Projects")).expect("projects root");
+            let home = fs::canonicalize(&home).expect("canonical home");
+            let checkout = home.join("Dev/babylon");
+            let made = Home { home, checkout };
+            made.registry(registry);
+            made.write(
+                ".local/state/babylon/install.toml",
+                &format!(
+                    "checkout = \"{}\"\ninstallation_id = \"{installation}\"\n\
+                     version = \"0.1.0\"\n",
+                    made.checkout.display()
+                ),
+            );
+            made
+        }
+
+        fn write(&self, relative: &str, contents: &str) {
+            let path = self.home.join(relative);
+            fs::create_dir_all(path.parent().expect("has a parent")).expect("create folder");
+            fs::write(path, contents).expect("write file");
+        }
+
+        /// Replaces the live registry, as `babylon add` or an edit would.
+        fn registry(&self, text: &str) {
+            let path = self.checkout.join(registry::PATH);
+            fs::create_dir_all(path.parent().expect("has a parent")).expect("create folder");
+            fs::write(path, text).expect("write the registry");
+        }
+
+        fn snapshot(&self) -> PathBuf {
+            path(&self.home)
+        }
+
+        /// Puts `contents` at the snapshot, as an earlier writer would.
+        fn put_snapshot(&self, contents: &str) {
+            self.write(PATH, contents);
+        }
+
+        fn read_snapshot(&self) -> String {
+            fs::read_to_string(self.snapshot()).expect("read the snapshot")
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.home);
+        }
+    }
+
+    // `replace`, which hooks use.
+
+    #[test]
+    fn replace_writes_what_is_still_live() {
+        let home = Home::new("replace-live", INSTALLATION, T2);
+        home.put_snapshot(SNAPSHOT_I1_T1);
+
+        replace(
+            &home.snapshot(),
+            &home.home,
+            INSTALLATION,
+            &home.checkout,
+            T2,
+            SNAPSHOT_I1_T2,
+        )
+        .expect("replace");
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
+    }
+
+    /// A hook validated T1, then the registry became T2 and a later hook
+    /// snapshotted T2. The first hook's write must not bring T1 back.
+    #[test]
+    fn replace_carrying_an_older_registry_leaves_the_newer_snapshot() {
+        let home = Home::new("replace-older", INSTALLATION, T2);
+        home.put_snapshot(SNAPSHOT_I1_T2);
+
+        replace(
+            &home.snapshot(),
+            &home.home,
+            INSTALLATION,
+            &home.checkout,
+            T1,
+            SNAPSHOT_I1_T1,
+        )
+        .expect("replace");
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
+    }
+
+    /// A hook of the release that was installed before raced an install
+    /// of another release, which now holds the install record.
+    #[test]
+    fn replace_for_an_installation_the_record_no_longer_names_writes_nothing() {
+        let home = Home::new("replace-installation", OTHER, T1);
+        home.put_snapshot(SNAPSHOT_I2_T1);
+
+        replace(
+            &home.snapshot(),
+            &home.home,
+            INSTALLATION,
+            &home.checkout,
+            T1,
+            SNAPSHOT_I1_T1,
+        )
+        .expect("replace");
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I2_T1);
+    }
+
+    // `First`, which `babylon install` uses.
+
+    /// Install validated T1 before waiting for the lock. While it waited,
+    /// `babylon add` made T2 and a hook snapshotted T2. With the lock, the
+    /// install writes what is live, so T2 stays.
+    #[test]
+    fn install_writes_the_registry_live_once_it_holds_the_lock_not_the_one_it_checked() {
+        let home = Home::new("first-newer", INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        home.registry(T2);
+        home.put_snapshot(SNAPSHOT_I1_T2);
+
+        assert!(!first.write().expect("write"), "nothing should change");
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
+    }
+
+    #[test]
+    fn install_writes_a_newer_live_registry_when_no_snapshot_holds_it() {
+        let home = Home::new("first-fresh", INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        home.registry(T2);
+
+        assert!(first.write().expect("write"));
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
+    }
+
+    /// A re-install of the same release, whose hooks had already
+    /// snapshotted T2, finds the registry broken once it holds the lock.
+    /// The compatible snapshot is newer than what install checked, so it
+    /// stays.
+    #[test]
+    fn install_keeps_a_compatible_snapshot_when_the_registry_breaks_while_it_waits() {
+        let home = Home::new("first-broken-kept", INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        home.registry(BROKEN);
+        home.put_snapshot(SNAPSHOT_I1_T2);
+
+        assert!(!first.write().expect("write"), "nothing should change");
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
+    }
+
+    /// With the registry broken and only another installation's snapshot,
+    /// the registry install checked is the last known good one for this
+    /// installation.
+    #[test]
+    fn install_writes_what_it_checked_when_the_registry_breaks_and_no_snapshot_is_compatible() {
+        let home = Home::new("first-broken-other", INSTALLATION, T1);
+        let first = First::prepare(&home.checkout, &home.home, INSTALLATION).expect("prepare");
+        home.registry(BROKEN);
+        home.put_snapshot(SNAPSHOT_I2_T1);
+
+        assert!(first.write().expect("write"));
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
+    }
 }

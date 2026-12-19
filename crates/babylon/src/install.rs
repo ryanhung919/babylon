@@ -194,10 +194,13 @@ pub fn install(home: &Path) -> Result<String, String> {
     let build = Build::locate()?;
     let release = build.release();
     // The hooks read the registry from this checkout. If it cannot be read
-    // now, every enforcement hook would fail closed the moment it is
-    // registered: a snapshot left by the release in use belongs to that
-    // installation, so it cannot stand in for this one (ADR 0009). The
-    // registry validated here is the first snapshot of the new release.
+    // now, enforcement hooks could fail closed the moment they are
+    // registered: a snapshot belongs to the release that wrote it, so after
+    // an upgrade or a rollback the one in place cannot stand in (ADR 0009).
+    // Only a re-install of the same release could fall back on it, and
+    // install refuses an unusable registry either way. The registry is read
+    // again once the lock is held, and what is live then becomes the
+    // release's first snapshot (`FirstSnapshot::write`).
     let snapshot = FirstSnapshot::prepare(&build.checkout, home, &release).map_err(|problem| {
         format!(
             "{} cannot serve as Babylon's checkout: {problem}",

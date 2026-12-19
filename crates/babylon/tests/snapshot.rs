@@ -574,6 +574,32 @@ fn with_no_snapshot_an_invalid_registry_blocks_every_tool() {
     assert_eq!(ls.stdout, "");
 }
 
+/// An install record written before installations had an identity tags no
+/// snapshot, so none is consulted, and the reason says why.
+#[test]
+fn an_install_record_without_an_installation_identity_consults_no_snapshot_and_says_so() {
+    let (home, checkout) = installed_with_snapshot();
+    let record = home.write(
+        support::INSTALL_RECORD,
+        &format!(
+            "checkout = \"{}\"\nversion = \"0.1.0\"\n",
+            checkout.display()
+        ),
+    );
+    replace_registry(&checkout, BROKEN);
+
+    assert_every_tool_blocks_everywhere(
+        &home,
+        &format!(
+            "babylon hook: Babylon blocked this operation because its hook failed: cannot tell \
+             whether this operation is in a project: {}; and no last-known-good snapshot was \
+             consulted, because the install record {} names no installation\n",
+            broken_problem(&checkout),
+            record.display()
+        ),
+    );
+}
+
 #[test]
 fn a_snapshot_from_another_installation_is_never_read_as_valid() {
     let (home, checkout) = installed();
@@ -891,8 +917,15 @@ fn run_hooks(
         .collect()
 }
 
+/// Many hooks at once, while the registry moves through generations, leave
+/// only whole snapshots, and the last registry once a hook has seen it.
+/// The watcher also fails on a snapshot going back a generation, but the
+/// race that would cause one is too narrow to hit reliably from outside
+/// the process: this test passes even without the compare-and-replace
+/// guard. The guard itself is proven by the unit tests in
+/// `src/projects/snapshot.rs`, which call it directly.
 #[test]
-fn concurrent_hooks_never_replace_a_newer_snapshot_with_an_older_one() {
+fn concurrent_hooks_leave_whole_snapshots_and_end_on_the_last_registry() {
     let (home, checkout) = installed();
     replace_registry(&checkout, &generation(0));
     let home = Arc::new(home);

@@ -158,7 +158,18 @@ fn in_scope(event: &Event) -> Result<bool, String> {
         &installed.checkout,
         &home,
         SnapshotUse::keep(installed.installation_id.as_deref()),
-    )?;
+    )
+    .map_err(|problem| match installed.installation_id {
+        Some(_) => problem,
+        // A snapshot is tagged with an installation, so a record that
+        // names none (one written before snapshots existed) has none to
+        // fall back on. Without this the reason would not say why.
+        None => format!(
+            "{problem}; and no last-known-good snapshot was consulted, because the install \
+             record {} names no installation",
+            checkout::record_path(&home).display()
+        ),
+    })?;
     Ok(event.targets().iter().any(|target| {
         let resolution = resolver.resolve(target);
         resolution.project.is_some()
