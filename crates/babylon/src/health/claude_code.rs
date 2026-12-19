@@ -146,10 +146,20 @@ pub fn version_of(claude: &Path) -> Result<String, String> {
     if !finished.status.success() {
         return Err(format!("`{shown} --version` failed ({})", finished.status));
     }
+    // The helper reads bytes that are not UTF-8 as U+FFFD, which no
+    // version word holds. Output with no such word is treated as no output.
     finished
         .text
         .split_whitespace()
         .next()
+        .filter(|word| word.chars().all(in_a_version))
         .map(str::to_string)
         .ok_or_else(|| format!("`{shown} --version` printed nothing"))
+}
+
+/// Whether `c` may be part of a version word: an ASCII letter or digit, or
+/// one of `.`, `-`, `+` and `_`. U+FFFD, the stand-in for unreadable
+/// bytes, is not.
+fn in_a_version(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '_')
 }
