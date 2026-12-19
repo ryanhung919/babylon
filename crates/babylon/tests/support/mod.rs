@@ -39,6 +39,66 @@ pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
 pub const RELEASE: &str = "0.1.0-00000000000000ab";
 pub const INSTALLATION: &str = "0.1.0-00000000000000ab.00000000000000a1";
 
+/// User-level Claude Code settings holding exactly Babylon's managed hook
+/// entries, as the spec's hook table asks for them. Written by hand.
+pub const MANAGED_HOOKS: &str = r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block" }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5 }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+/// The end of the session-start notice when Babylon is broken and no
+/// previous release is kept. Written by hand.
+pub const BROKEN_UNINSTALL: &str = "Babylon's hooks will block every tool call, in every \
+     directory, until it is repaired, and the agent cannot repair it. The owner must run \
+     `~/.local/bin/babylon uninstall` from a terminal outside the agent.";
+
+/// The same, when `~/.local/bin/babylon-previous` leads to a complete
+/// release.
+pub const BROKEN_ROLLBACK: &str = "Babylon's hooks will block every tool call, in every \
+     directory, until it is repaired, and the agent cannot repair it. The owner must run \
+     `~/.local/bin/babylon-previous rollback` from a terminal outside the agent.";
+
+/// Asserts `out` is the session-start notice of a broken Babylon: exit 0,
+/// nothing on standard error, one JSON line whose context starts with
+/// `Babylon is broken: ` and ends with `ending`, and never sends the agent to
+/// `doctor`, whose tools are blocked. Returns the context.
+#[track_caller]
+pub fn assert_broken_notice(out: &Outcome, ending: &str) -> String {
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
+    let notice: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON line");
+    assert_eq!(
+        notice["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    let context = notice["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext")
+        .to_string();
+    assert!(
+        context.starts_with("Babylon is broken: ") && context.ends_with(ending),
+        "{context}"
+    );
+    assert!(!context.contains("doctor"), "{context}");
+    context
+}
+
 /// `text` with the nonce of the one installation identity in it replaced
 /// by `<nonce>`, so that an install record or a snapshot can be compared
 /// with text written by hand. The nonce differs from run to run; this
@@ -267,6 +327,27 @@ impl Home {
             checkout.display()
         );
         self.write(INSTALL_RECORD, &record)
+    }
+
+    /// Makes this home one where Babylon is installed and healthy, as far as
+    /// the session-start checks see: [`Home::installed_release`], plus the
+    /// release's `statusline`, the stable symlinks `~/.local/bin/babylon`
+    /// and `~/.local/bin/statusline` leading into it, and user-level Claude
+    /// settings holding [`MANAGED_HOOKS`].
+    pub fn healthy_install(&self, checkout: &Path) -> PathBuf {
+        let record = self.installed_release(checkout);
+        let release = format!(".local/share/babylon/releases/{RELEASE}");
+        self.write(&format!("{release}/statusline"), "statusline\n");
+        self.symlink(
+            &self.join(&format!("{release}/babylon")),
+            ".local/bin/babylon",
+        );
+        self.symlink(
+            &self.join(&format!("{release}/statusline")),
+            ".local/bin/statusline",
+        );
+        self.claude_settings(MANAGED_HOOKS);
+        record
     }
 
     /// Prepares a run of the copy [`Home::installed_release`] put in the

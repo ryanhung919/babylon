@@ -30,6 +30,28 @@ struct InstallRecord {
     /// it still name the checkout; it then tags no snapshot.
     #[serde(default)]
     installation_id: Option<String>,
+    /// The commit the active release was built from. A record written
+    /// before Babylon recorded it has none.
+    #[serde(default)]
+    commit: Option<String>,
+    /// The release a rollback moved away from, until an install succeeds.
+    #[serde(default)]
+    rolled_back_from: Option<String>,
+}
+
+/// Where the active release came from, as the install record keeps it
+/// beside the checkout, the identity and the version.
+#[derive(Default)]
+pub struct Provenance {
+    /// The commit `HEAD` named in the worktree the release was built in,
+    /// when it could be read. A build of a worktree with uncommitted
+    /// changes is recorded under that same commit: telling a changed
+    /// worktree from a clean one needs git itself, and install starts no
+    /// git program.
+    pub commit: Option<String>,
+    /// Set by a rollback: the release it moved away from. An install
+    /// leaves it out, which clears it.
+    pub rolled_back_from: Option<String>,
 }
 
 /// The canonical checkout, and the installation identity when it came from
@@ -46,6 +68,9 @@ pub struct Located {
     /// The installation identity exactly as the install record gives it,
     /// trusted or not.
     pub recorded_id: Option<String>,
+    /// The commit and rollback the install record keeps; empty for the
+    /// development override.
+    pub provenance: Provenance,
 }
 
 /// The installation identity of one activation: the release made active,
@@ -126,13 +151,14 @@ pub fn record_path(home: &Path) -> PathBuf {
 }
 
 /// The install record's text: the canonical checkout, the installation
-/// identity (see [`identity`]) and the version. The text
+/// identity (see [`identity`]), the version and the [`Provenance`]. The text
 /// is read back before it is returned, so a record that would not name
 /// `checkout` again is never written.
 pub fn record_text(
     checkout: &Path,
     installation_id: &str,
     version: &str,
+    provenance: &Provenance,
 ) -> Result<String, String> {
     let unusable = || {
         format!(
@@ -147,9 +173,28 @@ pub fn record_text(
         return Err(unusable());
     }
     let escaped = path.replace('\\', "\\\\").replace('"', "\\\"");
-    let text = format!(
+    let mut text = format!(
         "checkout = \"{escaped}\"\ninstallation_id = \"{installation_id}\"\nversion = \"{version}\"\n"
     );
+    // Both are written only when they hold nothing TOML would need escaped:
+    // a commit is hexadecimal, a release's name is the version, a hyphen
+    // and hexadecimal.
+    let plain = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-+_".contains(&byte))
+    };
+    if let Some(commit) = provenance.commit.as_deref().filter(|value| plain(value)) {
+        text.push_str(&format!("commit = \"{commit}\"\n"));
+    }
+    if let Some(release) = provenance
+        .rolled_back_from
+        .as_deref()
+        .filter(|value| plain(value))
+    {
+        text.push_str(&format!("rolled_back_from = \"{release}\"\n"));
+    }
     match toml::from_str::<InstallRecord>(&text) {
         Ok(record) if record.checkout == checkout => Ok(text),
         _ => Err(unusable()),
@@ -168,9 +213,21 @@ pub fn recorded_in(path: &Path) -> Option<PathBuf> {
 /// The installation identity in the install record at `path`, exactly as
 /// written there, when the record can be read and names one.
 pub fn recorded_identity_in(path: &Path) -> Option<String> {
+    read_record(path)?.installation_id
+}
+
+/// The [`Provenance`] in the install record at `path`, or in a release's
+/// copy of one; empty when it cannot be read.
+pub fn recorded_provenance_in(path: &Path) -> Provenance {
+    read_record(path).map_or_else(Provenance::default, |record| Provenance {
+        commit: record.commit,
+        rolled_back_from: record.rolled_back_from,
+    })
+}
+
+fn read_record(path: &Path) -> Option<InstallRecord> {
     let bytes = crate::files::read(path).ok().flatten()?;
-    let record: InstallRecord = toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
-    record.installation_id
+    toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()
 }
 
 /// Returns the canonical checkout.
@@ -240,6 +297,10 @@ fn find(home: &Path, dev_override: Option<&Path>, honoured: bool) -> Result<Loca
                 checkout: record.checkout,
                 installation_id: trusted(record.installation_id.as_deref(), running.as_deref()),
                 recorded_id: record.installation_id,
+                provenance: Provenance {
+                    commit: record.commit,
+                    rolled_back_from: record.rolled_back_from,
+                },
             })
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => match dev_override {
@@ -248,6 +309,7 @@ fn find(home: &Path, dev_override: Option<&Path>, honoured: bool) -> Result<Loca
                     checkout,
                     installation_id: None,
                     recorded_id: None,
+                    provenance: Provenance::default(),
                 })
                 .map_err(|error| {
                     format!(
@@ -270,6 +332,83 @@ fn find(home: &Path, dev_override: Option<&Path>, honoured: bool) -> Result<Loca
             record_path.display()
         )),
     }
+}
+
+/// Whether there is no install record at all: Babylon is not installed,
+/// as opposed to installed with a record that cannot be read.
+pub fn record_missing(home: &Path) -> bool {
+    fs::symlink_metadata(record_path(home))
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
+/// How many `ref:` lines [`head_commit`] follows before it gives up.
+const REF_HOPS: usize = 5;
+
+/// The commit `HEAD` names in the git worktree whose top folder is
+/// `worktree`, read from files only: `HEAD` in its git directory, then the
+/// loose ref or `packed-refs` line it names in the repository's shared
+/// directory. No git program runs, so this is cheap enough for a hook.
+/// `None` when it cannot be told: no repository, a branch with no commit
+/// yet, or refs kept in a form other than files (git's `reftable`).
+pub fn head_commit(worktree: &Path) -> Option<String> {
+    let dot_git = worktree.join(".git");
+    let (git_dir, common_dir) = if fs::metadata(&dot_git).ok()?.is_dir() {
+        (dot_git.clone(), dot_git)
+    } else {
+        // A linked worktree's `.git` file reads `gitdir: <path>`; its git
+        // directory's `commondir` names the shared one, relative to it.
+        let text = fs::read_to_string(&dot_git).ok()?;
+        let git_dir = worktree.join(text.strip_prefix("gitdir:")?.trim());
+        let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
+            Ok(common) => git_dir.join(common.trim()),
+            Err(_) => git_dir.clone(),
+        };
+        (git_dir, common_dir)
+    };
+    let mut value = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    for _ in 0..REF_HOPS {
+        let text = value.trim();
+        let Some(name) = text.strip_prefix("ref:").map(str::trim) else {
+            return is_commit(text).then(|| text.to_string());
+        };
+        // Only names under `refs/`, so a damaged file cannot send this
+        // outside the repository.
+        if !name.starts_with("refs/") || name.split('/').any(|part| part == "..") {
+            return None;
+        }
+        value = match fs::read_to_string(common_dir.join(name))
+            .or_else(|_| fs::read_to_string(git_dir.join(name)))
+        {
+            Ok(text) => text,
+            Err(_) => packed_ref(&common_dir, name)?,
+        };
+    }
+    None
+}
+
+/// The commit `packed-refs` gives for the ref `name`.
+fn packed_ref(common_dir: &Path, name: &str) -> Option<String> {
+    let text = fs::read_to_string(common_dir.join("packed-refs")).ok()?;
+    text.lines()
+        .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
+        .find_map(|line| {
+            let (commit, refname) = line.split_once(' ')?;
+            (refname.trim() == name).then(|| commit.to_string())
+        })
+}
+
+/// Whether `text` is a full commit name: 40 hexadecimal digits, or 64 in a
+/// repository that uses SHA-256.
+fn is_commit(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+/// The commit `HEAD` names in the worktree holding `path`: the nearest
+/// folder at or above it with a `.git`.
+pub fn head_commit_above(path: &Path) -> Option<String> {
+    path.ancestors()
+        .find(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
+        .and_then(head_commit)
 }
 
 #[cfg(test)]
@@ -334,6 +473,47 @@ mod tests {
                 Some("0.1.0-00000000000000aa")
             ),
             None
+        );
+    }
+
+    const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    #[test]
+    fn head_is_read_from_a_loose_ref_packed_refs_or_a_detached_head() {
+        let temp = crate::testing::Temp::new();
+        temp.write("repo/.git/HEAD", "ref: refs/heads/main\n");
+        assert_eq!(head_commit(&temp.join("repo")), None, "no commit yet");
+
+        temp.write(
+            "repo/.git/packed-refs",
+            &format!("# pack-refs with: peeled\n{B} refs/heads/other\n{A} refs/heads/main\n^{B}\n"),
+        );
+        assert_eq!(head_commit(&temp.join("repo")).as_deref(), Some(A));
+
+        // A loose ref wins over the packed one.
+        temp.write("repo/.git/refs/heads/main", &format!("{B}\n"));
+        assert_eq!(head_commit(&temp.join("repo")).as_deref(), Some(B));
+
+        temp.write("repo/.git/HEAD", &format!("{A}\n"));
+        assert_eq!(head_commit(&temp.join("repo")).as_deref(), Some(A));
+
+        temp.write("repo/.git/HEAD", "ref: ../../outside\n");
+        assert_eq!(head_commit(&temp.join("repo")), None);
+    }
+
+    #[test]
+    fn a_linked_worktree_reads_its_own_head_and_the_shared_refs() {
+        let temp = crate::testing::Temp::new();
+        temp.write("repo/.git/refs/heads/topic", &format!("{B}\n"));
+        temp.write("repo/.git/worktrees/wt/HEAD", "ref: refs/heads/topic\n");
+        temp.write("repo/.git/worktrees/wt/commondir", "../..\n");
+        temp.write("wt/.git", "gitdir: ../repo/.git/worktrees/wt\n");
+        temp.write("wt/target/release/babylon", "");
+
+        assert_eq!(
+            head_commit_above(&temp.join("wt/target/release")).as_deref(),
+            Some(B)
         );
     }
 }

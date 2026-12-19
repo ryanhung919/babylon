@@ -185,6 +185,21 @@ fn response(decision: &Decision) -> Vec<u8> {
         // Claude's own permission prompts. Printing
         // `"permissionDecision": "allow"` instead would skip them.
         Decision::Allow => Vec::new(),
+        // A `SessionStart` hook adds context the model sees through
+        // `hookSpecificOutput.additionalContext`; Claude Code wraps it in a
+        // system reminder. Only a session start gives a notice. Written as
+        // one line of compact JSON.
+        Decision::Notice(notice) => {
+            let response = serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "SessionStart",
+                    "additionalContext": notice,
+                }
+            });
+            let mut bytes = response.to_string().into_bytes();
+            bytes.push(b'\n');
+            bytes
+        }
     }
 }
 

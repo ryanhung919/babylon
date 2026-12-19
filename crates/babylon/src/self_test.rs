@@ -176,8 +176,13 @@ fn exercise(
     let made_up_checkout = home.join("Projects/babylon");
     // A folder beside the scratch home, in no project of it.
     let outside = scratch.join("outside");
-    let record = checkout::record_text(&made_up_checkout, release, env!("CARGO_PKG_VERSION"))
-        .map_err(setup)?;
+    let record = checkout::record_text(
+        &made_up_checkout,
+        release,
+        env!("CARGO_PKG_VERSION"),
+        &checkout::Provenance::default(),
+    )
+    .map_err(setup)?;
     let written = (|| {
         fs::create_dir_all(made_up_checkout.join("config"))?;
         fs::write(made_up_checkout.join("config/projects.toml"), registry)?;

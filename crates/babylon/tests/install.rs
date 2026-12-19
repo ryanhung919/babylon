@@ -160,6 +160,12 @@ impl Machine {
         )
     }
 
+    /// The install record's text after a rollback to `release` from the
+    /// release `from`, as [`Machine::record`] gives it.
+    fn rolled_back(&self, release: &str, from: &str) -> String {
+        format!("{}rolled_back_from = \"{from}\"\n", self.record(release))
+    }
+
     /// The one release installed.
     fn release(&self) -> String {
         let releases = self.releases();
@@ -439,11 +445,22 @@ fn a_build_in_a_linked_worktree_records_the_main_checkout() {
     ok(home.run(&built, ["install"]).run_within(DEADLINE));
 
     let release = machine.release();
+    // The commit is the worktree's, as git itself names it.
+    let head = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&worktree)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", home.path())
+        .output()
+        .expect("git runs");
+    let head = String::from_utf8(head.stdout).expect("UTF-8");
     assert_eq!(
         without_nonce(&home.read(RECORD)),
         format!(
-            "checkout = \"{}\"\ninstallation_id = \"{release}.<nonce>\"\nversion = \"0.1.0\"\n",
-            machine.checkout.display()
+            "checkout = \"{}\"\ninstallation_id = \"{release}.<nonce>\"\nversion = \"0.1.0\"\n\
+             commit = \"{}\"\n",
+            machine.checkout.display(),
+            head.trim()
         )
     );
 }
@@ -1642,11 +1659,10 @@ fn the_registered_command_answers_a_hook_and_never_crashes_on_a_damaged_installa
             ),
             "{blocked:?}"
         );
-        let open = hook(&session_start);
-        assert_eq!(
-            (open.code, open.stdout.as_str(), open.stderr.as_str()),
-            (Some(0), "", "")
-        );
+        // Session start lets the session start, and says why the tools
+        // are blocked and what the owner runs: there is no previous
+        // release to go back to.
+        support::assert_broken_notice(&hook(&session_start), support::BROKEN_UNINSTALL);
     }
 
     // Uninstalled: the settings no longer name the command, and it is gone.
@@ -1817,7 +1833,7 @@ fn the_command_install_prints_recovers_from_a_broken_current_binary() {
         // the settings were not touched.
         assert_eq!(
             without_nonce(&home.read(RECORD)),
-            machine.record(&first),
+            machine.rolled_back(&first, &second),
             "{case}"
         );
         assert_eq!(home.read(SETTINGS), OWNER_INSTALLED, "{case}");
@@ -1957,6 +1973,7 @@ fn rollback_repairs_a_damaged_or_missing_install_record() {
         ok(machine.install());
         let first = machine.release();
         machine.install_build("statusline two\n");
+        let second = machine.release_at(".local/bin/babylon");
         match damage {
             Some(text) => drop(home.write(RECORD, text)),
             None => fs::remove_file(home.join(RECORD)).expect("remove the record"),
@@ -1967,7 +1984,7 @@ fn rollback_repairs_a_damaged_or_missing_install_record() {
 
         assert_eq!(
             without_nonce(&home.read(RECORD)),
-            machine.record(&first),
+            machine.rolled_back(&first, &second),
             "{damage:?}"
         );
         assert_no_objection(&machine.hook());
@@ -2088,7 +2105,10 @@ fn a_failed_self_test_leaves_the_current_release_active_and_exits_1() {
         "{stderr}"
     );
     assert_eq!(machine.release_at(".local/bin/babylon"), first);
-    assert_eq!(without_nonce(&home.read(RECORD)), machine.record(&first));
+    assert_eq!(
+        without_nonce(&home.read(RECORD)),
+        machine.rolled_back(&first, &second)
+    );
     assert_eq!(home.read(SETTINGS), settings);
     assert_eq!(machine.releases(), [first]);
     assert_no_scratch(home);
@@ -2157,7 +2177,9 @@ fn installs_racing_rollbacks_leave_the_record_naming_the_active_release() {
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
     ok(machine.install());
+    let first = machine.release();
     machine.install_build("statusline two\n");
+    let second = machine.release_at(".local/bin/babylon");
 
     for _ in 0..3 {
         std::thread::scope(|scope| {
@@ -2174,7 +2196,13 @@ fn installs_racing_rollbacks_leave_the_record_naming_the_active_release() {
         });
         let active = machine.release_at(".local/bin/babylon");
         assert_eq!(machine.release_at(".local/bin/statusline"), active);
-        assert_eq!(without_nonce(&home.read(RECORD)), machine.record(&active));
+        // A rollback last leaves the release it rolled back from recorded.
+        let record = if active == first {
+            machine.rolled_back(&first, &second)
+        } else {
+            machine.record(&active)
+        };
+        assert_eq!(without_nonce(&home.read(RECORD)), record);
         assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
         assert_no_objection(&machine.hook());
     }
@@ -2204,6 +2232,7 @@ fn every_activation_records_a_new_identity_and_state_from_before_it_is_never_val
     assert_eq!(without_nonce(&first_record), machine.record(&first));
 
     machine.install_build("statusline two\n");
+    let second = machine.release_at(".local/bin/babylon");
     let second_record = home.read(RECORD);
     assert_ne!(nonce_of(&second_record), nonce_of(&first_record));
     assert_eq!(nonce_of(&home.read(SNAPSHOT)), nonce_of(&second_record));
@@ -2212,7 +2241,10 @@ fn every_activation_records_a_new_identity_and_state_from_before_it_is_never_val
 
     // The first release again, under an identity it never had.
     let third_record = home.read(RECORD);
-    assert_eq!(without_nonce(&third_record), machine.record(&first));
+    assert_eq!(
+        without_nonce(&third_record),
+        machine.rolled_back(&first, &second)
+    );
     assert_ne!(nonce_of(&third_record), nonce_of(&first_record));
     assert_ne!(nonce_of(&third_record), nonce_of(&second_record));
     // Rollback wrote the activation's snapshot, as install does.
@@ -2268,6 +2300,7 @@ fn a_rollback_with_a_broken_registry_carries_over_a_snapshot_the_older_release_a
     ok(machine.install());
     let first = machine.release();
     machine.install_build("statusline two\n");
+    let second = machine.release_at(".local/bin/babylon");
     break_registry(&machine);
     assert_no_objection(&machine.hook());
 
@@ -2291,7 +2324,7 @@ fn a_rollback_with_a_broken_registry_carries_over_a_snapshot_the_older_release_a
         "{outcome:?}"
     );
     let record = home.read(RECORD);
-    assert_eq!(without_nonce(&record), machine.record(&first));
+    assert_eq!(without_nonce(&record), machine.rolled_back(&first, &second));
     assert_eq!(
         home.read(SNAPSHOT),
         snapshot_of_projects_root(&format!("{first}.{}", nonce_of(&record)))
@@ -2342,6 +2375,7 @@ fn a_rollback_with_a_broken_registry_and_no_snapshot_the_older_release_accepts_b
         ok(machine.install());
         let first = machine.release();
         machine.install_build("statusline two\n");
+        let second = machine.release_at(".local/bin/babylon");
         let kept = snapshot(&machine);
         break_registry(&machine);
 
@@ -2382,7 +2416,7 @@ fn a_rollback_with_a_broken_registry_and_no_snapshot_the_older_release_accepts_b
         assert_eq!(fs::read_to_string(home.join(SNAPSHOT)).ok(), kept, "{case}");
         assert_eq!(
             without_nonce(&home.read(RECORD)),
-            machine.record(&first),
+            machine.rolled_back(&first, &second),
             "{case}"
         );
         let blocked = machine.hook();

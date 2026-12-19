@@ -82,7 +82,7 @@ fn installed() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, REGISTRY);
-    home.installed_release(&checkout);
+    home.healthy_install(&checkout);
     home.git_repo("Projects/dragunov");
     home.write("Projects/dragunov/package.json", "{}\n");
     home.git_repo("SMU/x-men");
@@ -390,9 +390,26 @@ fn with_an_invalid_registry_hooks_use_the_snapshot_in_every_directory() {
         "Projects/scratch",
         "Projects/babylon",
     ] {
-        for name in TOOL_FIXTURES.iter().chain(&["session-start"]) {
+        for name in TOOL_FIXTURES {
             let out = hook(&home, fixture(&home, name, &home.join(dir)));
             assert_silent(&out, &format!("{name} in {dir}"));
+        }
+        // Degraded mode is a failed health check: a session start in scope
+        // gets the one-line notice (ADR 0016), and still exits 0.
+        let start = hook(&home, fixture(&home, "session-start", &home.join(dir)));
+        assert_eq!((start.code, start.stderr.as_str()), (Some(0), ""), "{dir}");
+        if dir == "Elsewhere/unrelated" {
+            assert_eq!(start.stdout, "", "session start in {dir}");
+        } else {
+            assert_eq!(start.stdout.lines().count(), 1, "{dir}: {}", start.stdout);
+            assert!(
+                start.stdout.contains("\"hookEventName\":\"SessionStart\"")
+                    && start
+                        .stdout
+                        .contains("Babylon is unhealthy (registry): degraded mode"),
+                "{dir}: {}",
+                start.stdout
+            );
         }
     }
 }
@@ -541,7 +558,8 @@ fn neither_reason(checkout: &Path, snapshot_problem: &str) -> String {
 
 /// Every tool blocks with `reason` in every directory, even outside any
 /// project, because without a registry Babylon cannot tell which
-/// directories are projects; session start stays silent.
+/// directories are projects; session start lets the session start and says
+/// so, naming the problem and what the owner runs.
 #[track_caller]
 fn assert_every_tool_blocks_everywhere(home: &Home, reason: &str) {
     for dir in [
@@ -554,9 +572,21 @@ fn assert_every_tool_blocks_everywhere(home: &Home, reason: &str) {
             assert_blocks(&out, &format!("{name} in {dir}"));
             assert_eq!(out.stderr, reason, "{name} in {dir}");
         }
-        assert_silent(
-            &hook(home, fixture(home, "session-start", &home.join(dir))),
-            &format!("session start in {dir}"),
+        let start = hook(home, fixture(home, "session-start", &home.join(dir)));
+        // The reason the tools get, less its opening words, ends the
+        // problem the notice names.
+        let problem = reason
+            .trim_end()
+            .rsplit_once("cannot tell whether this operation is in a project: ")
+            .map(|(_, problem)| problem.trim_end_matches('.'))
+            .expect("the reason names the problem");
+        assert_eq!(
+            support::assert_broken_notice(&start, support::BROKEN_UNINSTALL),
+            format!(
+                "Babylon is broken: {problem}. {}",
+                support::BROKEN_UNINSTALL
+            ),
+            "session start in {dir}"
         );
     }
 }

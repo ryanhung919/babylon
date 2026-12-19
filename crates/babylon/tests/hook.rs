@@ -70,7 +70,7 @@ fn installed() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
     home.registry(&checkout, REGISTRY);
-    home.install_record(&checkout);
+    home.healthy_install(&checkout);
     home.git_repo("Projects/dragunov");
     home.write("Projects/dragunov/package.json", "{}\n");
     home.git_repo("SMU/x-men");
@@ -185,7 +185,7 @@ fn the_canonical_checkout_outside_the_root_and_its_worktrees_are_answered() {
     let home = Home::new();
     let checkout = home.git_repo("Dev/babylon");
     home.registry(&checkout, REGISTRY);
-    home.install_record(&checkout);
+    home.healthy_install(&checkout);
     let worktree = home.worktree(&checkout, "Trees/babylon-wt");
 
     for cwd in [&checkout, &worktree] {
@@ -216,8 +216,16 @@ fn without_an_install_record_an_enforcement_event_blocks_and_a_lifecycle_event_s
         assert_blocks(&out, name);
         assert_eq!(out.stderr, reason, "{name}");
     }
+    // Session start says Babylon is broken, and why, and lets it start.
     let out = hook(&home, fixture(&home, "session-start", &cwd));
-    assert_silent(&out, "session start");
+    assert_eq!(
+        support::assert_broken_notice(&out, support::BROKEN_UNINSTALL),
+        format!(
+            "Babylon is broken: Babylon is not installed: there is no install record at \
+             {h}/.local/state/babylon/install.toml. {}",
+            support::BROKEN_UNINSTALL
+        )
+    );
 }
 
 #[test]
@@ -308,10 +316,9 @@ fn with_neither_a_valid_registry_nor_a_snapshot_every_tool_blocks_everywhere() {
                 out.stderr
             );
         }
-        assert_silent(
-            &hook(&home, fixture(&home, "session-start", &cwd)),
-            &format!("session start in {dir}"),
-        );
+        let start = hook(&home, fixture(&home, "session-start", &cwd));
+        let notice = support::assert_broken_notice(&start, support::BROKEN_UNINSTALL);
+        assert!(notice.contains("snapshot"), "{dir}: {notice}");
     }
 }
 
