@@ -1588,6 +1588,11 @@ impl Drop for Finish<'_> {
     }
 }
 
+/// How many rounds of
+/// [`an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration`]
+/// may lose the other program's write, in all, before it fails.
+const RACE_LOSSES: u32 = 2;
+
 /// Replaces the file at `path` in one step, the way a careful program
 /// does: the text goes to a new file, which is renamed over the old one.
 fn replace(path: &Path, text: &str) {
@@ -1602,13 +1607,20 @@ fn replace(path: &Path, text: &str) {
 ///
 /// - whenever anyone looks, the settings are one whole JSON text;
 /// - an install that succeeds leaves exactly Babylon's two entries in the
-///   other program's settings, and one that gives up has not touched them.
+///   other program's settings, and one that gives up has not touched them;
+/// - an install that succeeds kept the other program's last change: it
+///   counts its writes in the file, and the last count is still there.
 ///
 /// The second claim needs the other program never to write a stale copy
 /// over Babylon's. A real program can (ADR 0008 accepts that small
 /// window), so here the other program freezes `babylon` while it reads,
 /// changes and replaces the file. Its changes then land at arbitrary
 /// points of Babylon's run, but never in the middle of one of its steps.
+///
+/// One change can still be lost: one that lands while `babylon` is frozen
+/// between its last read and its rename, the window ADR 0008 accepts. That
+/// is rare, so a round that loses the count is run again, and the test
+/// fails only when more than [`RACE_LOSSES`] rounds in all lose it.
 #[test]
 fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration() {
     let machine = Machine::with_owner_settings();
@@ -1617,6 +1629,7 @@ fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_regist
     let installed: serde_json::Value =
         serde_json::from_str(OWNER_INSTALLED).expect("the fixture is JSON");
     let done = AtomicBool::new(false);
+    let mut losses = 0;
 
     std::thread::scope(|scope| {
         let _finish = Finish(&done);
@@ -1637,82 +1650,98 @@ fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_regist
         // A different pause between the other program's writes each round,
         // so they land at different points of the install.
         for pause in [4, 9, 15, 22, 30, 40, 12, 26] {
-            replace(&path, OWNER);
-            let mut last = OWNER.to_string();
-            let mut child = Started(
-                Command::new(&machine.babylon)
-                    .env_clear()
-                    .env("HOME", home.path())
-                    .current_dir(home.path())
-                    .arg("install")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .expect("babylon starts"),
-            );
-            let process = child.0.id();
-            // The file Babylon writes its version to before renaming it
-            // over the settings.
-            let planned = home.join(&format!(".claude/.settings.json.babylon-{process}.tmp"));
-            let mut writes = 0u64;
-            // `kill` returns once the process is marked stopped, but a
-            // step the process had already handed to the operating system
-            // may still finish. Only its rename matters, and that makes
-            // `planned` disappear: if it does so while the other program is
-            // at work, the rename may have landed between that program's
-            // read and its write, and this round cannot say which.
-            let mut unsure = false;
-            let started = Instant::now();
-            let status = loop {
-                // Once this returns the exit status, the process id is no
-                // longer ours, and no more signals are sent.
-                if let Some(status) = child.0.try_wait().expect("check on babylon") {
-                    break status;
-                }
-                assert!(started.elapsed() < DEADLINE, "babylon did not finish");
-                {
-                    let _frozen = Frozen::new(process);
-                    let was_planned = planned.exists();
-                    let mut settings: serde_json::Value =
-                        serde_json::from_slice(&fs::read(&path).expect("read the settings"))
-                            .expect("the settings are whole JSON");
-                    writes += 1;
-                    settings["otherProgramWrites"] = writes.into();
-                    last = serde_json::to_string_pretty(&settings).expect("JSON") + "\n";
-                    replace(&path, &last);
-                    unsure |= was_planned && !planned.exists();
-                }
-                std::thread::sleep(Duration::from_millis(pause));
-            };
-            let mut stderr = String::new();
-            let mut pipe = child.0.stderr.take().expect("standard error is piped");
-            pipe.read_to_string(&mut stderr).expect("read it");
-
-            let text = fs::read_to_string(&path).expect("read the settings");
-            let mut settings: serde_json::Value =
-                serde_json::from_str(&text).expect("the settings are whole JSON");
-            match status.code() {
-                Some(0) => {
-                    assert_eq!(stderr, "", "pause {pause}");
-                    if !unsure {
-                        // The other program's settings, with its own key
-                        // set aside, are the owner's plus one entry per
-                        // event of the hook table: the hand-written file.
-                        settings
-                            .as_object_mut()
-                            .expect("an object")
-                            .remove("otherProgramWrites");
-                        assert_eq!(settings, installed, "pause {pause}: {text}");
+            loop {
+                replace(&path, OWNER);
+                let mut last = OWNER.to_string();
+                let mut child = Started(
+                    Command::new(&machine.babylon)
+                        .env_clear()
+                        .env("HOME", home.path())
+                        .current_dir(home.path())
+                        .arg("install")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .expect("babylon starts"),
+                );
+                let process = child.0.id();
+                // The file Babylon writes its version to before renaming it
+                // over the settings.
+                let planned = home.join(&format!(".claude/.settings.json.babylon-{process}.tmp"));
+                let mut writes = 0u64;
+                // `kill` returns once the process is marked stopped, but a
+                // step the process had already handed to the operating system
+                // may still finish. Only its rename matters, and that makes
+                // `planned` disappear: if it does so while the other program is
+                // at work, the rename may have landed between that program's
+                // read and its write, and this round cannot say which.
+                let mut unsure = false;
+                let started = Instant::now();
+                let status = loop {
+                    // Once this returns the exit status, the process id is no
+                    // longer ours, and no more signals are sent.
+                    if let Some(status) = child.0.try_wait().expect("check on babylon") {
+                        break status;
                     }
+                    assert!(started.elapsed() < DEADLINE, "babylon did not finish");
+                    {
+                        let _frozen = Frozen::new(process);
+                        let was_planned = planned.exists();
+                        let mut settings: serde_json::Value =
+                            serde_json::from_slice(&fs::read(&path).expect("read the settings"))
+                                .expect("the settings are whole JSON");
+                        writes += 1;
+                        settings["otherProgramWrites"] = writes.into();
+                        last = serde_json::to_string_pretty(&settings).expect("JSON") + "\n";
+                        replace(&path, &last);
+                        unsure |= was_planned && !planned.exists();
+                    }
+                    std::thread::sleep(Duration::from_millis(pause));
+                };
+                let mut stderr = String::new();
+                let mut pipe = child.0.stderr.take().expect("standard error is piped");
+                pipe.read_to_string(&mut stderr).expect("read it");
+
+                let text = fs::read_to_string(&path).expect("read the settings");
+                let mut settings: serde_json::Value =
+                    serde_json::from_str(&text).expect("the settings are whole JSON");
+                match status.code() {
+                    Some(0) => {
+                        assert_eq!(stderr, "", "pause {pause}");
+                        // The other program's last write survived: Babylon
+                        // saw each one and planned again from it.
+                        let counted = settings.get("otherProgramWrites").and_then(|n| n.as_u64());
+                        let expected = (writes > 0).then_some(writes);
+                        if counted != expected {
+                            losses += 1;
+                            assert!(
+                                losses <= RACE_LOSSES,
+                                "pause {pause}: the other program's write was lost in {losses} rounds; \
+                                 this one ends with {counted:?} where it wrote {expected:?}: {text}"
+                            );
+                            continue;
+                        }
+                        if !unsure {
+                            // The other program's settings, with its own key
+                            // set aside, are the owner's plus one entry per
+                            // event of the hook table: the hand-written file.
+                            settings
+                                .as_object_mut()
+                                .expect("an object")
+                                .remove("otherProgramWrites");
+                            assert_eq!(settings, installed, "pause {pause}: {text}");
+                        }
+                    }
+                    Some(1) => {
+                        assert!(stderr.starts_with("babylon: "), "pause {pause}: {stderr}");
+                        assert!(!stderr.contains("panicked"), "pause {pause}: {stderr}");
+                        // Babylon gave up: the file is the other program's.
+                        assert_eq!(text, last, "pause {pause}");
+                    }
+                    other => panic!("pause {pause}: exit status {other:?}: {stderr}"),
                 }
-                Some(1) => {
-                    assert!(stderr.starts_with("babylon: "), "pause {pause}: {stderr}");
-                    assert!(!stderr.contains("panicked"), "pause {pause}: {stderr}");
-                    // Babylon gave up: the file is the other program's.
-                    assert_eq!(text, last, "pause {pause}");
-                }
-                other => panic!("pause {pause}: exit status {other:?}: {stderr}"),
+                break;
             }
         }
 
