@@ -330,6 +330,41 @@ fn add_keeps_the_registrys_file_mode_and_leaves_no_temporary_file() {
 }
 
 #[test]
+fn add_says_it_cannot_write_the_registry_when_its_folder_is_read_only() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Work/argus");
+    let folder = checkout.join("config");
+    let before = home.files();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).expect("set mode");
+
+    let out = home
+        .babylon(["add", "Work/argus"])
+        .dev_override(&checkout)
+        .run();
+
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("restore mode");
+    let stderr = out
+        .stderr
+        .replace(&home.path().display().to_string(), "<home>");
+    // The temporary file's name carries the process ID, so only the start
+    // and the end of the message are fixed.
+    assert!(
+        stderr.starts_with(
+            "babylon: cannot write the registry \
+             <home>/Projects/babylon/config/projects.toml: "
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with(": Permission denied (os error 13)\n"),
+        "{stderr}"
+    );
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.code, Some(1));
+    assert_eq!(home.files(), before, "a failed write changed a file");
+}
+
+#[test]
 fn add_works_through_the_install_record_without_the_development_override() {
     let (home, checkout) = home_with_registry(ROOT_ONLY);
     home.install_record(&checkout);

@@ -264,7 +264,13 @@ fn edit_registry(
         }
         let planned = plan(&file)?;
         file.check_edit(&planned, roots.home)?;
-        let replaced = files::replace(&file.target, file.text.as_bytes(), planned.text.as_bytes())?;
+        let replaced = files::replace(&file.target, file.text.as_bytes(), planned.text.as_bytes())
+            .map_err(|problem| {
+                format!(
+                    "cannot write the registry {}: {problem}",
+                    file.target.display()
+                )
+            })?;
         if replaced {
             return Ok(());
         }
