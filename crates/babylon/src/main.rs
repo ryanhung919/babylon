@@ -300,10 +300,7 @@ fn doctor(json: bool) -> ExitCode {
     };
     // Like `ls`, `doctor` honours the development override when Babylon
     // is not installed, to find the checkout.
-    let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    let context = health::doctor_context(home, dev_override.as_deref());
+    let context = health::doctor_context(home, dev_override().as_deref());
     let outcomes = health::run(&context, false);
     let report = if json {
         health::render_json(&outcomes)
@@ -321,16 +318,21 @@ fn doctor(json: bool) -> ExitCode {
 }
 
 /// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,
-/// `add`, `rm`). Such a command honours the development override,
-/// `BABYLON_ROOT`, when Babylon is not installed. This is the only place
-/// that reads it, so a hook never does: a hook must call `checkout::locate`
-/// with `None` instead. The installation identity comes with the checkout
-/// when the install record names it.
+/// `add`, `rm`). Such a command honours the development override when
+/// Babylon is not installed. The installation identity comes with the
+/// checkout when the install record names it.
 fn agent_checkout(home: &Path) -> Result<checkout::Located, String> {
-    let dev_override = std::env::var_os(checkout::DEV_OVERRIDE)
+    checkout::locate(home, dev_override().as_deref())
+}
+
+/// The development override, `BABYLON_ROOT`, when it is set and not empty.
+/// This is the only place that reads it, and only commands a person or
+/// agent runs by hand (`ls`, `why`, `add`, `rm`, `doctor`) call it. A hook
+/// never does: it calls `checkout::locate` with `None` instead.
+fn dev_override() -> Option<PathBuf> {
+    std::env::var_os(checkout::DEV_OVERRIDE)
         .filter(|value| !value.is_empty())
-        .map(PathBuf::from);
-    checkout::locate(home, dev_override.as_deref())
+        .map(PathBuf::from)
 }
 
 /// The home directory, from `HOME`.
