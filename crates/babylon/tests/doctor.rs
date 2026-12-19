@@ -275,7 +275,7 @@ fn hooks_left_registered_without_an_install_record_are_said_to_block() {
         "install-record",
         &[&format!(
             "problem: Babylon is not installed: there is no install record at {}, yet {} \
-             registers Babylon's hook, so every tool call is blocked",
+             holds a managed hook entry, so every tool call is blocked",
             home.join(INSTALL_RECORD).display(),
             home.join(".claude/settings.json").display()
         )],
@@ -412,9 +412,9 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hoo
         &out,
         "hooks",
         &[
-            "registers Babylon's `PreToolUse` hook 2 times",
-            "has no Babylon hook entry for `SessionStart`",
-            &format!("runs Babylon's hook for `Stop` as `{absolute}`"),
+            "holds 2 managed hook entries for `PreToolUse`",
+            "has no managed hook entry for `SessionStart`",
+            &format!("runs `babylon hook` for `Stop` as `{absolute}`"),
             "delete that handler",
             &format!("cd {} && just install", checkout.display()),
         ],
@@ -425,7 +425,7 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hoo
     assert_fails(
         &doctor(&home, &[]),
         "hooks",
-        &["`PreToolUse` hook with another matcher"],
+        &["the managed hook entry for `PreToolUse` in"],
     );
 
     // Session start sees it too, in one line.
@@ -461,10 +461,10 @@ fn a_project_registering_the_hook_again_fails_doctor_but_not_session_start() {
         "project-settings",
         &[
             &format!(
-                "{} also registers Babylon's hook (SessionStart)",
+                "{} also holds a managed hook entry (SessionStart)",
                 shared.display()
             ),
-            "delete Babylon's hook entries from",
+            "delete the managed hook entries from",
         ],
     );
     assert_session_start_silent(&home);
@@ -800,7 +800,7 @@ fn every_spelling_of_babylons_hook_command_is_found() {
     for command in others {
         assert!(
             text.contains(&format!(
-                "runs Babylon's hook for `Notification` as `{command}`, "
+                "runs `babylon hook` for `Notification` as `{command}`, "
             )),
             "{command}: {text}"
         );

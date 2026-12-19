@@ -39,12 +39,12 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const ROLL_BACK: &str = "if this release breaks your agent's tools, go back to the previous one \
 with:\n  ~/.local/bin/babylon-previous rollback\n";
 const NO_PREVIOUS: &str = "there is no previous release to go back to; if this release breaks your \
-agent's tools, remove Babylon's hooks with:\n  ~/.local/bin/babylon uninstall\nthat works only \
+agent's tools, remove Babylon's managed hook entries with:\n  ~/.local/bin/babylon uninstall\nthat works only \
 while ~/.local/bin/babylon can start; if it cannot, see \"Recovering from a broken Babylon\" in \
 the README\n";
 
 /// What rollback prints after its result, written by hand.
-const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its hooks with:\n  \
+const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its managed hook entries with:\n  \
 ~/.local/bin/babylon uninstall\n";
 
 /// A temporary home with a Babylon checkout at `Projects/babylon` and a
@@ -855,8 +855,8 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
     assert_eq!(
         outcome.stderr,
         format!(
-            "babylon: warning: {} registered Babylon's hook more than once; \
-             2 surplus registration(s) removed\n",
+            "babylon: warning: {} held a managed hook entry more than once; \
+             2 surplus entries were removed\n",
             home.join(SETTINGS).display()
         )
     );
@@ -926,7 +926,7 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_
     assert_eq!(
         outcome.stderr,
         format!(
-            "babylon: warning: duplicate registration: {local} also registers Babylon's hook \
+            "babylon: warning: duplicate registration: {local} also holds a managed hook entry \
              (PreToolUse), which {user} already does; remove it from {local}\n",
             local = local.display(),
             user = user.display()
@@ -2127,7 +2127,7 @@ fn after_a_rollback_the_newer_build_can_be_installed_again() {
 }
 
 /// On a first install there is nothing to go back to. The command install
-/// prints then takes Babylon's hooks out, and `rollback` refuses.
+/// prints then takes the managed hook entries out, and `rollback` refuses.
 #[test]
 fn with_no_previous_release_rollback_refuses_and_the_printed_command_removes_the_hooks() {
     let machine = Machine::with_owner_settings();
@@ -2143,7 +2143,7 @@ fn with_no_previous_release_rollback_refuses_and_the_printed_command_removes_the
         stderr,
         format!(
             "babylon: there is no previous release to roll back to ({} does not exist), so \
-             nothing was changed; to remove Babylon's hooks instead, run \
+             nothing was changed; to remove Babylon's managed hook entries instead, run \
              `~/.local/bin/babylon uninstall`\n",
             home.join(PREVIOUS).display()
         )
@@ -2174,7 +2174,7 @@ fn rollback_refuses_a_previous_release_it_cannot_run_with_nothing_changed() {
         stderr,
         format!(
             "babylon: {} is not Babylon's symlink, so nothing was changed; to remove Babylon's \
-             hooks instead, run `~/.local/bin/babylon uninstall`\n",
+             managed hook entries instead, run `~/.local/bin/babylon uninstall`\n",
             home.join(PREVIOUS).display()
         )
     );
@@ -2194,7 +2194,8 @@ fn rollback_refuses_a_previous_release_it_cannot_run_with_nothing_changed() {
         stderr,
         format!(
             "babylon: the previous release is incomplete: there is no {}, so nothing was \
-             changed; to remove Babylon's hooks instead, run `~/.local/bin/babylon uninstall`\n",
+             changed; to remove Babylon's managed hook entries instead, run \
+             `~/.local/bin/babylon uninstall`\n",
             lost.display()
         )
     );
@@ -2257,8 +2258,8 @@ fn rollback_repairs_a_damaged_or_missing_install_record() {
         format!(
             "babylon: release {first} is active again, but the install record {} could not be \
              repaired (it does not say where Babylon's checkout is), so Babylon's hooks will \
-             block until Babylon is installed again from its checkout; to remove the hooks \
-             instead, run `~/.local/bin/babylon uninstall`\n",
+             block until Babylon is installed again from its checkout; to remove Babylon's \
+             managed hook entries instead, run `~/.local/bin/babylon uninstall`\n",
             home.join(RECORD).display()
         )
     );

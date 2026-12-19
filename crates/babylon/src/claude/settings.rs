@@ -752,8 +752,8 @@ fn events_in(settings: &Value) -> Vec<String> {
     events
 }
 
-/// A settings file other than the user-level one that registers Babylon's
-/// hook.
+/// A settings file other than the user-level one that holds a managed hook
+/// entry.
 pub struct Elsewhere {
     pub path: PathBuf,
     pub events: Vec<String>,
@@ -816,7 +816,7 @@ fn project_files(home: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
-/// The names of the programs that run Babylon's hook: the stable symlink
+/// The names of the programs that run `babylon hook`: the stable symlink
 /// and the previous release's, and a release's own binary.
 const HOOK_PROGRAMS: [&str; 2] = ["babylon", "babylon-previous"];
 
@@ -826,7 +826,7 @@ const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 /// How many `<shell> -c` wrappers deep a command is looked into.
 const SHELL_DEPTH: usize = 3;
 
-/// Something wrong with Babylon's hook entries in a settings file, for
+/// Something wrong with the managed hook entries in a settings file, for
 /// `babylon doctor` and the session-start notice.
 pub enum Finding {
     /// The hook table's event has no managed hook entry.
@@ -838,7 +838,7 @@ pub enum Finding {
     Misshapen { event: &'static str },
     /// A managed hook entry under an event the hook table does not have.
     Stale { event: String },
-    /// A handler that runs Babylon's hook under another spelling of the
+    /// A handler that runs `babylon hook` under another spelling of the
     /// command, which no install, update or uninstall recognises as
     /// Babylon's.
     OtherForm { event: String, command: String },
@@ -865,7 +865,7 @@ fn handlers(settings: &Value) -> Vec<(&str, &Value, &Value, &str)> {
     found
 }
 
-/// Whether `command` runs Babylon's hook under a spelling other than the
+/// Whether `command` runs `babylon hook` under a spelling other than the
 /// managed command string: `babylon hook` found on `PATH`, an absolute
 /// path, extra spaces, a redirection after it, `babylon-previous hook`, a
 /// release's own binary, or any of these inside `bash -c "..."`.
@@ -977,9 +977,9 @@ fn read_settings(path: &Path) -> Result<Option<Value>, String> {
         .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))
 }
 
-/// What is wrong with Babylon's hook entries in the user-level settings:
+/// What is wrong with the managed hook entries in the user-level settings:
 /// every row of the hook table must have exactly one managed hook entry,
-/// written as the table says, and nothing else may run Babylon's hook. The
+/// written as the table says, and nothing else may run `babylon hook`. The
 /// error says why the file cannot be read.
 pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     let settings = read_settings(&user_settings(home))?.unwrap_or(Value::Null);
@@ -1026,7 +1026,7 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     Ok(findings)
 }
 
-/// The project settings files in `folders` that run Babylon's hook in any
+/// The project settings files in `folders` that run `babylon hook` in any
 /// spelling, with what each holds. A file that cannot be read as JSON is
 /// left out: what Claude Code makes of it is not Babylon's to report.
 pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<Finding>)> {

@@ -37,7 +37,7 @@ commands:
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
   install                                    install this build and register its hooks
-  uninstall                                  remove the hooks, then the installed build
+  uninstall                                  remove the managed hook entries, then the installed build
   rollback                                   make the previous release the active one again
   --version                                  print the version
   hook                                       (internal) answer a Claude Code hook; the

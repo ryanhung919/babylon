@@ -88,7 +88,7 @@ Babylon's hook runs before every tool call, and Claude Code blocks the call when
 
 It runs the previous release's own binary, so it works when the current one cannot even start. It points the stable symlinks back at the previous release and rewrites the install record (from a copy kept in the release folder if the record is damaged). It does not touch Claude's settings. Running it twice is harmless: `babylon-previous` stays where it is, so you end on the same release. To go forward again, install a fixed build.
 
-After a first install there is no previous release, and install prints this instead, which removes Babylon's hooks and everything it installed:
+After a first install there is no previous release, and install prints this instead, which removes Babylon's managed hook entries and everything it installed:
 
 ```sh
 ~/.local/bin/babylon uninstall

@@ -328,7 +328,7 @@ fn install_fix(context: &Context) -> String {
     }
 }
 
-/// Whether the user-level settings register Babylon's hook at all: only
+/// Whether the user-level settings hold a managed hook entry at all: only
 /// then does a broken registry block tool calls.
 fn hooks_registered(context: &Context) -> bool {
     !settings::registered_events(&settings::user_settings(&context.home)).is_empty()
@@ -357,7 +357,7 @@ fn install_record(context: &Context) -> Vec<Problem> {
             let mut text = text.trim_end_matches('.').to_string();
             if hooks_registered(context) {
                 text.push_str(&format!(
-                    ", yet {} registers Babylon's hook, so every tool call is blocked",
+                    ", yet {} holds a managed hook entry, so every tool call is blocked",
                     settings::user_settings(&context.home).display()
                 ));
             }
@@ -452,8 +452,8 @@ fn symlinks(context: &Context) -> Vec<Problem> {
         .collect()
 }
 
-/// The user-level settings register each row of the hook table once, as
-/// the table says, and nothing else runs Babylon's hook.
+/// The user-level settings hold one managed hook entry for each row of the
+/// hook table, as the table says, and nothing else runs `babylon hook`.
 fn hooks(context: &Context) -> Vec<Problem> {
     let user = settings::user_settings(&context.home);
     let user = user.display();
@@ -474,23 +474,23 @@ fn hooks(context: &Context) -> Vec<Problem> {
         .filter(|finding| !(context.not_installed && matches!(finding, Finding::Missing { .. })))
         .map(|finding| match finding {
             Finding::Missing { event } => problem(
-                format!("{user} has no Babylon hook entry for `{event}`"),
+                format!("{user} has no managed hook entry for `{event}`"),
                 install_fix(context),
             ),
             Finding::Repeated { event, count } => problem(
-                format!("{user} registers Babylon's `{event}` hook {count} times"),
+                format!("{user} holds {count} managed hook entries for `{event}`"),
                 format!("{}, which keeps one", install_fix(context)),
             ),
             Finding::Misshapen { event } => problem(
                 format!(
-                    "{user} registers Babylon's `{event}` hook with another matcher, timeout or \
-                     failure rule than Babylon's hook table"
+                    "the managed hook entry for `{event}` in {user} has another matcher, timeout \
+                     or failure rule than Babylon's hook table"
                 ),
                 install_fix(context),
             ),
             Finding::Stale { event } => problem(
                 format!(
-                    "{user} registers Babylon's hook for `{event}`, which Babylon no longer handles"
+                    "{user} holds a managed hook entry for `{event}`, which Babylon no longer handles"
                 ),
                 install_fix(context),
             ),
@@ -501,12 +501,13 @@ fn hooks(context: &Context) -> Vec<Problem> {
         .collect()
 }
 
-/// A handler that runs Babylon's hook under another spelling.
+/// A handler that runs `babylon hook` under another spelling: no managed
+/// hook entry.
 fn other_form(path: &str, event: &str, command: &str) -> Problem {
     problem(
         format!(
-            "{path} runs Babylon's hook for `{event}` as `{command}`, a spelling no `babylon \
-             install` or `uninstall` recognises as Babylon's, so it outlives both"
+            "{path} runs `babylon hook` for `{event}` as `{command}`, a spelling no `babylon \
+             install` or `uninstall` recognises as a managed hook entry, so it outlives both"
         ),
         format!(
             "delete that handler from {path}; Babylon only ever changes a handler whose \
@@ -582,7 +583,7 @@ fn installed_build(context: &Context) -> Vec<Problem> {
     )]
 }
 
-/// No project's own settings register Babylon's hook a second time. Reads
+/// No project's own settings hold a managed hook entry as well. Reads
 /// the settings of the checkout and of every project.
 fn project_settings(context: &Context) -> Vec<Problem> {
     let Some(checkout) = &context.checkout else {
@@ -606,13 +607,13 @@ fn project_settings(context: &Context) -> Vec<Problem> {
         if !events.is_empty() {
             problems.push(problem(
                 format!(
-                    "{shown} also registers Babylon's hook ({}), which {} already does, so \
-                     Claude Code runs it twice",
+                    "{shown} also holds a managed hook entry ({}), which {} already does, so \
+                     Claude Code runs the hook twice",
                     events.join(", "),
                     user.display()
                 ),
                 format!(
-                    "delete Babylon's hook entries from {shown}; `babylon install` only ever \
+                    "delete the managed hook entries from {shown}; `babylon install` only ever \
                      registers them in {}",
                     user.display()
                 ),

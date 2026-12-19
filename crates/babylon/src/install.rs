@@ -90,7 +90,7 @@ const RELEASE_RECORD: &str = "install.toml";
 /// command, so it can be pasted into a shell on any machine.
 pub const RECOVER_BY_ROLLBACK: &str = "~/.local/bin/babylon-previous rollback";
 
-/// The command that takes Babylon's hooks out when there is no previous
+/// The command that takes the managed hook entries out when there is no previous
 /// release to go back to.
 pub const RECOVER_BY_UNINSTALL: &str = "~/.local/bin/babylon uninstall";
 
@@ -307,7 +307,7 @@ impl Layout {
             }
             _ => format!(
                 "there is no previous release to go back to; if this release breaks your \
-                 agent's tools, remove Babylon's hooks with:\n  {RECOVER_BY_UNINSTALL}\nthat \
+                 agent's tools, remove Babylon's managed hook entries with:\n  {RECOVER_BY_UNINSTALL}\nthat \
                  works only while ~/.local/bin/babylon can start; if it cannot, see \"Recovering \
                  from a broken Babylon\" in the README\n"
             ),
@@ -664,15 +664,17 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     let user = settings::user_settings(home);
     if registered.duplicates > 0 {
         eprintln!(
-            "babylon: warning: {} registered Babylon's hook more than once; \
-             {} surplus registration(s) removed",
+            "babylon: warning: {} held a managed hook entry more than once; {}",
             user.display(),
-            registered.duplicates
+            match registered.duplicates {
+                1 => "1 surplus entry was removed".to_string(),
+                count => format!("{count} surplus entries were removed"),
+            }
         );
     }
     for elsewhere in settings::registered_elsewhere(home, &project_folders(&build.checkout, home)) {
         eprintln!(
-            "babylon: warning: duplicate registration: {} also registers Babylon's hook \
+            "babylon: warning: duplicate registration: {} also holds a managed hook entry \
              ({}), which {} already does; remove it from {}",
             elsewhere.path.display(),
             elsewhere.events.join(", "),
@@ -776,7 +778,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
             return Err(format!(
                 "release {release} is active again, but the install record {} could not be \
                  repaired ({problem}), so Babylon's hooks will block until Babylon is installed \
-                 again from its checkout; to remove the hooks instead, run \
+                 again from its checkout; to remove Babylon's managed hook entries instead, run \
                  `{RECOVER_BY_UNINSTALL}`",
                 checkout::record_path(home).display()
             ));
@@ -788,7 +790,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
         format!("babylon {version}, release {release}, is already active: nothing changed\n")
     };
     Ok(format!(
-        "{result}if Babylon still blocks your agent's tools, remove its hooks with:\n  \
+        "{result}if Babylon still blocks your agent's tools, remove its managed hook entries with:\n  \
          {RECOVER_BY_UNINSTALL}\n"
     ))
 }
@@ -838,7 +840,7 @@ fn rollback_warning(
 fn previous_release(layout: &Layout) -> Result<(String, String), String> {
     let link = layout.bin.join(PREVIOUS);
     let instead = format!(
-        "so nothing was changed; to remove Babylon's hooks instead, run `{RECOVER_BY_UNINSTALL}`"
+        "so nothing was changed; to remove Babylon's managed hook entries instead, run `{RECOVER_BY_UNINSTALL}`"
     );
     match layout.stable_symlink(PREVIOUS)? {
         Standing::Nothing => {
@@ -1186,8 +1188,8 @@ pub fn symlink_problems(home: &Path) -> Vec<SymlinkProblem> {
     problems
 }
 
-/// The folders whose own Claude settings could register Babylon's hook a
-/// second time: the checkout and every project. Best effort: with an
+/// The folders whose own Claude settings could hold a managed hook entry
+/// as well: the checkout and every project. Best effort: with an
 /// unreadable registry only the checkout is looked at.
 pub fn project_folders(checkout: &Path, home: &Path) -> Vec<PathBuf> {
     let mut folders = vec![checkout.to_path_buf()];
