@@ -14,8 +14,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use super::manifest;
 use super::snapshot::{self, Source, Use};
+use super::{Roots, manifest};
 
 /// Answers "where does this path belong?" for any number of paths, from one
 /// reading of the registry.
@@ -100,8 +100,8 @@ impl Resolver {
     /// whether a compatible snapshot may stand in for a live registry that
     /// cannot be used (ADR 0009). Fails only when neither can be used; the
     /// error is one line.
-    pub fn load(checkout: &Path, home: &Path, snapshot: Use) -> Result<Resolver, String> {
-        let (registry, source) = snapshot::load(checkout, home, snapshot)?;
+    pub fn load(roots: Roots, snapshot: Use) -> Result<Resolver, String> {
+        let (registry, source) = snapshot::load(roots, snapshot)?;
         let listed = registry
             .entries
             .into_iter()
@@ -120,8 +120,8 @@ impl Resolver {
             ignore: registry.ignore,
             listed,
             symlinked_children: OnceCell::new(),
-            checkout: real_path(checkout),
-            checkout_common_dir: worktree_at(&real_path(checkout))
+            checkout: real_path(roots.checkout),
+            checkout_common_dir: worktree_at(&real_path(roots.checkout))
                 .map(|worktree| worktree.common_dir),
             source,
         })
@@ -381,20 +381,7 @@ fn real_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A temporary folder, deleted when the test ends.
-    struct Temp(PathBuf);
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn write(path: &Path, contents: &str) {
-        fs::create_dir_all(path.parent().expect("has a parent")).expect("create folder");
-        fs::write(path, contents).expect("write file");
-    }
+    use crate::testing::Temp;
 
     /// ADR 0009: the canonical checkout is in scope however the registry
     /// treats it. Here it lies outside the projects root and is unlisted, so
@@ -404,27 +391,30 @@ mod tests {
     /// `commondir` leads back to the checkout's `.git`.
     #[test]
     fn the_checkout_and_its_linked_worktrees_are_in_the_checkout_and_nothing_else_is() {
-        let temp =
-            Temp(std::env::temp_dir().join(format!("babylon-resolve-{}", std::process::id())));
-        let base = fs::create_dir_all(&temp.0)
-            .and_then(|()| fs::canonicalize(&temp.0))
-            .expect("temp");
+        let temp = Temp::new();
+        let base = temp.path();
         let checkout = base.join("Dev/babylon");
-        write(
-            &checkout.join("config/projects.toml"),
+        temp.write(
+            "Dev/babylon/config/projects.toml",
             "projects_root = \"~/Projects\"\n",
         );
-        fs::create_dir_all(checkout.join(".git/worktrees/wt")).expect("git dir");
-        write(&checkout.join(".git/worktrees/wt/commondir"), "../..\n");
+        temp.write("Dev/babylon/.git/worktrees/wt/commondir", "../..\n");
         let worktree = base.join("Trees/wt");
-        write(
-            &worktree.join(".git"),
+        temp.write(
+            "Trees/wt/.git",
             &format!("gitdir: {}\n", checkout.join(".git/worktrees/wt").display()),
         );
         fs::create_dir_all(base.join("Elsewhere/other/.git")).expect("other repository");
         fs::create_dir_all(base.join("Projects")).expect("projects root");
 
-        let resolver = Resolver::load(&checkout, &base, Use::LiveOnly).expect("registry loads");
+        let resolver = Resolver::load(
+            Roots {
+                checkout: &checkout,
+                home: base,
+            },
+            Use::LiveOnly,
+        )
+        .expect("registry loads");
         let inside = |path: &Path| resolver.in_checkout(&resolver.resolve(path));
 
         assert!(inside(&checkout));

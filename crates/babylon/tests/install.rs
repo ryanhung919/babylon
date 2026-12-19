@@ -39,12 +39,12 @@ const DEADLINE: Duration = Duration::from_secs(60);
 const ROLL_BACK: &str = "if this release breaks your agent's tools, go back to the previous one \
 with:\n  ~/.local/bin/babylon-previous rollback\n";
 const NO_PREVIOUS: &str = "there is no previous release to go back to; if this release breaks your \
-agent's tools, remove Babylon's hooks with:\n  ~/.local/bin/babylon uninstall\nthat works only \
+agent's tools, remove Babylon's managed hook entries with:\n  ~/.local/bin/babylon uninstall\nthat works only \
 while ~/.local/bin/babylon can start; if it cannot, see \"Recovering from a broken Babylon\" in \
 the README\n";
 
 /// What rollback prints after its result, written by hand.
-const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its hooks with:\n  \
+const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its managed hook entries with:\n  \
 ~/.local/bin/babylon uninstall\n";
 
 /// A temporary home with a Babylon checkout at `Projects/babylon` and a
@@ -675,8 +675,69 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
         2
     );
 
-    ok(machine.uninstall());
+    // Uninstall leaves them too, and warns about each one that runs
+    // Babylon's hook, which will fail once Babylon is gone. The `args`
+    // form runs `~/.local/bin/babylon` with no `hook` in its command, so
+    // it is not recognised.
+    let outcome = machine.uninstall();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    let user = home.join(SETTINGS);
+    assert_eq!(
+        outcome.stderr,
+        [
+            format!("{command} --verbose"),
+            format!("{command} "),
+            "babylon hook".to_string(),
+            full,
+        ]
+        .iter()
+        .map(|handler| left_in_place(&user, "PreToolUse", handler))
+        .collect::<String>()
+    );
     assert_eq!(home.read(SETTINGS), theirs);
+}
+
+/// The warning uninstall prints for a handler in the settings file `path`
+/// that runs Babylon as `command`, which is not the managed command.
+fn left_in_place(path: &Path, event: &str, command: &str) -> String {
+    format!(
+        "babylon: warning: {} has a {event} handler that runs Babylon as `{command}`, which is \
+         not Babylon's managed hook entry and was left in place; it will fail now that Babylon \
+         is gone, so delete it by hand\n",
+        path.display()
+    )
+}
+
+#[test]
+fn uninstall_warns_about_a_projects_handlers_that_run_babylon_under_another_spelling() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    // A trailing space and the program's absolute path: each runs Babylon's
+    // hook, and neither is the managed command, so neither is Babylon's.
+    let absolute = format!("{}/.local/bin/babylon hook", home.path().display());
+    let theirs = format!(
+        r#"{{"hooks":{{"PreToolUse":[{{"hooks":[{{"type":"command","command":"~/.local/bin/babylon hook "}},{{"type":"command","command":"{absolute}"}},{{"type":"command","command":"lint"}}]}}]}}}}"#
+    );
+    let project = home.write("Projects/app/.claude/settings.json", &theirs);
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(
+        outcome.stderr,
+        format!(
+            "{}{}",
+            left_in_place(&project, "PreToolUse", "~/.local/bin/babylon hook "),
+            left_in_place(&project, "PreToolUse", &absolute)
+        )
+    );
+    assert_eq!(home.read("Projects/app/.claude/settings.json"), theirs);
+    assert_eq!(home.read(SETTINGS), OWNER);
+    assert!(!home.join(".local/bin/babylon").exists());
 }
 
 #[test]
@@ -793,6 +854,39 @@ fn an_empty_or_blank_settings_file_is_refused_with_nothing_changed() {
     assert_eq!(home.files(), before);
 }
 
+/// A file that is not JSON and does not change while Babylon waits is not
+/// a write in progress, so the refusal says the file is damaged instead of
+/// blaming another program.
+#[test]
+fn settings_that_stay_invalid_json_are_refused_as_damaged() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    let too_deep = "[".repeat(200);
+    for (text, error) in [
+        ("\u{feff}{}", "expected value at line 1 column 1"),
+        (
+            too_deep.as_str(),
+            "recursion limit exceeded at line 1 column 128",
+        ),
+    ] {
+        home.claude_settings(text);
+        let before = home.files();
+
+        let stderr = failed(machine.install());
+
+        assert_eq!(
+            stderr,
+            format!(
+                "babylon: cannot change the Claude Code settings {}: it is not valid JSON \
+                 ({error}); it was still the same a second later, so it is not a write in \
+                 progress but a damaged file, and it was left as it is\n",
+                home.join(SETTINGS).display()
+            )
+        );
+        assert_eq!(home.files(), before);
+    }
+}
+
 #[test]
 fn settings_emptied_by_a_program_that_then_writes_them_whole_are_waited_for() {
     let machine = Machine::with_owner_settings();
@@ -855,8 +949,8 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
     assert_eq!(
         outcome.stderr,
         format!(
-            "babylon: warning: {} registered Babylon's hook more than once; \
-             2 surplus registration(s) removed\n",
+            "babylon: warning: {} held a managed hook entry more than once; \
+             2 surplus entries were removed\n",
             home.join(SETTINGS).display()
         )
     );
@@ -874,25 +968,50 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
     );
 }
 
+/// A project settings file that holds one managed hook entry, in a group
+/// it shares with the project's own hook, and the same file without it.
+const PROJECT_REGISTERED: &str = r#"{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"},{"type":"command","command":"~/.local/bin/babylon hook"}]}]}}"#;
+const PROJECT_UNREGISTERED: &str = r#"{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"}]}]}}"#;
+
+/// The copy uninstall kept of a project settings file that held `original`.
+fn project_backup(home: &Home, original: &str) -> PathBuf {
+    let user = home.join(BACKUP);
+    let mut found: Vec<PathBuf> = fs::read_dir(home.join(".local/state/babylon"))
+        .expect("the state folder")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| {
+            let name = path.file_name().and_then(|name| name.to_str());
+            name.is_some_and(|name| name.starts_with("claude-settings.backup."))
+                && *path != user
+                && fs::read_to_string(path).is_ok_and(|text| text == original)
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found.remove(0)
+}
+
+/// What uninstall prints for a project settings file it edited.
+fn removed_from(path: &Path, events: &str, backup: &Path) -> String {
+    format!(
+        "removed the managed hook entry from {} ({events}); the file as it was is kept at {}\n",
+        path.display(),
+        backup.display()
+    )
+}
+
 #[test]
-fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_stops_uninstall() {
+fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_by_uninstall() {
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
-    let command = COMMAND;
     home.git_repo("Projects/app");
     let local = home.write(
         "Projects/app/.claude/settings.local.json",
-        &format!(
-            r#"{{ "hooks": {{ "PreToolUse": [ {{ "hooks": [ {{ "type": "command", "command": "{command}" }} ] }} ] }} }}"#
-        ),
+        PROJECT_REGISTERED,
     );
     // Another project's hooks are no duplicate.
     home.git_repo("Projects/other");
-    home.write(
-        "Projects/other/.claude/settings.json",
-        r#"{ "hooks": { "PreToolUse": [ { "hooks": [ { "type": "command", "command": "lint" } ] } ] } }"#,
-    );
-    let project_files = home.read("Projects/app/.claude/settings.local.json");
+    let other = r#"{ "hooks": { "PreToolUse": [ { "hooks": [ { "type": "command", "command": "lint" } ] } ] } }"#;
+    home.write("Projects/other/.claude/settings.json", other);
 
     let outcome = machine.install();
 
@@ -901,49 +1020,269 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_stops_un
     assert_eq!(
         outcome.stderr,
         format!(
-            "babylon: warning: duplicate registration: {local} also registers Babylon's hook \
+            "babylon: warning: duplicate registration: {local} also holds a managed hook entry \
              (PreToolUse), which {user} already does; remove it from {local}\n",
             local = local.display(),
             user = user.display()
         )
     );
-    // Reported, never edited.
+    // Reported, never edited by install.
     assert_eq!(
         home.read("Projects/app/.claude/settings.local.json"),
-        project_files
+        PROJECT_REGISTERED
     );
 
-    // Uninstalling now would leave that entry naming a program that is
-    // gone, and Claude Code blocks a tool call when a hook entry's program
-    // is missing. So uninstall changes nothing and says where to look. A
-    // second file registers it too: each is named.
-    let shared = home.write(
-        "Projects/app/.claude/settings.json",
-        &format!(
-            r#"{{ "hooks": {{ "SessionStart": [ {{ "hooks": [ {{ "type": "command", "command": "{command}" }} ] }} ] }} }}"#
-        ),
+    // Uninstall removes the executables. An entry left in a project's file
+    // would then name a program that is gone, and Claude Code blocks a tool
+    // call when an enforcement hook's program is missing. A handler whose
+    // command is exactly the managed one is Babylon's wherever it stands,
+    // so uninstall takes it out of those files too, and says so. A second
+    // file holds both entries, in the owner's own layout.
+    let shared = home.write("Projects/app/.claude/settings.json", OWNER_INSTALLED);
+
+    let stdout = ok(machine.uninstall());
+
+    assert_eq!(home.read("Projects/app/.claude/settings.json"), OWNER);
+    assert_eq!(
+        home.read("Projects/app/.claude/settings.local.json"),
+        PROJECT_UNREGISTERED
+    );
+    assert_eq!(home.read("Projects/other/.claude/settings.json"), other);
+    assert_eq!(home.read(SETTINGS), OWNER);
+    assert_eq!(
+        stdout,
+        format!(
+            "{}{}uninstalled babylon\n",
+            removed_from(
+                &shared,
+                "PreToolUse, SessionStart",
+                &project_backup(home, OWNER_INSTALLED)
+            ),
+            removed_from(
+                &local,
+                "PreToolUse",
+                &project_backup(home, PROJECT_REGISTERED)
+            ),
+        )
+    );
+    assert!(!home.join(".local/bin/babylon").exists());
+    assert!(!home.join(".local/share/babylon").exists());
+}
+
+#[test]
+fn uninstall_refuses_with_nothing_changed_when_a_projects_settings_cannot_be_edited_safely() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    home.git_repo("Projects/zeta");
+    ok(machine.install());
+    // One file uninstall could edit, in a project that comes first, and
+    // one it cannot: neither may be touched.
+    home.write("Projects/app/.claude/settings.json", PROJECT_REGISTERED);
+    let ending = "nothing was uninstalled. That file may hold a managed hook entry, and Claude \
+                  Code blocks tool calls on a hook entry whose program is gone: put the file \
+                  right or delete it, then run `babylon uninstall` again\n";
+
+    // Not JSON: half-written for good, or damaged. Whether it holds the
+    // entry cannot be told.
+    let damaged = home.write(
+        "Projects/zeta/.claude/settings.local.json",
+        "{ \"hooks\": { \"PreToolUse\": [ { \"hooks\": [ { \"command\": \"~/.local/bin/babylon hook\"",
     );
     let before = home.files();
-
     let stderr = failed(machine.uninstall());
+    assert!(
+        stderr.starts_with(&format!(
+            "babylon: cannot change the Claude Code settings {}: it is not valid JSON (",
+            damaged.display()
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.ends_with(ending), "{stderr}");
+    assert_eq!(home.files(), before);
 
+    // Read-only, with the entry in it.
+    home.write(
+        "Projects/zeta/.claude/settings.local.json",
+        PROJECT_REGISTERED,
+    );
+    home.set_mode("Projects/zeta/.claude/settings.local.json", 0o444);
+    let before = home.files();
     assert_eq!(
-        stderr,
+        failed(machine.uninstall()),
         format!(
-            "babylon: nothing was uninstalled, because these settings files still register \
-             Babylon's hook, and Claude Code blocks tool calls on a hook entry whose program is \
-             gone:\n  {shared} (SessionStart)\n  {local} (PreToolUse)\nremove the entry from \
-             each, then run `babylon uninstall` again\n",
-            shared = shared.display(),
-            local = local.display()
+            "babylon: cannot change the Claude Code settings {path}: {path} is read-only, so \
+             it was not changed; {ending}",
+            path = damaged.display()
         )
     );
     assert_eq!(home.files(), before);
 
-    // With the entries gone from those files, uninstall goes through.
-    fs::remove_file(&shared).expect("remove the shared settings");
-    fs::remove_file(&local).expect("remove the local settings");
-    assert_eq!(ok(machine.uninstall()), "uninstalled babylon\n");
+    // Put right, both files are edited and uninstall goes through.
+    home.set_mode("Projects/zeta/.claude/settings.local.json", 0o644);
+    let stdout = ok(machine.uninstall());
+    assert!(stdout.ends_with("uninstalled babylon\n"), "{stdout}");
+    assert_eq!(
+        home.read("Projects/app/.claude/settings.json"),
+        PROJECT_UNREGISTERED
+    );
+    assert_eq!(
+        home.read("Projects/zeta/.claude/settings.local.json"),
+        PROJECT_UNREGISTERED
+    );
+    assert_eq!(home.read(SETTINGS), OWNER);
+}
+
+#[test]
+fn uninstall_waits_for_a_projects_settings_that_another_program_is_writing() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    // The other program has emptied the file and writes its text, with the
+    // entry in it, a moment later. Taken for "no registration", the entry
+    // would outlive the program it runs.
+    let path = home.write("Projects/app/.claude/settings.json", "");
+
+    let stdout = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(150));
+            fs::write(&path, PROJECT_REGISTERED).expect("the other program writes its text");
+        });
+        ok(machine.uninstall())
+    });
+
+    assert_eq!(
+        home.read("Projects/app/.claude/settings.json"),
+        PROJECT_UNREGISTERED
+    );
+    assert_eq!(
+        stdout,
+        format!(
+            "{}uninstalled babylon\n",
+            removed_from(
+                &path,
+                "PreToolUse",
+                &project_backup(home, PROJECT_REGISTERED)
+            )
+        )
+    );
+}
+
+#[test]
+fn uninstall_with_an_unreadable_install_record_still_searches_and_says_what_it_could_not() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    let path = home.write("Projects/app/.claude/settings.json", PROJECT_REGISTERED);
+
+    // The record is damaged, and so is the registry. The release's own copy
+    // of the record still names the checkout, but the snapshot cannot stand
+    // in for the registry without the identity the record held: only the
+    // checkout's own settings can be looked at, and uninstall says so.
+    home.write(RECORD, "\u{0}not a record");
+    break_registry(&machine);
+    let outcome = machine.uninstall();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    let start = format!(
+        "babylon: warning: the projects could not be found (the registry {} is invalid: ",
+        machine.checkout.join("config/projects.toml").display()
+    );
+    let end = format!(
+        "), so only {} was searched for settings files that hold a managed hook entry; if a \
+         project's .claude/settings.json or .claude/settings.local.json runs `{COMMAND}`, \
+         remove that entry by hand\n",
+        machine.checkout.display()
+    );
+    assert!(
+        outcome.stderr.starts_with(&start) && outcome.stderr.ends_with(&end),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.stderr.lines().count(), 1, "{outcome:?}");
+    assert_eq!(
+        home.read("Projects/app/.claude/settings.json"),
+        PROJECT_REGISTERED
+    );
+    assert_eq!(home.read(SETTINGS), OWNER);
+    assert_eq!(
+        fs::read_to_string(&path).ok().as_deref(),
+        Some(PROJECT_REGISTERED)
+    );
+}
+
+#[test]
+fn uninstall_finds_the_projects_through_the_releases_record_or_the_snapshot() {
+    // The install record is damaged: the release's own copy of it names the
+    // checkout, whose registry says where the projects are.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    let path = home.write("Projects/app/.claude/settings.json", PROJECT_REGISTERED);
+    home.write(RECORD, "\u{0}not a record");
+    let stdout = ok(machine.uninstall());
+    assert_eq!(
+        stdout,
+        format!(
+            "{}uninstalled babylon\n",
+            removed_from(
+                &path,
+                "PreToolUse",
+                &project_backup(home, PROJECT_REGISTERED)
+            )
+        )
+    );
+
+    // The registry is damaged: the snapshot this installation wrote says
+    // where the projects are.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    let path = home.write("Projects/app/.claude/settings.json", PROJECT_REGISTERED);
+    break_registry(&machine);
+    let stdout = ok(machine.uninstall());
+    assert_eq!(
+        stdout,
+        format!(
+            "{}uninstalled babylon\n",
+            removed_from(
+                &path,
+                "PreToolUse",
+                &project_backup(home, PROJECT_REGISTERED)
+            )
+        )
+    );
+
+    // Nothing names a checkout any more: no settings file but the
+    // user-level one can be searched, and uninstall says so.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.git_repo("Projects/app");
+    ok(machine.install());
+    home.write("Projects/app/.claude/settings.json", PROJECT_REGISTERED);
+    home.write(RECORD, "\u{0}not a record");
+    let copy = format!(
+        ".local/share/babylon/releases/{}/install.toml",
+        machine.release()
+    );
+    fs::remove_file(home.join(&copy)).expect("remove the release's copy of the record");
+    let outcome = machine.uninstall();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(
+        outcome.stderr,
+        format!(
+            "babylon: warning: Babylon's checkout could not be found (there is no usable \
+             install record at {record}, and no release holds a copy of one), so no project's \
+             settings file was searched for a managed hook entry; if a project's \
+             .claude/settings.json or .claude/settings.local.json runs `{COMMAND}`, remove that \
+             entry by hand\n",
+            record = home.join(RECORD).display(),
+        )
+    );
     assert_eq!(home.read(SETTINGS), OWNER);
 }
 
@@ -1164,6 +1503,10 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
     let done = AtomicBool::new(false);
 
     std::thread::scope(|scope| {
+        // The scope ends only when the watcher does, and the watcher only
+        // when `done` is set. Without this guard an install that fails
+        // below would leave the test waiting for ever.
+        let finish = Finish(&done);
         let watcher = scope.spawn(|| {
             let mut looks = 0u64;
             while !done.load(Ordering::Relaxed) {
@@ -1181,7 +1524,7 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
             home.release_build(&machine.checkout, &format!("statusline {round}\n"));
             ok(machine.install());
         }
-        done.store(true, Ordering::Relaxed);
+        drop(finish);
         watcher
             .join()
             .expect("the watcher saw the symlink every time");
@@ -1339,6 +1682,11 @@ impl Drop for Finish<'_> {
     }
 }
 
+/// How many rounds of
+/// [`an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration`]
+/// may lose the other program's write, in all, before it fails.
+const RACE_LOSSES: u32 = 2;
+
 /// Replaces the file at `path` in one step, the way a careful program
 /// does: the text goes to a new file, which is renamed over the old one.
 fn replace(path: &Path, text: &str) {
@@ -1353,13 +1701,20 @@ fn replace(path: &Path, text: &str) {
 ///
 /// - whenever anyone looks, the settings are one whole JSON text;
 /// - an install that succeeds leaves exactly Babylon's two entries in the
-///   other program's settings, and one that gives up has not touched them.
+///   other program's settings, and one that gives up has not touched them;
+/// - an install that succeeds kept the other program's last change: it
+///   counts its writes in the file, and the last count is still there.
 ///
 /// The second claim needs the other program never to write a stale copy
 /// over Babylon's. A real program can (ADR 0008 accepts that small
 /// window), so here the other program freezes `babylon` while it reads,
 /// changes and replaces the file. Its changes then land at arbitrary
 /// points of Babylon's run, but never in the middle of one of its steps.
+///
+/// One change can still be lost: one that lands while `babylon` is frozen
+/// between its last read and its rename, the window ADR 0008 accepts. That
+/// is rare, so a round that loses the count is run again, and the test
+/// fails only when more than [`RACE_LOSSES`] rounds in all lose it.
 #[test]
 fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration() {
     let machine = Machine::with_owner_settings();
@@ -1368,6 +1723,7 @@ fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_regist
     let installed: serde_json::Value =
         serde_json::from_str(OWNER_INSTALLED).expect("the fixture is JSON");
     let done = AtomicBool::new(false);
+    let mut losses = 0;
 
     std::thread::scope(|scope| {
         let _finish = Finish(&done);
@@ -1388,82 +1744,98 @@ fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_regist
         // A different pause between the other program's writes each round,
         // so they land at different points of the install.
         for pause in [4, 9, 15, 22, 30, 40, 12, 26] {
-            replace(&path, OWNER);
-            let mut last = OWNER.to_string();
-            let mut child = Started(
-                Command::new(&machine.babylon)
-                    .env_clear()
-                    .env("HOME", home.path())
-                    .current_dir(home.path())
-                    .arg("install")
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped())
-                    .spawn()
-                    .expect("babylon starts"),
-            );
-            let process = child.0.id();
-            // The file Babylon writes its version to before renaming it
-            // over the settings.
-            let planned = home.join(&format!(".claude/.settings.json.babylon-{process}.tmp"));
-            let mut writes = 0u64;
-            // `kill` returns once the process is marked stopped, but a
-            // step the process had already handed to the operating system
-            // may still finish. Only its rename matters, and that makes
-            // `planned` disappear: if it does so while the other program is
-            // at work, the rename may have landed between that program's
-            // read and its write, and this round cannot say which.
-            let mut unsure = false;
-            let started = Instant::now();
-            let status = loop {
-                // Once this returns the exit status, the process id is no
-                // longer ours, and no more signals are sent.
-                if let Some(status) = child.0.try_wait().expect("check on babylon") {
-                    break status;
-                }
-                assert!(started.elapsed() < DEADLINE, "babylon did not finish");
-                {
-                    let _frozen = Frozen::new(process);
-                    let was_planned = planned.exists();
-                    let mut settings: serde_json::Value =
-                        serde_json::from_slice(&fs::read(&path).expect("read the settings"))
-                            .expect("the settings are whole JSON");
-                    writes += 1;
-                    settings["otherProgramWrites"] = writes.into();
-                    last = serde_json::to_string_pretty(&settings).expect("JSON") + "\n";
-                    replace(&path, &last);
-                    unsure |= was_planned && !planned.exists();
-                }
-                std::thread::sleep(Duration::from_millis(pause));
-            };
-            let mut stderr = String::new();
-            let mut pipe = child.0.stderr.take().expect("standard error is piped");
-            pipe.read_to_string(&mut stderr).expect("read it");
-
-            let text = fs::read_to_string(&path).expect("read the settings");
-            let mut settings: serde_json::Value =
-                serde_json::from_str(&text).expect("the settings are whole JSON");
-            match status.code() {
-                Some(0) => {
-                    assert_eq!(stderr, "", "pause {pause}");
-                    if !unsure {
-                        // The other program's settings, with its own key
-                        // set aside, are the owner's plus one entry per
-                        // event of the hook table: the hand-written file.
-                        settings
-                            .as_object_mut()
-                            .expect("an object")
-                            .remove("otherProgramWrites");
-                        assert_eq!(settings, installed, "pause {pause}: {text}");
+            loop {
+                replace(&path, OWNER);
+                let mut last = OWNER.to_string();
+                let mut child = Started(
+                    Command::new(&machine.babylon)
+                        .env_clear()
+                        .env("HOME", home.path())
+                        .current_dir(home.path())
+                        .arg("install")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped())
+                        .spawn()
+                        .expect("babylon starts"),
+                );
+                let process = child.0.id();
+                // The file Babylon writes its version to before renaming it
+                // over the settings.
+                let planned = home.join(&format!(".claude/.settings.json.babylon-{process}.tmp"));
+                let mut writes = 0u64;
+                // `kill` returns once the process is marked stopped, but a
+                // step the process had already handed to the operating system
+                // may still finish. Only its rename matters, and that makes
+                // `planned` disappear: if it does so while the other program is
+                // at work, the rename may have landed between that program's
+                // read and its write, and this round cannot say which.
+                let mut unsure = false;
+                let started = Instant::now();
+                let status = loop {
+                    // Once this returns the exit status, the process id is no
+                    // longer ours, and no more signals are sent.
+                    if let Some(status) = child.0.try_wait().expect("check on babylon") {
+                        break status;
                     }
+                    assert!(started.elapsed() < DEADLINE, "babylon did not finish");
+                    {
+                        let _frozen = Frozen::new(process);
+                        let was_planned = planned.exists();
+                        let mut settings: serde_json::Value =
+                            serde_json::from_slice(&fs::read(&path).expect("read the settings"))
+                                .expect("the settings are whole JSON");
+                        writes += 1;
+                        settings["otherProgramWrites"] = writes.into();
+                        last = serde_json::to_string_pretty(&settings).expect("JSON") + "\n";
+                        replace(&path, &last);
+                        unsure |= was_planned && !planned.exists();
+                    }
+                    std::thread::sleep(Duration::from_millis(pause));
+                };
+                let mut stderr = String::new();
+                let mut pipe = child.0.stderr.take().expect("standard error is piped");
+                pipe.read_to_string(&mut stderr).expect("read it");
+
+                let text = fs::read_to_string(&path).expect("read the settings");
+                let mut settings: serde_json::Value =
+                    serde_json::from_str(&text).expect("the settings are whole JSON");
+                match status.code() {
+                    Some(0) => {
+                        assert_eq!(stderr, "", "pause {pause}");
+                        // The other program's last write survived: Babylon
+                        // saw each one and planned again from it.
+                        let counted = settings.get("otherProgramWrites").and_then(|n| n.as_u64());
+                        let expected = (writes > 0).then_some(writes);
+                        if counted != expected {
+                            losses += 1;
+                            assert!(
+                                losses <= RACE_LOSSES,
+                                "pause {pause}: the other program's write was lost in {losses} rounds; \
+                                 this one ends with {counted:?} where it wrote {expected:?}: {text}"
+                            );
+                            continue;
+                        }
+                        if !unsure {
+                            // The other program's settings, with its own key
+                            // set aside, are the owner's plus one entry per
+                            // event of the hook table: the hand-written file.
+                            settings
+                                .as_object_mut()
+                                .expect("an object")
+                                .remove("otherProgramWrites");
+                            assert_eq!(settings, installed, "pause {pause}: {text}");
+                        }
+                    }
+                    Some(1) => {
+                        assert!(stderr.starts_with("babylon: "), "pause {pause}: {stderr}");
+                        assert!(!stderr.contains("panicked"), "pause {pause}: {stderr}");
+                        // Babylon gave up: the file is the other program's.
+                        assert_eq!(text, last, "pause {pause}");
+                    }
+                    other => panic!("pause {pause}: exit status {other:?}: {stderr}"),
                 }
-                Some(1) => {
-                    assert!(stderr.starts_with("babylon: "), "pause {pause}: {stderr}");
-                    assert!(!stderr.contains("panicked"), "pause {pause}: {stderr}");
-                    // Babylon gave up: the file is the other program's.
-                    assert_eq!(text, last, "pause {pause}");
-                }
-                other => panic!("pause {pause}: exit status {other:?}: {stderr}"),
+                break;
             }
         }
 
@@ -1878,7 +2250,7 @@ fn after_a_rollback_the_newer_build_can_be_installed_again() {
 }
 
 /// On a first install there is nothing to go back to. The command install
-/// prints then takes Babylon's hooks out, and `rollback` refuses.
+/// prints then takes the managed hook entries out, and `rollback` refuses.
 #[test]
 fn with_no_previous_release_rollback_refuses_and_the_printed_command_removes_the_hooks() {
     let machine = Machine::with_owner_settings();
@@ -1894,7 +2266,7 @@ fn with_no_previous_release_rollback_refuses_and_the_printed_command_removes_the
         stderr,
         format!(
             "babylon: there is no previous release to roll back to ({} does not exist), so \
-             nothing was changed; to remove Babylon's hooks instead, run \
+             nothing was changed; to remove Babylon's managed hook entries instead, run \
              `~/.local/bin/babylon uninstall`\n",
             home.join(PREVIOUS).display()
         )
@@ -1925,7 +2297,7 @@ fn rollback_refuses_a_previous_release_it_cannot_run_with_nothing_changed() {
         stderr,
         format!(
             "babylon: {} is not Babylon's symlink, so nothing was changed; to remove Babylon's \
-             hooks instead, run `~/.local/bin/babylon uninstall`\n",
+             managed hook entries instead, run `~/.local/bin/babylon uninstall`\n",
             home.join(PREVIOUS).display()
         )
     );
@@ -1945,7 +2317,8 @@ fn rollback_refuses_a_previous_release_it_cannot_run_with_nothing_changed() {
         stderr,
         format!(
             "babylon: the previous release is incomplete: there is no {}, so nothing was \
-             changed; to remove Babylon's hooks instead, run `~/.local/bin/babylon uninstall`\n",
+             changed; to remove Babylon's managed hook entries instead, run \
+             `~/.local/bin/babylon uninstall`\n",
             lost.display()
         )
     );
@@ -2008,8 +2381,8 @@ fn rollback_repairs_a_damaged_or_missing_install_record() {
         format!(
             "babylon: release {first} is active again, but the install record {} could not be \
              repaired (it does not say where Babylon's checkout is), so Babylon's hooks will \
-             block until Babylon is installed again from its checkout; to remove the hooks \
-             instead, run `~/.local/bin/babylon uninstall`\n",
+             block until Babylon is installed again from its checkout; to remove Babylon's \
+             managed hook entries instead, run `~/.local/bin/babylon uninstall`\n",
             home.join(RECORD).display()
         )
     );

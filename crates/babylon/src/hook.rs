@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use crate::checkout::{self, Located};
 use crate::claude::{self, Parsed};
 use crate::health;
-use crate::projects::{Resolver, SnapshotUse};
+use crate::projects::{Resolver, Roots, SnapshotUse};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,18 +80,18 @@ pub enum Decision {
 }
 
 impl Event {
-    /// The paths whose projects the event touches: the working directory,
-    /// and the path a file tool names, taken from the working directory
-    /// when it is relative.
-    fn targets(&self) -> Vec<PathBuf> {
+    /// The paths the event touches, which its targets are taken from: the
+    /// working directory, and the path a file tool names, taken from the
+    /// working directory when it is relative.
+    fn touched_paths(&self) -> Vec<PathBuf> {
         match self {
             Event::ToolUse { cwd, tool } => {
-                let mut targets = vec![cwd.clone()];
+                let mut paths = vec![cwd.clone()];
                 if let Tool::File { path: Some(path) } = tool {
                     // `join` keeps an absolute `path` as it is.
-                    targets.push(cwd.join(path));
+                    paths.push(cwd.join(path));
                 }
-                targets
+                paths
             }
             Event::SessionStart { cwd } => vec![cwd.clone()],
         }
@@ -118,8 +118,8 @@ pub fn main(args: &[OsString]) -> ExitCode {
             &format!("cannot read the hook payload from standard input: {error}"),
         );
     }
-    let (event, kind) = match claude::parse(&input) {
-        Parsed::Event { event, kind } => (event, kind),
+    let (event, hook) = match claude::parse(&input) {
+        Parsed::Event { event, hook } => (event, hook),
         Parsed::Unregistered => return claude::silent(),
         Parsed::Malformed { kind, problem } => {
             return fail(kind, &format!("cannot read the hook payload: {problem}"));
@@ -131,32 +131,34 @@ pub fn main(args: &[OsString]) -> ExitCode {
 
     // Scope first: an operation that touches no project or greenfield
     // directory is none of Babylon's business, and nothing else is tried.
-    let loaded = match load() {
-        Ok(loaded) => loaded,
+    let installation = match read_installation() {
+        Ok(installation) => installation,
         // Every tool call in every directory is blocked now, so a session
         // start says so, wherever it is: silence would only withhold why.
         // It still lets the session start.
         Err(problem) if matches!(event, Event::SessionStart { .. }) => {
             let home = crate::home().ok();
             let notice = health::broken_notice(&problem, home.as_deref());
-            return claude::answer(&Decision::Notice(notice), kind);
+            return claude::answer(&Decision::Notice(notice), hook);
         }
         Err(problem) => {
             return fail(
-                Some(kind),
+                Some(hook.kind),
                 &format!("cannot tell whether this operation is in a project: {problem}"),
             );
         }
     };
-    if !in_scope(&event, &loaded.resolver) {
+    if !in_scope(&event, &installation.resolver) {
         return claude::silent();
     }
 
-    claude::answer(&decide(&event, loaded), kind)
+    claude::answer(&decide(&event, installation), hook)
 }
 
-/// What a hook reads before it can decide scope.
-struct Loaded {
+/// The Babylon installation a hook runs under, as it reads it before it
+/// can decide scope: the home directory, the install record and the
+/// registry.
+struct Installation {
     home: PathBuf,
     installed: Located,
     resolver: Resolver,
@@ -171,13 +173,16 @@ struct Loaded {
 /// fails, whatever the targets: without a registry nothing says where the
 /// projects root is or which repositories are listed, so no target can be
 /// shown to be outside every project.
-fn load() -> Result<Loaded, String> {
+fn read_installation() -> Result<Installation, String> {
     let home = crate::home()?;
     let installed = checkout::locate_installation(&home)?;
+    let roots = Roots {
+        checkout: &installed.checkout,
+        home: &home,
+    };
     let resolver = Resolver::load(
-        &installed.checkout,
-        &home,
-        SnapshotUse::keep(installed.installation_id.as_deref()),
+        roots,
+        SnapshotUse::for_hook(installed.installation_id.as_ref()),
     )
     .map_err(|problem| match installed.installation_id {
         Some(_) => problem,
@@ -194,18 +199,18 @@ fn load() -> Result<Loaded, String> {
             checkout::why_untrusted(&installed)
         ),
     })?;
-    Ok(Loaded {
+    Ok(Installation {
         home,
         installed,
         resolver,
     })
 }
 
-/// Whether any of the event's targets is in a project or a greenfield
+/// Whether any path the event touches is in a project or a greenfield
 /// directory, or in the Babylon checkout.
 fn in_scope(event: &Event, resolver: &Resolver) -> bool {
-    event.targets().iter().any(|target| {
-        let resolution = resolver.resolve(target);
+    event.touched_paths().iter().any(|path| {
+        let resolution = resolver.resolve(path);
         resolution.project.is_some()
             || resolution.greenfield.is_some()
             || resolver.in_checkout(&resolution)
@@ -215,12 +220,15 @@ fn in_scope(event: &Event, resolver: &Resolver) -> bool {
 /// Babylon's decision for an in-scope event. A session start says, in
 /// one line, what is wrong with Babylon, if anything: only the checks cheap
 /// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
-fn decide(event: &Event, loaded: Loaded) -> Decision {
+fn decide(event: &Event, installation: Installation) -> Decision {
     match event {
         Event::SessionStart { .. } => {
-            let context =
-                health::hook_context(loaded.home, loaded.installed, loaded.resolver.source());
-            match health::notice(&health::run(&context, true)) {
+            let context = health::hook_context(
+                installation.home,
+                installation.installed,
+                installation.resolver.source(),
+            );
+            match health::notice(&health::run(&context, health::Checks::SessionStart)) {
                 Some(notice) => Decision::Notice(notice),
                 None => Decision::Allow,
             }

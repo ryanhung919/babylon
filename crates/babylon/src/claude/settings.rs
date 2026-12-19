@@ -28,7 +28,7 @@ use serde_json::Value;
 use super::{HOOKS, Hook};
 use crate::files::{self, Updated};
 use crate::hook::HookKind;
-use crate::json_edit::{self, Span};
+use crate::json_edit::{self, Lookup, Span};
 
 /// The user-level settings file's path inside the home directory.
 const USER_SETTINGS: &str = ".claude/settings.json";
@@ -304,7 +304,7 @@ impl GroupView {
         if json_edit::kind(text, item) != Some(b'{') {
             return Ok(None);
         }
-        let Some(hooks) = json_edit::member(text, item, "hooks").ok_or(LOST)? else {
+        let Lookup::Found(hooks) = json_edit::member(text, item, "hooks").ok_or(LOST)? else {
             return Ok(None);
         };
         if json_edit::kind(text, &hooks.value) != Some(b'[') {
@@ -368,26 +368,57 @@ fn whole(bytes: Option<&[u8]>) -> Result<&str, String> {
     Ok(text)
 }
 
+/// Filled in by an attempt of [`when_whole`] that found the settings file
+/// not whole.
+#[derive(Default)]
+struct NotWhole {
+    /// What the file held.
+    seen: Option<Vec<u8>>,
+}
+
+impl NotWhole {
+    /// Records that the file held `bytes` and was not whole.
+    fn saw(&mut self, bytes: Option<&[u8]>) {
+        self.seen = Some(bytes.unwrap_or_default().to_vec());
+    }
+}
+
 /// Runs `attempt`, and runs it again for as long as it reports that the
 /// settings file it read was not whole, up to [`SETTLE_WAIT`]. `attempt`
-/// reports that by setting the flag it is given before it returns its
-/// error.
-fn when_whole<T>(mut attempt: impl FnMut(&mut bool) -> Result<T, String>) -> Result<T, String> {
+/// reports that by calling [`NotWhole::saw`] before it returns its error.
+///
+/// When the wait runs out, the error says which it was. A file that
+/// changed meanwhile, or is empty as a program writing in place leaves
+/// it, may be another program's write in progress. A file that held the
+/// same text all along is damaged: no write is going to finish it.
+fn when_whole<T>(mut attempt: impl FnMut(&mut NotWhole) -> Result<T, String>) -> Result<T, String> {
     let started = Instant::now();
+    let mut first: Option<Vec<u8>> = None;
+    let mut changed = false;
     loop {
-        let mut not_whole = false;
+        let mut not_whole = NotWhole::default();
         let result = attempt(&mut not_whole);
         let Err(problem) = result else {
             return result;
         };
-        if !not_whole {
+        let Some(seen) = not_whole.seen else {
             return Err(problem);
-        }
+        };
+        let first = first.get_or_insert_with(|| seen.clone());
+        changed |= *first != seen;
         if started.elapsed() >= SETTLE_WAIT {
-            return Err(format!(
-                "{problem}; a file looks like that while another program is writing it, and \
-                 it was still not whole a second later, so it was left as it is"
-            ));
+            let blank = std::str::from_utf8(&seen).is_ok_and(|text| text.trim().is_empty());
+            return Err(if changed || blank {
+                format!(
+                    "{problem}; a file looks like that while another program is writing it, \
+                     and it was still not whole a second later, so it was left as it is"
+                )
+            } else {
+                format!(
+                    "{problem}; it was still the same a second later, so it is not a write in \
+                     progress but a damaged file, and it was left as it is"
+                )
+            });
         }
         thread::sleep(SETTLE_RETRY);
     }
@@ -523,22 +554,60 @@ fn plan_unregister(original: &str, command: &str) -> Result<Plan, String> {
     Err(LOST.to_string())
 }
 
-/// Every managed handler in parsed settings: its event, its group and the
-/// handler itself.
-fn managed_in<'a>(settings: &'a Value, command: &str) -> Vec<(&'a str, &'a Value, &'a Value)> {
+/// A handler that has a command, found in parsed settings, with the event
+/// and group it stands in.
+struct FoundHandler<'a> {
+    event: &'a str,
+    group: &'a Value,
+    handler: &'a Value,
+    command: &'a str,
+}
+
+impl FoundHandler<'_> {
+    /// Whether this handler is written as `wanted`, a managed hook entry's
+    /// group, says: the same matcher and the same handler, and, alone in
+    /// its group, the whole group is Babylon's and must equal `wanted`.
+    fn is_written_as(&self, wanted: &Value) -> bool {
+        let alone = self
+            .group
+            .get("hooks")
+            .and_then(Value::as_array)
+            .is_some_and(|handlers| handlers.len() == 1);
+        self.group.get("matcher") == wanted.get("matcher")
+            && Some(self.handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
+            && (!alone || self.group == wanted)
+    }
+}
+
+/// Every handler in parsed settings that has a command, in the order
+/// written.
+fn handlers(settings: &Value) -> Vec<FoundHandler<'_>> {
     let mut found = Vec::new();
     let events = settings.get("hooks").and_then(Value::as_object);
     for (event, groups) in events.into_iter().flatten() {
         for group in groups.as_array().into_iter().flatten() {
             let handlers = group.get("hooks").and_then(Value::as_array);
             for handler in handlers.into_iter().flatten() {
-                if is_managed(handler, command) {
-                    found.push((event.as_str(), group, handler));
+                if let Some(command) = handler.get("command").and_then(Value::as_str) {
+                    found.push(FoundHandler {
+                        event,
+                        group,
+                        handler,
+                        command,
+                    });
                 }
             }
         }
     }
     found
+}
+
+/// Every managed handler in parsed settings, in the order written.
+fn managed_in<'a>(settings: &'a Value, command: &str) -> Vec<FoundHandler<'a>> {
+    handlers(settings)
+        .into_iter()
+        .filter(|found| found.command == command)
+        .collect()
 }
 
 /// Parsed settings with every managed handler taken out, and with them
@@ -583,17 +652,9 @@ fn check(original: &str, planned: &str, command: &str, registered: bool) -> Resu
         found.len() == HOOKS.len()
             && HOOKS.iter().all(|hook| {
                 let wanted = as_value(&wanted_group(hook, command));
-                found.iter().any(|(event, group, handler)| {
-                    let alone = group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(|handlers| handlers.len() == 1);
-                    *event == hook.event
-                        && group.get("matcher") == wanted.get("matcher")
-                        && Some(*handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
-                        // Alone in its group, the whole group is Babylon's.
-                        && (!alone || **group == wanted)
-                })
+                found
+                    .iter()
+                    .any(|found| found.event == hook.event && found.is_written_as(&wanted))
             })
     } else {
         found.is_empty()
@@ -629,7 +690,7 @@ pub fn check_registrable(home: &Path) -> Result<(), String> {
     when_whole(|not_whole| {
         let target = files::follow_symlinks(&path)?;
         let seen = files::read(&target)?;
-        let original = whole(seen.as_deref()).inspect_err(|_| *not_whole = true)?;
+        let original = whole(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
         let plan = plan_register(original, MANAGED_COMMAND)?;
         if seen
             .as_deref()
@@ -653,26 +714,66 @@ pub fn register(home: &Path, backup: &Path) -> Result<Outcome, String> {
     {
         files::create_folder(folder, 0o755)?;
     }
-    edit(home, backup, plan_register)
+    edit(&path, backup, plan_register)
 }
 
 /// Removes every managed hook entry from the user-level settings.
 pub fn unregister(home: &Path, backup: &Path) -> Result<Outcome, String> {
-    edit(home, backup, plan_unregister)
+    edit(&user_settings(home), backup, plan_unregister)
+}
+
+/// Removes every managed hook entry from the settings file at `path`, one
+/// that [`removable_elsewhere`] found, with the same edit and the same
+/// check as [`unregister`]. `backup` receives the file as it was. The
+/// caller holds Babylon's lock.
+pub fn unregister_at(path: &Path, backup: &Path) -> Result<Outcome, String> {
+    edit(path, backup, plan_unregister)
+}
+
+/// Checks, without changing anything, that [`unregister`] would be able to
+/// edit the user-level settings.
+pub fn check_unregistrable(home: &Path) -> Result<(), String> {
+    removable_at(&user_settings(home)).map(drop)
+}
+
+/// Checks, without changing anything, that every managed hook entry could
+/// be taken out of the settings file at `path`, and returns the events
+/// that have one: none when there is no file, or nothing of Babylon's in
+/// it.
+///
+/// A file that is not whole JSON is waited for, as an edit would, and then
+/// refused: it may be on its way to holding an entry, so it is never taken
+/// for a file without one.
+fn removable_at(path: &Path) -> Result<Vec<String>, String> {
+    when_whole(|not_whole| {
+        let target = files::follow_symlinks(path)?;
+        let seen = files::read(&target)?;
+        let original = whole(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
+        let plan = plan_unregister(original, MANAGED_COMMAND)?;
+        if seen
+            .as_deref()
+            .is_some_and(|bytes| bytes != plan.text.as_bytes())
+        {
+            files::check_writable(&target)?;
+        }
+        // `whole` has parsed this text once already.
+        let settings = serde_json::from_str::<Value>(original).unwrap_or(Value::Null);
+        Ok(events_in(&settings))
+    })
+    .map_err(|problem| about(path, problem))
 }
 
 fn edit(
-    home: &Path,
+    path: &Path,
     backup: &Path,
     plan: fn(&str, &str) -> Result<Plan, String>,
 ) -> Result<Outcome, String> {
-    let path = user_settings(home);
     let mut duplicates = 0;
     let updated = when_whole(|not_whole| {
-        files::update(&path, backup, |bytes| {
+        files::update(path, backup, |bytes| {
             // An error here stops `update` before it writes anything, so a
             // file that is not whole never reaches the backup.
-            let original = whole(bytes).inspect_err(|_| *not_whole = true)?;
+            let original = whole(bytes).inspect_err(|_| not_whole.saw(bytes))?;
             let planned = plan(original, MANAGED_COMMAND)?;
             duplicates = planned.duplicates;
             // A missing file is not created just to hold `{}`.
@@ -680,7 +781,7 @@ fn edit(
             Ok((!unchanged).then_some(planned.text))
         })
     })
-    .map_err(|problem| about(&path, problem))?;
+    .map_err(|problem| about(path, problem))?;
     Ok(Outcome {
         rewritten: updated == Updated::Rewritten,
         duplicates,
@@ -697,17 +798,23 @@ pub fn registered_events(path: &Path) -> Vec<String> {
     let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
         return Vec::new();
     };
+    events_in(&settings)
+}
+
+/// The events that have a managed hook entry in parsed settings, each
+/// once, in the order written.
+fn events_in(settings: &Value) -> Vec<String> {
     let mut events: Vec<String> = Vec::new();
-    for (event, ..) in managed_in(&settings, MANAGED_COMMAND) {
-        if !events.iter().any(|known| known == event) {
-            events.push(event.to_string());
+    for found in managed_in(settings, MANAGED_COMMAND) {
+        if !events.iter().any(|known| known == found.event) {
+            events.push(found.event.to_string());
         }
     }
     events
 }
 
-/// A settings file other than the user-level one that registers Babylon's
-/// hook.
+/// A settings file other than the user-level one that holds a managed hook
+/// entry.
 pub struct Elsewhere {
     pub path: PathBuf,
     pub events: Vec<String>,
@@ -726,6 +833,25 @@ pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> 
         }
     }
     found
+}
+
+/// The project settings files in `folders` that hold a managed hook entry,
+/// for `babylon uninstall`, which takes the entries out: a handler whose
+/// command is exactly the managed one is Babylon's wherever it stands
+/// (ADR 0008).
+///
+/// Unlike [`registered_elsewhere`] this never guesses. A file that cannot
+/// be read as settings, or could not be edited safely, is an error naming
+/// it, and the caller changes nothing.
+pub fn removable_elsewhere(home: &Path, folders: &[PathBuf]) -> Result<Vec<Elsewhere>, String> {
+    let mut found = Vec::new();
+    for path in project_files(home, folders) {
+        let events = removable_at(&path)?;
+        if !events.is_empty() {
+            found.push(Elsewhere { path, events });
+        }
+    }
+    Ok(found)
 }
 
 /// Every project settings file in `folders` that exists, each once, leaving
@@ -751,7 +877,7 @@ fn project_files(home: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
-/// The names of the programs that run Babylon's hook: the stable symlink
+/// The names of the programs that run `babylon hook`: the stable symlink
 /// and the previous release's, and a release's own binary.
 const HOOK_PROGRAMS: [&str; 2] = ["babylon", "babylon-previous"];
 
@@ -761,7 +887,7 @@ const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 /// How many `<shell> -c` wrappers deep a command is looked into.
 const SHELL_DEPTH: usize = 3;
 
-/// Something wrong with Babylon's hook entries in a settings file, for
+/// Something wrong with the managed hook entries in a settings file, for
 /// `babylon doctor` and the session-start notice.
 pub enum Finding {
     /// The hook table's event has no managed hook entry.
@@ -773,7 +899,7 @@ pub enum Finding {
     Misshapen { event: &'static str },
     /// A managed hook entry under an event the hook table does not have.
     Stale { event: String },
-    /// A handler that runs Babylon's hook under another spelling of the
+    /// A handler that runs `babylon hook` under another spelling of the
     /// command, which no install, update or uninstall recognises as
     /// Babylon's.
     OtherForm { event: String, command: String },
@@ -782,25 +908,7 @@ pub enum Finding {
     Elsewhere { event: String, command: String },
 }
 
-/// Every handler in parsed settings: its event, its group, the handler and
-/// its command.
-fn handlers(settings: &Value) -> Vec<(&str, &Value, &Value, &str)> {
-    let mut found = Vec::new();
-    let events = settings.get("hooks").and_then(Value::as_object);
-    for (event, groups) in events.into_iter().flatten() {
-        for group in groups.as_array().into_iter().flatten() {
-            let handlers = group.get("hooks").and_then(Value::as_array);
-            for handler in handlers.into_iter().flatten() {
-                if let Some(command) = handler.get("command").and_then(Value::as_str) {
-                    found.push((event.as_str(), group, handler, command));
-                }
-            }
-        }
-    }
-    found
-}
-
-/// Whether `command` runs Babylon's hook under a spelling other than the
+/// Whether `command` runs `babylon hook` under a spelling other than the
 /// managed command string: `babylon hook` found on `PATH`, an absolute
 /// path, extra spaces, a redirection after it, `babylon-previous hook`, a
 /// release's own binary, or any of these inside `bash -c "..."`.
@@ -912,9 +1020,9 @@ fn read_settings(path: &Path) -> Result<Option<Value>, String> {
         .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))
 }
 
-/// What is wrong with Babylon's hook entries in the user-level settings:
+/// What is wrong with the managed hook entries in the user-level settings:
 /// every row of the hook table must have exactly one managed hook entry,
-/// written as the table says, and nothing else may run Babylon's hook. The
+/// written as the table says, and nothing else may run `babylon hook`. The
 /// error says why the file cannot be read.
 pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     let settings = read_settings(&user_settings(home))?.unwrap_or(Value::Null);
@@ -923,20 +1031,13 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     for hook in HOOKS {
         let mine: Vec<_> = all
             .iter()
-            .filter(|(event, .., command)| *event == hook.event && *command == MANAGED_COMMAND)
+            .filter(|found| found.event == hook.event && found.command == MANAGED_COMMAND)
             .collect();
         let wanted = as_value(&wanted_group(hook, MANAGED_COMMAND));
         match mine.as_slice() {
             [] => findings.push(Finding::Missing { event: hook.event }),
-            [(_, group, handler, _)] => {
-                let alone = group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .is_some_and(|handlers| handlers.len() == 1);
-                let as_wanted = group.get("matcher") == wanted.get("matcher")
-                    && Some(*handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
-                    && (!alone || **group == wanted);
-                if !as_wanted {
+            [found] => {
+                if !found.is_written_as(&wanted) {
                     findings.push(Finding::Misshapen { event: hook.event });
                 }
             }
@@ -946,22 +1047,56 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
             }),
         }
     }
-    for (event, .., command) in &all {
-        if *command == MANAGED_COMMAND && HOOKS.iter().all(|hook| hook.event != *event) {
+    for found in &all {
+        if found.command == MANAGED_COMMAND && HOOKS.iter().all(|hook| hook.event != found.event) {
             findings.push(Finding::Stale {
-                event: event.to_string(),
+                event: found.event.to_string(),
             });
-        } else if is_other_form(command, home) {
+        } else if is_other_form(found.command, home) {
             findings.push(Finding::OtherForm {
-                event: event.to_string(),
-                command: command.to_string(),
+                event: found.event.to_string(),
+                command: found.command.to_string(),
             });
         }
     }
     Ok(findings)
 }
 
-/// The project settings files in `folders` that run Babylon's hook in any
+/// A handler that runs `babylon hook` under another spelling of the
+/// managed command, in the settings file `path`.
+pub struct OtherForm {
+    pub path: PathBuf,
+    pub event: String,
+    pub command: String,
+}
+
+/// The handlers in the user-level settings, then in the project settings
+/// files in `folders`, that run `babylon hook` under another spelling of
+/// the managed command. Such a handler is not a managed hook entry (ADR
+/// 0008), so uninstall leaves it, and it names a program that is gone once
+/// Babylon is. A file that cannot be read as JSON is left out.
+pub fn other_forms(home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
+    let user = user_settings(home);
+    let paths = std::iter::once(user).chain(project_files(home, folders));
+    let mut found = Vec::new();
+    for path in paths {
+        let Ok(Some(settings)) = read_settings(&path) else {
+            continue;
+        };
+        for handler in handlers(&settings) {
+            if is_other_form(handler.command, home) {
+                found.push(OtherForm {
+                    path: path.clone(),
+                    event: handler.event.to_string(),
+                    command: handler.command.to_string(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The project settings files in `folders` that run `babylon hook` in any
 /// spelling, with what each holds. A file that cannot be read as JSON is
 /// left out: what Claude Code makes of it is not Babylon's to report.
 pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<Finding>)> {
@@ -972,8 +1107,8 @@ pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<
         };
         let findings: Vec<Finding> = handlers(&settings)
             .into_iter()
-            .filter_map(|(event, .., command)| {
-                let (event, command) = (event.to_string(), command.to_string());
+            .filter_map(|found| {
+                let (event, command) = (found.event.to_string(), found.command.to_string());
                 if command == MANAGED_COMMAND {
                     Some(Finding::Elsewhere { event, command })
                 } else if is_other_form(&command, home) {
@@ -988,4 +1123,31 @@ pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A file that is not whole and changes while Babylon waits may be
+    /// another program's write in progress, so the refusal says so.
+    #[test]
+    fn a_file_that_keeps_changing_but_never_becomes_whole_may_be_a_write_in_progress() {
+        let mut writes = 0;
+        let result: Result<(), String> = when_whole(|not_whole| {
+            writes += 1;
+            let text = format!("{{\"half\": {writes}");
+            whole(Some(text.as_bytes()))
+                .inspect_err(|_| not_whole.saw(Some(text.as_bytes())))
+                .map(drop)
+        });
+        let problem = result.expect_err("never whole");
+        assert!(
+            problem.ends_with(
+                "; a file looks like that while another program is writing it, and it was \
+                 still not whole a second later, so it was left as it is"
+            ),
+            "{problem}"
+        );
+    }
 }

@@ -3,10 +3,11 @@
 # Without lefthook installed, commits still go through unchecked.
 pre-commit:
   jobs:
-    # Checks only the staged Rust files. Fix with `just fmt`.
+    # Checks only the staged Rust files. Fix with `just fmt`. Through
+    # `just`, like lint, so rustfmt is found without ~/.cargo/bin on PATH.
     - name: format
       glob: "*.rs"
-      run: rustfmt --edition 2024 --check {staged_files}
+      run: just fmt-staged {staged_files}
 
     # clippy checks whole crates, so this lints the workspace, and only
     # when a staged file could change the result. In lefthook's globs `*`

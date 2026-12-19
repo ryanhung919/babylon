@@ -9,8 +9,10 @@
 mod support;
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::{Home, Outcome};
@@ -490,6 +492,179 @@ fn an_unknown_event_exits_0_silently() {
     ] {
         assert_silent(&hook(&home, payload.to_string()), &payload.to_string());
     }
+}
+
+// Output (ADR 0005: the whole response or nothing, and an output failure
+// exits non-zero).
+
+/// Starts `babylon hook` in `home` with `payload` on standard input and
+/// `stdout` as its standard output, and returns its exit status and what
+/// it wrote to standard error.
+fn hook_writing_to(home: &Home, payload: &str, stdout: Stdio) -> (Option<i32>, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_babylon"))
+        .env_clear()
+        .env("HOME", home.path())
+        .current_dir(home.path())
+        .arg("hook")
+        .stdin(Stdio::piped())
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("babylon runs");
+    child
+        .stdin
+        .take()
+        .expect("standard input is piped")
+        .write_all(payload.as_bytes())
+        .expect("write the payload");
+    let started = Instant::now();
+    while child.try_wait().expect("check on babylon").is_none() {
+        if started.elapsed() > DEADLINE {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("babylon did not finish within {DEADLINE:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().expect("collect babylon's output");
+    (
+        output.status.code(),
+        String::from_utf8(output.stderr).expect("UTF-8 stderr"),
+    )
+}
+
+/// A home with no install record: a session start there is due the
+/// "Babylon is broken" notice, so the hook has a response to write.
+fn home_due_a_notice() -> (Home, String) {
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let payload = fixture(&home, "session-start", &cwd);
+    // The notice is due: with a pipe to write to, it arrives.
+    support::assert_broken_notice(&hook(&home, payload.clone()), support::BROKEN_UNINSTALL);
+    (home, payload)
+}
+
+#[test]
+fn a_notice_that_cannot_be_written_because_standard_output_is_closed_exits_1() {
+    let (home, payload) = home_due_a_notice();
+
+    // `exec >&-` closes the shell's standard output, and the hook the
+    // shell then turns into starts without one.
+    let out = home
+        .babylon_after("exec >&-", ["hook"])
+        .stdin(payload.clone())
+        .run_within(DEADLINE);
+
+    // Non-zero, so the missing answer is not taken for "nothing to say";
+    // 1, not 2, because a lifecycle event never blocks.
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert_eq!(out.stdout, "", "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "babylon hook: cannot write the answer to standard output: it was closed when the hook \
+         started\n"
+    );
+
+    // Discarding the answer on purpose is not a failure: the write works.
+    let out = home
+        .babylon_after("exec >/dev/null", ["hook"])
+        .stdin(payload)
+        .run_within(DEADLINE);
+    assert_silent(&out, "standard output sent to /dev/null");
+}
+
+#[test]
+fn a_notice_written_into_a_broken_pipe_exits_1() {
+    let (home, payload) = home_due_a_notice();
+    // A pipe nobody reads from any more: its reading end is closed before
+    // the hook starts.
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+
+    let (code, stderr) = hook_writing_to(&home, &payload, Stdio::from(writer));
+
+    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "babylon hook: cannot write the answer to standard output: Broken pipe (os error 32)\n"
+    );
+}
+
+#[test]
+fn a_hook_with_nothing_to_say_does_not_mind_a_closed_standard_output() {
+    let (home, _) = installed();
+    let cwd = home.join("Projects/dragunov");
+
+    for name in ALL_FIXTURES {
+        let out = home
+            .babylon_after("exec >&-", ["hook"])
+            .stdin(fixture(&home, name, &cwd))
+            .run_within(DEADLINE);
+        assert_silent(&out, name);
+    }
+}
+
+/// Whether `text` is exactly one JSON document on one line.
+fn is_one_json_line(text: &str) -> bool {
+    let mut documents = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+    matches!(documents.next(), Some(Ok(_)))
+        && documents.next().is_none()
+        && text.ends_with('\n')
+        && text.lines().count() == 1
+}
+
+/// Whatever the payload and whatever state Babylon is in, standard output
+/// holds nothing or one whole JSON document, and a document only ever
+/// comes with exit status 0: never part of one, and never one from a hook
+/// that failed.
+#[test]
+fn standard_output_is_always_empty_or_one_complete_json_document() {
+    assert!(is_one_json_line("{\"a\":1}\n"));
+    for partial in [
+        "{\"a\":1",
+        "{\"a\":1}",
+        "{\"a\":1}\n{\"b\":2}\n",
+        "{\"a\":\n1}\n",
+        "x\n",
+    ] {
+        assert!(!is_one_json_line(partial), "{partial:?}");
+    }
+
+    let (healthy, checkout) = installed();
+    let (broken, broken_checkout) = installed();
+    broken.registry(&broken_checkout, "projects_root = [not toml\n");
+    let never_installed = Home::new();
+    never_installed.folder("Projects/dragunov");
+    drop(checkout);
+
+    let mut documents = 0;
+    for (state, home) in [
+        ("healthy", &healthy),
+        ("broken registry", &broken),
+        ("never installed", &never_installed),
+    ] {
+        let cwd = home.join("Projects/dragunov");
+        let mut payloads: Vec<(String, Vec<u8>)> = ALL_FIXTURES
+            .iter()
+            .map(|name| (name.to_string(), fixture(home, name, &cwd).into_bytes()))
+            .collect();
+        let start = fixture(home, "session-start", &cwd);
+        payloads.push(("truncated".to_string(), start.as_bytes()[..40].to_vec()));
+        payloads.push(("empty".to_string(), Vec::new()));
+        payloads.push(("not UTF-8".to_string(), vec![0xff, 0xfe, b'{']));
+        for (name, payload) in payloads {
+            let out = hook(home, payload);
+            let case = format!("{name}, {state}: {out:?}");
+            if out.stdout.is_empty() {
+                continue;
+            }
+            assert!(is_one_json_line(&out.stdout), "{case}");
+            assert_eq!(out.code, Some(0), "{case}");
+            documents += 1;
+        }
+    }
+    // The two session starts on a broken Babylon each gave a notice.
+    assert_eq!(documents, 2);
 }
 
 #[test]

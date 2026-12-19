@@ -118,14 +118,39 @@ configure_build_dir() {
         fail "$config defines build as an inline table, so setup left it unchanged. $by_hand"
     fi
 
+    # Cargo reads the user-level configuration on every command, so the
+    # check after the edit below only means something if Cargo could read
+    # the file before it.
+    if ! cargo metadata --no-deps --offline --format-version 1 >/dev/null 2>&1; then
+        fail "Cargo cannot read $config as it is, before setup changed anything, so setup left it unchanged. Fix it, then run 'just setup' again."
+    fi
+
+    # The file is never written in place: the new text goes to a temporary
+    # file beside the file the path really leads to (so a symlink stays a
+    # symlink), made as a copy of it (so it has the same permissions), and
+    # is then renamed over it. An interruption leaves the old file whole.
+    local real target temporary
+    real="$config"
+    while [ -L "$real" ]; do
+        target="$(readlink "$real")"
+        case "$target" in
+        /*) real="$target" ;;
+        *) real="$(dirname "$real")/$target" ;;
+        esac
+    done
     backup="$(mktemp)"
-    cp "$config" "$backup"
-    if grep -Eq '^[[:space:]]*\[build\][[:space:]]*(#.*)?$' "$config"; then
+    temporary="$(mktemp "$(dirname "$real")/.$(basename "$real").babylon-XXXXXX")"
+    # shellcheck disable=SC2064 # expand now: the names are local
+    trap "rm -f '$temporary' '$backup'" EXIT
+    trap 'exit 1' HUP INT TERM
+    cp "$real" "$backup"
+    cp -p "$real" "$temporary"
+    if grep -Eq '^[[:space:]]*\[build\][[:space:]]*(#.*)?$' "$backup"; then
         # Add the key as the first line of the existing [build] table.
         awk -v line="build-dir = \"$build_dir_value\"" '
             { print }
             !done && /^[[:space:]]*\[build\][[:space:]]*(#.*)?$/ { print line; done = 1 }
-        ' "$backup" >"$config"
+        ' "$backup" >"$temporary"
     else
         # No [build] table: add the key at the top of the file, before any
         # table header, as a dotted key, which stays valid even if the file
@@ -134,18 +159,20 @@ configure_build_dir() {
             printf '# Added by Babylon'"'"'s `just setup` (ADR 0014).\n'
             printf 'build.build-dir = "%s"\n\n' "$build_dir_value"
             cat "$backup"
-        } >"$config"
+        } >"$temporary"
     fi
-    # Writing through '>' keeps the file's permissions and any symlink.
+    mv -f "$temporary" "$real"
 
-    # Cargo reads the user-level configuration on every command, so this
-    # fails if the edit left the file invalid. Put the original back if so.
+    # Cargo could read the file before, so if it cannot now, the edit is
+    # why. Put the original back the same way.
     if ! cargo metadata --no-deps --offline --format-version 1 >/dev/null 2>&1; then
-        cat "$backup" >"$config"
-        rm -f "$backup"
+        cp -p "$real" "$temporary"
+        cat "$backup" >"$temporary"
+        mv -f "$temporary" "$real"
         fail "Cargo could not read $config after build-dir was added, so its original content was restored. $by_hand"
     fi
     rm -f "$backup"
+    trap - EXIT HUP INT TERM
     say "Cargo: added the central build directory to $config"
 }
 

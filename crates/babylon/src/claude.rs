@@ -17,8 +17,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::hook::{Decision, Event, HookKind, Tool};
@@ -40,16 +40,22 @@ pub struct Hook {
     /// How long Claude waits before treating the hook as failed. `None`
     /// keeps Claude's default.
     pub timeout_seconds: Option<u32>,
+    /// Builds Babylon's event from the payload, given its working
+    /// directory, already read.
+    read: fn(PathBuf, &Envelope) -> Result<Event, String>,
 }
 
 /// The hook table: every hook Babylon registers with Claude, in one place.
-/// A later event is added here and nowhere else.
+/// A later event is added here and nowhere else in this adapter: the
+/// registration, how its payload is read and the event name its response
+/// carries all come from its row.
 pub const HOOKS: &[Hook] = &[
     Hook {
         event: "PreToolUse",
         matcher: Some("*"),
         kind: HookKind::Enforcement,
         timeout_seconds: Some(5),
+        read: read_tool_use,
     },
     Hook {
         event: "SessionStart",
@@ -58,6 +64,7 @@ pub const HOOKS: &[Hook] = &[
         // Without one, a hung hook would hold up session start for
         // Claude's default of 600 seconds.
         timeout_seconds: Some(5),
+        read: |cwd, _| Ok(Event::SessionStart { cwd }),
     },
 ];
 
@@ -79,14 +86,20 @@ pub fn silent() -> ExitCode {
 
 /// Ends the hook with `decision`. The whole response exists before its
 /// first byte is written, so a failure part-way through can never leave
-/// half of it on standard output. A failed write blocks an enforcement
-/// event; on a lifecycle event it exits 1, which is non-zero (so whatever
-/// did reach standard output is not taken as an answer) but never blocks.
-pub fn answer(decision: &Decision, kind: HookKind) -> ExitCode {
-    let response = response(decision);
-    let mut stdout = io::stdout().lock();
-    let written = stdout.write_all(&response).and_then(|()| stdout.flush());
-    match (written, kind) {
+/// half of it on standard output. A response that cannot be written blocks
+/// an enforcement event; on a lifecycle event it exits 1, which is non-zero
+/// (so whatever did reach standard output is not taken as an answer) but
+/// never blocks.
+pub fn answer(decision: &Decision, hook: &Hook) -> ExitCode {
+    let response = response(decision, hook);
+    // With nothing to say, exit status 0 alone is the answer, and standard
+    // output is not touched.
+    let written = if response.is_empty() {
+        Ok(())
+    } else {
+        write_whole(&response)
+    };
+    match (written, hook.kind) {
         (Ok(()), _) => ExitCode::SUCCESS,
         (Err(error), HookKind::Enforcement) => block(&format!(
             "Babylon blocked this operation because it cannot write its answer: {error}"
@@ -98,10 +111,54 @@ pub fn answer(decision: &Decision, kind: HookKind) -> ExitCode {
     }
 }
 
+/// Writes all of `response` to standard output, or says why it could not.
+fn write_whole(response: &[u8]) -> io::Result<()> {
+    if stdout_was_closed() {
+        return Err(io::Error::other("it was closed when the hook started"));
+    }
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(response)?;
+    stdout.flush()
+}
+
+/// Whether this program was started with standard output closed, so that
+/// nobody can receive what is written to it.
+///
+/// A write would not show it. When a standard stream is closed at startup,
+/// Rust's runtime opens the null device in its place, for reading and
+/// writing, so that a file opened later cannot land on the stream's number
+/// and be written to by mistake. Every write then succeeds and reaches
+/// nobody. So this looks at what standard output is: the null device, open
+/// for reading too, is the runtime's stand-in. A shell's `> /dev/null`
+/// opens it for writing only, which is someone's choice to discard the
+/// answer and no failure. When it cannot tell, it says no, and the write
+/// decides.
+fn stdout_was_closed() -> bool {
+    use std::fs::{self, File};
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    // A second handle on the same open file, so that dropping it does not
+    // close standard output itself.
+    let Ok(copy) = io::stdout().as_fd().try_clone_to_owned() else {
+        return false;
+    };
+    let mut copy = File::from(copy);
+    let (Ok(stdout), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
+        return false;
+    };
+    stdout.file_type().is_char_device()
+        && stdout.rdev() == null.rdev()
+        // Reading the null device gives end-of-file at once; a stream open
+        // for writing only refuses the read.
+        && copy.read(&mut [0u8; 1]).is_ok()
+}
+
 /// What a payload turned out to be.
 pub enum Parsed {
-    /// An event in the hook table, fully read.
-    Event { event: Event, kind: HookKind },
+    /// An event in the hook table, fully read, with its row.
+    Event { event: Event, hook: &'static Hook },
     /// A readable payload for an event Babylon does not register. Claude
     /// only sends one if the settings hold a registration the table no
     /// longer has, so it is ignored.
@@ -164,11 +221,8 @@ pub fn parse(input: &[u8]) -> Parsed {
     let Some(hook) = HOOKS.iter().find(|hook| hook.event == name) else {
         return Parsed::Unregistered;
     };
-    match event(&name, &envelope) {
-        Ok(event) => Parsed::Event {
-            event,
-            kind: hook.kind,
-        },
+    match event(hook, &envelope) {
+        Ok(event) => Parsed::Event { event, hook },
         Err(problem) => Parsed::Malformed {
             kind: Some(hook.kind),
             problem,
@@ -176,9 +230,9 @@ pub fn parse(input: &[u8]) -> Parsed {
     }
 }
 
-/// The complete response for `decision`, ready to write to standard output
-/// in one go.
-fn response(decision: &Decision) -> Vec<u8> {
+/// The complete response to `hook`'s event for `decision`, ready to write
+/// to standard output in one go.
+fn response(decision: &Decision, hook: &Hook) -> Vec<u8> {
     match decision {
         // Exit status 0 with nothing on standard output is Claude's "no
         // objection". It is not an approval: the call still goes through
@@ -187,40 +241,59 @@ fn response(decision: &Decision) -> Vec<u8> {
         Decision::Allow => Vec::new(),
         // A `SessionStart` hook adds context the model sees through
         // `hookSpecificOutput.additionalContext`; Claude Code wraps it in a
-        // system reminder. Only a session start gives a notice. Written as
-        // one line of compact JSON.
+        // system reminder. Only a session start gives a notice, but the
+        // event name is the row's, never written out here. Written as one
+        // line of compact JSON.
         Decision::Notice(notice) => {
-            let response = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": notice,
-                }
-            });
-            let mut bytes = response.to_string().into_bytes();
+            let response = Response {
+                hook_specific_output: SpecificOutput {
+                    additional_context: notice,
+                    hook_event_name: hook.event,
+                },
+            };
+            // Writing these plain structs into memory cannot fail.
+            let Ok(mut bytes) = serde_json::to_vec(&response) else {
+                return Vec::new();
+            };
             bytes.push(b'\n');
             bytes
         }
     }
 }
 
-/// Builds the event named `name` from the payload's fields.
-fn event(name: &str, envelope: &Envelope) -> Result<Event, String> {
+/// A response as Claude reads it from a hook's standard output. Fields are
+/// written in this order.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Response<'a> {
+    hook_specific_output: SpecificOutput<'a>,
+}
+
+/// The part of a response only one event reads, named by `hookEventName`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpecificOutput<'a> {
+    /// Text the model sees, wrapped by Claude Code in a system reminder.
+    additional_context: &'a str,
+    hook_event_name: &'static str,
+}
+
+/// Builds `hook`'s event from the payload's fields: the working directory
+/// every event has, then what the row reads.
+fn event(hook: &Hook, envelope: &Envelope) -> Result<Event, String> {
     let cwd: String = field(envelope.cwd, "cwd")?;
     let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
         return Err(format!("cwd `{}` is not an absolute path", cwd.display()));
     }
-    match name {
-        "PreToolUse" => {
-            let name: String = field(envelope.tool_name, "tool_name")?;
-            let tool = tool(name, envelope.tool_input)?;
-            Ok(Event::ToolUse { cwd, tool })
-        }
-        "SessionStart" => Ok(Event::SessionStart { cwd }),
-        // An event added to the table but not here. Failing keeps an
-        // enforcement event closed instead of letting it through unread.
-        other => Err(format!("Babylon cannot read a `{other}` payload")),
-    }
+    (hook.read)(cwd, envelope)
+}
+
+/// Reads a `PreToolUse` payload: which tool is about to run, and on what.
+fn read_tool_use(cwd: PathBuf, envelope: &Envelope) -> Result<Event, String> {
+    let name: String = field(envelope.tool_name, "tool_name")?;
+    let tool = tool(name, envelope.tool_input)?;
+    Ok(Event::ToolUse { cwd, tool })
 }
 
 /// `tool_input` for the tools that name one file or folder.
@@ -326,5 +399,47 @@ mod tests {
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
             ]
         );
+    }
+
+    /// The exact bytes a session start's notice is written as, by hand:
+    /// one line of compact JSON, keys in this order, ending in a line
+    /// break, with the notice's quote and line break escaped.
+    #[test]
+    fn a_notice_is_written_as_one_line_of_compact_json() {
+        let notice = Decision::Notice("Babylon: \"x\"\nfix it".to_string());
+        let session_start = HOOKS
+            .iter()
+            .find(|hook| hook.event == "SessionStart")
+            .expect("a SessionStart row");
+        assert_eq!(
+            String::from_utf8(response(&notice, session_start)).expect("UTF-8"),
+            "{\"hookSpecificOutput\":{\"additionalContext\":\"Babylon: \\\"x\\\"\\nfix it\",\
+             \"hookEventName\":\"SessionStart\"}}\n"
+        );
+    }
+
+    #[test]
+    fn allowing_writes_nothing() {
+        for hook in HOOKS {
+            assert!(response(&Decision::Allow, hook).is_empty());
+        }
+    }
+
+    /// Every row reads its own event's payload and is the row the parsed
+    /// event carries, so the response names the event it answers.
+    #[test]
+    fn every_row_reads_its_own_payload() {
+        for hook in HOOKS {
+            let payload = format!(
+                r#"{{"hook_event_name":"{}","cwd":"/work","tool_name":"Read","tool_input":{{"file_path":"/work/a"}}}}"#,
+                hook.event
+            );
+            match parse(payload.as_bytes()) {
+                Parsed::Event { hook: parsed, .. } => {
+                    assert_eq!(parsed.event, hook.event)
+                }
+                _ => panic!("{} was not read", hook.event),
+            }
+        }
     }
 }

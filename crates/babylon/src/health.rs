@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
 use crate::install::{self, SymlinkFix};
-use crate::projects::{self, Resolver, SnapshotUse, Source};
+use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
 
 /// The committed file, inside the Babylon checkout, that holds the Claude
 /// Code version Babylon was last verified against. Its one line that is not
@@ -37,7 +37,9 @@ pub const VERIFIED: &str = "config/claude-code-verified.txt";
 const DOCTOR: &str = "~/.local/bin/babylon doctor";
 
 /// The tools working on Babylon needs, besides Claude Code: the ones `just
-/// setup` installs, and the two it needs already there.
+/// setup` installs, and the two it needs already there. `just setup` also
+/// installs `hyperfine`, but no recipe or check runs it, so it is not
+/// required.
 const TOOLS: &[&str] = &[
     "git",
     "just",
@@ -45,7 +47,6 @@ const TOOLS: &[&str] = &[
     "cargo",
     "cargo-nextest",
     "lefthook",
-    "hyperfine",
 ];
 
 /// The tools `just setup` cannot install: the owner does.
@@ -75,10 +76,34 @@ pub struct Context {
     /// also when the install record names a folder that is not there, so
     /// no fix points into it.
     pub checkout: Option<PathBuf>,
-    /// The registry: `Ok(None)` for the live one, `Ok(Some(warning))` in
-    /// degraded mode, when the snapshot stands in, and `Err` when neither
-    /// can be used.
-    pub registry: Result<Option<String>, String>,
+    /// The registry, as the hooks would read it.
+    pub registry: RegistryState,
+}
+
+/// Which registry the hooks would read, as `doctor` reports it.
+pub enum RegistryState {
+    /// No checkout is known, so there was no registry to read. The
+    /// install-record check says why.
+    Unread,
+    /// The live registry is valid.
+    Live,
+    /// Degraded mode: the snapshot stands in for a live registry that
+    /// cannot be used. `warning` says why, and which snapshot.
+    Degraded { warning: String },
+    /// Neither the live registry nor a snapshot can be used. `problem`
+    /// says why.
+    Unusable { problem: String },
+}
+
+impl RegistryState {
+    /// The state of a registry that was read from `source`.
+    fn of(source: &Source) -> RegistryState {
+        source
+            .warning()
+            .map_or(RegistryState::Live, |warning| RegistryState::Degraded {
+                warning,
+            })
+    }
 }
 
 /// One health check.
@@ -143,12 +168,20 @@ pub struct Outcome {
     pub problems: Vec<Problem>,
 }
 
-/// Runs every check, or with `session_start` only those that may run at
-/// session start.
-pub fn run(context: &Context, session_start: bool) -> Vec<Outcome> {
+/// Which checks to run.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Checks {
+    /// Every one, for `babylon doctor`.
+    All,
+    /// Only those that may run at session start.
+    SessionStart,
+}
+
+/// Runs the `which` checks.
+pub fn run(context: &Context, which: Checks) -> Vec<Outcome> {
     CHECKS
         .iter()
-        .filter(|check| check.at_session_start || !session_start)
+        .filter(|check| check.at_session_start || which == Checks::All)
         .map(|check| {
             let problems = (check.run)(context);
             Outcome {
@@ -173,7 +206,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
     let registry = match &checkout {
         // The install-record check has failed and says why; there is no
         // registry to report on apart from that.
-        None => Ok(None),
+        None => RegistryState::Unread,
         Some(checkout) => {
             // The snapshot the hooks would fall back on: the install
             // record's, trusted when it names the release the hooks run,
@@ -182,13 +215,16 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
             let trusted = installed
                 .as_ref()
                 .ok()
-                .and_then(|located| located.recorded_id.as_deref())
-                .filter(|id| {
-                    checkout::release_of(id).is_some()
-                        && checkout::release_of(id) == active.as_deref()
-                });
-            Resolver::load(checkout, &home, SnapshotUse::read(trusted))
-                .map(|resolver| registry_state(resolver.source()))
+                .and_then(|located| located.recorded_installation_id.as_ref())
+                .filter(|id| active.as_deref().is_some_and(|active| id.is_of(active)));
+            let roots = Roots {
+                checkout,
+                home: &home,
+            };
+            match Resolver::load(roots, SnapshotUse::for_command(trusted)) {
+                Ok(resolver) => RegistryState::of(resolver.source()),
+                Err(problem) => RegistryState::Unusable { problem },
+            }
         }
     };
     Context {
@@ -213,12 +249,8 @@ pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Conte
         home,
         installed: Ok(installed),
         not_installed: false,
-        registry: Ok(registry_state(source)),
+        registry: RegistryState::of(source),
     }
-}
-
-fn registry_state(source: &Source) -> Option<String> {
-    source.warning()
 }
 
 /// The session-start notice when the hook cannot tell which directories
@@ -328,7 +360,7 @@ fn install_fix(context: &Context) -> String {
     }
 }
 
-/// Whether the user-level settings register Babylon's hook at all: only
+/// Whether the user-level settings hold a managed hook entry at all: only
 /// then does a broken registry block tool calls.
 fn hooks_registered(context: &Context) -> bool {
     !settings::registered_events(&settings::user_settings(&context.home)).is_empty()
@@ -357,7 +389,7 @@ fn install_record(context: &Context) -> Vec<Problem> {
             let mut text = text.trim_end_matches('.').to_string();
             if hooks_registered(context) {
                 text.push_str(&format!(
-                    ", yet {} registers Babylon's hook, so every tool call is blocked",
+                    ", yet {} holds a managed hook entry, so every tool call is blocked",
                     settings::user_settings(&context.home).display()
                 ));
             }
@@ -390,7 +422,7 @@ fn install_record(context: &Context) -> Vec<Problem> {
                 .to_string(),
         ));
     }
-    match &located.recorded_id {
+    match &located.recorded_installation_id {
         None => problems.push(problem(
             format!(
                 "the install record {} names no installation identity",
@@ -402,7 +434,7 @@ fn install_record(context: &Context) -> Vec<Problem> {
             // Only a release that is there to run is compared: a symlink
             // into a folder that is gone is the symlinks check's to report.
             if let Some(active) = install::active_complete_release(&context.home)
-                && checkout::release_of(id) != Some(active.as_str())
+                && !id.is_of(&active)
             {
                 problems.push(problem(
                     format!(
@@ -452,8 +484,8 @@ fn symlinks(context: &Context) -> Vec<Problem> {
         .collect()
 }
 
-/// The user-level settings register each row of the hook table once, as
-/// the table says, and nothing else runs Babylon's hook.
+/// The user-level settings hold one managed hook entry for each row of the
+/// hook table, as the table says, and nothing else runs `babylon hook`.
 fn hooks(context: &Context) -> Vec<Problem> {
     let user = settings::user_settings(&context.home);
     let user = user.display();
@@ -474,23 +506,23 @@ fn hooks(context: &Context) -> Vec<Problem> {
         .filter(|finding| !(context.not_installed && matches!(finding, Finding::Missing { .. })))
         .map(|finding| match finding {
             Finding::Missing { event } => problem(
-                format!("{user} has no Babylon hook entry for `{event}`"),
+                format!("{user} has no managed hook entry for `{event}`"),
                 install_fix(context),
             ),
             Finding::Repeated { event, count } => problem(
-                format!("{user} registers Babylon's `{event}` hook {count} times"),
+                format!("{user} holds {count} managed hook entries for `{event}`"),
                 format!("{}, which keeps one", install_fix(context)),
             ),
             Finding::Misshapen { event } => problem(
                 format!(
-                    "{user} registers Babylon's `{event}` hook with another matcher, timeout or \
-                     failure rule than Babylon's hook table"
+                    "the managed hook entry for `{event}` in {user} has another matcher, timeout \
+                     or failure rule than Babylon's hook table"
                 ),
                 install_fix(context),
             ),
             Finding::Stale { event } => problem(
                 format!(
-                    "{user} registers Babylon's hook for `{event}`, which Babylon no longer handles"
+                    "{user} holds a managed hook entry for `{event}`, which Babylon no longer handles"
                 ),
                 install_fix(context),
             ),
@@ -501,12 +533,13 @@ fn hooks(context: &Context) -> Vec<Problem> {
         .collect()
 }
 
-/// A handler that runs Babylon's hook under another spelling.
+/// A handler that runs `babylon hook` under another spelling: no managed
+/// hook entry.
 fn other_form(path: &str, event: &str, command: &str) -> Problem {
     problem(
         format!(
-            "{path} runs Babylon's hook for `{event}` as `{command}`, a spelling no `babylon \
-             install` or `uninstall` recognises as Babylon's, so it outlives both"
+            "{path} runs `babylon hook` for `{event}` as `{command}`, a spelling no `babylon \
+             install` or `uninstall` recognises as a managed hook entry, so it outlives both"
         ),
         format!(
             "delete that handler from {path}; Babylon only ever changes a handler whose \
@@ -527,9 +560,11 @@ fn registry(context: &Context) -> Vec<Problem> {
         checkout.join(projects::REGISTRY_PATH).display()
     );
     match &context.registry {
-        Ok(None) => Vec::new(),
-        Ok(Some(warning)) => vec![problem(format!("degraded mode: {warning}"), fix)],
-        Err(text) => {
+        RegistryState::Unread | RegistryState::Live => Vec::new(),
+        RegistryState::Degraded { warning } => {
+            vec![problem(format!("degraded mode: {warning}"), fix)]
+        }
+        RegistryState::Unusable { problem: text } => {
             let blocked = if hooks_registered(context) {
                 ", so every tool call is blocked"
             } else {
@@ -582,14 +617,17 @@ fn installed_build(context: &Context) -> Vec<Problem> {
     )]
 }
 
-/// No project's own settings register Babylon's hook a second time. Reads
+/// No project's own settings hold a managed hook entry as well. Reads
 /// the settings of the checkout and of every project.
 fn project_settings(context: &Context) -> Vec<Problem> {
     let Some(checkout) = &context.checkout else {
         return Vec::new();
     };
     let user = settings::user_settings(&context.home);
-    let folders = install::project_folders(checkout, &context.home);
+    let folders = install::project_folders(Roots {
+        checkout,
+        home: &context.home,
+    });
     let mut problems = Vec::new();
     for (path, findings) in settings::inspect_elsewhere(&context.home, &folders) {
         let shown = path.display().to_string();
@@ -606,14 +644,14 @@ fn project_settings(context: &Context) -> Vec<Problem> {
         if !events.is_empty() {
             problems.push(problem(
                 format!(
-                    "{shown} also registers Babylon's hook ({}), which {} already does, so \
-                     Claude Code runs it twice",
+                    "{shown} also holds a managed hook entry ({}), which {} already does, so \
+                     Claude Code runs the hook twice",
                     events.join(", "),
                     user.display()
                 ),
                 format!(
-                    "delete Babylon's hook entries from {shown}; `babylon install` and \
-                     `uninstall` only ever edit {}",
+                    "delete the managed hook entries from {shown}; `babylon install` only ever \
+                     registers them in {}",
                     user.display()
                 ),
             ));

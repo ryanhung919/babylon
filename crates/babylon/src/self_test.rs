@@ -34,7 +34,7 @@ use std::process::{Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::checkout;
+use crate::checkout::{self, InstallationId};
 use crate::claude::{self, Parsed};
 use crate::files;
 use crate::hook::HookKind;
@@ -178,7 +178,7 @@ fn exercise(
     let outside = scratch.join("outside");
     let record = checkout::record_text(
         &made_up_checkout,
-        release,
+        &InstallationId::bare(release),
         env!("CARGO_PKG_VERSION"),
         &checkout::Provenance::default(),
     )
@@ -228,10 +228,7 @@ fn exercise(
         // Which rule applies is read from the payload by this program's
         // own adapter, the one `babylon hook` uses.
         let rule = match claude::parse(payload.as_bytes()) {
-            Parsed::Event {
-                kind: HookKind::Lifecycle,
-                ..
-            } => did_not_fail,
+            Parsed::Event { hook, .. } if hook.kind == HookKind::Lifecycle => did_not_fail,
             _ => no_objection,
         };
         rule(&ended).map_err(|problem| format!("{case}: {problem}"))?;

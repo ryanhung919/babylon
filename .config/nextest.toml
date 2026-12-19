@@ -1,0 +1,17 @@
+# cargo-nextest settings, read by `just test` and `just check`.
+
+[profile.default]
+# The backstop for a test that never ends. A test still running after
+# `period` is marked SLOW; after `terminate-after` periods (five minutes)
+# nextest stops it and the run fails, naming the test.
+#
+# The slowest tests wait out a 10-second lock or deadline on purpose and
+# take about 11 seconds, so five minutes leaves room for a loaded machine.
+# The opt-in live suite (`just live`) sets its own longer limit below.
+slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
+
+# A live case waits up to four minutes for one headless Claude Code session
+# (`SESSION_DEADLINE` in tests/live.rs), so it gets ten minutes instead.
+[[profile.default.overrides]]
+filter = 'binary(live)'
+slow-timeout = { period = "60s", terminate-after = 10, grace-period = "10s" }

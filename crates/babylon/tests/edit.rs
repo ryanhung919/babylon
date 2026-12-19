@@ -330,6 +330,41 @@ fn add_keeps_the_registrys_file_mode_and_leaves_no_temporary_file() {
 }
 
 #[test]
+fn add_says_it_cannot_write_the_registry_when_its_folder_is_read_only() {
+    let (home, checkout) = home_with_registry(ROOT_ONLY);
+    home.git_repo("Work/argus");
+    let folder = checkout.join("config");
+    let before = home.files();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).expect("set mode");
+
+    let out = home
+        .babylon(["add", "Work/argus"])
+        .dev_override(&checkout)
+        .run();
+
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("restore mode");
+    let stderr = out
+        .stderr
+        .replace(&home.path().display().to_string(), "<home>");
+    // The temporary file's name carries the process ID, so only the start
+    // and the end of the message are fixed.
+    assert!(
+        stderr.starts_with(
+            "babylon: cannot write the registry \
+             <home>/Projects/babylon/config/projects.toml: "
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with(": Permission denied (os error 13)\n"),
+        "{stderr}"
+    );
+    assert_eq!(out.stdout, "");
+    assert_eq!(out.code, Some(1));
+    assert_eq!(home.files(), before, "a failed write changed a file");
+}
+
+#[test]
 fn add_works_through_the_install_record_without_the_development_override() {
     let (home, checkout) = home_with_registry(ROOT_ONLY);
     home.install_record(&checkout);
@@ -1666,10 +1701,10 @@ fn an_edit_clears_temporary_files_left_by_killed_runs() {
         // What two killed runs left: half a registry each, one of them
         // read-only as a registry kept read-only would leave it.
         let left = home.write(
-            "Projects/babylon/config/.projects.toml.4242.tmp",
+            "Projects/babylon/config/.projects.toml.babylon-4242.tmp",
             "projects_ro",
         );
-        let left_read_only = home.write("Projects/babylon/config/.projects.toml.7.tmp", "");
+        let left_read_only = home.write("Projects/babylon/config/.projects.toml.babylon-7.tmp", "");
         fs::set_permissions(&left_read_only, fs::Permissions::from_mode(0o444)).expect("set mode");
         // Not Babylon's temporary files, whatever they are.
         let unrelated = [
@@ -1679,7 +1714,7 @@ fn an_edit_clears_temporary_files_left_by_killed_runs() {
                 "someone's",
             ),
             home.write(
-                "Projects/babylon/config/.hooks.toml.4242.tmp",
+                "Projects/babylon/config/.hooks.toml.babylon-4242.tmp",
                 "another file's",
             ),
         ];
@@ -1707,13 +1742,41 @@ fn an_edit_clears_temporary_files_left_by_killed_runs() {
 }
 
 #[test]
+fn an_edit_clears_temporary_files_named_as_every_other_babylon_write_names_them() {
+    // Babylon names the temporary file of every file it replaces the same
+    // way, the registry's included.
+    for args in [&["add", "Code/atlas"][..], &["rm", "argus"][..]] {
+        let (home, checkout) = commented_home();
+        home.git_repo("Code/atlas");
+        let left = home.write(
+            "Projects/babylon/config/.projects.toml.babylon-4242.tmp",
+            "projects_ro",
+        );
+        let unrelated = home.write(
+            "Projects/babylon/config/.projects.toml.babylon-old.tmp",
+            "someone's",
+        );
+
+        let out = home.babylon(args).dev_override(&checkout).run();
+
+        assert_eq!(out.stderr, "", "{args:?}");
+        assert_eq!(out.code, Some(0), "{args:?}");
+        assert!(
+            !left.exists(),
+            "{args:?} left a killed run's temporary file"
+        );
+        assert!(unrelated.exists(), "{args:?} deleted someone's file");
+    }
+}
+
+#[test]
 fn an_edit_replaces_a_temporary_file_a_killed_run_left_under_its_own_process_id() {
     let (home, checkout) = home_with_registry(ROOT_ONLY);
     home.git_repo("Work/argus");
     // The shell writes the file a killed run would have left under its
     // process ID, then becomes babylon under that same ID.
     let leave_a_temporary_file =
-        "printf 'projects_ro' > \"$HOME/Projects/babylon/config/.projects.toml.$$.tmp\"";
+        "printf 'projects_ro' > \"$HOME/Projects/babylon/config/.projects.toml.babylon-$$.tmp\"";
     let before: Vec<PathBuf> = home.files().into_keys().collect();
 
     let out = home
@@ -1740,8 +1803,9 @@ fn beside_a_symlinked_registry_an_edit_clears_leftover_temporary_files_too() {
     home.git_repo("Work/argus");
     let real = home.write("dotfiles/projects.toml", ROOT_ONLY);
     let link = home.symlink(&real, "Projects/babylon/config/projects.toml");
-    let another_runs = home.write("dotfiles/.projects.toml.4242.tmp", "projects_ro");
-    let leave_a_temporary_file = "printf 'projects_ro' > \"$HOME/dotfiles/.projects.toml.$$.tmp\"";
+    let another_runs = home.write("dotfiles/.projects.toml.babylon-4242.tmp", "projects_ro");
+    let leave_a_temporary_file =
+        "printf 'projects_ro' > \"$HOME/dotfiles/.projects.toml.babylon-$$.tmp\"";
 
     let out = home
         .babylon_after(leave_a_temporary_file, ["add", "Work/argus"])

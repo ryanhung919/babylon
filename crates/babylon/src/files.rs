@@ -48,51 +48,72 @@ pub struct Lock {
     _handle: fs::File,
 }
 
+/// Why [`Lock::wait`] came back without the lock.
+pub enum Untaken {
+    /// Another holder still had it when the wait ran out.
+    Held,
+    /// The folder could not be opened.
+    Open(io::Error),
+    /// The operating system refused the lock.
+    Refused(io::Error),
+}
+
 impl Lock {
-    /// Takes the lock on `folder`, waiting up to [`LOCK_WAIT`] for another
-    /// holder to finish.
+    /// Takes the lock on `folder` for an install, uninstall or rollback,
+    /// waiting up to [`LOCK_WAIT`] for another holder to finish.
     pub fn take(folder: &Path) -> Result<Lock, String> {
-        let handle = fs::File::open(folder)
-            .map_err(|error| format!("cannot open {} to lock it: {error}", folder.display()))?;
-        let started = Instant::now();
-        loop {
-            // `try_lock` returns at once: with the lock, or with
-            // `WouldBlock` when another handle holds it.
-            match handle.try_lock() {
-                Ok(()) => return Ok(Lock { _handle: handle }),
-                Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => {
-                    thread::sleep(LOCK_RETRY);
-                }
-                Err(TryLockError::WouldBlock) => {
-                    return Err(format!(
-                        "another process still holds the lock on {} after {} seconds, so \
-                         nothing was changed; if it is another `babylon install`, \
-                         `babylon uninstall` or `babylon rollback`, wait for it to finish or \
-                         stop it if it is stuck, then run this command again",
-                        folder.display(),
-                        LOCK_WAIT.as_secs()
-                    ));
-                }
-                Err(TryLockError::Error(error)) => {
-                    return Err(format!("cannot lock {}: {error}", folder.display()));
-                }
-            }
-        }
+        Lock::wait(folder, LOCK_WAIT).map_err(|untaken| match untaken {
+            Untaken::Held => format!(
+                "another process still holds the lock on {} after {} seconds, so nothing was \
+                 changed; if it is another `babylon install`, `babylon uninstall` or \
+                 `babylon rollback`, wait for it to finish or stop it if it is stuck, then run \
+                 this command again",
+                folder.display(),
+                LOCK_WAIT.as_secs()
+            ),
+            other => describe_untaken(folder, other),
+        })
     }
 
     /// Takes the lock on `folder` only if nobody holds it, without waiting:
     /// `Ok(None)` when another holder has it. For hooks, which must answer
     /// at once and can leave their write to a later hook.
     pub fn try_take(folder: &Path) -> Result<Option<Lock>, String> {
-        let handle = fs::File::open(folder)
-            .map_err(|error| format!("cannot open {} to lock it: {error}", folder.display()))?;
-        match handle.try_lock() {
-            Ok(()) => Ok(Some(Lock { _handle: handle })),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(error)) => {
-                Err(format!("cannot lock {}: {error}", folder.display()))
+        match Lock::wait(folder, Duration::ZERO) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(Untaken::Held) => Ok(None),
+            Err(other) => Err(describe_untaken(folder, other)),
+        }
+    }
+
+    /// Takes the lock on `folder`, trying again until `wait` has passed.
+    /// The caller says what an [`Untaken`] means for its command. With a
+    /// wait of zero the lock is tried once.
+    pub fn wait(folder: &Path, wait: Duration) -> Result<Lock, Untaken> {
+        let handle = fs::File::open(folder).map_err(Untaken::Open)?;
+        let started = Instant::now();
+        loop {
+            // `try_lock` returns at once: with the lock, or with
+            // `WouldBlock` when another handle holds it.
+            match handle.try_lock() {
+                Ok(()) => return Ok(Lock { _handle: handle }),
+                Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
+                    thread::sleep(LOCK_RETRY);
+                }
+                Err(TryLockError::WouldBlock) => return Err(Untaken::Held),
+                Err(TryLockError::Error(error)) => return Err(Untaken::Refused(error)),
             }
         }
+    }
+}
+
+/// What went wrong, other than another holder, when `folder` was not
+/// locked.
+fn describe_untaken(folder: &Path, untaken: Untaken) -> String {
+    match untaken {
+        Untaken::Held => format!("another process holds the lock on {}", folder.display()),
+        Untaken::Open(error) => format!("cannot open {} to lock it: {error}", folder.display()),
+        Untaken::Refused(error) => format!("cannot lock {}: {error}", folder.display()),
     }
 }
 
@@ -126,6 +147,17 @@ pub fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("cannot read {}: {error}", path.display())),
     }
+}
+
+/// FNV-1a, 64 bits: a short, well-known checksum. It tells one text from
+/// another; it does not resist tampering.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Where `path` really is when it is a symlink, or a chain of them: the
@@ -162,15 +194,20 @@ fn temporary_name(name: &str, pid: u32) -> String {
 /// function that may write `name` calls this first, even when it then
 /// finds nothing to write. Best effort: one that cannot be deleted is left.
 fn clear_leftovers(folder: &Path, name: &str) {
+    sweep(folder, &format!(".{name}.babylon-"));
+}
+
+/// Deletes each file in `folder` named `prefix`, then a process ID, then
+/// `.tmp`.
+fn sweep(folder: &Path, prefix: &str) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
-    let prefix = format!(".{name}.babylon-");
     for entry in entries.flatten() {
         let is_leftover = entry
             .file_name()
             .to_str()
-            .and_then(|file| file.strip_prefix(&prefix))
+            .and_then(|file| file.strip_prefix(prefix))
             .and_then(|file| file.strip_suffix(".tmp"))
             .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()));
         if is_leftover {
@@ -245,6 +282,55 @@ pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
     }
     sync_folder(path.parent().unwrap_or(Path::new("/")));
     Ok(true)
+}
+
+/// Replaces the file `target`, which must still hold `expected`, with
+/// `contents`, keeping its permission bits. Compare, then replace: the
+/// file is read again just before the rename, and `Ok(false)` comes back,
+/// with nothing written, when another program changed it meanwhile. The
+/// caller plans again from the new contents.
+///
+/// `target` must have its symlinks followed already, and the caller must
+/// hold Babylon's lock on its folder.
+pub fn replace(target: &Path, expected: &[u8], contents: &[u8]) -> Result<bool, String> {
+    clear_leftovers(
+        target.parent().unwrap_or(Path::new("/")),
+        &file_name(target)?,
+    );
+    let mode = fs::metadata(target)
+        .map_err(|error| format!("cannot read {}: {error}", target.display()))?
+        .permissions()
+        .mode()
+        & 0o7777;
+    let temporary = write_temporary(target, contents, mode)?;
+    swap_in(&temporary, target, || {
+        Ok(read(target)?.as_deref() == Some(expected))
+    })
+}
+
+/// Renames `temporary` over `target` if `still` says `target` is still the
+/// file the new contents were made from, and puts the rename on disk.
+/// Otherwise, or on any failure, deletes `temporary`. Returns whether the
+/// rename was made.
+fn swap_in(
+    temporary: &Path,
+    target: &Path,
+    still: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    let swapped = still().and_then(|still| {
+        if !still {
+            return Ok(false);
+        }
+        fs::rename(temporary, target)
+            .map(|()| true)
+            .map_err(|error| format!("cannot write {}: {error}", target.display()))
+    });
+    if matches!(swapped, Ok(true)) {
+        sync_folder(target.parent().unwrap_or(Path::new("/")));
+    } else {
+        let _ = fs::remove_file(temporary);
+    }
+    swapped
 }
 
 /// Makes `link` a symlink to `target`, atomically: a new symlink is made
@@ -359,7 +445,7 @@ fn update_with(
             None => 0o600,
         };
         let temporary = write_temporary(&target, new.as_bytes(), mode)?;
-        let committed = (|| {
+        let swapped = swap_in(&temporary, &target, || {
             if let Some(bytes) = &seen {
                 put(backup, bytes, 0o600)?;
             }
@@ -369,25 +455,10 @@ fn update_with(
             // it can be. The path is followed again first: a symlink that
             // was pointed at another file meanwhile is a change too, and
             // the file it led to before is no longer the one to replace.
-            if follow_symlinks(path)? != target || read(&target)? != seen {
-                return Ok(false);
-            }
-            fs::rename(&temporary, &target)
-                .map(|()| true)
-                .map_err(|error| format!("cannot write {}: {error}", target.display()))
-        })();
-        match committed {
-            Ok(true) => {
-                sync_folder(target.parent().unwrap_or(Path::new("/")));
-                return Ok(Updated::Rewritten);
-            }
-            Ok(false) => {
-                let _ = fs::remove_file(&temporary);
-            }
-            Err(problem) => {
-                let _ = fs::remove_file(&temporary);
-                return Err(problem);
-            }
+            Ok(follow_symlinks(path)? == target && read(&target)? == seen)
+        })?;
+        if swapped {
+            return Ok(Updated::Rewritten);
         }
     }
     Err(format!(
@@ -400,40 +471,7 @@ fn update_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A temporary folder, deleted when the test ends.
-    struct Temp(PathBuf);
-
-    impl Temp {
-        fn new(name: &str) -> Temp {
-            let path =
-                std::env::temp_dir().join(format!("babylon-files-{name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("create the temporary folder");
-            Temp(path)
-        }
-
-        fn names(&self) -> Vec<String> {
-            let mut names: Vec<String> = fs::read_dir(&self.0)
-                .expect("read the temporary folder")
-                .map(|entry| {
-                    entry
-                        .expect("entry")
-                        .file_name()
-                        .into_string()
-                        .expect("UTF-8")
-                })
-                .collect();
-            names.sort();
-            names
-        }
-    }
-
-    impl Drop for Temp {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use crate::testing::Temp;
 
     /// What was read, as text.
     fn text(bytes: Option<&[u8]>) -> Option<String> {
@@ -451,9 +489,9 @@ mod tests {
     /// changes.
     #[test]
     fn a_change_made_between_the_read_and_the_rename_is_kept_and_the_edit_is_made_again() {
-        let temp = Temp::new("retry");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
         fs::write(&file, "original").expect("write");
         let mut edits = Vec::new();
 
@@ -479,15 +517,15 @@ mod tests {
         );
         // The backup is what the file held just before Babylon replaced it.
         assert_eq!(fs::read_to_string(&backup).expect("read"), "theirs");
-        assert_eq!(temp.names(), ["backup", "settings.json"]);
+        assert_eq!(temp.names(""), ["backup", "settings.json"]);
     }
 
     /// The other program deleting the file, or creating it, is a change too.
     #[test]
     fn a_file_deleted_or_created_between_the_read_and_the_rename_is_noticed() {
-        let temp = Temp::new("appear");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
 
         let result = update_with(&file, &backup, append_ours, |attempt| {
             if attempt == 0 {
@@ -512,11 +550,11 @@ mod tests {
     /// the file the link names now and leaves the old one as it was.
     #[test]
     fn a_symlink_pointed_at_another_file_between_the_read_and_the_rename_is_followed_again() {
-        let temp = Temp::new("repoint");
-        let link = temp.0.join("settings.json");
-        let old = temp.0.join("old.json");
-        let new = temp.0.join("new.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let link = temp.join("settings.json");
+        let old = temp.join("old.json");
+        let new = temp.join("new.json");
+        let backup = temp.join("backup");
         fs::write(&old, "old").expect("write");
         fs::write(&new, "new").expect("write");
         std::os::unix::fs::symlink("old.json", &link).expect("make the symlink");
@@ -537,7 +575,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&backup).expect("read"), "new");
         assert_eq!(
-            temp.names(),
+            temp.names(""),
             ["backup", "new.json", "old.json", "settings.json"]
         );
     }
@@ -547,9 +585,9 @@ mod tests {
     /// temporary file.
     #[test]
     fn a_file_that_changes_during_every_attempt_is_left_as_the_other_program_wrote_it() {
-        let temp = Temp::new("give-up");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
         fs::write(&file, "original").expect("write");
         let mut attempts = 0;
 
@@ -568,16 +606,16 @@ mod tests {
         );
         assert_eq!(attempts, 5);
         assert_eq!(fs::read_to_string(&file).expect("read"), "theirs 4");
-        assert_eq!(temp.names(), ["backup", "settings.json"]);
+        assert_eq!(temp.names(""), ["backup", "settings.json"]);
     }
 
     /// An edit that fails, or that asks for no change, writes nothing: no
     /// temporary file, no backup.
     #[test]
     fn an_edit_that_fails_or_changes_nothing_writes_nothing() {
-        let temp = Temp::new("nothing");
-        let file = temp.0.join("settings.json");
-        let backup = temp.0.join("backup");
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
         fs::write(&file, "original").expect("write");
 
         let failed = update(&file, &backup, |_| Err("no".to_string()));
@@ -587,6 +625,6 @@ mod tests {
         assert_eq!(failed, Err("no".to_string()));
         assert_eq!(declined, Ok(Updated::Unchanged));
         assert_eq!(same, Ok(Updated::Unchanged));
-        assert_eq!(temp.names(), ["settings.json"]);
+        assert_eq!(temp.names(""), ["settings.json"]);
     }
 }
