@@ -34,9 +34,34 @@ fmt-check:
 fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
-# Lint all crates and tests with clippy; any warning fails
-lint:
+# Lint all crates and tests with clippy; any warning fails. Also fails on a
+# Rust file too big for an agent to read whole (file-size, below).
+lint: file-size
     cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Fails when a tracked Rust file under crates/ is over 40,000 bytes, naming
+# each one. Agents that read such a file whole ran out of context in epic 1,
+# so a file that grows past the limit is split by concern, never let through.
+[private]
+file-size:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    limit=40000
+    over=()
+    while IFS= read -r -d '' file; do
+        # A tracked file deleted in the working tree has no size to check.
+        [[ -f "${file}" ]] || continue
+        size=$(( $(wc -c < "${file}") ))
+        if (( size > limit )); then
+            over+=("  ${file}: ${size} bytes")
+        fi
+    done < <(git ls-files -z -- 'crates/*.rs')
+    if (( ${#over[@]} > 0 )); then
+        echo "error: these Rust files are over ${limit} bytes, too big for an agent to read whole:" >&2
+        printf '%s\n' "${over[@]}" >&2
+        echo "Split each one by concern into files under ${limit} bytes, each opening with a //! line saying what it holds." >&2
+        exit 1
+    fi
 
 # Run all tests with cargo-nextest
 test:
