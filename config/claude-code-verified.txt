@@ -1,6 +1,0 @@
-# The Claude Code version Babylon was last verified against: the live suite
-# passed on it, or, before the live suite existed, the contract fixtures in
-# crates/babylon/tests/fixtures/claude-code/ were recorded from it.
-# `babylon doctor` compares `claude --version` with the one line below that
-# is not a comment. The live suite rewrites that line after it passes.
-2.1.353

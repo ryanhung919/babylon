@@ -3,8 +3,8 @@
 //! Every test here starts one headless Claude Code session (`claude -p`)
 //! with a temporary settings file, in a scratch folder, and checks what
 //! Claude Code did with the hooks in it. They cost tokens, so they are
-//! ignored by `just check` and run only by `just live`, which also records
-//! the Claude Code version they passed against. See "The live suite" in the
+//! ignored by `just check` and run only by `just live`, which `babylon
+//! upkeep` runs and records the result of. See "The live suite" in the
 //! README.
 //!
 //! Each session is kept away from the owner's own configuration:
@@ -660,8 +660,8 @@ impl Session {
             .to_string()
     }
 
-    /// `just live` names the version it will record; every session must
-    /// have run on it.
+    /// `just live` names the Claude Code version it runs on; every session
+    /// must have run on it.
     fn check_version(&self) {
         if let Ok(expected) = std::env::var("BABYLON_LIVE_CLAUDE_VERSION") {
             assert_eq!(
