@@ -124,7 +124,7 @@ The tests in `just check` run `babylon` against recorded Claude Code payloads. O
 
 **Accepted limit:** the 20 minutes are kept by upkeep itself. An upkeep that is killed (at logout, say) leaves its suite running with nothing to stop it at 20 minutes; only `cargo-nextest`'s own limit of ten minutes a case still applies. A second upkeep started meanwhile may run the suite alongside it. Neither is guarded against.
 
-**What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent and takes about 15 seconds; the sessions run in parallel.
+**What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent. The sessions run in parallel and take about 15 seconds together once the suite is built: `just live` in a checkout that is already built takes that long, while an upkeep run builds its fresh clone first and takes minutes.
 
 **What it leaves alone:** the sessions load no user-level settings (`--setting-sources project`), so none of your own hooks run, and no MCP servers, save no transcript and write no memory. Your `~/.claude/settings.json` is never read or written. Claude Code still signs in as usual, so the sessions keep your real `HOME`; the cases that need an installed Babylon run `babylon install` into a scratch home and reach it with a hook command that sets `HOME` to it first. Scratch folders go in the system's temporary folder; a failing case keeps its folder and prints where it is.
 
