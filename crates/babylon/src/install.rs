@@ -85,6 +85,9 @@ const STABLE_SYMLINKS: [&str; 3] = [BINARIES[0], BINARIES[1], PREVIOUS];
 /// installation identity: no state is ever trusted under it.
 const RELEASE_RECORD: &str = "install.toml";
 
+/// The version of the build that is running, which install records.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// The command that recovers from a broken current binary when a previous
 /// release is kept. It is written with the `~`, like the managed hook
 /// command, so it can be pasted into a shell on any machine.
@@ -495,7 +498,7 @@ impl Build {
             feed(&(bytes.len() as u64).to_le_bytes());
             feed(bytes);
         }
-        format!("{}-{hash:016x}", env!("CARGO_PKG_VERSION"))
+        format!("{VERSION}-{hash:016x}")
     }
 }
 
@@ -509,11 +512,56 @@ pub fn install(home: &Path) -> Result<String, String> {
 /// Installs `build`. Apart from [`install`], only tests call this, to
 /// install a build whose `babylon` misbehaves: `babylon install` itself can
 /// only ever install the program that is running.
+///
+/// The steps run in this order, and a kill at any moment between them
+/// leaves an installation that works or the way back to one: the checks
+/// that change nothing, the candidate written into its release folder, its
+/// self-test, the way back, the activation, the pruning and the warnings.
 fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     let layout = Layout::new(home);
-    let version = env!("CARGO_PKG_VERSION");
+    let checked = check_install(home, &layout, build)?;
+    let release = &checked.release;
 
-    // More that can refuse with nothing changed yet.
+    // Then the changes, one Babylon command at a time.
+    files::create_folder(&layout.state, 0o700)?;
+    let _lock = Lock::take(&layout.state)?;
+    let candidate = write_candidate(&layout, build, &checked)?;
+    self_test_candidate(&layout, &checked, candidate.written)?;
+    for name in STABLE_SYMLINKS {
+        layout.check_not_foreign(name, "it was not replaced and nothing was activated")?;
+    }
+    let kept_previous = keep_way_back(&layout, release)?;
+    let activated = activate_candidate(home, &layout, build, &checked, candidate.written)?;
+    // Last, the releases nothing names any more: older ones, and whatever
+    // an install killed part-way left. Every install that succeeds does
+    // this, also one that found nothing else to change.
+    let pruned = layout.prune_and_warn();
+
+    warn_about_registrations(home, &build.checkout, &activated.registered);
+    let changed = candidate.changed || kept_previous || activated.changed || pruned;
+    let result = if changed {
+        format!("installed babylon {VERSION} as release {release}\n")
+    } else {
+        format!("babylon {VERSION} is already installed as release {release}: nothing changed\n")
+    };
+    Ok(result + &layout.recovery(release))
+}
+
+/// What the checks before an install found, for the steps after them.
+struct CheckedInstall {
+    /// The name of the release `build` installs as.
+    release: String,
+    /// The checkout's registry, validated, to keep as the release's first
+    /// snapshot.
+    snapshot: FirstSnapshot,
+    /// The commit the release was built from, and no rollback.
+    provenance: checkout::Provenance,
+    /// The text of the release's own record, kept in its folder.
+    release_record: String,
+}
+
+/// Everything that can refuse an install with nothing changed yet.
+fn check_install(home: &Path, layout: &Layout, build: &Build) -> Result<CheckedInstall, String> {
     let release = build.release();
     // An identity of the shape this install will record, to check with:
     // the one written is made at the activation point.
@@ -549,38 +597,68 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         rolled_back_from: None,
     };
     // That the checkout's path can be recorded at all.
-    checkout::record_text(&build.checkout, &provisional, version, &provenance)?;
+    checkout::record_text(&build.checkout, &provisional, VERSION, &provenance)?;
     // The release keeps where it was installed from and its commit, for
     // rollback.
     let release_record = checkout::record_text(
         &build.checkout,
         &InstallationId::bare(&release),
-        version,
+        VERSION,
         &provenance,
     )?;
+    Ok(CheckedInstall {
+        release,
+        snapshot,
+        provenance,
+        release_record,
+    })
+}
 
-    // Then the changes, one Babylon command at a time.
-    files::create_folder(&layout.state, 0o700)?;
-    let _lock = Lock::take(&layout.state)?;
+/// What [`write_candidate`] did.
+struct Candidate {
+    /// Whether a byte of the candidate's binaries was written.
+    written: bool,
+    /// Whether anything in its release folder was written.
+    changed: bool,
+}
+
+/// Writes the candidate release into its folder: the binaries, then the
+/// release's own record. The caller holds Babylon's lock.
+fn write_candidate(
+    layout: &Layout,
+    build: &Build,
+    checked: &CheckedInstall,
+) -> Result<Candidate, String> {
     // An install killed during its self-test left the scratch folder.
     self_test::clear(&layout.self_test)?;
-    let folder = layout.releases.join(&release);
+    let folder = layout.releases.join(&checked.release);
     files::create_folder(&folder, 0o755)?;
     files::create_folder(&layout.bin, 0o755)?;
-    let mut candidate_written = false;
+    let mut written = false;
     for (name, bytes) in &build.binaries {
-        candidate_written |= files::put(&folder.join(name), bytes, 0o755)?;
+        written |= files::put(&folder.join(name), bytes, 0o755)?;
     }
-    let mut changed = candidate_written;
-    changed |= files::put(
+    let record_written = files::put(
         &folder.join(RELEASE_RECORD),
-        release_record.as_bytes(),
+        checked.release_record.as_bytes(),
         0o644,
     )?;
+    Ok(Candidate {
+        written,
+        changed: written || record_written,
+    })
+}
 
-    // The self-test: the candidate must answer as a hook should before
-    // anything runs it. Only a release that is already active, with not one
-    // byte of it written by this run, is taken as tested.
+/// The self-test: the candidate must answer as a hook should before
+/// anything runs it. Only a release that is already active, with not one
+/// byte of it written by this run (`candidate_written`), is taken as
+/// tested. A candidate that fails has its folder pruned.
+fn self_test_candidate(
+    layout: &Layout,
+    checked: &CheckedInstall,
+    candidate_written: bool,
+) -> Result<(), String> {
+    let folder = layout.releases.join(&checked.release);
     let already_active = BINARIES.iter().all(|name| {
         fs::read_link(layout.bin.join(name)).is_ok_and(|target| target == folder.join(name))
     });
@@ -588,8 +666,8 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         && let Err(problem) = self_test::run(
             &folder.join(BINARIES[0]),
             &layout.self_test,
-            &release,
-            snapshot.registry_text(),
+            &checked.release,
+            checked.snapshot.registry_text(),
         )
     {
         // The candidate's folder goes, unless a stable symlink names it.
@@ -599,39 +677,68 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
              still is"
         ));
     }
+    Ok(())
+}
 
-    for name in STABLE_SYMLINKS {
-        layout.check_not_foreign(name, "it was not replaced and nothing was activated")?;
+/// The way back, made before the candidate is activated: `babylon-previous`
+/// names the release that is active now, so the recovery command works from
+/// the first instant the candidate is active. Only a release that still
+/// starts is worth going back to: when the current one is damaged, or does
+/// not run (this install may be the fix for it), `babylon-previous` stays on
+/// the release before it, and the current one is pruned later. Says
+/// whether `babylon-previous` moved.
+fn keep_way_back(layout: &Layout, release: &str) -> Result<bool, String> {
+    let Some(current) = layout.release_at(BINARIES[0])? else {
+        return Ok(false);
+    };
+    if current == release {
+        return Ok(false);
     }
-    // The way back first: `babylon-previous` names the release that is
-    // active now, so the recovery command works from the first instant the
-    // candidate is active. Only a release that still starts is worth going
-    // back to: when the current one is damaged, or does not run (this
-    // install may be the fix for it), `babylon-previous` stays on the
-    // release before it, and the current one is removed below.
-    if let Some(current) = layout.release_at(BINARIES[0])?
-        && current != release
-    {
-        let previous = layout.releases.join(&current).join(BINARIES[0]);
-        let starts = match layout.missing_from(&current) {
-            Some(missing) => Err(format!("there is no {}", missing.display())),
-            None => self_test::starts(&previous, &layout.self_test),
-        };
-        match starts {
-            Ok(()) => changed |= files::point_symlink(&layout.bin.join(PREVIOUS), &previous)?,
-            Err(problem) => eprintln!(
+    let previous = layout.releases.join(&current).join(BINARIES[0]);
+    let starts = match layout.missing_from(&current) {
+        Some(missing) => Err(format!("there is no {}", missing.display())),
+        None => self_test::starts(&previous, &layout.self_test),
+    };
+    match starts {
+        Ok(()) => files::point_symlink(&layout.bin.join(PREVIOUS), &previous),
+        Err(problem) => {
+            eprintln!(
                 "babylon: warning: the release active until now, {current}, was not kept as the \
                  previous release: {problem}"
-            ),
+            );
+            Ok(false)
         }
     }
+}
 
-    // From here on the candidate is, or may be, the active release. A
-    // failure must not leave the owner without the way back, so the error
-    // carries the recovery command.
+/// What [`activate_candidate`] did.
+struct Activated {
+    /// Whether a stable symlink moved, or the activation's record or the
+    /// hook entries were written.
+    changed: bool,
+    /// What registering the hook entries did.
+    registered: settings::Outcome,
+}
+
+/// Makes the candidate the active release: the stable symlinks move to it,
+/// the activation is written down, then the hook entries are registered,
+/// as what they run is now in place.
+///
+/// From the first step on the candidate is, or may be, the active release.
+/// A failure must not leave the owner without the way back, so the error
+/// carries the recovery command.
+fn activate_candidate(
+    home: &Path,
+    layout: &Layout,
+    build: &Build,
+    checked: &CheckedInstall,
+    candidate_written: bool,
+) -> Result<Activated, String> {
+    let release = &checked.release;
+    let folder = layout.releases.join(release);
     let activated = (|| {
-        // Activation: each stable symlink moves to the new release in one
-        // atomic step, so it always names a complete binary.
+        // Each stable symlink moves to the new release in one atomic step,
+        // so it always names a complete binary.
         let mut moved = candidate_written;
         for name in BINARIES {
             moved |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
@@ -640,36 +747,35 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
             home,
             &Activation {
                 checkout: &build.checkout,
-                release: &release,
-                version,
+                release,
+                version: VERSION,
                 moved,
-                snapshot: Some(&snapshot),
-                provenance: &provenance,
+                snapshot: Some(&checked.snapshot),
+                provenance: &checked.provenance,
             },
         )?;
         if let Some(problem) = recorded.snapshot_problem {
             return Err(problem);
         }
-        // The hook entries: what they run is now in place.
         let registered = settings::register(home, &layout.settings_backup)?;
-        Ok((
-            moved || recorded.changed || registered.rewritten,
+        Ok(Activated {
+            changed: moved || recorded.changed || registered.rewritten,
             registered,
-        ))
+        })
     })();
-    let (activation_changed, registered) = activated.map_err(|problem: String| {
+    activated.map_err(|problem: String| {
         format!(
             "{problem}\ninstall stopped after it began to make release {release} the active \
              one; put that right and run `babylon install` again. Meanwhile, {}",
-            layout.recovery(&release).trim_end()
+            layout.recovery(release).trim_end()
         )
-    })?;
-    changed |= activation_changed;
-    // Last, the releases nothing names any more: older ones, and whatever
-    // an install killed part-way left. Every install that succeeds does
-    // this, also one that found nothing else to change.
-    changed |= layout.prune_and_warn();
+    })
+}
 
+/// Warns about managed hook entries an install found more than once: the
+/// surplus copies it took out of the user-level settings, and entries a
+/// project's settings also hold, which it leaves for the owner to remove.
+fn warn_about_registrations(home: &Path, checkout: &Path, registered: &settings::Outcome) {
     let user = settings::user_settings(home);
     if registered.duplicates > 0 {
         eprintln!(
@@ -681,6 +787,7 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
             }
         );
     }
+    let roots = Roots { checkout, home };
     for elsewhere in settings::registered_elsewhere(home, &project_folders(roots)) {
         eprintln!(
             "babylon: warning: duplicate registration: {} also holds a managed hook entry \
@@ -691,12 +798,6 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
             elsewhere.path.display()
         );
     }
-    let result = if changed {
-        format!("installed babylon {version} as release {release}\n")
-    } else {
-        format!("babylon {version} is already installed as release {release}: nothing changed\n")
-    };
-    Ok(result + &layout.recovery(&release))
 }
 
 /// Runs `babylon rollback` and returns what to print.
