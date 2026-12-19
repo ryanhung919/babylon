@@ -122,7 +122,7 @@ The tests in `just check` run `babylon` against recorded Claude Code payloads. O
 - **One at a time.** An upkeep that finds another running exits at once and says where the running one's log is; run `babylon upkeep` again when it ends.
 - **Output** goes to `~/.local/state/babylon/upkeep/live.log`, replaced each run.
 
-**Accepted limit:** the 20 minutes are kept by upkeep itself. An upkeep that is killed (at logout, say) leaves its suite running with nothing to stop it at 20 minutes; only `cargo-nextest`'s own limit of ten minutes a case still applies. A second upkeep started meanwhile may run the suite alongside it. Neither is guarded against.
+**Accepted limit:** the 20 minutes are kept by upkeep itself. An upkeep that is killed (at logout, say) leaves its suite running with nothing to stop it at 20 minutes; only `cargo-nextest`'s own limit of fifteen minutes a case still applies. A second upkeep started meanwhile may run the suite alongside it. Neither is guarded against.
 
 **What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent and takes about 15 seconds; the sessions run in parallel.
 
