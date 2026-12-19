@@ -16,6 +16,7 @@ use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +24,7 @@ use serde::Serialize;
 
 use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
-use crate::install;
+use crate::install::{self, SymlinkFix};
 use crate::projects::{self, Resolver, SnapshotUse, Source};
 
 /// The committed file, inside the Babylon checkout, that holds the Claude
@@ -65,8 +66,14 @@ pub struct Context {
     pub home: PathBuf,
     /// The install record, as a hook finds it, or why it cannot be used.
     pub installed: Result<Located, String>,
+    /// Whether there is no install record at all: Babylon is not
+    /// installed. Then only the install-record check fails, for that one
+    /// reason, and the checks that need an installation say nothing.
+    pub not_installed: bool,
     /// The Babylon checkout: the install record's, or for `doctor` run
-    /// before Babylon is installed, the development override's.
+    /// before Babylon is installed, the development override's. `None`
+    /// also when the install record names a folder that is not there, so
+    /// no fix points into it.
     pub checkout: Option<PathBuf>,
     /// The registry: `Ok(None)` for the live one, `Ok(Some(warning))` in
     /// degraded mode, when the snapshot stands in, and `Err` when neither
@@ -158,12 +165,15 @@ pub fn run(context: &Context, session_start: bool) -> Vec<Outcome> {
 /// record, as for `ls`.
 pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
     let installed = checkout::locate_installation(&home);
+    let not_installed = checkout::record_missing(&home);
     let checkout = match &installed {
-        Ok(located) => Some(located.checkout.clone()),
+        Ok(located) => existing(&located.checkout),
         Err(_) => dev_override.and_then(|path| std::path::absolute(path).ok()),
     };
     let registry = match &checkout {
-        None => Err("no Babylon checkout is known, so the registry cannot be read".to_string()),
+        // The install-record check has failed and says why; there is no
+        // registry to report on apart from that.
+        None => Ok(None),
         Some(checkout) => {
             // The snapshot the hooks would fall back on: the install
             // record's, trusted when it names the release the hooks run,
@@ -184,24 +194,49 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
     Context {
         home,
         installed,
+        not_installed,
         checkout,
         registry,
     }
+}
+
+/// `checkout` when it is a folder.
+fn existing(checkout: &Path) -> Option<PathBuf> {
+    checkout.is_dir().then(|| checkout.to_path_buf())
 }
 
 /// The context for the `SessionStart` hook, from what it has already read
 /// to decide scope.
 pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Context {
     Context {
-        checkout: Some(installed.checkout.clone()),
+        checkout: existing(&installed.checkout),
         home,
         installed: Ok(installed),
+        not_installed: false,
         registry: Ok(registry_state(source)),
     }
 }
 
 fn registry_state(source: &Source) -> Option<String> {
     source.warning()
+}
+
+/// The session-start notice when the hook cannot tell which directories
+/// are projects (`problem` says why): the install record is missing or
+/// damaged, or there is neither a usable registry nor a snapshot. Every
+/// tool call in every directory is blocked then, `doctor` included, so the
+/// notice does not send the agent to it: it names the command the owner
+/// runs from a terminal outside the agent. `home` is `None` when the home
+/// directory itself is unknown.
+pub fn broken_notice(problem: &str, home: Option<&Path>) -> String {
+    let recovery = home.map_or(install::RECOVER_BY_UNINSTALL, install::recovery_command);
+    let problem = problem.replace(['\n', '\r'], " ");
+    format!(
+        "Babylon is broken: {}. Babylon's hooks will block every tool call, in every directory, \
+         until it is repaired, and the agent cannot repair it. The owner must run `{recovery}` \
+         from a terminal outside the agent.",
+        problem.trim_end_matches('.')
+    )
 }
 
 /// The session-start notice: one line naming the problem, or `None` when
@@ -293,6 +328,19 @@ fn install_fix(context: &Context) -> String {
     }
 }
 
+/// Whether the user-level settings register Babylon's hook at all: only
+/// then does a broken registry block tool calls.
+fn hooks_registered(context: &Context) -> bool {
+    !settings::registered_events(&settings::user_settings(&context.home)).is_empty()
+}
+
+/// How many characters of a commit name are shown, as `git` shows them.
+const SHORT_COMMIT: usize = 7;
+
+fn short(commit: &str) -> &str {
+    commit.get(..SHORT_COMMIT).unwrap_or(commit)
+}
+
 fn problem(problem: String, fix: String) -> Problem {
     Problem { problem, fix }
 }
@@ -302,20 +350,44 @@ fn problem(problem: String, fix: String) -> Problem {
 /// The install record names an existing checkout and the installation of
 /// the release the hooks run.
 fn install_record(context: &Context) -> Vec<Problem> {
+    let record = checkout::record_path(&context.home);
     let located = match &context.installed {
         Ok(located) => located,
-        Err(problem) => return vec![self::problem(problem.clone(), install_fix(context))],
+        Err(text) if context.not_installed => {
+            let mut text = text.trim_end_matches('.').to_string();
+            if hooks_registered(context) {
+                text.push_str(&format!(
+                    ", yet {} registers Babylon's hook, so every tool call is blocked",
+                    settings::user_settings(&context.home).display()
+                ));
+            }
+            return vec![problem(text, install_fix(context))];
+        }
+        // A record that cannot be read leaves the hooks blocking every tool
+        // call, so the fix is one the owner runs outside the agent.
+        Err(text) => {
+            return vec![problem(
+                format!("{text}; until it is repaired every tool call is blocked"),
+                format!(
+                    "only the owner can act, from a terminal outside the agent: run `{}`, or \
+                     `just install` in the Babylon checkout; either writes the install record \
+                     again",
+                    install::recovery_command(&context.home)
+                ),
+            )];
+        }
     };
-    let record = checkout::record_path(&context.home);
     let mut problems = Vec::new();
-    if !located.checkout.is_dir() {
+    if context.checkout.is_none() {
         problems.push(problem(
             format!(
-                "the install record {} names the canonical checkout {}, which is not a folder",
+                "the install record {} names the canonical checkout {}, which no longer exists",
                 record.display(),
                 located.checkout.display()
             ),
-            "run `just install` in the Babylon checkout where it now is".to_string(),
+            "run `just install` in the Babylon checkout where it is now, which records its new \
+             place"
+                .to_string(),
         ));
     }
     match &located.recorded_id {
@@ -327,8 +399,9 @@ fn install_record(context: &Context) -> Vec<Problem> {
             install_fix(context),
         )),
         Some(id) => {
-            let active = install::active_release(&context.home);
-            if let Some(active) = active
+            // Only a release that is there to run is compared: a symlink
+            // into a folder that is gone is the symlinks check's to report.
+            if let Some(active) = install::active_complete_release(&context.home)
                 && checkout::release_of(id) != Some(active.as_str())
             {
                 problems.push(problem(
@@ -348,9 +421,34 @@ fn install_record(context: &Context) -> Vec<Problem> {
 
 /// The stable symlinks lead into complete releases.
 fn symlinks(context: &Context) -> Vec<Problem> {
+    if context.not_installed {
+        return Vec::new();
+    }
     install::symlink_problems(&context.home)
         .into_iter()
-        .map(|text| problem(text, install_fix(context)))
+        .map(|found| {
+            let fix = match found.fix {
+                SymlinkFix::Install => install_fix(context),
+                SymlinkFix::Remove(path) => format!(
+                    "run `rm {}`; nothing is lost, and the next install of a new build points \
+                     it at the release active then",
+                    shell_word(&path)
+                ),
+                SymlinkFix::MoveAway { path, then_install } => {
+                    let then = if then_install {
+                        format!(", then {}", install_fix(context))
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "only the owner can act: {} is not Babylon's, and Babylon never removes \
+                         what it did not put there; move it somewhere else{then}",
+                        shell_word(&path)
+                    )
+                }
+            };
+            problem(found.problem, fix)
+        })
         .collect()
 }
 
@@ -372,6 +470,8 @@ fn hooks(context: &Context) -> Vec<Problem> {
     };
     findings
         .into_iter()
+        // Not installed, no hook entry is missing: install adds them all.
+        .filter(|finding| !(context.not_installed && matches!(finding, Finding::Missing { .. })))
         .map(|finding| match finding {
             Finding::Missing { event } => problem(
                 format!("{user} has no Babylon hook entry for `{event}`"),
@@ -416,59 +516,67 @@ fn other_form(path: &str, event: &str, command: &str) -> Problem {
     )
 }
 
-/// The registry is live: not degraded, not unusable.
+/// The registry is live: not degraded, not unusable. With no checkout
+/// known the install-record check has failed, and this one says nothing.
 fn registry(context: &Context) -> Vec<Problem> {
-    let fix = || match &context.checkout {
-        Some(checkout) => format!(
-            "repair {} as the problem says; Babylon goes back to it by itself once it is valid",
-            checkout.join(projects::REGISTRY_PATH).display()
-        ),
-        None => install_fix(context),
+    let Some(checkout) = &context.checkout else {
+        return Vec::new();
     };
+    let fix = format!(
+        "repair {} as the problem says; Babylon goes back to it by itself once it is valid",
+        checkout.join(projects::REGISTRY_PATH).display()
+    );
     match &context.registry {
         Ok(None) => Vec::new(),
-        Ok(Some(warning)) => vec![problem(format!("degraded mode: {warning}"), fix())],
-        Err(text) => vec![problem(
-            format!("no usable registry, so every tool call is blocked: {text}"),
-            fix(),
-        )],
+        Ok(Some(warning)) => vec![problem(format!("degraded mode: {warning}"), fix)],
+        Err(text) => {
+            let blocked = if hooks_registered(context) {
+                ", so every tool call is blocked"
+            } else {
+                ""
+            };
+            vec![problem(format!("no usable registry{blocked}: {text}"), fix)]
+        }
     }
 }
 
-/// The installed release is not older than the build in the checkout. Two
-/// `stat` calls; the binaries are compared byte by byte only when the
-/// checkout's build is the newer and the two are the same size.
+/// The installed release was built from the commit the canonical checkout
+/// is at. A few small files are read: `HEAD` and the ref it names; no git
+/// program runs. While a rollback is recorded, that is what is reported:
+/// the build in the checkout is the one rolled back from. An install record
+/// written before Babylon recorded the commit gives nothing to compare.
 fn installed_build(context: &Context) -> Vec<Problem> {
-    let Ok(located) = &context.installed else {
+    let (Ok(located), Some(checkout)) = (&context.installed, &context.checkout) else {
         return Vec::new();
     };
-    let built = located.checkout.join("target/release/babylon");
-    let installed = context.home.join(".local/bin/babylon");
-    // Missing either way is nothing to compare: the symlinks check reports
-    // a missing installed binary.
-    let (Ok(built_meta), Ok(installed_meta)) = (fs::metadata(&built), fs::metadata(&installed))
-    else {
+    if let Some(release) = &located.provenance.rolled_back_from {
+        return vec![problem(
+            format!(
+                "release {release} was rolled back from; the build in the checkout is not \
+                 installed"
+            ),
+            format!(
+                "do not install the checkout's build again as it is: first find and fix what \
+                 made release {release} roll back, in {checkout}; only once that build works, run \
+                 `cd {checkout} && just install`, which clears this",
+                checkout = shell_word(checkout)
+            ),
+        )];
+    }
+    let Some(installed) = &located.provenance.commit else {
         return Vec::new();
     };
-    let (Ok(built_time), Ok(installed_time)) = (built_meta.modified(), installed_meta.modified())
-    else {
+    let Some(head) = checkout::head_commit(checkout) else {
         return Vec::new();
     };
-    if built_time <= installed_time {
+    if head == *installed {
         return Vec::new();
     }
-    let same = built_meta.len() == installed_meta.len()
-        && matches!((fs::read(&built), fs::read(&installed)), (Ok(a), Ok(b)) if a == b);
-    if same {
-        return Vec::new();
-    }
-    let release = install::active_release(&context.home)
-        .map(|release| format!(" (release {release})"))
-        .unwrap_or_default();
     vec![problem(
         format!(
-            "the installed babylon{release} is older than the build in the checkout, {}",
-            built.display()
+            "the checkout is at {}, the installed build was made from {}",
+            short(&head),
+            short(installed)
         ),
         install_fix(context),
     )]
@@ -580,13 +688,10 @@ fn verified_version(text: &str) -> Option<&str> {
 /// The installed Claude Code is the version Babylon was last verified
 /// against. Starts `claude --version`.
 fn claude_code_version(context: &Context) -> Vec<Problem> {
+    // With no checkout known the install-record check has failed, and
+    // there is no last verified version to compare with.
     let Some(checkout) = &context.checkout else {
-        return vec![problem(
-            "the Claude Code version cannot be checked: no Babylon checkout is known, so the \
-             last verified version cannot be read"
-                .to_string(),
-            install_fix(context),
-        )];
+        return Vec::new();
     };
     let file = checkout.join(VERIFIED);
     let restore = format!(
@@ -640,15 +745,18 @@ fn claude_code_version(context: &Context) -> Vec<Problem> {
             "Claude Code {installed} is installed, and Babylon was last verified against {verified}"
         ),
         format!(
-            "only the owner can act: verifying Babylon against Claude Code {installed} runs the \
-             live suite, a headless Claude Code session that costs tokens; when it passes it \
-             records the version in {}",
-            file.display()
+            "only the owner, or an agent the owner asks, runs `cd {} && just live`: the live \
+             suite, a headless Claude Code session that costs tokens, verifies Babylon against \
+             Claude Code {installed} and, when it passes, records that version in {VERIFIED}",
+            shell_word(checkout)
         ),
     )]
 }
 
 /// The version `claude --version` prints, the first word of its output.
+/// One deadline covers both the program's run and the reading of its
+/// output: a `claude` that exits while a program it started still holds its
+/// standard output open would otherwise keep the read waiting for ever.
 fn version_of(claude: &Path) -> Result<String, String> {
     let shown = claude.display();
     let mut child = Command::new(claude)
@@ -659,6 +767,23 @@ fn version_of(claude: &Path) -> Result<String, String> {
         .spawn()
         .map_err(|error| format!("cannot run {shown}: {error}"))?;
     let started = Instant::now();
+    let too_slow = || {
+        format!(
+            "`{shown} --version` did not finish within {} seconds, or a program it started \
+             kept its output open",
+            VERSION_DEADLINE.as_secs()
+        )
+    };
+    // The output is read on a thread of its own, so the wait for it can
+    // end. A thread still waiting when `doctor` exits ends with it.
+    let (sender, output) = mpsc::channel();
+    if let Some(mut stdout) = child.stdout.take() {
+        thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stdout.read_to_string(&mut text);
+            let _ = sender.send(text);
+        });
+    }
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
@@ -668,18 +793,13 @@ fn version_of(claude: &Path) -> Result<String, String> {
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "`{shown} --version` did not finish within {} seconds",
-                    VERSION_DEADLINE.as_secs()
-                ));
+                return Err(too_slow());
             }
             Err(error) => return Err(format!("cannot wait for {shown}: {error}")),
         }
     };
-    let mut output = String::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        let _ = stdout.read_to_string(&mut output);
-    }
+    let left = VERSION_DEADLINE.saturating_sub(started.elapsed());
+    let output = output.recv_timeout(left).map_err(|_| too_slow())?;
     if !status.success() {
         return Err(format!("`{shown} --version` failed ({status})"));
     }

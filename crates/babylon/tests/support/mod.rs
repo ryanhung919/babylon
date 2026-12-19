@@ -62,6 +62,43 @@ pub const MANAGED_HOOKS: &str = r#"{
 }
 "#;
 
+/// The end of the session-start notice when Babylon is broken and no
+/// previous release is kept. Written by hand.
+pub const BROKEN_UNINSTALL: &str = "Babylon's hooks will block every tool call, in every \
+     directory, until it is repaired, and the agent cannot repair it. The owner must run \
+     `~/.local/bin/babylon uninstall` from a terminal outside the agent.";
+
+/// The same, when `~/.local/bin/babylon-previous` leads to a complete
+/// release.
+pub const BROKEN_ROLLBACK: &str = "Babylon's hooks will block every tool call, in every \
+     directory, until it is repaired, and the agent cannot repair it. The owner must run \
+     `~/.local/bin/babylon-previous rollback` from a terminal outside the agent.";
+
+/// Asserts `out` is the session-start notice of a broken Babylon: exit 0,
+/// nothing on standard error, one JSON line whose context starts with
+/// `Babylon is broken: ` and ends with `ending`, and never sends the agent to
+/// `doctor`, whose tools are blocked. Returns the context.
+#[track_caller]
+pub fn assert_broken_notice(out: &Outcome, ending: &str) -> String {
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
+    let notice: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON line");
+    assert_eq!(
+        notice["hookSpecificOutput"]["hookEventName"],
+        "SessionStart"
+    );
+    let context = notice["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .expect("additionalContext")
+        .to_string();
+    assert!(
+        context.starts_with("Babylon is broken: ") && context.ends_with(ending),
+        "{context}"
+    );
+    assert!(!context.contains("doctor"), "{context}");
+    context
+}
+
 /// `text` with the nonce of the one installation identity in it replaced
 /// by `<nonce>`, so that an install record or a snapshot can be compared
 /// with text written by hand. The nonce differs from run to run; this

@@ -751,10 +751,15 @@ fn project_files(home: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
     found
 }
 
-/// The end of every way of writing Babylon's hook command that runs the
-/// stable symlink: the managed command string itself, and other spellings
-/// of it such as `/Users/<name>/.local/bin/babylon hook`.
-const ANY_FORM: &str = "/.local/bin/babylon hook";
+/// The names of the programs that run Babylon's hook: the stable symlink
+/// and the previous release's, and a release's own binary.
+const HOOK_PROGRAMS: [&str; 2] = ["babylon", "babylon-previous"];
+
+/// The shells whose `-c` argument is itself a command to look into.
+const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
+
+/// How many `<shell> -c` wrappers deep a command is looked into.
+const SHELL_DEPTH: usize = 3;
 
 /// Something wrong with Babylon's hook entries in a settings file, for
 /// `babylon doctor` and the session-start notice.
@@ -796,9 +801,105 @@ fn handlers(settings: &Value) -> Vec<(&str, &Value, &Value, &str)> {
 }
 
 /// Whether `command` runs Babylon's hook under a spelling other than the
-/// managed command string.
-fn is_other_form(command: &str) -> bool {
-    command != MANAGED_COMMAND && command.trim().ends_with(ANY_FORM)
+/// managed command string: `babylon hook` found on `PATH`, an absolute
+/// path, extra spaces, a redirection after it, `babylon-previous hook`, a
+/// release's own binary, or any of these inside `bash -c "..."`.
+fn is_other_form(command: &str, home: &Path) -> bool {
+    command != MANAGED_COMMAND && runs_hook(command, home, 0)
+}
+
+/// Whether one of the simple commands in `command` has a program word that
+/// is Babylon's and `hook` as its next word. Words are split as a shell
+/// splits them, quotes removed, and a leading `~` or `$HOME` is expanded.
+fn runs_hook(command: &str, home: &Path, depth: usize) -> bool {
+    let releases = home.join(".local/share/babylon/releases");
+    shell_commands(command).iter().any(|words| {
+        let Some(program) = words.first() else {
+            return false;
+        };
+        let program = expand_home(program, home);
+        let name = program.rsplit('/').next().unwrap_or_default();
+        if SHELLS.contains(&name) {
+            // `-c`, or options that include it such as `-lc`.
+            let script = words.iter().position(|word| {
+                word.starts_with('-') && !word.starts_with("--") && word.contains('c')
+            });
+            return depth < SHELL_DEPTH
+                && script
+                    .and_then(|at| words.get(at + 1))
+                    .is_some_and(|script| runs_hook(script, home, depth + 1));
+        }
+        let babylon = HOOK_PROGRAMS.contains(&name) || Path::new(&program).starts_with(&releases);
+        babylon && words.get(1).is_some_and(|word| word == "hook")
+    })
+}
+
+/// `word` with a leading `~/`, `$HOME` or `${HOME}` replaced by the home
+/// directory.
+fn expand_home(word: &str, home: &Path) -> String {
+    let home = home.display().to_string();
+    for prefix in ["~", "$HOME", "${HOME}"] {
+        if let Some(rest) = word.strip_prefix(prefix)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            return format!("{home}{rest}");
+        }
+    }
+    word.to_string()
+}
+
+/// The simple commands in a shell command line, each as its words: quotes
+/// removed, and split at an unquoted `;`, `&` or `|`. A redirection such as
+/// `2>/dev/null` is a word of its own. Enough of the shell's rules to find
+/// the program and its first argument, not to run anything.
+fn shell_commands(line: &str) -> Vec<Vec<String>> {
+    let mut commands = vec![Vec::new()];
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut chars = line.chars();
+    let end_word = |commands: &mut Vec<Vec<String>>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            if let Some(words) = commands.last_mut() {
+                words.push(std::mem::take(word));
+            }
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => {
+                in_word = true;
+                word.extend(chars.by_ref().take_while(|&c| c != '\''));
+            }
+            '"' => {
+                in_word = true;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => word.extend(chars.next()),
+                        c => word.push(c),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                word.extend(chars.next());
+            }
+            ';' | '&' | '|' | '\n' => {
+                end_word(&mut commands, &mut word, &mut in_word);
+                if commands.last().is_some_and(|words| !words.is_empty()) {
+                    commands.push(Vec::new());
+                }
+            }
+            c if c.is_whitespace() => end_word(&mut commands, &mut word, &mut in_word),
+            c => {
+                in_word = true;
+                word.push(c);
+            }
+        }
+    }
+    end_word(&mut commands, &mut word, &mut in_word);
+    commands
 }
 
 /// Reads a settings file as JSON: `None` when it does not exist.
@@ -850,7 +951,7 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
             findings.push(Finding::Stale {
                 event: event.to_string(),
             });
-        } else if is_other_form(command) {
+        } else if is_other_form(command, home) {
             findings.push(Finding::OtherForm {
                 event: event.to_string(),
                 command: command.to_string(),
@@ -875,7 +976,7 @@ pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<
                 let (event, command) = (event.to_string(), command.to_string());
                 if command == MANAGED_COMMAND {
                     Some(Finding::Elsewhere { event, command })
-                } else if is_other_form(&command) {
+                } else if is_other_form(&command, home) {
                     Some(Finding::OtherForm { event, command })
                 } else {
                     None

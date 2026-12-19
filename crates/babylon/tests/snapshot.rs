@@ -558,7 +558,8 @@ fn neither_reason(checkout: &Path, snapshot_problem: &str) -> String {
 
 /// Every tool blocks with `reason` in every directory, even outside any
 /// project, because without a registry Babylon cannot tell which
-/// directories are projects; session start stays silent.
+/// directories are projects; session start lets the session start and says
+/// so, naming the problem and what the owner runs.
 #[track_caller]
 fn assert_every_tool_blocks_everywhere(home: &Home, reason: &str) {
     for dir in [
@@ -571,9 +572,21 @@ fn assert_every_tool_blocks_everywhere(home: &Home, reason: &str) {
             assert_blocks(&out, &format!("{name} in {dir}"));
             assert_eq!(out.stderr, reason, "{name} in {dir}");
         }
-        assert_silent(
-            &hook(home, fixture(home, "session-start", &home.join(dir))),
-            &format!("session start in {dir}"),
+        let start = hook(home, fixture(home, "session-start", &home.join(dir)));
+        // The reason the tools get, less its opening words, ends the
+        // problem the notice names.
+        let problem = reason
+            .trim_end()
+            .rsplit_once("cannot tell whether this operation is in a project: ")
+            .map(|(_, problem)| problem.trim_end_matches('.'))
+            .expect("the reason names the problem");
+        assert_eq!(
+            support::assert_broken_notice(&start, support::BROKEN_UNINSTALL),
+            format!(
+                "Babylon is broken: {problem}. {}",
+                support::BROKEN_UNINSTALL
+            ),
+            "session start in {dir}"
         );
     }
 }

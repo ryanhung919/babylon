@@ -133,6 +133,14 @@ pub fn main(args: &[OsString]) -> ExitCode {
     // directory is none of Babylon's business, and nothing else is tried.
     let loaded = match load() {
         Ok(loaded) => loaded,
+        // Every tool call in every directory is blocked now, so a session
+        // start says so, wherever it is: silence would only withhold why.
+        // It still lets the session start.
+        Err(problem) if matches!(event, Event::SessionStart { .. }) => {
+            let home = crate::home().ok();
+            let notice = health::broken_notice(&problem, home.as_deref());
+            return claude::answer(&Decision::Notice(notice), kind);
+        }
         Err(problem) => {
             return fail(
                 Some(kind),

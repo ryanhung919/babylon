@@ -87,11 +87,11 @@ const RELEASE_RECORD: &str = "install.toml";
 /// The command that recovers from a broken current binary when a previous
 /// release is kept. It is written with the `~`, like the managed hook
 /// command, so it can be pasted into a shell on any machine.
-const RECOVER_BY_ROLLBACK: &str = "~/.local/bin/babylon-previous rollback";
+pub const RECOVER_BY_ROLLBACK: &str = "~/.local/bin/babylon-previous rollback";
 
 /// The command that takes Babylon's hooks out when there is no previous
 /// release to go back to.
-const RECOVER_BY_UNINSTALL: &str = "~/.local/bin/babylon uninstall";
+pub const RECOVER_BY_UNINSTALL: &str = "~/.local/bin/babylon uninstall";
 
 /// The environment variable that makes Claude Code keep its settings in a
 /// folder other than `~/.claude`.
@@ -323,6 +323,9 @@ struct Activation<'a> {
     /// The checkout's registry, validated, to keep as the activation's
     /// first snapshot. `None` when it could not be validated.
     snapshot: Option<&'a FirstSnapshot>,
+    /// The commit the release was built from, and for a rollback the
+    /// release it moved away from.
+    provenance: &'a checkout::Provenance,
 }
 
 /// What [`record_activation`] did.
@@ -364,7 +367,12 @@ fn record_activation(home: &Path, activation: &Activation) -> Result<Recorded, S
         })
     };
     let identity = recorded.unwrap_or_else(|| checkout::identity(activation.release, nonce()));
-    let record = checkout::record_text(activation.checkout, &identity, activation.version)?;
+    let record = checkout::record_text(
+        activation.checkout,
+        &identity,
+        activation.version,
+        activation.provenance,
+    )?;
     let (snapshot_written, snapshot_problem) = match activation.snapshot {
         None => (false, None),
         Some(snapshot) => match snapshot.write(&identity) {
@@ -414,6 +422,10 @@ struct Build {
     /// The canonical checkout: the main checkout of the repository the
     /// build is in, even when it was built in a linked worktree.
     checkout: PathBuf,
+    /// The commit `HEAD` names in the worktree the build is in, which may
+    /// be a linked worktree and not the canonical checkout. Uncommitted
+    /// changes are not seen: see [`checkout::Provenance`].
+    commit: Option<String>,
 }
 
 impl Build {
@@ -448,7 +460,11 @@ impl Build {
             })?;
             binaries.push((name, bytes));
         }
-        Ok(Build { binaries, checkout })
+        Ok(Build {
+            binaries,
+            checkout,
+            commit: checkout::head_commit_above(folder),
+        })
     }
 
     /// The release's name: the version, then a fingerprint of the binaries.
@@ -513,10 +529,16 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
         )?;
     }
     settings::check_registrable(home)?;
+    // A successful install records no rollback, which clears one.
+    let provenance = checkout::Provenance {
+        commit: build.commit.clone(),
+        rolled_back_from: None,
+    };
     // That the checkout's path can be recorded at all.
-    checkout::record_text(&build.checkout, &provisional, version)?;
-    // The release keeps where it was installed from, for rollback.
-    let release_record = checkout::record_text(&build.checkout, &release, version)?;
+    checkout::record_text(&build.checkout, &provisional, version, &provenance)?;
+    // The release keeps where it was installed from and its commit, for
+    // rollback.
+    let release_record = checkout::record_text(&build.checkout, &release, version, &provenance)?;
 
     // Then the changes, one Babylon command at a time.
     files::create_folder(&layout.state, 0o700)?;
@@ -603,6 +625,7 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
                 version,
                 moved,
                 snapshot: Some(&snapshot),
+                provenance: &provenance,
             },
         )?;
         if let Some(problem) = recorded.snapshot_problem {
@@ -676,7 +699,18 @@ pub fn rollback(home: &Path) -> Result<String, String> {
     for name in BINARIES {
         layout.check_not_foreign(name, "it was not replaced and nothing was rolled back")?;
     }
+    // The release moved away from is written down until an install
+    // succeeds, so `doctor` can say the newer build is not to be installed
+    // again as it is. A rollback that moves nothing keeps what is there.
+    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    let record_path = checkout::record_path(home);
     let folder = layout.releases.join(&release);
+    let provenance = checkout::Provenance {
+        commit: checkout::recorded_provenance_in(&folder.join(RELEASE_RECORD)).commit,
+        rolled_back_from: active
+            .filter(|active| *active != release)
+            .or_else(|| checkout::recorded_provenance_in(&record_path).rolled_back_from),
+    };
     let mut moved = false;
     for name in BINARIES {
         moved |= files::point_symlink(&layout.bin.join(name), &folder.join(name))?;
@@ -685,7 +719,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
     // that holds the registry. The checkout is the one recorded now, or,
     // when the record is missing or damaged, the one this release was
     // installed from.
-    let checkout = checkout::recorded_in(&checkout::record_path(home))
+    let checkout = checkout::recorded_in(&record_path)
         .or_else(|| checkout::recorded_in(&folder.join(RELEASE_RECORD)));
     let recorded = checkout
         .ok_or_else(|| "it does not say where Babylon's checkout is".to_string())
@@ -714,6 +748,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
                     version: &version,
                     moved,
                     snapshot: snapshot.as_ref(),
+                    provenance: &provenance,
                 },
             )?;
             Ok((recorded, broken, checkout))
@@ -914,46 +949,115 @@ pub fn active_release(home: &Path) -> Option<String> {
     Layout::new(home).release_at(BINARIES[0]).ok().flatten()
 }
 
-/// What is wrong with the stable symlinks, one sentence each, for `babylon
-/// doctor` and the session-start notice. `babylon` and `statusline` must
-/// lead into one complete release. `babylon-previous` may be missing (a
-/// first install has nothing to go back to), but if it is there it must
-/// lead to a complete release, or the recovery command install printed
-/// does not work. A few `lstat` and `readlink` calls; nothing is opened.
-pub fn symlink_problems(home: &Path) -> Vec<String> {
+/// [`active_release`], only when that release is complete: both binaries
+/// are there. A symlink into a release folder that is gone is the symlinks
+/// check's to report, and names no release that runs.
+pub fn active_complete_release(home: &Path) -> Option<String> {
+    let layout = Layout::new(home);
+    layout
+        .release_at(BINARIES[0])
+        .ok()
+        .flatten()
+        .filter(|release| layout.missing_from(release).is_none())
+}
+
+/// The command the owner runs from a terminal to recover from a broken
+/// Babylon: rollback when `babylon-previous` leads to a complete release
+/// other than the active one, uninstall otherwise. A few `lstat` and
+/// `readlink` calls.
+pub fn recovery_command(home: &Path) -> &'static str {
+    let layout = Layout::new(home);
+    let previous = layout.release_at(PREVIOUS).ok().flatten();
+    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    match previous {
+        Some(previous)
+            if Some(&previous) != active.as_ref() && layout.missing_from(&previous).is_none() =>
+        {
+            RECOVER_BY_ROLLBACK
+        }
+        _ => RECOVER_BY_UNINSTALL,
+    }
+}
+
+/// One thing wrong with the stable symlinks.
+pub struct SymlinkProblem {
+    pub problem: String,
+    pub fix: SymlinkFix,
+}
+
+/// What puts a [`SymlinkProblem`] right.
+pub enum SymlinkFix {
+    /// Installing the checkout's build again, even the same build, puts
+    /// the symlink back.
+    Install,
+    /// `babylon-previous` leads to no complete release. An install of the
+    /// same build leaves it as it is, so it is removed: with nothing
+    /// there, there is simply no previous release.
+    Remove(PathBuf),
+    /// Something that is not Babylon's stands where a stable symlink goes.
+    /// Babylon never replaces or removes it, and install refuses while it
+    /// is there, so the owner moves it away; `then_install` says whether
+    /// an install is needed afterwards to put Babylon's symlink there.
+    MoveAway { path: PathBuf, then_install: bool },
+}
+
+/// What is wrong with the stable symlinks, for `babylon doctor` and the
+/// session-start notice. `babylon` and `statusline` must lead into one
+/// complete release. `babylon-previous` may be missing (a first install has
+/// nothing to go back to), but if it is there it must lead to a complete
+/// release, or the recovery command install printed does not work. A few
+/// `lstat` and `readlink` calls; nothing is opened.
+pub fn symlink_problems(home: &Path) -> Vec<SymlinkProblem> {
     let layout = Layout::new(home);
     let mut problems = Vec::new();
     let path = |name: &str| layout.bin.join(name).display().to_string();
+    let install = |problem: String| SymlinkProblem {
+        problem,
+        fix: SymlinkFix::Install,
+    };
+    let foreign = |name: &str, then_install: bool| SymlinkProblem {
+        problem: format!(
+            "{} is not Babylon's symlink: something else put it there, and `babylon install` \
+             refuses to replace it",
+            path(name)
+        ),
+        fix: SymlinkFix::MoveAway {
+            path: layout.bin.join(name),
+            then_install,
+        },
+    };
     let active = layout.release_at(BINARIES[0]).ok().flatten();
     match &active {
         Some(release) => {
             if let Some(missing) = layout.missing_from(release) {
-                problems.push(format!(
+                problems.push(install(format!(
                     "{} leads to release {release}, which is incomplete: {} is missing",
                     path(BINARIES[0]),
                     missing.display()
-                ));
+                )));
             }
         }
         None => problems.push(match layout.stable_symlink(BINARIES[0]) {
-            Ok(Standing::Nothing) => format!("{} does not exist", path(BINARIES[0])),
-            Ok(Standing::Foreign) => format!("{} is not Babylon's symlink", path(BINARIES[0])),
-            Ok(Standing::Ours) => format!(
+            Ok(Standing::Nothing) => install(format!("{} does not exist", path(BINARIES[0]))),
+            Ok(Standing::Foreign) => foreign(BINARIES[0], true),
+            Ok(Standing::Ours) => install(format!(
                 "{} does not lead to the babylon of a release in {}",
                 path(BINARIES[0]),
                 layout.releases.display()
-            ),
-            Err(problem) => problem,
+            )),
+            Err(problem) => install(problem),
         }),
     }
     if let Some(release) = &active {
         let wanted = Path::new(release).join(BINARIES[1]);
-        if layout.leads_to(BINARIES[1]).ok().flatten().as_deref() != Some(wanted.as_path()) {
-            problems.push(format!(
+        if layout.stable_symlink(BINARIES[1]).ok() == Some(Standing::Foreign) {
+            problems.push(foreign(BINARIES[1], true));
+        } else if layout.leads_to(BINARIES[1]).ok().flatten().as_deref() != Some(wanted.as_path()) {
+            problems.push(install(format!(
                 "{} does not lead to the statusline of release {release}, which {} runs",
                 path(BINARIES[1]),
                 path(BINARIES[0])
-            ));
+            )));
         }
     }
     match layout.stable_symlink(PREVIOUS) {
@@ -961,17 +1065,18 @@ pub fn symlink_problems(home: &Path) -> Vec<String> {
         Ok(Standing::Ours) => {
             let previous = layout.release_at(PREVIOUS).ok().flatten();
             if previous.is_none_or(|previous| layout.missing_from(&previous).is_some()) {
-                problems.push(format!(
-                    "{} does not lead to a complete release, so `{RECOVER_BY_ROLLBACK}` would \
-                     not recover a broken release",
-                    path(PREVIOUS)
-                ));
+                problems.push(SymlinkProblem {
+                    problem: format!(
+                        "{} does not lead to a complete release, so `{RECOVER_BY_ROLLBACK}` \
+                         would not recover a broken release",
+                        path(PREVIOUS)
+                    ),
+                    fix: SymlinkFix::Remove(layout.bin.join(PREVIOUS)),
+                });
             }
         }
-        Ok(Standing::Foreign) => {
-            problems.push(format!("{} is not Babylon's symlink", path(PREVIOUS)));
-        }
-        Err(problem) => problems.push(problem),
+        Ok(Standing::Foreign) => problems.push(foreign(PREVIOUS, false)),
+        Err(problem) => problems.push(install(problem)),
     }
     problems
 }
@@ -1019,6 +1124,7 @@ mod tests {
                 ("statusline", b"statusline\n".to_vec()),
             ],
             checkout: checkout.to_path_buf(),
+            commit: None,
         }
     }
 
