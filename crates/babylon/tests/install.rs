@@ -2238,6 +2238,167 @@ fn every_activation_records_a_new_identity_and_state_from_before_it_is_never_val
     );
 }
 
+/// The snapshot of the registry `projects_root = "~/Projects"`, for
+/// installation `identity`, written by hand.
+fn snapshot_of_projects_root(identity: &str) -> String {
+    format!(
+        "# Babylon's last-known-good copy of the registry. Babylon writes this file; do not \
+         edit it.\n# schema: 1\n# installation: {identity}\n# length: 29\n\
+         # fnv1a64: 3f156e0e00a7f7dc\nprojects_root = \"~/Projects\"\n"
+    )
+}
+
+/// The start of the warning rollback prints when the registry is broken,
+/// before what follows the registry's own problem.
+fn broken_registry_warning(machine: &Machine) -> String {
+    format!(
+        "babylon: warning: the registry {} is invalid: ",
+        machine.checkout.join("config/projects.toml").display()
+    )
+}
+
+/// Rolling back while the registry is broken. The snapshot the release
+/// that is left wrote holds a registry the release rolled back to accepts,
+/// so rollback carries it over as the activation's first snapshot, and the
+/// hook answers from it instead of blocking the agent's tools.
+#[test]
+fn a_rollback_with_a_broken_registry_carries_over_a_snapshot_the_older_release_accepts() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let first = machine.release();
+    machine.install_build("statusline two\n");
+    break_registry(&machine);
+    assert_no_objection(&machine.hook());
+
+    let outcome = machine.shell("~/.local/bin/babylon-previous rollback");
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(
+        outcome.stdout,
+        format!("rolled back to babylon 0.1.0, release {first}\n{STILL_BLOCKED}")
+    );
+    let carried = format!(
+        "; the last-known-good registry snapshot was carried over to release {first}, so \
+         Babylon's hooks use it until the registry is repaired\n"
+    );
+    assert!(
+        outcome
+            .stderr
+            .starts_with(&broken_registry_warning(&machine))
+            && outcome.stderr.ends_with(&carried)
+            && outcome.stderr.lines().count() == 1,
+        "{outcome:?}"
+    );
+    let record = home.read(RECORD);
+    assert_eq!(without_nonce(&record), machine.record(&first));
+    assert_eq!(
+        home.read(SNAPSHOT),
+        snapshot_of_projects_root(&format!("{first}.{}", nonce_of(&record)))
+    );
+    assert_no_objection(&machine.hook());
+
+    // Rolling back again finds the snapshot already this activation's.
+    let before = home.files();
+    let again = machine.shell("~/.local/bin/babylon-previous rollback");
+    assert_eq!(again.code, Some(0), "{again:?}");
+    assert!(again.stderr.ends_with(&carried), "{again:?}");
+    assert_eq!(home.files(), before);
+}
+
+/// Rolling back while the registry is broken, when there is no snapshot to
+/// carry over, or the snapshot holds a registry the release rolled back to
+/// rejects (here a key a newer release might know). Rollback writes no
+/// snapshot, the incompatible one is never read as valid, the hook blocks,
+/// and the warning names the two ways out.
+#[test]
+fn a_rollback_with_a_broken_registry_and_no_snapshot_the_older_release_accepts_blocks() {
+    /// Puts the snapshot in place, and returns what it holds, if any.
+    type Prepare = fn(&Machine) -> Option<String>;
+    let cases: [(&str, Prepare); 2] = [
+        ("a newer registry", |machine| {
+            let identity = format!(
+                "{}.{}",
+                machine.release_at(".local/bin/babylon"),
+                nonce_of(&machine.home.read(RECORD))
+            );
+            let snapshot = format!(
+                "# Babylon's last-known-good copy of the registry. Babylon writes this file; do \
+                 not edit it.\n# schema: 1\n# installation: {identity}\n# length: 48\n\
+                 # fnv1a64: b94072ba8890bb1e\nprojects_root = \"~/Projects\"\n\
+                 context_epochs = 3\n"
+            );
+            machine.home.write(SNAPSHOT, &snapshot);
+            Some(snapshot)
+        }),
+        ("no snapshot", |machine| {
+            fs::remove_file(machine.home.join(SNAPSHOT)).expect("remove the snapshot");
+            None
+        }),
+    ];
+    for (case, snapshot) in cases {
+        let machine = Machine::with_owner_settings();
+        let home = &machine.home;
+        ok(machine.install());
+        let first = machine.release();
+        machine.install_build("statusline two\n");
+        let kept = snapshot(&machine);
+        break_registry(&machine);
+
+        let outcome = machine.shell("~/.local/bin/babylon-previous rollback");
+
+        assert_eq!(outcome.code, Some(0), "{case}: {outcome:?}");
+        assert_eq!(
+            outcome.stdout,
+            format!("rolled back to babylon 0.1.0, release {first}\n{STILL_BLOCKED}"),
+            "{case}"
+        );
+        let why = match kept {
+            Some(_) => format!(
+                "{} holds a registry that is not valid: ",
+                home.join(SNAPSHOT).display()
+            ),
+            None => format!("there is no snapshot at {}", home.join(SNAPSHOT).display()),
+        };
+        let fix = format!(
+            "; so Babylon's hooks block until the registry is repaired: repair \
+             config/projects.toml in {} from a terminal outside your agent, or remove Babylon's \
+             hooks with `~/.local/bin/babylon uninstall`\n",
+            machine.checkout.display()
+        );
+        assert!(
+            outcome
+                .stderr
+                .starts_with(&broken_registry_warning(&machine))
+                && outcome.stderr.contains(&format!(
+                    "; and the last-known-good registry snapshot could not be carried over to \
+                     release {first}: {why}"
+                ))
+                && outcome.stderr.ends_with(&fix)
+                && outcome.stderr.lines().count() == 1,
+            "{case}: {outcome:?}"
+        );
+        // Nothing was written in the snapshot's place.
+        assert_eq!(fs::read_to_string(home.join(SNAPSHOT)).ok(), kept, "{case}");
+        assert_eq!(
+            without_nonce(&home.read(RECORD)),
+            machine.record(&first),
+            "{case}"
+        );
+        let blocked = machine.hook();
+        assert_eq!(blocked.code, Some(2), "{case}: {blocked:?}");
+        let refused = match kept {
+            Some(_) => "belongs to installation ",
+            None => "there is no snapshot at ",
+        };
+        assert!(blocked.stderr.contains(refused), "{case}: {blocked:?}");
+
+        // The first way out: the registry repaired from outside the agent.
+        home.registry(&machine.checkout, "projects_root = \"~/Projects\"\n");
+        assert_no_objection(&machine.hook());
+    }
+}
+
 /// An install or rollback killed after the stable symlinks moved and before
 /// the install record was rewritten leaves the new release running under
 /// the old release's record. Its hook trusts nothing tagged with that

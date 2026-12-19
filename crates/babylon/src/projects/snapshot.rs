@@ -50,6 +50,13 @@
 //!   again and write what is live then, not what was checked before waiting
 //!   for the lock. If the registry has become invalid meanwhile, a
 //!   compatible snapshot in place is kept.
+//! - `babylon rollback` run while the registry is already invalid carries
+//!   the snapshot over instead (`First::carry_over`): the snapshot in place
+//!   belongs to the release that was left, so it is incompatible, but the
+//!   registry it holds becomes the first snapshot of the rollback's
+//!   activation if the release rolled back to validates it. A snapshot that
+//!   is not whole, or holds a registry that release rejects, is not carried
+//!   over, and nothing is written.
 
 use std::fs;
 use std::io::{self, Read};
@@ -221,6 +228,29 @@ impl First {
         })
     }
 
+    /// For `babylon rollback` when the live registry of `checkout` cannot
+    /// be used: the registry the snapshot in place holds, whichever
+    /// installation it was written for, if it is whole, written for this
+    /// schema and valid by this program's rules. [`First::write`] then
+    /// writes it for `installation`, unless the live registry has become
+    /// valid by then. The caller holds Babylon's lock, so no hook replaces
+    /// the snapshot meanwhile. The error says why it cannot be carried
+    /// over.
+    pub fn carry_over(checkout: &Path, home: &Path, installation: &str) -> Result<First, String> {
+        let path = path(home);
+        let text = read_text(&path)?;
+        let header = whole(&path, &text)?;
+        let body = header.body;
+        validate(&path, body, home)?;
+        render(installation, body)?;
+        Ok(First {
+            checkout: checkout.to_path_buf(),
+            home: home.to_path_buf(),
+            checked: body.to_string(),
+            path,
+        })
+    }
+
     /// The registry [`First::prepare`] validated, as text.
     pub fn registry_text(&self) -> &str {
         &self.checked
@@ -375,26 +405,42 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, Unreadable> {
 /// Reads the snapshot at `path` and returns its registry, if it is
 /// compatible with `installation` and whole. The error says why not.
 fn read(path: &Path, installation: &str, home: &Path) -> Result<Registry, String> {
+    let text = read_text(path)?;
+    let header = whole(path, &text)?;
+    if header.installation != installation {
+        return Err(format!(
+            "{} belongs to installation `{}`, not to the installed `{installation}`",
+            path.display(),
+            header.installation
+        ));
+    }
+    validate(path, header.body, home)
+}
+
+/// The snapshot file at `path`, as text. The error says why it cannot be
+/// read.
+fn read_text(path: &Path) -> Result<String, String> {
     let shown = path.display();
     let bytes = read_bytes(path).map_err(|unreadable| match unreadable {
         Unreadable::Missing => format!("there is no snapshot at {shown}"),
         Unreadable::Problem(problem) => format!("{shown} {problem}"),
     })?;
-    let not_a_snapshot = || format!("{shown} is not a Babylon registry snapshot");
-    let text = std::str::from_utf8(&bytes).map_err(|_| not_a_snapshot())?;
-    let header = Header::parse(text).ok_or_else(not_a_snapshot)?;
+    String::from_utf8(bytes).map_err(|_| format!("{shown} is not a Babylon registry snapshot"))
+}
 
+/// The header of snapshot `text`, read from `path`, if it is a snapshot
+/// written for this schema and whole: its length and checksum match the
+/// registry after the header. Which installation it belongs to is the
+/// caller's to check.
+fn whole<'a>(path: &Path, text: &'a str) -> Result<Header<'a>, String> {
+    let shown = path.display();
+    let not_a_snapshot = || format!("{shown} is not a Babylon registry snapshot");
+    let header = Header::parse(text).ok_or_else(not_a_snapshot)?;
     let schema: u32 = header.schema.parse().map_err(|_| not_a_snapshot())?;
     if schema != SCHEMA {
         return Err(format!(
             "{shown} was written for registry schema {schema}, and this Babylon reads schema \
              {SCHEMA}"
-        ));
-    }
-    if header.installation != installation {
-        return Err(format!(
-            "{shown} belongs to installation `{}`, not to the installed `{installation}`",
-            header.installation
         ));
     }
     let length: usize = header.length.parse().map_err(|_| not_a_snapshot())?;
@@ -410,8 +456,18 @@ fn read(path: &Path, installation: &str, home: &Path) -> Result<Registry, String
             "{shown} is damaged: its checksum does not match its registry"
         ));
     }
-    registry::validate(header.body, home)
-        .map_err(|problem| format!("{shown} holds a registry that is not valid: {problem}"))
+    Ok(header)
+}
+
+/// Validates `body`, the registry a snapshot at `path` holds, by every rule
+/// a live registry must meet.
+fn validate(path: &Path, body: &str, home: &Path) -> Result<Registry, String> {
+    registry::validate(body, home).map_err(|problem| {
+        format!(
+            "{} holds a registry that is not valid: {problem}",
+            path.display()
+        )
+    })
 }
 
 /// A snapshot split into its header's values and the registry after them.
@@ -685,5 +741,58 @@ mod tests {
         assert!(first.write(INSTALLATION).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
+    }
+
+    // `First::carry_over`, which `babylon rollback` uses.
+
+    /// A rollback to INSTALLATION with the registry broken carries over the
+    /// registry another installation's snapshot holds.
+    #[test]
+    fn rollback_carries_over_the_registry_of_another_installations_snapshot() {
+        let home = Home::new("carry", OTHER, BROKEN);
+        home.put_snapshot(SNAPSHOT_I2_T1);
+
+        let first =
+            First::carry_over(&home.checkout, &home.home, INSTALLATION).expect("carry over");
+        assert!(first.write(INSTALLATION).expect("write"));
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
+    }
+
+    /// A snapshot whose registry does not match its checksum is not
+    /// carried over, however valid that registry looks.
+    #[test]
+    fn rollback_carries_over_no_damaged_snapshot() {
+        let home = Home::new("carry-damaged", OTHER, BROKEN);
+        let damaged = SNAPSHOT_I2_T1.replace("~/Projects", "~/Projectz");
+        home.put_snapshot(&damaged);
+
+        let problem = First::carry_over(&home.checkout, &home.home, INSTALLATION)
+            .err()
+            .expect("refused");
+
+        assert_eq!(
+            problem,
+            format!(
+                "{} is damaged: its checksum does not match its registry",
+                home.snapshot().display()
+            )
+        );
+        assert_eq!(home.read_snapshot(), damaged);
+    }
+
+    /// The registry was repaired between carrying the snapshot over and
+    /// writing it: what is live then is written.
+    #[test]
+    fn rollback_writes_a_registry_repaired_meanwhile_over_the_one_carried() {
+        let home = Home::new("carry-repaired", OTHER, BROKEN);
+        home.put_snapshot(SNAPSHOT_I2_T1);
+        let first =
+            First::carry_over(&home.checkout, &home.home, INSTALLATION).expect("carry over");
+        home.registry(T2);
+
+        assert!(first.write(INSTALLATION).expect("write"));
+
+        assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
     }
 }

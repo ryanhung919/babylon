@@ -692,9 +692,20 @@ pub fn rollback(home: &Path) -> Result<String, String> {
         .and_then(|checkout| {
             // The snapshot of the release that ran until now is not this
             // activation's. A registry that is valid now becomes its first
-            // snapshot; one that is not leaves it without, and says so.
+            // snapshot. When it is not, the snapshot in place is carried
+            // over if this release accepts the registry it holds, so the
+            // hooks answer from it instead of blocking the agent's tools,
+            // the repair included.
             let provisional = checkout::identity(&release, 0);
-            let snapshot = FirstSnapshot::prepare(&checkout, home, &provisional);
+            let (snapshot, broken) = match FirstSnapshot::prepare(&checkout, home, &provisional) {
+                Ok(snapshot) => (Some(snapshot), None),
+                Err(live_problem) => {
+                    match FirstSnapshot::carry_over(&checkout, home, &provisional) {
+                        Ok(snapshot) => (Some(snapshot), Some((live_problem, None))),
+                        Err(why) => (None, Some((live_problem, Some(why)))),
+                    }
+                }
+            };
             let recorded = record_activation(
                 home,
                 &Activation {
@@ -702,19 +713,17 @@ pub fn rollback(home: &Path) -> Result<String, String> {
                     release: &release,
                     version: &version,
                     moved,
-                    snapshot: snapshot.as_ref().ok(),
+                    snapshot: snapshot.as_ref(),
                 },
             )?;
-            Ok((recorded, snapshot.err()))
+            Ok((recorded, broken, checkout))
         });
     let changed = match recorded {
-        Ok((recorded, registry_problem)) => {
-            if let Some(problem) = registry_problem.or(recorded.snapshot_problem) {
-                eprintln!(
-                    "babylon: warning: {problem}; this release has no last-known-good registry \
-                     snapshot to fall back on, so while the registry cannot be used Babylon's \
-                     hooks block"
-                );
+        Ok((recorded, broken, checkout)) => {
+            if let Some(warning) =
+                rollback_warning(&release, &checkout, broken, recorded.snapshot_problem)
+            {
+                eprintln!("babylon: warning: {warning}");
             }
             moved || recorded.changed
         }
@@ -737,6 +746,46 @@ pub fn rollback(home: &Path) -> Result<String, String> {
         "{result}if Babylon still blocks your agent's tools, remove its hooks with:\n  \
          {RECOVER_BY_UNINSTALL}\n"
     ))
+}
+
+/// The one-line warning rollback prints about the registry, if any.
+///
+/// `broken` is set when the live registry of `checkout` could not be used:
+/// its problem, and why the snapshot in place could not be carried over to
+/// `release`, or `None` when it was. `snapshot_problem` is why the
+/// activation's first snapshot could not be written, if it could not.
+/// When the hooks will block, the warning names the two ways out: neither
+/// can be done by the agent, whose own tools the hooks block.
+fn rollback_warning(
+    release: &str,
+    checkout: &Path,
+    broken: Option<(String, Option<String>)>,
+    snapshot_problem: Option<String>,
+) -> Option<String> {
+    let Some((live_problem, not_carried)) = broken else {
+        // The live registry serves the hooks; only a later breakage would
+        // find no snapshot.
+        return snapshot_problem.map(|problem| {
+            format!(
+                "{problem}; this release has no last-known-good registry snapshot to fall back \
+                 on, so while the registry cannot be used Babylon's hooks block"
+            )
+        });
+    };
+    match not_carried.or(snapshot_problem) {
+        None => Some(format!(
+            "{live_problem}; the last-known-good registry snapshot was carried over to release \
+             {release}, so Babylon's hooks use it until the registry is repaired"
+        )),
+        Some(why) => Some(format!(
+            "{live_problem}; and the last-known-good registry snapshot could not be carried over \
+             to release {release}: {why}; so Babylon's hooks block until the registry is \
+             repaired: repair {} in {} from a terminal outside your agent, or remove Babylon's \
+             hooks with `{RECOVER_BY_UNINSTALL}`",
+            projects::REGISTRY_PATH,
+            checkout.display()
+        )),
+    }
 }
 
 /// The release `babylon-previous` names and its version, or why there is
