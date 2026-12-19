@@ -79,22 +79,11 @@ fn main() -> ExitCode {
     {
         return hook::main(rest);
     }
-    let command = match parse(&args) {
-        Ok(command) => command,
+    match parse(&args) {
+        Ok(command) => run(command),
         Err(problem) => {
             eprintln!("babylon: {problem}\n{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
-    // `doctor` exits 1 when a check fails, after printing its report.
-    if let Command::Doctor { json } = command {
-        return doctor(json);
-    }
-    match run(command) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(problem) => {
-            eprintln!("babylon: {problem}");
-            ExitCode::FAILURE
+            ExitCode::from(2)
         }
     }
 }
@@ -105,37 +94,14 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     };
     match first.to_str() {
         Some("--version") if rest.is_empty() => Ok(Command::Version),
-        Some(name @ ("ls" | "doctor")) => {
-            let mut json = false;
-            for arg in rest {
-                match arg.to_str() {
-                    Some("--json") if !json => json = true,
-                    _ => {
-                        return Err(format!(
-                            "unexpected argument `{}` for {name}",
-                            arg.to_string_lossy()
-                        ));
-                    }
-                }
-            }
-            Ok(if name == "ls" {
-                Command::Ls { json }
-            } else {
-                Command::Doctor { json }
-            })
-        }
+        Some("ls") => parse_json_only("ls", rest).map(|json| Command::Ls { json }),
+        Some("doctor") => parse_json_only("doctor", rest).map(|json| Command::Doctor { json }),
         Some("why") => parse_why(rest),
         Some("add") => parse_add(rest),
         Some("rm") => parse_rm(rest),
-        Some(name @ ("install" | "uninstall" | "rollback")) => match rest.first() {
-            Some(extra) => Err(format!(
-                "unexpected argument `{}` for {name}",
-                extra.to_string_lossy()
-            )),
-            None if name == "install" => Ok(Command::Install),
-            None if name == "uninstall" => Ok(Command::Uninstall),
-            None => Ok(Command::Rollback),
-        },
+        Some("install") => no_more_arguments("install", rest).map(|()| Command::Install),
+        Some("uninstall") => no_more_arguments("uninstall", rest).map(|()| Command::Uninstall),
+        Some("rollback") => no_more_arguments("rollback", rest).map(|()| Command::Rollback),
         _ => Err(format!(
             "unknown command `{}`",
             args.iter()
@@ -144,6 +110,31 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
                 .join(" ")
         )),
     }
+}
+
+/// The arguments of a command whose only option is `--json`, given at most
+/// once. Says whether it was given.
+fn parse_json_only(name: &str, rest: &[OsString]) -> Result<bool, String> {
+    let mut json = false;
+    for arg in rest {
+        match arg.to_str() {
+            Some("--json") if !json => json = true,
+            _ => return Err(unexpected_argument(name, arg)),
+        }
+    }
+    Ok(json)
+}
+
+/// The arguments of a command that takes none.
+fn no_more_arguments(name: &str, rest: &[OsString]) -> Result<(), String> {
+    match rest.first() {
+        Some(extra) => Err(unexpected_argument(name, extra)),
+        None => Ok(()),
+    }
+}
+
+fn unexpected_argument(name: &str, arg: &OsString) -> String {
+    format!("unexpected argument `{}` for {name}", arg.to_string_lossy())
 }
 
 /// `why` takes exactly one path and `--json`, in either order.
@@ -156,10 +147,7 @@ fn parse_why(rest: &[OsString]) -> Result<Command, String> {
         } else if path.is_none() && arg.to_str() != Some("--json") {
             path = Some(PathBuf::from(arg));
         } else {
-            return Err(format!(
-                "unexpected argument `{}` for why",
-                arg.to_string_lossy()
-            ));
+            return Err(unexpected_argument("why", arg));
         }
     }
     let path = path.ok_or_else(|| "why needs a path".to_string())?;
@@ -191,12 +179,7 @@ fn parse_add(args: &[OsString]) -> Result<Command, String> {
             _ if path.is_none() && !arg.to_string_lossy().starts_with("--") => {
                 path = Some(PathBuf::from(arg));
             }
-            _ => {
-                return Err(format!(
-                    "unexpected argument `{}` for add",
-                    arg.to_string_lossy()
-                ));
-            }
+            _ => return Err(unexpected_argument("add", arg)),
         }
     }
     let path = path.ok_or("add needs the path of a repository")?;
@@ -211,88 +194,106 @@ fn parse_rm(args: &[OsString]) -> Result<Command, String> {
     let (id, rest) = args
         .split_first()
         .ok_or("rm needs the ID of a listed project")?;
-    if let Some(extra) = rest.first() {
-        return Err(format!(
-            "unexpected argument `{}` for rm",
-            extra.to_string_lossy()
-        ));
-    }
+    no_more_arguments("rm", rest)?;
     let id = id
         .to_str()
         .ok_or_else(|| "the ID is not valid UTF-8".to_string())?;
     Ok(Command::Rm { id: id.to_string() })
 }
 
-fn run(command: Command) -> Result<(), String> {
-    match command {
+/// Runs a command that parsed and gives the exit status: 0 on success, 1
+/// on a failure, whose message goes to standard error.
+fn run(command: Command) -> ExitCode {
+    let outcome = match command {
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
-        Command::Ls { json } => {
-            let home = home()?;
-            let located = agent_checkout(&home)?;
-            let roots = Roots {
-                checkout: &located.checkout,
-                home: &home,
-            };
-            let projects = Projects::load(
-                roots,
-                SnapshotUse::for_command(located.installation_id.as_ref()),
-            )?;
-            for warning in projects.source.warning().iter().chain(&projects.warnings) {
-                eprintln!("babylon: warning: {warning}");
-            }
-            print(&ls::render(&projects, json)?)
-        }
-        Command::Why { path, json } => {
-            let home = home()?;
-            let located = agent_checkout(&home)?;
-            let roots = Roots {
-                checkout: &located.checkout,
-                home: &home,
-            };
-            let resolver = Resolver::load(
-                roots,
-                SnapshotUse::for_command(located.installation_id.as_ref()),
-            )?;
-            if let Some(warning) = resolver.source().warning() {
-                eprintln!("babylon: warning: {warning}");
-            }
-            // A relative path is taken from the current directory.
-            let path = std::path::absolute(&path)
-                .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
-            print(&why::render(&resolver.resolve(&path), json)?)
-        }
+        Command::Ls { json } => ls(json),
+        Command::Why { path, json } => why(&path, json),
         Command::Add {
             path,
             id,
             description,
-        } => {
-            let home = home()?;
-            let checkout = agent_checkout(&home)?.checkout;
-            let roots = Roots {
-                checkout: &checkout,
-                home: &home,
-            };
-            let added = projects::add(roots, &path, id.as_deref(), description.as_deref())?;
-            print(&format!("added {}\t{}\n", added.id, added.path.display()))
-        }
-        Command::Rm { id } => {
-            let home = home()?;
-            let checkout = agent_checkout(&home)?.checkout;
-            let roots = Roots {
-                checkout: &checkout,
-                home: &home,
-            };
-            projects::remove(roots, &id)?;
-            print(&format!("removed {id}\n"))
-        }
+        } => add(&path, id.as_deref(), description.as_deref()),
+        Command::Rm { id } => rm(&id),
+        // `doctor` exits 1 when a check fails, after printing its report.
+        Command::Doctor { json } => return doctor(json),
         // None of these honours the development override: what is
         // installed is found under the home directory alone.
-        // Run apart, by `main`.
-        Command::Doctor { .. } => Ok(()),
-        Command::Install => print(&install::install(&home()?)?),
-        Command::Uninstall => print(&install::uninstall(&home()?)?),
-        Command::Rollback => print(&install::rollback(&home()?)?),
+        Command::Install => manage_installation(install::install),
+        Command::Uninstall => manage_installation(install::uninstall),
+        Command::Rollback => manage_installation(install::rollback),
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("babylon: {problem}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn ls(json: bool) -> Result<(), String> {
+    let home = home()?;
+    let located = agent_checkout(&home)?;
+    let roots = Roots {
+        checkout: &located.checkout,
+        home: &home,
+    };
+    let projects = Projects::load(
+        roots,
+        SnapshotUse::for_command(located.installation_id.as_ref()),
+    )?;
+    for warning in projects.source.warning().iter().chain(&projects.warnings) {
+        eprintln!("babylon: warning: {warning}");
+    }
+    print(&ls::render(&projects, json)?)
+}
+
+fn why(path: &Path, json: bool) -> Result<(), String> {
+    let home = home()?;
+    let located = agent_checkout(&home)?;
+    let roots = Roots {
+        checkout: &located.checkout,
+        home: &home,
+    };
+    let resolver = Resolver::load(
+        roots,
+        SnapshotUse::for_command(located.installation_id.as_ref()),
+    )?;
+    if let Some(warning) = resolver.source().warning() {
+        eprintln!("babylon: warning: {warning}");
+    }
+    // A relative path is taken from the current directory.
+    let path = std::path::absolute(path)
+        .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
+    print(&why::render(&resolver.resolve(&path), json)?)
+}
+
+fn add(path: &Path, id: Option<&str>, description: Option<&str>) -> Result<(), String> {
+    let home = home()?;
+    let checkout = agent_checkout(&home)?.checkout;
+    let roots = Roots {
+        checkout: &checkout,
+        home: &home,
+    };
+    let added = projects::add(roots, path, id, description)?;
+    print(&format!("added {}\t{}\n", added.id, added.path.display()))
+}
+
+fn rm(id: &str) -> Result<(), String> {
+    let home = home()?;
+    let checkout = agent_checkout(&home)?.checkout;
+    let roots = Roots {
+        checkout: &checkout,
+        home: &home,
+    };
+    projects::remove(roots, id)?;
+    print(&format!("removed {id}\n"))
+}
+
+/// Runs `install`, `uninstall` or `rollback` against the home directory
+/// and prints the message it returns.
+fn manage_installation(command: fn(&Path) -> Result<String, String>) -> Result<(), String> {
+    print(&command(&home()?)?)
 }
 
 /// Runs `babylon doctor`: every health check, with what fixes each
