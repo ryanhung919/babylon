@@ -16,7 +16,7 @@ mod resolve;
 mod snapshot;
 
 pub use resolve::{Resolution, Resolver, WorktreeKind, main_checkout_of};
-pub use snapshot::{First as FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
+pub use snapshot::{FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
 
 pub use edit::{add, remove};
 pub use registry::PATH as REGISTRY_PATH;

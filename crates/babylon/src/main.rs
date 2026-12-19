@@ -233,8 +233,10 @@ fn run(command: Command) -> Result<(), String> {
                 checkout: &located.checkout,
                 home: &home,
             };
-            let projects =
-                Projects::load(roots, SnapshotUse::read(located.installation_id.as_ref()))?;
+            let projects = Projects::load(
+                roots,
+                SnapshotUse::for_command(located.installation_id.as_ref()),
+            )?;
             for warning in projects.source.warning().iter().chain(&projects.warnings) {
                 eprintln!("babylon: warning: {warning}");
             }
@@ -247,8 +249,10 @@ fn run(command: Command) -> Result<(), String> {
                 checkout: &located.checkout,
                 home: &home,
             };
-            let resolver =
-                Resolver::load(roots, SnapshotUse::read(located.installation_id.as_ref()))?;
+            let resolver = Resolver::load(
+                roots,
+                SnapshotUse::for_command(located.installation_id.as_ref()),
+            )?;
             if let Some(warning) = resolver.source().warning() {
                 eprintln!("babylon: warning: {warning}");
             }

@@ -1048,7 +1048,7 @@ impl Search {
                 checkout: &checkout,
                 home,
             };
-            match Projects::load(roots, SnapshotUse::read(installation_id.as_ref())) {
+            match Projects::load(roots, SnapshotUse::for_command(installation_id.as_ref())) {
                 Ok(projects) => search
                     .folders
                     .extend(projects.projects.into_iter().map(|project| project.path)),

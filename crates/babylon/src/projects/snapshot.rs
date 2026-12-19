@@ -20,7 +20,7 @@
 //!
 //! - A snapshot is used only when the live registry cannot be, and only when
 //!   it is compatible: written for this schema and for the installation the
-//!   install record names, whole (its length and checksum match) and still a
+//!   install record names, intact (its length and checksum match) and still a
 //!   valid registry. Anything else is never read as valid. Every install or
 //!   rollback that changes the active release writes a new installation
 //!   identity, so a snapshot written before one is incompatible after it,
@@ -51,11 +51,11 @@
 //!   for the lock. If the registry has become invalid meanwhile, a
 //!   compatible snapshot in place is kept.
 //! - `babylon rollback` run while the registry is already invalid carries
-//!   the snapshot over instead (`First::carry_over`): the snapshot in place
+//!   the snapshot over instead (`FirstSnapshot::carry_over`): the snapshot in place
 //!   belongs to the release that was left, so it is incompatible, but the
 //!   registry it holds becomes the first snapshot of the rollback's
 //!   activation if the release rolled back to validates it. A snapshot that
-//!   is not whole, or holds a registry that release rejects, is not carried
+//!   is not intact, or holds a registry that release rejects, is not carried
 //!   over, and nothing is written.
 
 use std::fs;
@@ -105,16 +105,16 @@ pub enum Use<'a> {
 }
 
 impl<'a> Use<'a> {
-    /// The use a command an agent runs makes of the snapshot, given the
-    /// installation identity from the install record, if any.
-    pub fn read(installation_id: Option<&'a InstallationId>) -> Use<'a> {
+    /// The use a command makes of the snapshot, given the installation
+    /// identity from the install record, if any.
+    pub fn for_command(installation_id: Option<&'a InstallationId>) -> Use<'a> {
         installation_id.map_or(Use::LiveOnly, |installation_id| Use::Read {
             installation_id,
         })
     }
 
     /// The use a hook makes of it.
-    pub fn keep(installation_id: Option<&'a InstallationId>) -> Use<'a> {
+    pub fn for_hook(installation_id: Option<&'a InstallationId>) -> Use<'a> {
         installation_id.map_or(Use::LiveOnly, |installation_id| Use::Keep {
             installation_id,
         })
@@ -192,28 +192,28 @@ pub fn load(roots: Roots, snapshot: Use) -> Result<(Registry, Source), String> {
     }
 }
 
-/// How many times [`First::write`] reads the live registry again after
+/// How many times [`FirstSnapshot::write`] reads the live registry again after
 /// finding it changed between reading it and writing its snapshot.
 const ATTEMPTS: usize = 5;
 
 /// The snapshot `babylon install` writes first, for a build it is about to
 /// install.
 ///
-/// It is checked twice. [`First::prepare`] runs before install takes the
+/// It is checked twice. [`FirstSnapshot::prepare`] runs before install takes the
 /// lock, so that an unusable registry refuses the install with nothing
-/// changed. [`First::write`] runs with the lock held, which can be seconds
+/// changed. [`FirstSnapshot::write`] runs with the lock held, which can be seconds
 /// later: by then `babylon add` may have changed the registry and a hook
 /// may have snapshotted the newer one, so it reads the registry again and
 /// writes what is live then, never what was checked before.
-pub struct First {
+pub struct FirstSnapshot {
     path: PathBuf,
     checkout: PathBuf,
     home: PathBuf,
-    /// The registry [`First::prepare`] checked, as text.
+    /// The registry [`FirstSnapshot::prepare`] checked, as text.
     checked: String,
 }
 
-impl First {
+impl FirstSnapshot {
     /// Validates the live registry of `roots` and checks that a snapshot
     /// of it can be written for `installation_id`. Fails when the live
     /// registry cannot be used.
@@ -222,10 +222,13 @@ impl First {
     /// install that changes nothing keeps the identity already recorded.
     /// Identities of one release are all the same length, so a registry
     /// that fits here fits then.
-    pub fn prepare(roots: Roots, installation_id: &InstallationId) -> Result<First, String> {
+    pub fn prepare(
+        roots: Roots,
+        installation_id: &InstallationId,
+    ) -> Result<FirstSnapshot, String> {
         let (_, text) = read_live(roots)?;
         render(installation_id, &text)?;
-        Ok(First {
+        Ok(FirstSnapshot {
             path: path(roots.home),
             checkout: roots.checkout.to_path_buf(),
             home: roots.home.to_path_buf(),
@@ -235,20 +238,23 @@ impl First {
 
     /// For `babylon rollback` when the live registry of `roots` cannot
     /// be used: the registry the snapshot in place holds, whichever
-    /// installation it was written for, if it is whole, written for this
-    /// schema and valid by this program's rules. [`First::write`] then
+    /// installation it was written for, if it is intact, written for this
+    /// schema and valid by this program's rules. [`FirstSnapshot::write`] then
     /// writes it for `installation_id`, unless the live registry has become
     /// valid by then. The caller holds Babylon's lock, so no hook replaces
     /// the snapshot meanwhile. The error says why it cannot be carried
     /// over.
-    pub fn carry_over(roots: Roots, installation_id: &InstallationId) -> Result<First, String> {
+    pub fn carry_over(
+        roots: Roots,
+        installation_id: &InstallationId,
+    ) -> Result<FirstSnapshot, String> {
         let path = path(roots.home);
         let text = read_text(&path)?;
-        let header = whole(&path, &text)?;
+        let header = intact(&path, &text)?;
         let body = header.body;
         validate(&path, body, roots.home)?;
         render(installation_id, body)?;
-        Ok(First {
+        Ok(FirstSnapshot {
             checkout: roots.checkout.to_path_buf(),
             home: roots.home.to_path_buf(),
             checked: body.to_string(),
@@ -256,7 +262,7 @@ impl First {
         })
     }
 
-    /// The registry [`First::prepare`] validated, as text.
+    /// The registry [`FirstSnapshot::prepare`] validated, as text.
     pub fn registry_text(&self) -> &str {
         &self.checked
     }
@@ -277,7 +283,7 @@ impl First {
     /// snapshot is written only if the registry still reads the same just
     /// before the write: the compare-and-replace hooks use. If the registry
     /// is no longer valid, a compatible snapshot already in place is kept,
-    /// since it may be newer than what [`First::prepare`] checked; with
+    /// since it may be newer than what [`FirstSnapshot::prepare`] checked; with
     /// none, that checked registry is the last known good one for this
     /// installation, and is written.
     pub fn write(&self, installation_id: &InstallationId) -> Result<bool, String> {
@@ -417,10 +423,10 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, Unreadable> {
 }
 
 /// Reads the snapshot at `path` and returns its registry, if it is
-/// compatible with `installation_id` and whole. The error says why not.
+/// compatible with `installation_id` and intact. The error says why not.
 fn read(path: &Path, installation_id: &InstallationId, home: &Path) -> Result<Registry, String> {
     let text = read_text(path)?;
-    let header = whole(path, &text)?;
+    let header = intact(path, &text)?;
     if header.installation_id != installation_id.as_str() {
         return Err(format!(
             "{} belongs to installation `{}`, not to the installed `{installation_id}`",
@@ -443,10 +449,10 @@ fn read_text(path: &Path) -> Result<String, String> {
 }
 
 /// The header of snapshot `text`, read from `path`, if it is a snapshot
-/// written for this schema and whole: its length and checksum match the
+/// written for this schema and intact: its length and checksum match the
 /// registry after the header. Which installation it belongs to is the
 /// caller's to check.
-fn whole<'a>(path: &Path, text: &'a str) -> Result<Header<'a>, String> {
+fn intact<'a>(path: &Path, text: &'a str) -> Result<Header<'a>, String> {
     let shown = path.display();
     let not_a_snapshot = || format!("{shown} is not a Babylon registry snapshot");
     let header = Header::parse(text).ok_or_else(not_a_snapshot)?;
@@ -660,7 +666,7 @@ mod tests {
         assert_eq!(home.read_snapshot(), SNAPSHOT_I2_T1);
     }
 
-    // `First`, which `babylon install` uses.
+    // `FirstSnapshot`, which `babylon install` uses.
 
     /// Install validated T1 before waiting for the lock. While it waited,
     /// `babylon add` made T2 and a hook snapshotted T2. With the lock, the
@@ -668,7 +674,7 @@ mod tests {
     #[test]
     fn install_writes_the_registry_live_once_it_holds_the_lock_not_the_one_it_checked() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
+        let first = FirstSnapshot::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
         home.registry(T2);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
@@ -683,7 +689,7 @@ mod tests {
     #[test]
     fn install_writes_a_newer_live_registry_when_no_snapshot_holds_it() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
+        let first = FirstSnapshot::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
         home.registry(T2);
 
         assert!(first.write(&INSTALLATION.into()).expect("write"));
@@ -698,7 +704,7 @@ mod tests {
     #[test]
     fn install_keeps_a_compatible_snapshot_when_the_registry_breaks_while_it_waits() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
+        let first = FirstSnapshot::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
@@ -716,7 +722,7 @@ mod tests {
     #[test]
     fn install_writes_what_it_checked_when_the_registry_breaks_and_no_snapshot_is_compatible() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
+        let first = FirstSnapshot::prepare(home.roots(), &INSTALLATION.into()).expect("prepare");
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
@@ -725,7 +731,7 @@ mod tests {
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
     }
 
-    // `First::carry_over`, which `babylon rollback` uses.
+    // `FirstSnapshot::carry_over`, which `babylon rollback` uses.
 
     /// A rollback to INSTALLATION with the registry broken carries over the
     /// registry another installation's snapshot holds.
@@ -734,7 +740,8 @@ mod tests {
         let home = Home::new(OTHER, BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
-        let first = First::carry_over(home.roots(), &INSTALLATION.into()).expect("carry over");
+        let first =
+            FirstSnapshot::carry_over(home.roots(), &INSTALLATION.into()).expect("carry over");
         assert!(first.write(&INSTALLATION.into()).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
@@ -748,7 +755,7 @@ mod tests {
         let damaged = SNAPSHOT_I2_T1.replace("~/Projects", "~/Projectz");
         home.put_snapshot(&damaged);
 
-        let problem = First::carry_over(home.roots(), &INSTALLATION.into())
+        let problem = FirstSnapshot::carry_over(home.roots(), &INSTALLATION.into())
             .err()
             .expect("refused");
 
@@ -768,7 +775,8 @@ mod tests {
     fn rollback_writes_a_registry_repaired_meanwhile_over_the_one_carried() {
         let home = Home::new(OTHER, BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
-        let first = First::carry_over(home.roots(), &INSTALLATION.into()).expect("carry over");
+        let first =
+            FirstSnapshot::carry_over(home.roots(), &INSTALLATION.into()).expect("carry over");
         home.registry(T2);
 
         assert!(first.write(&INSTALLATION.into()).expect("write"));

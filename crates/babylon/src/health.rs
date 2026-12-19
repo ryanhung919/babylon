@@ -221,7 +221,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
                 checkout,
                 home: &home,
             };
-            match Resolver::load(roots, SnapshotUse::read(trusted)) {
+            match Resolver::load(roots, SnapshotUse::for_command(trusted)) {
                 Ok(resolver) => RegistryState::of(resolver.source()),
                 Err(problem) => RegistryState::Unusable { problem },
             }
