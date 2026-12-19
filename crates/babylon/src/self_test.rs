@@ -228,10 +228,7 @@ fn exercise(
         // Which rule applies is read from the payload by this program's
         // own adapter, the one `babylon hook` uses.
         let rule = match claude::parse(payload.as_bytes()) {
-            Parsed::Event {
-                kind: HookKind::Lifecycle,
-                ..
-            } => did_not_fail,
+            Parsed::Event { hook, .. } if hook.kind == HookKind::Lifecycle => did_not_fail,
             _ => no_objection,
         };
         rule(&ended).map_err(|problem| format!("{case}: {problem}"))?;

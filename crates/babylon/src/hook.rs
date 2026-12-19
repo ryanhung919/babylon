@@ -118,8 +118,8 @@ pub fn main(args: &[OsString]) -> ExitCode {
             &format!("cannot read the hook payload from standard input: {error}"),
         );
     }
-    let (event, kind) = match claude::parse(&input) {
-        Parsed::Event { event, kind } => (event, kind),
+    let (event, hook) = match claude::parse(&input) {
+        Parsed::Event { event, hook } => (event, hook),
         Parsed::Unregistered => return claude::silent(),
         Parsed::Malformed { kind, problem } => {
             return fail(kind, &format!("cannot read the hook payload: {problem}"));
@@ -139,11 +139,11 @@ pub fn main(args: &[OsString]) -> ExitCode {
         Err(problem) if matches!(event, Event::SessionStart { .. }) => {
             let home = crate::home().ok();
             let notice = health::broken_notice(&problem, home.as_deref());
-            return claude::answer(&Decision::Notice(notice), kind);
+            return claude::answer(&Decision::Notice(notice), hook);
         }
         Err(problem) => {
             return fail(
-                Some(kind),
+                Some(hook.kind),
                 &format!("cannot tell whether this operation is in a project: {problem}"),
             );
         }
@@ -152,7 +152,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         return claude::silent();
     }
 
-    claude::answer(&decide(&event, loaded), kind)
+    claude::answer(&decide(&event, loaded), hook)
 }
 
 /// What a hook reads before it can decide scope.
