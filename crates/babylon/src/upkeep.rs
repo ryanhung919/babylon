@@ -45,6 +45,41 @@ const SUITE_LIMIT: Limit = Limit {
     grace: Duration::from_secs(30),
 };
 
+/// How long upkeep waits after `just live` fails before running it once
+/// more in the same clone. Only a suite that fails twice is recorded as
+/// failed: a session-start notice must mean a real failure, not a model's
+/// one-off answer.
+const SECOND_ATTEMPT_AFTER: Duration = Duration::from_secs(60);
+
+/// A first attempt that ran longer than this before failing is not run
+/// again. A full run takes one or two minutes, so a long failed run is no
+/// passing glitch; and this keeps a retried result, at worst five minutes,
+/// one minute's wait and [`SUITE_LIMIT`], well inside the hour the
+/// session-start check waits for one.
+const RETRIED_WITHIN: Duration = Duration::from_secs(5 * 60);
+
+/// How many times `just live` runs for one result at most.
+const ATTEMPTS: usize = 2;
+
+/// How long upkeep lets the suite take: values, so that the tests inside
+/// this crate can shorten them.
+#[derive(Clone, Copy)]
+struct Times {
+    /// How long one run may take, and its grace.
+    limit: Limit,
+    /// The wait before the second attempt.
+    pause: Duration,
+    /// The longest a failed first attempt may have run and still be run
+    /// again.
+    retried_within: Duration,
+}
+
+const TIMES: Times = Times {
+    limit: SUITE_LIMIT,
+    pause: SECOND_ATTEMPT_AFTER,
+    retried_within: RETRIED_WITHIN,
+};
+
 /// The variable that names the Claude Code version the suite must run on.
 /// The `live` recipe passes it on to the suite, which fails a session that
 /// ran on another version.
@@ -71,6 +106,9 @@ struct Layout {
     export: PathBuf,
     /// The output of the last suite run.
     log: PathBuf,
+    /// A copy of the log of the last run that passed only on its second
+    /// attempt. Only the next such run replaces it.
+    retried_log: PathBuf,
 }
 
 impl Layout {
@@ -79,6 +117,7 @@ impl Layout {
         Layout {
             export: folder.join("checkout"),
             log: folder.join("live.log"),
+            retried_log: folder.join("live-retried.log"),
             folder,
         }
     }
@@ -95,6 +134,11 @@ struct Observed {
 /// Runs `babylon upkeep` and returns the one line to print. `now` runs a
 /// pair that failed less than six hours ago again.
 pub fn upkeep(home: &Path, now: bool) -> Result<String, String> {
+    upkeep_within(home, now, TIMES)
+}
+
+/// [`upkeep`], with the suite given `times`.
+fn upkeep_within(home: &Path, now: bool, times: Times) -> Result<String, String> {
     let layout = Layout::new(home);
     files::create_folder(&home.join(".local/state/babylon"), 0o700)?;
     files::create_folder(&layout.folder, 0o700)?;
@@ -129,24 +173,12 @@ pub fn upkeep(home: &Path, now: bool) -> Result<String, String> {
             said.push(skip);
             break;
         }
-        let suite = run_suite(&layout, &folders, &observed, SUITE_LIMIT)?;
-        said.push(match suite.result {
-            Verdict::Passed => format!(
-                "the live suite passed on Claude Code {} with release {}",
-                pair.claude_code, pair.release
-            ),
-            Verdict::Failed => format!(
-                "the live suite failed on Claude Code {} with release {}: {}; log in {}",
-                pair.claude_code,
-                pair.release,
-                suite.summary.as_deref().unwrap_or_default(),
-                layout.log.display()
-            ),
-        });
+        let ran = run_suite(&layout, &folders, &observed, times)?;
+        said.push(outcome(pair, &ran, &layout));
         record::write(
             home,
             &Record {
-                suite: Some(suite),
+                suite: Some(ran.suite),
                 build: record.build,
             },
         )?;
@@ -157,6 +189,31 @@ pub fn upkeep(home: &Path, now: bool) -> Result<String, String> {
         observed = again;
     }
     Ok(format!("upkeep: {}\n", said.join("; then ")))
+}
+
+/// What one run of the suite came to, as upkeep's line says it.
+fn outcome(pair: &Pair, ran: &Ran, layout: &Layout) -> String {
+    let on = format!(
+        "on Claude Code {} with release {}",
+        pair.claude_code, pair.release
+    );
+    // A log the suite names, or else the one every run writes to.
+    let log = |path: &Option<PathBuf>| path.as_deref().unwrap_or(&layout.log).display().to_string();
+    match ran.suite.result {
+        Verdict::Passed if ran.attempts > 1 => format!(
+            "the live suite passed {on}, on its second attempt; the first failed: {}; log of both \
+             in {}",
+            ran.suite.first_failure.as_deref().unwrap_or_default(),
+            log(&ran.suite.retried_log)
+        ),
+        Verdict::Passed => format!("the live suite passed {on}"),
+        Verdict::Failed => format!(
+            "the live suite failed{} {on}: {}; log in {}",
+            if ran.attempts > 1 { " twice" } else { "" },
+            ran.suite.summary.as_deref().unwrap_or_default(),
+            log(&ran.suite.log)
+        ),
+    }
 }
 
 /// Reads the install record and the Claude Code version, and records
@@ -258,17 +315,28 @@ struct Limit {
     grace: Duration,
 }
 
+/// A result of the live suite, and how many times `just live` ran for it.
+struct Ran {
+    suite: Suite,
+    attempts: usize,
+}
+
 /// Exports the installed commit and runs `just live` in it, its output in
-/// the log, on the pair's Claude Code version, for at most `limit`. Errs
-/// only when the export cannot be made.
+/// the log, on the pair's Claude Code version, for at most `times.limit` a
+/// run. When it fails, waits `times.pause` and runs it once more in the
+/// same export; only a second failure is a failure. A pass on the second
+/// attempt keeps the first's summary, and a copy of the log in
+/// [`Layout::retried_log`]. A run stopped at its limit, one that could not
+/// start, and one that ran longer than `times.retried_within` before it
+/// failed are not run again. Errs only when the export cannot be made.
 fn run_suite(
     layout: &Layout,
     folders: &[PathBuf],
     observed: &Observed,
-    limit: Limit,
-) -> Result<Suite, String> {
+    times: Times,
+) -> Result<Ran, String> {
     export(layout, folders, observed)?;
-    let log = File::create(&layout.log)
+    File::create(&layout.log)
         .map_err(|error| format!("cannot write {}: {error}", layout.log.display()))?;
     let failed = |summary: String| Suite {
         release: observed.pair.release.clone(),
@@ -277,6 +345,8 @@ fn run_suite(
         finished_at: seconds_now(),
         summary: Some(summary),
         log: Some(layout.log.clone()),
+        first_failure: None,
+        retried_log: None,
     };
     let Some(just) = health::find_program(folders, "just") else {
         let summary = format!(
@@ -284,12 +354,89 @@ fn run_suite(
             joined(folders)
         );
         let _ = fs::write(&layout.log, format!("{summary}\n"));
-        return Ok(failed(summary));
+        return Ok(Ran {
+            suite: failed(summary),
+            attempts: 0,
+        });
     };
-    let errors = log
-        .try_clone()
-        .map_err(|error| format!("cannot write {}: {error}", layout.log.display()))?;
-    let mut command = Command::new(&just);
+    let mut attempts = 0;
+    let mut first_failure = None;
+    loop {
+        attempts += 1;
+        // Where this run's output starts in the log: its summary is read
+        // from there on, so a second failure is summed up by its own lines.
+        let from = fs::metadata(&layout.log).map_or(0, |meta| meta.len());
+        let started = Instant::now();
+        let suite = match run_live(&just, layout, folders, observed, times.limit) {
+            Ok(Ended::Exited(status)) if status.success() => Suite {
+                result: Verdict::Passed,
+                summary: None,
+                log: None,
+                // Kept apart, as the next run starts the log anew: a pass
+                // on the second attempt may hide a fault that comes and goes.
+                retried_log: first_failure.as_ref().and_then(|_| {
+                    fs::copy(&layout.log, &layout.retried_log)
+                        .ok()
+                        .map(|_| layout.retried_log.clone())
+                }),
+                first_failure,
+                ..failed(String::new())
+            },
+            Ok(Ended::Exited(status)) => {
+                let summary = summary(&layout.log, from).unwrap_or_else(|| {
+                    format!("`just live` failed ({status}) and printed nothing")
+                });
+                let quick = started.elapsed() <= times.retried_within;
+                if attempts < ATTEMPTS && quick {
+                    let _ = append(
+                        &layout.log,
+                        &format!(
+                            "\nupkeep: `just live` failed ({status}); running it once more in \
+                             {}\n\n",
+                            spoken(times.pause)
+                        ),
+                    );
+                    thread::sleep(times.pause);
+                    first_failure = Some(summary);
+                    continue;
+                }
+                if attempts < ATTEMPTS {
+                    let _ = append(
+                        &layout.log,
+                        &format!(
+                            "\nupkeep: `just live` failed ({status}) after running for more than \
+                             {}, so it is not run again\n",
+                            spoken(times.retried_within)
+                        ),
+                    );
+                }
+                failed(summary)
+            }
+            Ok(Ended::Stopped) => failed(format!(
+                "the live suite did not finish within {}, so upkeep stopped it",
+                spoken(times.limit.run)
+            )),
+            Err(error) => failed(format!(
+                "cannot run {} with its output in {}: {error}",
+                just.display(),
+                layout.log.display()
+            )),
+        };
+        return Ok(Ran { suite, attempts });
+    }
+}
+
+/// Runs `just live` once in the export, its output added to the log.
+fn run_live(
+    just: &Path,
+    layout: &Layout,
+    folders: &[PathBuf],
+    observed: &Observed,
+    limit: Limit,
+) -> std::io::Result<Ended> {
+    let log = File::options().append(true).open(&layout.log)?;
+    let errors = log.try_clone()?;
+    let mut command = Command::new(just);
     command
         .arg("live")
         .current_dir(&layout.export)
@@ -298,24 +445,16 @@ fn run_suite(
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors);
-    match run_within(&mut command, limit) {
-        Ok(Ended::Exited(status)) if status.success() => Ok(Suite {
-            result: Verdict::Passed,
-            summary: None,
-            log: None,
-            ..failed(String::new())
-        }),
-        Ok(Ended::Exited(status)) => {
-            Ok(failed(summary(&layout.log).unwrap_or_else(|| {
-                format!("`just live` failed ({status}) and printed nothing")
-            })))
-        }
-        Ok(Ended::Stopped) => Ok(failed(format!(
-            "the live suite did not finish within {}, so upkeep stopped it",
-            spoken(limit.run)
-        ))),
-        Err(error) => Ok(failed(format!("cannot run {}: {error}", just.display()))),
-    }
+    run_within(&mut command, limit)
+}
+
+/// Adds `text` to the end of the file at `path`.
+fn append(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    File::options()
+        .append(true)
+        .open(path)?
+        .write_all(text.as_bytes())
 }
 
 /// How a program run with [`run_within`] ended.
@@ -366,7 +505,9 @@ fn signal(target: &str, name: &str) {
 /// A limit as a person would say it: whole minutes, or else seconds.
 fn spoken(limit: Duration) -> String {
     let seconds = limit.as_secs();
-    if seconds >= 60 && seconds.is_multiple_of(60) {
+    if seconds == 60 && limit.subsec_nanos() == 0 {
+        "1 minute".to_string()
+    } else if seconds >= 60 && seconds.is_multiple_of(60) {
         format!("{} minutes", seconds / 60)
     } else {
         format!("{:.1} seconds", limit.as_secs_f64())
@@ -459,13 +600,15 @@ fn joined(folders: &[PathBuf]) -> String {
         .unwrap_or_default()
 }
 
-/// One line from a failed run's log: its last line that says more than
-/// that something failed, cut to [`SUMMARY_LIMIT`] characters. `just` ends
+/// One line from a failed run's log, read from byte `from` on: its last
+/// line that says more than that something failed, cut to
+/// [`SUMMARY_LIMIT`] characters. `just` ends
 /// with its own report that the recipe failed, and `cargo nextest` before
 /// it with `error: test run failed`; the line above those names the case
 /// that failed, or the build error.
-fn summary(log: &Path) -> Option<String> {
-    let text = fs::read_to_string(log).ok()?;
+fn summary(log: &Path, from: u64) -> Option<String> {
+    let bytes = fs::read(log).ok()?;
+    let text = String::from_utf8_lossy(bytes.get(usize::try_from(from).ok()?..)?);
     let line = text.lines().map(str::trim).rfind(|line| {
         let lower = line.to_lowercase();
         !line.is_empty()
@@ -488,107 +631,4 @@ fn age(finished_at: u64) -> Duration {
 }
 
 #[cfg(test)]
-mod tests {
-    //! The time limit, tested here rather than through the binary: the
-    //! binary's limit is twenty minutes and nothing outside it can shorten
-    //! it, so no setting a test could use reaches the owner's upkeep.
-
-    use super::*;
-    use crate::testing::Temp;
-
-    /// A scratch checkout whose `live` recipe starts a program that ignores
-    /// `SIGTERM` and runs for a minute, writes its process ID to `pid`, and
-    /// waits for it.
-    fn checkout(temp: &Temp, pid: &Path) -> (PathBuf, String) {
-        let checkout = temp.join("checkout");
-        temp.write(
-            "checkout/justfile",
-            &format!(
-                "live:\n    sh -c 'trap \"\" TERM; sleep 60 & echo $! > {}; wait'\n",
-                pid.display()
-            ),
-        );
-        let git = |args: &[&str]| {
-            let output = Command::new("git")
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env("HOME", temp.path())
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .current_dir(&checkout)
-                .args(args)
-                .output()
-                .expect("git runs");
-            assert!(output.status.success(), "git {args:?}: {output:?}");
-            String::from_utf8(output.stdout).expect("UTF-8")
-        };
-        git(&["init", "--quiet", "--initial-branch=main"]);
-        git(&["add", "--all"]);
-        git(&[
-            "-c",
-            "user.name=Babylon Test",
-            "-c",
-            "user.email=test@example.com",
-            "commit",
-            "--quiet",
-            "--message",
-            "a suite that never ends",
-        ]);
-        let commit = git(&["rev-parse", "HEAD"]).trim().to_string();
-        (checkout, commit)
-    }
-
-    /// Whether process `pid` is still running. One that has exited but not
-    /// yet been waited for by its parent counts as gone.
-    fn running(pid: &str) -> bool {
-        let output = Command::new("/bin/ps")
-            .args(["-o", "stat=", "-p", pid])
-            .output()
-            .expect("ps runs");
-        let state = String::from_utf8_lossy(&output.stdout);
-        !state.trim().is_empty() && !state.trim().starts_with('Z')
-    }
-
-    #[test]
-    fn a_suite_past_its_limit_is_stopped_with_everything_it_started_and_recorded_as_failed() {
-        let temp = Temp::new();
-        let pid = temp.join("pid");
-        let (checkout, commit) = checkout(&temp, &pid);
-        let layout = Layout::new(&temp.join("home"));
-        files::create_folder(&layout.folder, 0o700).expect("the upkeep folder");
-        let folders: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
-            .chain(FIXED_FOLDERS.iter().map(PathBuf::from))
-            .collect();
-        let observed = Observed {
-            checkout,
-            commit,
-            pair: Pair {
-                release: "0.1.0-00000000000000ab".to_string(),
-                claude_code: "2.1.353".to_string(),
-            },
-        };
-        let limit = Limit {
-            run: Duration::from_millis(1500),
-            grace: Duration::from_millis(300),
-        };
-        let started = Instant::now();
-
-        let suite = run_suite(&layout, &folders, &observed, limit).expect("the export");
-
-        assert!(started.elapsed() < Duration::from_secs(20));
-        assert!(suite.result == Verdict::Failed);
-        assert_eq!(
-            suite.summary.as_deref(),
-            Some("the live suite did not finish within 1.5 seconds, so upkeep stopped it")
-        );
-        let pid = fs::read_to_string(&pid).expect("the recipe started its program");
-        let pid = pid.trim();
-        let stopping = Instant::now();
-        while running(pid) {
-            assert!(
-                stopping.elapsed() < Duration::from_secs(5),
-                "process {pid}, started by the suite, outlived it"
-            );
-            thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
+mod tests;
