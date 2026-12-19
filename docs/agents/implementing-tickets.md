@@ -25,6 +25,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 
 ## Finishing
 
+- Show each new test failing without the code it guards: break that code, name the test that failed, restore it, and say so in the report. A test that passes either way checks nothing.
 - `just check` must pass. Paste its final lines in the report. A failing or skipped check is reported as such.
 - Commit on the branch you were given, with Conventional Commits messages and no AI attribution. Merge the integration branch tip into it before reporting done. Do not push, open a pull request, or close or edit the issue.
 - Title a merge commit yourself, `git merge --no-ff -m 'merge: …'`: the commit-msg hook rejects git's default "Merge branch …" title.
@@ -43,6 +44,8 @@ Babylon is a solo project: the owner and agents are its only contributors. The o
 - Before an epic starts, split any ticket whose acceptance criteria span more than one command or seam. Epic 1's #17 held four (self-test, previous release, rollback, installation identity) and took five implementer runs.
 - After a ticket passes review, merge it into the integration branch yourself: `git merge --no-ff`, then `just check`, then `git push`. Start a `merger` only when the merge conflicts. No pull request is opened: nobody reviews one. CI runs on `main` only and is checked on its final commit.
 - Code you write yourself gets a reviewer run before it merges, like any ticket.
+- A spec names a mechanism only when you have run it; otherwise it states the outcome and leaves the mechanism to the implementer. #52's spec named `git archive`, which could never have worked.
+- A ticket whose tests stand in for a real program (Claude Code, launchd, cargo) lists in its acceptance criteria what the real one needs: a repository, a `PATH`, a sign-in. Run the real program yourself as soon as that ticket merges, before a ticket that depends on it starts.
 - An epic is complete when every ticket has merged, the final code review's findings are fixed, the integration branch is merged into `main` and pushed, CI passes on `main`, the owner's local `main` matches `origin/main`, and the installed build is `main`'s (`just install`, then `babylon doctor` reports healthy). Then close each ticket with a comment naming the commit that resolved it, and remove the ticket worktrees and branches.
 - Every implementer run is followed by a reviewer run. After a fix pass, review again when the fix touched concurrency, the hook path or the owner's settings, or when its author says it was not fully verified; otherwise a fix whose tests were shown to fail without it may merge on the first review.
 - A ticket that comes back from review, or stops on its context budget, continues on a new branch cut from the old one (`ticket/17-x-2`), in a fresh agent given the findings and the earlier agent's notes. Only the last branch is merged.
