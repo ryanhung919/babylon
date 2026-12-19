@@ -58,6 +58,8 @@ Agents run these; the owner never has to ([ADR 0016](docs/adr/0016-operated-by-a
 | Step | Where | What |
 | --- | --- | --- |
 | Copies the two binaries into a *release* folder | `~/.local/share/babylon/releases/<version>-<fingerprint>/` | The fingerprint is a hash of the binaries, so the same build always lands in the same folder and a new build never overwrites the one in use. |
+| *Self-tests* the new `babylon` (the *candidate*) | `~/.local/state/babylon/self-test/`, removed afterwards | Runs the candidate as Claude Code would, once for each hook payload recorded from Claude Code, in a scratch home directory with an empty environment. It must have no objection to any of them, and must still block a payload it cannot read. If it fails, the candidate is removed, nothing else changes and install exits with status 1. |
+| Keeps the release that was active reachable | `~/.local/bin/babylon-previous` | Points at the `babylon` of the *previous release*, before the new one becomes active. Releases older than the current and the previous one are removed. |
 | Points the *stable symlinks* at them | `~/.local/bin/babylon`, `~/.local/bin/statusline` | A symlink is a small file that names another file. Each is switched in one step, so it is never missing. |
 | Writes the *install record* | `~/.local/state/babylon/install.toml` | Which checkout holds the registry (the main checkout, even when the build was made in a worktree), which release is installed, and its version. |
 | Registers the hooks | `~/.claude/settings.json` | Adds one entry to `PreToolUse` and one to `SessionStart` that run `~/.local/bin/babylon hook`. The command is written exactly like that, with the `~`, on every machine: Claude Code runs a hook command through a shell, and the shell reads `~` as the home directory. Nothing in the settings names the home directory, so they stay right if it is renamed. |
@@ -71,6 +73,26 @@ Claude Code and other programs may rewrite the settings at any moment, and they 
 `babylon uninstall` takes the hook entries out of the settings first, then removes the symlinks, the releases and the install record. The settings end up as they would have been without Babylon, with one limit: Babylon removes a `hooks` section, or an event's list, that its own entry leaves empty, so settings that started as `{"hooks": {}}` or `{"hooks": {"PreToolUse": []}}`, or with no file at all, end up as `{}`. If the entries cannot be removed (the settings file is not valid JSON, say), it stops there and the binaries stay, because a hook entry that names a missing program blocks every tool call.
 
 A project's own `.claude/settings.json` or `.claude/settings.local.json` can register Babylon's hook too. Babylon never edits those files. Install warns about each one, because the hook would then run twice. Uninstall refuses while any of them still registers the hook, names them and removes nothing: take the entry out of each file and run it again.
+
+## Recovering from a broken Babylon
+
+Babylon's hook runs before every tool call, and Claude Code blocks the call when the hook fails ([ADR 0005](docs/adr/0005-enforcement-hooks-fail-closed.md)). A broken `babylon` therefore stops your agents from repairing it. This is the one thing you do yourself, in a terminal. `babylon install` prints the command every time it runs:
+
+```sh
+~/.local/bin/babylon-previous rollback
+```
+
+It runs the previous release's own binary, so it works when the current one cannot even start. It points the stable symlinks back at the previous release and rewrites the install record (from a copy kept in the release folder if the record is damaged). It does not touch Claude's settings. Running it twice is harmless: `babylon-previous` stays where it is, so you end on the same release. To go forward again, install a fixed build.
+
+After a first install there is no previous release, and install prints this instead, which removes Babylon's hooks and everything it installed:
+
+```sh
+~/.local/bin/babylon uninstall
+```
+
+That needs the current binary to start. The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the two entries whose `command` is `~/.local/bin/babylon hook`, one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`.
+
+Install and rollback both rewrite the install record with the name of the release they make active. That name is the *installation identity* ([ADR 0009](docs/adr/0009-live-config-with-last-known-good-registry.md)): state Babylon keeps between runs carries it, and state carrying another release's name is not valid for the active binary.
 
 ## Before each commit
 
