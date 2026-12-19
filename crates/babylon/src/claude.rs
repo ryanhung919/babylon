@@ -17,8 +17,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::hook::{Decision, Event, HookKind, Tool};
@@ -240,17 +240,37 @@ fn response(decision: &Decision) -> Vec<u8> {
         // system reminder. Only a session start gives a notice. Written as
         // one line of compact JSON.
         Decision::Notice(notice) => {
-            let response = serde_json::json!({
-                "hookSpecificOutput": {
-                    "hookEventName": "SessionStart",
-                    "additionalContext": notice,
-                }
-            });
-            let mut bytes = response.to_string().into_bytes();
+            let response = Response {
+                hook_specific_output: SpecificOutput {
+                    additional_context: notice,
+                    hook_event_name: "SessionStart",
+                },
+            };
+            // Writing these plain structs into memory cannot fail.
+            let Ok(mut bytes) = serde_json::to_vec(&response) else {
+                return Vec::new();
+            };
             bytes.push(b'\n');
             bytes
         }
     }
+}
+
+/// A response as Claude reads it from a hook's standard output. Fields are
+/// written in this order.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Response<'a> {
+    hook_specific_output: SpecificOutput<'a>,
+}
+
+/// The part of a response only one event reads, named by `hookEventName`.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpecificOutput<'a> {
+    /// Text the model sees, wrapped by Claude Code in a system reminder.
+    additional_context: &'a str,
+    hook_event_name: &'static str,
 }
 
 /// Builds the event named `name` from the payload's fields.
@@ -376,5 +396,23 @@ mod tests {
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
             ]
         );
+    }
+
+    /// The exact bytes a session start's notice is written as, by hand:
+    /// one line of compact JSON, keys in this order, ending in a line
+    /// break, with the notice's quote and line break escaped.
+    #[test]
+    fn a_notice_is_written_as_one_line_of_compact_json() {
+        let notice = Decision::Notice("Babylon: \"x\"\nfix it".to_string());
+        assert_eq!(
+            String::from_utf8(response(&notice)).expect("UTF-8"),
+            "{\"hookSpecificOutput\":{\"additionalContext\":\"Babylon: \\\"x\\\"\\nfix it\",\
+             \"hookEventName\":\"SessionStart\"}}\n"
+        );
+    }
+
+    #[test]
+    fn allowing_writes_nothing() {
+        assert!(response(&Decision::Allow).is_empty());
     }
 }
