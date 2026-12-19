@@ -1537,8 +1537,31 @@ fn a_program_held_up_while_following_a_stable_symlink_finds_its_file_two_install
 /// gone only for a look so slow that two installs ended while it was under
 /// way. Such a look is let pass; any other look that finds no file fails
 /// the test.
+///
+/// One more thing can go wrong that install cannot prevent. On some macOS
+/// versions (seen on the CI runner, never on macOS 27), a look that crosses
+/// the very instant a symlink is renamed over another fails with "Invalid
+/// argument" although both the old and the new target exist. The next look
+/// succeeds. The test lets such a look pass only if looking again at once
+/// finds the file, and only as many times as there were swaps.
 #[test]
 fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
+    /// How many builds replace each other, so how often the symlink is swapped.
+    const ROUNDS: u32 = 6;
+
+    /// Whether a look failed the way the operating system fails a look that
+    /// crosses the swap of a symlink.
+    fn swap_blip(found: &std::io::Result<fs::Metadata>) -> bool {
+        found
+            .as_ref()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidInput)
+    }
+
+    /// Whether the file is there on the look straight after.
+    fn looked_again(link: &Path) -> bool {
+        fs::metadata(link).is_ok_and(|file| file.is_file())
+    }
+
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
     ok(machine.install());
@@ -1554,6 +1577,7 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
         let finish = Finish(&done);
         let watcher = scope.spawn(|| {
             let mut looks = 0u64;
+            let mut blips = 0u32;
             while !done.load(Ordering::Relaxed) {
                 let ended_before = ended.load(Ordering::SeqCst);
                 // `metadata` follows the symlink: it fails if the link, or
@@ -1566,7 +1590,16 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
                     itself.as_ref().is_ok_and(|link| link.is_symlink()),
                     "after {looks} looks the stable symlink itself was missing: {itself:?}"
                 );
-                if !found.as_ref().is_ok_and(|file| file.is_file()) {
+                if swap_blip(&found) && looked_again(&link) {
+                    // See `swap_blip`: the operating system's answer for the
+                    // instant of the swap, gone on the next look.
+                    blips += 1;
+                    assert!(
+                        blips <= ROUNDS,
+                        "after {looks} looks, {blips} looks failed as a symlink was swapped, \
+                         more than the {ROUNDS} swaps there were"
+                    );
+                } else if !found.as_ref().is_ok_and(|file| file.is_file()) {
                     assert!(
                         ended_after - ended_before >= 2,
                         "after {looks} looks, a look during which {} installs ended found no \
@@ -1579,7 +1612,7 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
                 looks += 1;
             }
         });
-        for round in 0..6 {
+        for round in 0..ROUNDS {
             home.release_build(&machine.checkout, &format!("statusline {round}\n"));
             ok(machine.install());
             ended.fetch_add(1, Ordering::SeqCst);
