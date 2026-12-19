@@ -183,11 +183,8 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
             let trusted = installed
                 .as_ref()
                 .ok()
-                .and_then(|located| located.recorded_id.as_deref())
-                .filter(|id| {
-                    checkout::release_of(id).is_some()
-                        && checkout::release_of(id) == active.as_deref()
-                });
+                .and_then(|located| located.recorded_installation_id.as_ref())
+                .filter(|id| active.as_deref().is_some_and(|active| id.is_of(active)));
             Resolver::load(checkout, &home, SnapshotUse::read(trusted))
                 .map(|resolver| registry_state(resolver.source()))
         }
@@ -391,7 +388,7 @@ fn install_record(context: &Context) -> Vec<Problem> {
                 .to_string(),
         ));
     }
-    match &located.recorded_id {
+    match &located.recorded_installation_id {
         None => problems.push(problem(
             format!(
                 "the install record {} names no installation identity",
@@ -403,7 +400,7 @@ fn install_record(context: &Context) -> Vec<Problem> {
             // Only a release that is there to run is compared: a symlink
             // into a folder that is gone is the symlinks check's to report.
             if let Some(active) = install::active_complete_release(&context.home)
-                && checkout::release_of(id) != Some(active.as_str())
+                && !id.is_of(&active)
             {
                 problems.push(problem(
                     format!(

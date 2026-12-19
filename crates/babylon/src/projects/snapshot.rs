@@ -63,7 +63,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::registry::{self, Registry};
-use crate::checkout;
+use crate::checkout::{self, InstallationId};
 use crate::files::{self, Lock};
 
 /// The snapshot's path inside the home directory, beside the install
@@ -97,22 +97,26 @@ pub enum Use<'a> {
     LiveOnly,
     /// It stands in for a live registry that cannot be used, and is never
     /// written. For `ls` and `why`, which change no files.
-    Read { installation: &'a str },
+    Read { installation_id: &'a InstallationId },
     /// As [`Use::Read`], and a valid live registry that differs from it
     /// replaces it. For hooks, which run all the time.
-    Keep { installation: &'a str },
+    Keep { installation_id: &'a InstallationId },
 }
 
 impl<'a> Use<'a> {
     /// The use a command an agent runs makes of the snapshot, given the
     /// installation identity from the install record, if any.
-    pub fn read(installation: Option<&'a str>) -> Use<'a> {
-        installation.map_or(Use::LiveOnly, |installation| Use::Read { installation })
+    pub fn read(installation_id: Option<&'a InstallationId>) -> Use<'a> {
+        installation_id.map_or(Use::LiveOnly, |installation_id| Use::Read {
+            installation_id,
+        })
     }
 
     /// The use a hook makes of it.
-    pub fn keep(installation: Option<&'a str>) -> Use<'a> {
-        installation.map_or(Use::LiveOnly, |installation| Use::Keep { installation })
+    pub fn keep(installation_id: Option<&'a InstallationId>) -> Use<'a> {
+        installation_id.map_or(Use::LiveOnly, |installation_id| Use::Keep {
+            installation_id,
+        })
     }
 }
 
@@ -154,9 +158,9 @@ impl Source {
 /// snapshot cannot stand in for it.
 pub fn load(checkout: &Path, home: &Path, snapshot: Use) -> Result<(Registry, Source), String> {
     let live = read_live(checkout, home);
-    let installation = match snapshot {
+    let installation_id = match snapshot {
         Use::LiveOnly => return live.map(|(registry, _)| (registry, Source::Live)),
-        Use::Read { installation } | Use::Keep { installation } => installation,
+        Use::Read { installation_id } | Use::Keep { installation_id } => installation_id,
     };
     match live {
         Ok((registry, text)) => {
@@ -164,13 +168,13 @@ pub fn load(checkout: &Path, home: &Path, snapshot: Use) -> Result<(Registry, So
                 // Best effort: a snapshot that cannot be written now is
                 // written by a later hook, and the live registry serves
                 // meanwhile.
-                refresh(home, installation, checkout, &text);
+                refresh(home, installation_id, checkout, &text);
             }
             Ok((registry, Source::Live))
         }
         Err(live_problem) => {
             let snapshot = path(home);
-            match read(&snapshot, installation, home) {
+            match read(&snapshot, installation_id, home) {
                 Ok(registry) => Ok((
                     registry,
                     Source::Snapshot {
@@ -210,16 +214,20 @@ pub struct First {
 
 impl First {
     /// Validates the live registry of `checkout` and checks that a snapshot
-    /// of it can be written for `installation`. Fails when the live
+    /// of it can be written for `installation_id`. Fails when the live
     /// registry cannot be used.
     ///
     /// The identity given here need not be the one written in the end: an
     /// install that changes nothing keeps the identity already recorded.
     /// Identities of one release are all the same length, so a registry
     /// that fits here fits then.
-    pub fn prepare(checkout: &Path, home: &Path, installation: &str) -> Result<First, String> {
+    pub fn prepare(
+        checkout: &Path,
+        home: &Path,
+        installation_id: &InstallationId,
+    ) -> Result<First, String> {
         let (_, text) = read_live(checkout, home)?;
-        render(installation, &text)?;
+        render(installation_id, &text)?;
         Ok(First {
             path: path(home),
             checkout: checkout.to_path_buf(),
@@ -232,17 +240,21 @@ impl First {
     /// be used: the registry the snapshot in place holds, whichever
     /// installation it was written for, if it is whole, written for this
     /// schema and valid by this program's rules. [`First::write`] then
-    /// writes it for `installation`, unless the live registry has become
+    /// writes it for `installation_id`, unless the live registry has become
     /// valid by then. The caller holds Babylon's lock, so no hook replaces
     /// the snapshot meanwhile. The error says why it cannot be carried
     /// over.
-    pub fn carry_over(checkout: &Path, home: &Path, installation: &str) -> Result<First, String> {
+    pub fn carry_over(
+        checkout: &Path,
+        home: &Path,
+        installation_id: &InstallationId,
+    ) -> Result<First, String> {
         let path = path(home);
         let text = read_text(&path)?;
         let header = whole(&path, &text)?;
         let body = header.body;
         validate(&path, body, home)?;
-        render(installation, body)?;
+        render(installation_id, body)?;
         Ok(First {
             checkout: checkout.to_path_buf(),
             home: home.to_path_buf(),
@@ -256,7 +268,7 @@ impl First {
         &self.checked
     }
 
-    /// Writes the snapshot of the live registry for `installation`,
+    /// Writes the snapshot of the live registry for `installation_id`,
     /// atomically, unless it is already in place. Returns whether anything
     /// was written. The caller holds Babylon's lock, so no hook writes
     /// meanwhile.
@@ -268,16 +280,16 @@ impl First {
     /// since it may be newer than what [`First::prepare`] checked; with
     /// none, that checked registry is the last known good one for this
     /// installation, and is written.
-    pub fn write(&self, installation: &str) -> Result<bool, String> {
+    pub fn write(&self, installation_id: &InstallationId) -> Result<bool, String> {
         for _ in 0..ATTEMPTS {
             let Ok((_, text)) = read_live(&self.checkout, &self.home) else {
-                if read(&self.path, installation, &self.home).is_ok() {
+                if read(&self.path, installation_id, &self.home).is_ok() {
                     return Ok(false);
                 }
-                let checked = render(installation, &self.checked)?;
+                let checked = render(installation_id, &self.checked)?;
                 return files::put(&self.path, checked.as_bytes(), 0o644);
             };
-            let wanted = render(installation, &text)?;
+            let wanted = render(installation_id, &text)?;
             if still_live(&self.checkout, &text) {
                 return files::put(&self.path, wanted.as_bytes(), 0o644);
             }
@@ -302,15 +314,16 @@ fn read_live(checkout: &Path, home: &Path) -> Result<(Registry, String), String>
     Ok((registry, text))
 }
 
-/// The snapshot of registry `text` for `installation`.
-fn render(installation: &str, text: &str) -> Result<String, String> {
-    if installation.is_empty() || installation.chars().any(char::is_control) {
+/// The snapshot of registry `text` for `installation_id`.
+fn render(installation_id: &InstallationId, text: &str) -> Result<String, String> {
+    let tag = installation_id.as_str();
+    if tag.is_empty() || tag.chars().any(char::is_control) {
         return Err(format!(
-            "the installation identity `{installation}` cannot tag a registry snapshot"
+            "the installation identity `{installation_id}` cannot tag a registry snapshot"
         ));
     }
     let contents = format!(
-        "{TITLE}# schema: {SCHEMA}\n# installation: {installation}\n# length: {}\n\
+        "{TITLE}# schema: {SCHEMA}\n# installation: {installation_id}\n# length: {}\n\
          # fnv1a64: {:016x}\n{text}",
         text.len(),
         fnv1a64(text.as_bytes())
@@ -326,15 +339,15 @@ fn render(installation: &str, text: &str) -> Result<String, String> {
 
 /// Brings the snapshot up to date with `text`, a live registry that has just
 /// passed validation. Writes nothing when the snapshot already holds it.
-fn refresh(home: &Path, installation: &str, checkout: &Path, text: &str) {
-    let Ok(wanted) = render(installation, text) else {
+fn refresh(home: &Path, installation_id: &InstallationId, checkout: &Path, text: &str) {
+    let Ok(wanted) = render(installation_id, text) else {
         return;
     };
     let path = path(home);
     if read_bytes(&path).is_ok_and(|bytes| bytes == wanted.as_bytes()) {
         return;
     }
-    let _ = replace(&path, home, installation, checkout, text, &wanted);
+    let _ = replace(&path, home, installation_id, checkout, text, &wanted);
 }
 
 /// Writes `wanted` over the snapshot at `path`, if the lock is free and the
@@ -342,7 +355,7 @@ fn refresh(home: &Path, installation: &str, checkout: &Path, text: &str) {
 fn replace(
     path: &Path,
     home: &Path,
-    installation: &str,
+    installation_id: &InstallationId,
     checkout: &Path,
     text: &str,
     wanted: &str,
@@ -352,11 +365,13 @@ fn replace(
     let Some(_lock) = Lock::try_take(folder)? else {
         return Ok(());
     };
-    // `installation` was trusted when this hook started, and the program
+    // `installation_id` was trusted when this hook started, and the program
     // running has not changed since. What can have changed is the record:
     // an install or rollback that finished meanwhile wrote another identity.
     let current = checkout::locate_installation(home)?;
-    if current.checkout != checkout || current.recorded_id.as_deref() != Some(installation) {
+    if current.checkout != checkout
+        || current.recorded_installation_id.as_ref() != Some(installation_id)
+    {
         return Ok(());
     }
     if !still_live(checkout, text) {
@@ -403,15 +418,15 @@ fn read_bytes(path: &Path) -> Result<Vec<u8>, Unreadable> {
 }
 
 /// Reads the snapshot at `path` and returns its registry, if it is
-/// compatible with `installation` and whole. The error says why not.
-fn read(path: &Path, installation: &str, home: &Path) -> Result<Registry, String> {
+/// compatible with `installation_id` and whole. The error says why not.
+fn read(path: &Path, installation_id: &InstallationId, home: &Path) -> Result<Registry, String> {
     let text = read_text(path)?;
     let header = whole(path, &text)?;
-    if header.installation != installation {
+    if header.installation_id != installation_id.as_str() {
         return Err(format!(
-            "{} belongs to installation `{}`, not to the installed `{installation}`",
+            "{} belongs to installation `{}`, not to the installed `{installation_id}`",
             path.display(),
-            header.installation
+            header.installation_id
         ));
     }
     validate(path, header.body, home)
@@ -473,7 +488,7 @@ fn validate(path: &Path, body: &str, home: &Path) -> Result<Registry, String> {
 /// A snapshot split into its header's values and the registry after them.
 struct Header<'a> {
     schema: &'a str,
-    installation: &'a str,
+    installation_id: &'a str,
     length: &'a str,
     checksum: &'a str,
     body: &'a str,
@@ -484,12 +499,12 @@ impl<'a> Header<'a> {
     fn parse(text: &'a str) -> Option<Header<'a>> {
         let rest = text.strip_prefix(TITLE)?;
         let (schema, rest) = field(rest, "# schema: ")?;
-        let (installation, rest) = field(rest, "# installation: ")?;
+        let (installation_id, rest) = field(rest, "# installation: ")?;
         let (length, rest) = field(rest, "# length: ")?;
         let (checksum, body) = field(rest, "# fnv1a64: ")?;
         Some(Header {
             schema,
-            installation,
+            installation_id,
             length,
             checksum,
             body,
@@ -613,7 +628,7 @@ mod tests {
         replace(
             &home.snapshot(),
             home.path(),
-            INSTALLATION,
+            &INSTALLATION.into(),
             &home.checkout,
             T2,
             SNAPSHOT_I1_T2,
@@ -633,7 +648,7 @@ mod tests {
         replace(
             &home.snapshot(),
             home.path(),
-            INSTALLATION,
+            &INSTALLATION.into(),
             &home.checkout,
             T1,
             SNAPSHOT_I1_T1,
@@ -653,7 +668,7 @@ mod tests {
         replace(
             &home.snapshot(),
             home.path(),
-            INSTALLATION,
+            &INSTALLATION.into(),
             &home.checkout,
             T1,
             SNAPSHOT_I1_T1,
@@ -671,12 +686,13 @@ mod tests {
     #[test]
     fn install_writes_the_registry_live_once_it_holds_the_lock_not_the_one_it_checked() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
+        let first =
+            First::prepare(&home.checkout, home.path(), &INSTALLATION.into()).expect("prepare");
         home.registry(T2);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
         assert!(
-            !first.write(INSTALLATION).expect("write"),
+            !first.write(&INSTALLATION.into()).expect("write"),
             "nothing should change"
         );
 
@@ -686,10 +702,11 @@ mod tests {
     #[test]
     fn install_writes_a_newer_live_registry_when_no_snapshot_holds_it() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
+        let first =
+            First::prepare(&home.checkout, home.path(), &INSTALLATION.into()).expect("prepare");
         home.registry(T2);
 
-        assert!(first.write(INSTALLATION).expect("write"));
+        assert!(first.write(&INSTALLATION.into()).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
     }
@@ -701,12 +718,13 @@ mod tests {
     #[test]
     fn install_keeps_a_compatible_snapshot_when_the_registry_breaks_while_it_waits() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
+        let first =
+            First::prepare(&home.checkout, home.path(), &INSTALLATION.into()).expect("prepare");
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I1_T2);
 
         assert!(
-            !first.write(INSTALLATION).expect("write"),
+            !first.write(&INSTALLATION.into()).expect("write"),
             "nothing should change"
         );
 
@@ -719,11 +737,12 @@ mod tests {
     #[test]
     fn install_writes_what_it_checked_when_the_registry_breaks_and_no_snapshot_is_compatible() {
         let home = Home::new(INSTALLATION, T1);
-        let first = First::prepare(&home.checkout, home.path(), INSTALLATION).expect("prepare");
+        let first =
+            First::prepare(&home.checkout, home.path(), &INSTALLATION.into()).expect("prepare");
         home.registry(BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
-        assert!(first.write(INSTALLATION).expect("write"));
+        assert!(first.write(&INSTALLATION.into()).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
     }
@@ -737,9 +756,9 @@ mod tests {
         let home = Home::new(OTHER, BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
 
-        let first =
-            First::carry_over(&home.checkout, home.path(), INSTALLATION).expect("carry over");
-        assert!(first.write(INSTALLATION).expect("write"));
+        let first = First::carry_over(&home.checkout, home.path(), &INSTALLATION.into())
+            .expect("carry over");
+        assert!(first.write(&INSTALLATION.into()).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T1);
     }
@@ -752,7 +771,7 @@ mod tests {
         let damaged = SNAPSHOT_I2_T1.replace("~/Projects", "~/Projectz");
         home.put_snapshot(&damaged);
 
-        let problem = First::carry_over(&home.checkout, home.path(), INSTALLATION)
+        let problem = First::carry_over(&home.checkout, home.path(), &INSTALLATION.into())
             .err()
             .expect("refused");
 
@@ -772,11 +791,11 @@ mod tests {
     fn rollback_writes_a_registry_repaired_meanwhile_over_the_one_carried() {
         let home = Home::new(OTHER, BROKEN);
         home.put_snapshot(SNAPSHOT_I2_T1);
-        let first =
-            First::carry_over(&home.checkout, home.path(), INSTALLATION).expect("carry over");
+        let first = First::carry_over(&home.checkout, home.path(), &INSTALLATION.into())
+            .expect("carry over");
         home.registry(T2);
 
-        assert!(first.write(INSTALLATION).expect("write"));
+        assert!(first.write(&INSTALLATION.into()).expect("write"));
 
         assert_eq!(home.read_snapshot(), SNAPSHOT_I1_T2);
     }

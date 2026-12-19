@@ -6,6 +6,7 @@
 //! decides whether the override is allowed: commands an agent runs pass it
 //! in, hooks never do.
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,7 @@ struct InstallRecord {
     /// The installation identity. `#[serde(default)]` lets a record without
     /// it still name the checkout; it then tags no snapshot.
     #[serde(default)]
-    installation_id: Option<String>,
+    installation_id: Option<InstallationId>,
     /// The commit the active release was built from. A record written
     /// before Babylon recorded it has none.
     #[serde(default)]
@@ -64,10 +65,10 @@ pub struct Located {
     /// development override, which no installation stands behind. With
     /// `None`, state tagged with an identity, such as the registry
     /// snapshot, is neither read nor written (ADR 0009).
-    pub installation_id: Option<String>,
+    pub installation_id: Option<InstallationId>,
     /// The installation identity exactly as the install record gives it,
     /// trusted or not.
-    pub recorded_id: Option<String>,
+    pub recorded_installation_id: Option<InstallationId>,
     /// The commit and rollback the install record keeps; empty for the
     /// development override.
     pub provenance: Provenance,
@@ -81,19 +82,63 @@ pub struct Located {
 /// it, so state written before an activation never fits the identity
 /// written by that activation, even when the same release becomes active
 /// again later.
-pub fn identity(release: &str, nonce: u64) -> String {
-    format!("{release}.{nonce:016x}")
+///
+/// One read from an install record is kept exactly as written there, which
+/// need not have that shape: a record written before activations had a
+/// nonce holds a release's bare name. [`InstallationId::release`] tells.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct InstallationId(String);
+
+impl InstallationId {
+    /// The identity of an activation of `release`.
+    pub fn new(release: &str, nonce: u64) -> InstallationId {
+        InstallationId(format!("{release}.{nonce:016x}"))
+    }
+
+    /// A release's bare name standing where an identity goes, as a
+    /// release's own copy of the install record and the self-test's
+    /// made-up record hold it. It names no activation: it is not of the
+    /// shape [`InstallationId::new`] makes, so no state is trusted under it.
+    pub fn bare(release: &str) -> InstallationId {
+        InstallationId(release.to_string())
+    }
+
+    /// The release this identity names, or `None` when it is not of the
+    /// shape [`InstallationId::new`] makes.
+    pub fn release(&self) -> Option<&str> {
+        let (release, nonce) = self.0.rsplit_once('.')?;
+        let sixteen_hex_digits = nonce.len() == 16
+            && nonce
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        (sixteen_hex_digits && !release.is_empty()).then_some(release)
+    }
+
+    /// Whether this identity names `release`.
+    pub fn is_of(&self, release: &str) -> bool {
+        self.release() == Some(release)
+    }
+
+    /// The identity as text, as the install record and the registry
+    /// snapshot write it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
 }
 
-/// The release an installation identity names, or `None` for text that is
-/// not an identity [`identity`] could have made.
-pub fn release_of(identity: &str) -> Option<&str> {
-    let (release, nonce) = identity.rsplit_once('.')?;
-    let sixteen_hex_digits = nonce.len() == 16
-        && nonce
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    (sixteen_hex_digits && !release.is_empty()).then_some(release)
+impl fmt::Display for InstallationId {
+    fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+/// An identity as an install record could hold it, for tests.
+#[cfg(test)]
+impl From<&str> for InstallationId {
+    fn from(text: &str) -> InstallationId {
+        InstallationId(text.to_string())
+    }
 }
 
 /// How many symlinks [`running_release`] follows from the program's path.
@@ -140,9 +185,10 @@ pub fn running_release() -> Option<String> {
 /// or rollback killed between moving the stable symlinks and rewriting the
 /// record leaves the new release running under the old record; without this
 /// check it would take the old release's state for its own.
-fn trusted(recorded: Option<&str>, running: Option<&str>) -> Option<String> {
-    let recorded = recorded?;
-    (release_of(recorded)? == running?).then(|| recorded.to_string())
+fn trusted(recorded: Option<&InstallationId>, running: Option<&str>) -> Option<InstallationId> {
+    recorded
+        .filter(|recorded| running.is_some_and(|running| recorded.is_of(running)))
+        .cloned()
 }
 
 /// The install record's path.
@@ -151,12 +197,12 @@ pub fn record_path(home: &Path) -> PathBuf {
 }
 
 /// The install record's text: the canonical checkout, the installation
-/// identity (see [`identity`]), the version and the [`Provenance`]. The text
+/// identity, the version and the [`Provenance`]. The text
 /// is read back before it is returned, so a record that would not name
 /// `checkout` again is never written.
 pub fn record_text(
     checkout: &Path,
-    installation_id: &str,
+    installation_id: &InstallationId,
     version: &str,
     provenance: &Provenance,
 ) -> Result<String, String> {
@@ -212,7 +258,7 @@ pub fn recorded_in(path: &Path) -> Option<PathBuf> {
 
 /// The installation identity in the install record at `path`, exactly as
 /// written there, when the record can be read and names one.
-pub fn recorded_identity_in(path: &Path) -> Option<String> {
+pub fn recorded_installation_id_in(path: &Path) -> Option<InstallationId> {
     read_record(path)?.installation_id
 }
 
@@ -248,7 +294,7 @@ pub fn locate_installation(home: &Path) -> Result<Located, String> {
 /// Why [`Located::installation_id`] is `None` although an install record
 /// was read: a sentence part to follow "because the install record <path>".
 pub fn why_untrusted(located: &Located) -> String {
-    let Some(recorded) = &located.recorded_id else {
+    let Some(recorded) = &located.recorded_installation_id else {
         return "names no installation".to_string();
     };
     match running_release() {
@@ -290,8 +336,8 @@ fn find(home: &Path, dev_override: Option<&Path>, honoured: bool) -> Result<Loca
                 .and_then(|_| running_release());
             Ok(Located {
                 checkout: record.checkout,
-                installation_id: trusted(record.installation_id.as_deref(), running.as_deref()),
-                recorded_id: record.installation_id,
+                installation_id: trusted(record.installation_id.as_ref(), running.as_deref()),
+                recorded_installation_id: record.installation_id,
                 provenance: Provenance {
                     commit: record.commit,
                     rolled_back_from: record.rolled_back_from,
@@ -303,7 +349,7 @@ fn find(home: &Path, dev_override: Option<&Path>, honoured: bool) -> Result<Loca
                 .map(|checkout| Located {
                     checkout,
                     installation_id: None,
-                    recorded_id: None,
+                    recorded_installation_id: None,
                     provenance: Provenance::default(),
                 })
                 .map_err(|error| {
@@ -413,11 +459,11 @@ mod tests {
     #[test]
     fn an_identity_is_the_release_a_dot_and_sixteen_hexadecimal_digits() {
         assert_eq!(
-            identity("0.1.0-00000000000000aa", 0x1f),
+            InstallationId::new("0.1.0-00000000000000aa", 0x1f).to_string(),
             "0.1.0-00000000000000aa.000000000000001f"
         );
         assert_eq!(
-            identity("0.1.0-00000000000000aa", u64::MAX),
+            InstallationId::new("0.1.0-00000000000000aa", u64::MAX).to_string(),
             "0.1.0-00000000000000aa.ffffffffffffffff"
         );
     }
@@ -425,7 +471,7 @@ mod tests {
     #[test]
     fn the_release_is_read_back_only_from_a_well_formed_identity() {
         assert_eq!(
-            release_of("0.1.0-00000000000000aa.000000000000001f"),
+            InstallationId::from("0.1.0-00000000000000aa.000000000000001f").release(),
             Some("0.1.0-00000000000000aa")
         );
         let not_identities = [
@@ -442,16 +488,16 @@ mod tests {
             "0.1.0-00000000000000aa.0000000000000001f",
         ];
         for text in not_identities {
-            assert_eq!(release_of(text), None, "{text:?}");
+            assert_eq!(InstallationId::from(text).release(), None, "{text:?}");
         }
     }
 
     #[test]
     fn an_identity_is_trusted_only_by_the_release_it_names() {
-        let recorded = "0.1.0-00000000000000aa.000000000000001f";
+        let recorded = &InstallationId::from("0.1.0-00000000000000aa.000000000000001f");
         assert_eq!(
             trusted(Some(recorded), Some("0.1.0-00000000000000aa")),
-            Some(recorded.to_string())
+            Some(recorded.clone())
         );
         // Another release runs: the one a killed install made active.
         assert_eq!(
@@ -464,7 +510,7 @@ mod tests {
         assert_eq!(trusted(None, Some("0.1.0-00000000000000aa")), None);
         assert_eq!(
             trusted(
-                Some("0.1.0-00000000000000aa"),
+                Some(&InstallationId::from("0.1.0-00000000000000aa")),
                 Some("0.1.0-00000000000000aa")
             ),
             None

@@ -62,7 +62,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::checkout;
+use crate::checkout::{self, InstallationId};
 use crate::claude::settings;
 use crate::files::{self, Lock};
 use crate::projects::{self, FirstSnapshot, Projects, SnapshotUse};
@@ -355,7 +355,7 @@ struct Recorded {
 /// binary is invalidated. State kept between runs is tagged with the
 /// installation identity (ADR 0009), the `installation_id` in the install
 /// record. An activation that changed anything gets a new identity, made
-/// of the release's name and a nonce (`checkout::identity`), so everything
+/// of the release's name and a nonce (`InstallationId`), so everything
 /// written before it is incompatible in one step: state of another
 /// release, and also state this same release wrote the last time it was
 /// active, before another release ran in between. The registry snapshot is
@@ -371,21 +371,22 @@ fn record_activation(home: &Path, activation: &Activation) -> Result<Recorded, S
     let recorded = if activation.moved {
         None
     } else {
-        checkout::recorded_identity_in(&path).filter(|identity| {
-            checkout::release_of(identity) == Some(activation.release)
+        checkout::recorded_installation_id_in(&path).filter(|installation_id| {
+            installation_id.is_of(activation.release)
                 && checkout::recorded_in(&path).as_deref() == Some(activation.checkout)
         })
     };
-    let identity = recorded.unwrap_or_else(|| checkout::identity(activation.release, nonce()));
+    let installation_id =
+        recorded.unwrap_or_else(|| InstallationId::new(activation.release, nonce()));
     let record = checkout::record_text(
         activation.checkout,
-        &identity,
+        &installation_id,
         activation.version,
         activation.provenance,
     )?;
     let (snapshot_written, snapshot_problem) = match activation.snapshot {
         None => (false, None),
-        Some(snapshot) => match snapshot.write(&identity) {
+        Some(snapshot) => match snapshot.write(&installation_id) {
             Ok(written) => (written, None),
             Err(problem) => (false, Some(problem)),
         },
@@ -516,7 +517,7 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     let release = build.release();
     // An identity of the shape this install will record, to check with:
     // the one written is made at the activation point.
-    let provisional = checkout::identity(&release, 0);
+    let provisional = InstallationId::new(&release, 0);
     // The hooks read the registry from this checkout. If it cannot be read
     // now, enforcement hooks could fail closed the moment they are
     // registered: a snapshot belongs to the release that wrote it, so after
@@ -548,7 +549,12 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     checkout::record_text(&build.checkout, &provisional, version, &provenance)?;
     // The release keeps where it was installed from and its commit, for
     // rollback.
-    let release_record = checkout::record_text(&build.checkout, &release, version, &provenance)?;
+    let release_record = checkout::record_text(
+        &build.checkout,
+        &InstallationId::bare(&release),
+        version,
+        &provenance,
+    )?;
 
     // Then the changes, one Babylon command at a time.
     files::create_folder(&layout.state, 0o700)?;
@@ -742,7 +748,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
             // over if this release accepts the registry it holds, so the
             // hooks answer from it instead of blocking the agent's tools,
             // the repair included.
-            let provisional = checkout::identity(&release, 0);
+            let provisional = InstallationId::new(&release, 0);
             let (snapshot, broken) = match FirstSnapshot::prepare(&checkout, home, &provisional) {
                 Ok(snapshot) => (Some(snapshot), None),
                 Err(live_problem) => {
@@ -1022,10 +1028,10 @@ impl Search {
         }
         // The identity as written is enough here: a snapshot only adds
         // folders to look in, it decides nothing.
-        let installation = checkout::recorded_identity_in(&record);
+        let installation_id = checkout::recorded_installation_id_in(&record);
         for checkout in checkouts {
             search.folders.push(checkout.clone());
-            match Projects::load(&checkout, home, SnapshotUse::read(installation.as_deref())) {
+            match Projects::load(&checkout, home, SnapshotUse::read(installation_id.as_ref())) {
                 Ok(projects) => search
                     .folders
                     .extend(projects.projects.into_iter().map(|project| project.path)),

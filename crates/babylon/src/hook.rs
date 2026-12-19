@@ -177,7 +177,7 @@ fn load() -> Result<Loaded, String> {
     let resolver = Resolver::load(
         &installed.checkout,
         &home,
-        SnapshotUse::keep(installed.installation_id.as_deref()),
+        SnapshotUse::keep(installed.installation_id.as_ref()),
     )
     .map_err(|problem| match installed.installation_id {
         Some(_) => problem,
