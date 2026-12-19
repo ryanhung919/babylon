@@ -7,6 +7,8 @@
 //! `just live` in that clone. A failed suite is a result it records, not an
 //! error of its own: the session-start check reports it.
 
+pub mod job;
+pub mod launchd;
 pub mod record;
 
 use std::fs::{self, File};
@@ -472,34 +474,64 @@ enum Ended {
 /// puts each test in a group of its own and stops them itself when asked
 /// to, which is what the grace is for.
 fn run_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended> {
+    run_within_using(command, limit, KILL)
+}
+
+/// The program that sends a signal to a process group.
+const KILL: &str = "/bin/kill";
+
+/// How often a running program is looked at.
+const POLL: Duration = Duration::from_millis(100);
+
+/// [`run_within`], with the program that sends the signals named: a test
+/// names one that cannot start.
+fn run_within_using(command: &mut Command, limit: Limit, kill: &str) -> std::io::Result<Ended> {
     let mut child = command.process_group(0).spawn()?;
     let started = Instant::now();
-    while started.elapsed() < limit.run {
+    // The last look comes after the last sleep, at the limit itself: a
+    // program that ended during that sleep has exited, not run out of time.
+    loop {
         if let Some(status) = child.try_wait()? {
             return Ok(Ended::Exited(status));
         }
-        thread::sleep(Duration::from_millis(100));
+        let left = limit.run.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            break;
+        }
+        thread::sleep(left.min(POLL));
     }
     // The group's ID is the child's process ID. The child is not waited for
     // until the group has been killed: until then its ID cannot be given to
     // another process, so the signals reach no one else.
     let group = format!("-{}", child.id());
-    signal(&group, "TERM");
-    thread::sleep(limit.grace);
-    signal(&group, "KILL");
+    signal(kill, &group, "TERM");
+    // The grace ends as soon as nothing in the group is running any more.
+    // Signal 0 is sent to no one: it only asks whether anyone is there, and
+    // a child that has ended but is not yet waited for does not count.
+    let asked = Instant::now();
+    while asked.elapsed() < limit.grace && signal(kill, &group, "0") != Some(false) {
+        thread::sleep(limit.grace.saturating_sub(asked.elapsed()).min(POLL));
+    }
+    signal(kill, &group, "KILL");
+    // Should the signals not have been sent at all, this still ends the
+    // child itself, so the wait below cannot last for ever.
+    let _ = child.kill();
     let _ = child.wait();
     Ok(Ended::Stopped)
 }
 
-/// Sends `name` to the process or group `target` with `/bin/kill`. A target
-/// already gone is no error worth reporting.
-fn signal(target: &str, name: &str) {
-    let _ = Command::new("/bin/kill")
+/// Sends signal `name` to the process or group `target` with the program
+/// `kill`. Says whether the signal was taken: `Some(false)` when no one was
+/// there to take it, `None` when `kill` itself could not run.
+fn signal(kill: &str, target: &str, name: &str) -> Option<bool> {
+    Command::new(kill)
         .args(["-s", name, "--", target])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .ok()
+        .map(|status| status.success())
 }
 
 /// A limit as a person would say it: whole minutes, or else seconds.

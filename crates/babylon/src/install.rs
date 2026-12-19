@@ -15,6 +15,7 @@
 //! ~/.local/state/babylon/claude-settings.backup.json      the settings before the last change
 //! ~/.local/state/babylon/self-test/                       scratch, only while install runs
 //! ~/.claude/settings.json                                 gains the managed hook entries
+//! ~/Library/LaunchAgents/dev.babylon.upkeep<home>.plist   the upkeep job file (ADR 0019)
 //! ```
 //!
 //! These places are fixed under the home directory; no environment variable
@@ -71,6 +72,7 @@ mod layout;
 mod rollback;
 mod status;
 mod uninstall;
+mod upkeep_job;
 
 pub use activation::install;
 pub use rollback::rollback;

@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::layout::Layout;
 use super::status::project_folders;
+use super::upkeep_job;
 use super::{
     BINARIES, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, VERSION, check_settings_location,
 };
@@ -186,11 +187,13 @@ impl Build {
     }
 }
 
-/// Runs `babylon install` and returns what to print.
-pub fn install(home: &Path) -> Result<String, String> {
+/// Runs `babylon install` and returns what to print. With `launchd`, which
+/// is the `--launchd` flag, it also makes launchd run the upkeep job; only
+/// then is `launchctl` started (ADR 0019).
+pub fn install(home: &Path, launchd: bool) -> Result<String, String> {
     // First, everything that can refuse, with nothing changed yet.
     check_settings_location(home)?;
-    install_build(home, &Build::locate()?)
+    install_build(home, &Build::locate()?, launchd)
 }
 
 /// Installs `build`. Apart from [`install`], only tests call this, to
@@ -200,15 +203,17 @@ pub fn install(home: &Path) -> Result<String, String> {
 /// The steps run in this order, and a kill at any moment between them
 /// leaves an installation that works or the way back to one: the checks
 /// that change nothing, the candidate written into its release folder, its
-/// self-test, the way back, the activation, the pruning and the warnings.
-fn install_build(home: &Path, build: &Build) -> Result<String, String> {
+/// self-test, the way back, the activation, the upkeep job file, the
+/// pruning and the warnings. Last, with the lock released and only when
+/// `launchd` says so, launchd is told about the job.
+fn install_build(home: &Path, build: &Build, launchd: bool) -> Result<String, String> {
     let layout = Layout::new(home);
     let checked = check_install(home, &layout, build)?;
     let release = &checked.release;
 
     // Then the changes, one Babylon command at a time.
     files::create_folder(&layout.state, 0o700)?;
-    let _lock = Lock::take(&layout.state)?;
+    let lock = Lock::take(&layout.state)?;
     // Read before any stable symlink moves: the releases a program may be
     // on its way to, which this run must not remove ([`Layout::prune`]).
     let named_before = layout.named_releases()?;
@@ -219,6 +224,10 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     }
     let kept_previous = keep_way_back(&layout, release)?;
     let activated = activate_candidate(home, &layout, build, &checked, candidate.written)?;
+    // The hooks are registered and what they run is in place: from here on
+    // nothing fails the install. A job file that cannot be written is a
+    // warning.
+    let job = upkeep_job::write(home, &build.checkout);
     // Last, the releases nothing names and nothing named when this run
     // began: older ones, and whatever an install killed part-way left.
     // Every install that succeeds does this, also one that found nothing
@@ -226,13 +235,21 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     let pruned = layout.prune_and_warn(&named_before);
 
     warn_about_registrations(home, &build.checkout, &activated.registered);
-    let changed = candidate.changed || kept_previous || activated.changed || pruned;
+    let changed = candidate.changed || kept_previous || activated.changed || pruned || job.changed;
     let result = if changed {
         format!("installed babylon {VERSION} as release {release}\n")
     } else {
         format!("babylon {VERSION} is already installed as release {release}: nothing changed\n")
     };
-    Ok(result + &layout.recovery(release))
+    // `drop` ends the lock's life here, which releases it. `launchctl` can
+    // take many seconds, and other Babylon commands must not wait on it.
+    drop(lock);
+    let loaded = if launchd {
+        job.load(home)
+    } else {
+        String::new()
+    };
+    Ok(result + &job.report() + &loaded + &layout.recovery(release))
 }
 
 /// What the checks before an install found, for the steps after them.
@@ -530,7 +547,7 @@ mod tests {
         let (home, checkout) = home();
         let candidate = build(&checkout, "echo 'no registry' >&2; exit 2");
 
-        let result = install_build(home.path(), &candidate);
+        let result = install_build(home.path(), &candidate, false);
 
         let file = home.join(&format!("{RELEASES}/{}/babylon", candidate.release()));
         assert_eq!(
@@ -566,13 +583,14 @@ mod tests {
         for (case, body) in bad {
             let (home, checkout) = home();
             let good = build(&checkout, ANSWERS_AS_A_HOOK_SHOULD);
-            let installed = install_build(home.path(), &good).expect("the good build installs");
+            let installed =
+                install_build(home.path(), &good, false).expect("the good build installs");
             assert!(installed.starts_with("installed babylon "), "{installed}");
             let files = [".local/state/babylon/install.toml", ".claude/settings.json"];
             let before = files.map(|file| fs::read(home.join(file)).expect("read"));
             let candidate = build(&checkout, body);
 
-            let result = install_build(home.path(), &candidate);
+            let result = install_build(home.path(), &candidate, false);
 
             let problem = result.expect_err(case);
             assert!(
@@ -602,7 +620,7 @@ mod tests {
 
             // A build that works installs over it afterwards.
             let fixed = build(&checkout, &format!("{ANSWERS_AS_A_HOOK_SHOULD}\n# fixed"));
-            install_build(home.path(), &fixed).expect("the fixed build installs");
+            install_build(home.path(), &fixed, false).expect("the fixed build installs");
             assert_eq!(
                 fs::read_link(home.join(".local/bin/babylon-previous")).expect("a symlink"),
                 active.join("babylon"),

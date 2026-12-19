@@ -14,6 +14,7 @@ mod install;
 mod json_edit;
 mod ls;
 mod projects;
+mod run_with_deadline;
 mod self_test;
 #[cfg(test)]
 mod testing;
@@ -37,8 +38,10 @@ commands:
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
-  install                                    install this build and register its hooks
-  uninstall                                  remove the managed hook entries, then the installed build
+  install [--launchd]                        install this build and register its hooks; with
+                                             --launchd, also load the upkeep job into launchd
+  uninstall [--launchd]                      remove the managed hook entries, then the installed
+                                             build; with --launchd, also unload the upkeep job
   rollback                                   make the previous release the active one again
   upkeep [--now]                             run the live suite when the installed release or
                                              Claude Code changed, and record the result
@@ -67,8 +70,12 @@ enum Command {
     Doctor {
         json: bool,
     },
-    Install,
-    Uninstall,
+    Install {
+        launchd: bool,
+    },
+    Uninstall {
+        launchd: bool,
+    },
     Rollback,
     Upkeep {
         now: bool,
@@ -100,15 +107,21 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     };
     match first.to_str() {
         Some("--version") if rest.is_empty() => Ok(Command::Version),
-        Some("ls") => parse_json_only("ls", rest).map(|json| Command::Ls { json }),
-        Some("doctor") => parse_json_only("doctor", rest).map(|json| Command::Doctor { json }),
+        Some("ls") => parse_only_flag("ls", "--json", rest).map(|json| Command::Ls { json }),
+        Some("doctor") => {
+            parse_only_flag("doctor", "--json", rest).map(|json| Command::Doctor { json })
+        }
         Some("why") => parse_why(rest),
         Some("add") => parse_add(rest),
         Some("rm") => parse_rm(rest),
-        Some("install") => no_more_arguments("install", rest).map(|()| Command::Install),
-        Some("uninstall") => no_more_arguments("uninstall", rest).map(|()| Command::Uninstall),
+        Some("install") => parse_only_flag("install", "--launchd", rest)
+            .map(|launchd| Command::Install { launchd }),
+        Some("uninstall") => parse_only_flag("uninstall", "--launchd", rest)
+            .map(|launchd| Command::Uninstall { launchd }),
         Some("rollback") => no_more_arguments("rollback", rest).map(|()| Command::Rollback),
-        Some("upkeep") => parse_upkeep(rest),
+        Some("upkeep") => {
+            parse_only_flag("upkeep", "--now", rest).map(|now| Command::Upkeep { now })
+        }
         _ => Err(format!(
             "unknown command `{}`",
             args.iter()
@@ -119,17 +132,18 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
     }
 }
 
-/// The arguments of a command whose only option is `--json`, given at most
-/// once. Says whether it was given.
-fn parse_json_only(name: &str, rest: &[OsString]) -> Result<bool, String> {
-    let mut json = false;
+/// The arguments of the command `name`, whose only option is `flag`, given
+/// at most once. Says whether it was given.
+fn parse_only_flag(name: &str, flag: &str, rest: &[OsString]) -> Result<bool, String> {
+    let mut given = false;
     for arg in rest {
-        match arg.to_str() {
-            Some("--json") if !json => json = true,
-            _ => return Err(unexpected_argument(name, arg)),
+        if arg.to_str() == Some(flag) && !given {
+            given = true;
+        } else {
+            return Err(unexpected_argument(name, arg));
         }
     }
-    Ok(json)
+    Ok(given)
 }
 
 /// The arguments of a command that takes none.
@@ -197,18 +211,6 @@ fn parse_add(args: &[OsString]) -> Result<Command, String> {
     })
 }
 
-/// `upkeep` takes only `--now`, at most once.
-fn parse_upkeep(rest: &[OsString]) -> Result<Command, String> {
-    let mut now = false;
-    for arg in rest {
-        match arg.to_str() {
-            Some("--now") if !now => now = true,
-            _ => return Err(unexpected_argument("upkeep", arg)),
-        }
-    }
-    Ok(Command::Upkeep { now })
-}
-
 fn parse_rm(args: &[OsString]) -> Result<Command, String> {
     let (id, rest) = args
         .split_first()
@@ -237,8 +239,12 @@ fn run(command: Command) -> ExitCode {
         Command::Doctor { json } => return doctor(json),
         // None of these honours the development override: what is
         // installed is found under the home directory alone.
-        Command::Install => manage_installation(install::install),
-        Command::Uninstall => manage_installation(install::uninstall),
+        // Only `--launchd` makes either of the first two start `launchctl`
+        // (ADR 0019).
+        Command::Install { launchd } => manage_installation(|home| install::install(home, launchd)),
+        Command::Uninstall { launchd } => {
+            manage_installation(|home| install::uninstall(home, launchd))
+        }
         Command::Rollback => manage_installation(install::rollback),
         Command::Upkeep { now } => home().and_then(|home| print(&upkeep::upkeep(&home, now)?)),
     };
@@ -312,7 +318,9 @@ fn rm(id: &str) -> Result<(), String> {
 
 /// Runs `install`, `uninstall` or `rollback` against the home directory
 /// and prints the message it returns.
-fn manage_installation(command: fn(&Path) -> Result<String, String>) -> Result<(), String> {
+fn manage_installation(
+    command: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<(), String> {
     print(&command(&home()?)?)
 }
 

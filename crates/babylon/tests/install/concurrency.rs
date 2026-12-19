@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use super::job::{assert_job_file, job_file};
 use super::{
     DEADLINE, Machine, OWNER, OWNER_INSTALLED, PREVIOUS, RECORD, ROLL_BACK, SETTINGS, SNAPSHOT,
     assert_no_leftovers, contents, ok, target,
@@ -226,6 +227,7 @@ fn several_installs_at_once_all_succeed_and_leave_one_registration() {
 
     assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
     machine.release();
+    assert_job_file(&machine);
     assert_no_leftovers(&home.files());
 }
 
@@ -262,6 +264,13 @@ fn assert_consistent(machine: &Machine) {
         assert!(runs && recorded, "hooks registered without what they run");
     } else {
         assert_eq!(settings, OWNER, "the settings are neither state");
+    }
+    // The upkeep job file is written after the stable symlinks and removed
+    // before them, each in one step: it is whole whenever it is there, and
+    // never names a program that is gone.
+    if home.join(&job_file(home)).exists() {
+        assert!(runs, "an upkeep job file without the program it starts");
+        assert_job_file(machine);
     }
 }
 

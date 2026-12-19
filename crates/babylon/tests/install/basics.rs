@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use super::job::job_file;
 use super::{
     BACKUP, DEADLINE, Machine, NO_PREVIOUS, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, SNAPSHOT,
     assert_no_leftovers, assert_no_scratch, contents, ok, target,
@@ -29,10 +30,9 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
         fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "{release}"
     );
-    assert_eq!(
-        stdout,
-        format!("installed babylon 0.1.0 as release {release}\n{NO_PREVIOUS}")
-    );
+    let wrote = machine.wrote_job();
+    let installed = format!("installed babylon 0.1.0 as release {release}\n");
+    assert_eq!(stdout, format!("{installed}{wrote}{NO_PREVIOUS}"));
     assert_no_scratch(home);
 
     let after = home.files();
@@ -57,6 +57,11 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
             format!("created {BACKUP}"),
             format!("created {RECORD}"),
             format!("created {SNAPSHOT}"),
+            // Upkeep's folder, for the job's output: launchd does not make it.
+            "created .local/state/babylon/upkeep".to_string(),
+            "created Library".to_string(),
+            "created Library/LaunchAgents".to_string(),
+            format!("created {}", job_file(home)),
         ]
     );
     // The release holds the build's two binaries, executable.
@@ -152,7 +157,7 @@ fn uninstall_leaves_the_settings_as_they_were_and_removes_what_install_added() {
     let before = home.files();
     ok(machine.install());
 
-    assert_eq!(ok(machine.uninstall()), "uninstalled babylon\n");
+    assert_eq!(ok(machine.uninstall()), machine.uninstalled());
 
     let after = home.files();
     assert_eq!(contents(&after, SETTINGS), (OWNER.to_string(), 0o644));
@@ -168,6 +173,12 @@ fn uninstall_leaves_the_settings_as_they_were_and_removes_what_install_added() {
             "created .local/state".to_string(),
             "created .local/state/babylon".to_string(),
             format!("created {BACKUP}"),
+            // Like the state folder above it, upkeep's folder stays.
+            "created .local/state/babylon/upkeep".to_string(),
+            // The folder launchd reads stays: other programs' jobs live
+            // there too. The job file itself is gone.
+            "created Library".to_string(),
+            "created Library/LaunchAgents".to_string(),
         ]
     );
     assert_eq!(

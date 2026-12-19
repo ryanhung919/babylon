@@ -389,3 +389,62 @@ fn upkeep_keeps_a_pass_on_the_second_attempt_with_the_first_failure_and_a_log_th
     let logged = fs::read_to_string(home.join(".local/state/babylon/upkeep/live.log"));
     assert!(logged.expect("the log").contains("run 3 passed"));
 }
+
+/// A program run by `sh`, in a folder that exists.
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]).stdin(Stdio::null());
+    command
+}
+
+#[test]
+fn a_program_that_ends_during_the_last_wait_before_the_limit_has_exited() {
+    // Shorter than one look at the program, so the only look after the
+    // first comes at the limit itself.
+    let limit = Limit {
+        run: POLL / 2,
+        grace: Duration::from_secs(30),
+    };
+    let mut exited = 0;
+    for _ in 0..20 {
+        match run_within(&mut shell("exit 3"), limit).expect("sh runs") {
+            Ended::Exited(status) => {
+                assert_eq!(status.code(), Some(3));
+                exited += 1;
+            }
+            Ended::Stopped => {}
+        }
+    }
+    // Without the last look every one of these is stopped; a loaded
+    // machine may still be too slow to start `sh` for a few.
+    assert!(exited >= 10, "only {exited} of 20 were seen to exit");
+}
+
+#[test]
+fn the_grace_ends_as_soon_as_the_stopped_group_is_gone() {
+    let limit = Limit {
+        run: Duration::from_millis(300),
+        grace: Duration::from_secs(60),
+    };
+    let started = Instant::now();
+
+    let ended = run_within(&mut shell("exec sleep 120"), limit).expect("sh runs");
+
+    assert!(matches!(ended, Ended::Stopped));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}
+
+#[test]
+fn a_program_is_still_stopped_when_the_signals_cannot_be_sent() {
+    let limit = Limit {
+        run: Duration::from_millis(300),
+        grace: Duration::from_millis(300),
+    };
+    let started = Instant::now();
+
+    let ended = run_within_using(&mut shell("exec sleep 120"), limit, "/nonexistent/kill")
+        .expect("sh runs");
+
+    assert!(matches!(ended, Ended::Stopped));
+    assert!(started.elapsed() < Duration::from_secs(20));
+}

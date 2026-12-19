@@ -49,7 +49,8 @@ When `rustup` is installed for the first time, its installer also adds one line,
 | `just bench` | Measures the no-op hook against the committed baseline and fails on a regression (see [Reading the benchmark output](#reading-the-benchmark-output)). |
 | `just bench-baseline` | Records the current measurements as the new baseline. Run it only when a change to the hook's cost is deliberate, then commit the file. |
 | `just live` | Runs the live suite against the installed Claude Code. It costs tokens, so `just check` never runs it (see [The live suite](#the-live-suite)). |
-| `just install` | Builds a release, runs `just check` and the instructions-and-memory part of the performance gate, then runs `target/release/babylon install` (see [Installing and uninstalling](#installing-and-uninstalling)). Any step failing stops the rest. It does not gate on time. |
+| `just install` | Builds a release, runs `just check` and the instructions-and-memory part of the performance gate, then runs `target/release/babylon install --launchd`, which also loads the upkeep job (see [Installing and uninstalling](#installing-and-uninstalling)). Any step failing stops the rest. It does not gate on time. |
+| `just uninstall` | Runs `~/.local/bin/babylon uninstall --launchd`: unloads the upkeep job, then removes everything install added. |
 
 Run `just` on its own to list the recipes.
 
@@ -67,6 +68,8 @@ Agents run these; the owner never has to ([ADR 0016](docs/adr/0016-operated-by-a
 | Points the *stable symlinks* at them | `~/.local/bin/babylon`, `~/.local/bin/statusline` | A symlink is a small file that names another file. Each is switched in one step, so it is never missing. |
 | Writes the *install record* | `~/.local/state/babylon/install.toml` | Which checkout holds the registry (the main checkout, even when the build was made in a worktree), which release is installed, and its version. |
 | Registers the hooks | `~/.claude/settings.json` | Adds one entry to `PreToolUse` and one to `SessionStart` that run `~/.local/bin/babylon hook`. The command is written exactly like that, with the `~`, on every machine: Claude Code runs a hook command through a shell, and the shell reads `~` as the home directory. Nothing in the settings names the home directory, so they stay right if it is renamed. |
+| Writes the *upkeep job file* | `~/Library/LaunchAgents/dev.babylon.upkeep<home>.plist` | The launchd job that starts upkeep (see [Upkeep](#upkeep)). It holds absolute paths for this home and checkout, since launchd expands no `~`, and its name holds the home's path, so a scratch home's job can never be the owner's. An unchanged file is not written again. A job file that cannot be written is a warning: the hooks are what matters, and `babylon doctor` reports it. |
+| Loads the job, with `--launchd` only | launchd | Tells launchd about the job, unloading an older one first, and prints whether it was loaded. Only `just install` passes `--launchd`; a plain `babylon install`, as every test and the live suite's scratch installs run it, starts no `launchctl`. A job that cannot be loaded is a warning too. |
 
 These places are fixed; no environment variable moves them. Babylon manages `~/.claude/settings.json` and no other settings file: when `CLAUDE_CONFIG_DIR` is set, which makes Claude Code keep its settings in another folder, both commands refuse and change nothing.
 
@@ -74,7 +77,7 @@ The settings file is edited as text, a few lines at a time, so everything else i
 
 Claude Code and other programs may rewrite the settings at any moment, and they do not wait for Babylon. Babylon therefore reads the file again just before it replaces it, and starts over if it changed. A settings file that exists but is empty, or is not valid JSON, is taken for a file another program is in the middle of writing, never for "no settings": Babylon reads it again for up to a second, then refuses and changes nothing. A file that is meant to hold no settings holds `{}`. A missing file is created.
 
-`babylon uninstall` takes the hook entries out of the settings first, then removes the symlinks, the releases and the install record. The settings end up as they would have been without Babylon, with one limit: Babylon removes a `hooks` section, or an event's list, that its own entry leaves empty, so settings that started as `{"hooks": {}}` or `{"hooks": {"PreToolUse": []}}`, or with no file at all, end up as `{}`. If the entries cannot be removed (the settings file is not valid JSON, say), it stops there and the binaries stay, because a hook entry that names a missing program blocks every tool call.
+`babylon uninstall` takes the hook entries out of the settings first, then removes the upkeep job file, the symlinks, the releases and the install record, and prints a line for each thing it removed. With `--launchd`, which `just uninstall` passes, it first asks launchd to unload the job. Without it, it starts no program: when it removed a job file, or `just install` had loaded the job, it prints the `launchctl bootout` command that unloads it, since launchd loads every file in `~/Library/LaunchAgents` at login by itself and may have the job loaded until the next one (with the job file gone, launchd drops the job then). The settings end up as they would have been without Babylon, with one limit: Babylon removes a `hooks` section, or an event's list, that its own entry leaves empty, so settings that started as `{"hooks": {}}` or `{"hooks": {"PreToolUse": []}}`, or with no file at all, end up as `{}`. If the entries cannot be removed (the settings file is not valid JSON, say), it stops there and the binaries stay, because a hook entry that names a missing program blocks every tool call.
 
 A project's own `.claude/settings.json` or `.claude/settings.local.json` can hold a managed hook entry too: a handler whose command is exactly `~/.local/bin/babylon hook`. Install never edits those files; it warns about each one, because the hook would then run twice. Uninstall takes the entry out of each of them as well, with the same edit and the same check as for your own settings, before it removes anything else: left behind, the entry would name a program that is gone, and block every tool call in that project. It prints a line for each file it changed, with where the copy of the file as it was is kept (`~/.local/state/babylon/claude-settings.backup.<checksum>.json`). It looks in the checkout and in every project the registry gives. If one of those files cannot be edited safely (it is read-only, or is not valid JSON, even after a second's wait for a program that may be writing it), uninstall names it and changes nothing: put the file right or delete it, and run uninstall again. If the install record or the registry cannot be read, uninstall searches what it still can (each release keeps a copy of the record, and the last-known-good snapshot stands in for the registry), warns about what it could not search, and goes on.
 
@@ -102,11 +105,38 @@ That needs the current binary to start. If `~/.local/bin/babylon` cannot start, 
 <checkout>/target/release/babylon uninstall
 ```
 
-The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the two entries whose `command` is `~/.local/bin/babylon hook`, one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`.
+Either one also removes the upkeep job file. Add `--launchd` to unload the job as well; without it, uninstall prints the `launchctl bootout` command to paste whenever it removed a job file or `just install` had loaded the job: launchd loads the job file at login by itself, so the job may be loaded even when nothing asked it to. A broken `babylon` started by the job harms nothing: upkeep only runs the live suite and records the result, and a `babylon` that cannot start does neither.
+
+The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the two entries whose `command` is `~/.local/bin/babylon hook`, one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`. Then unload the upkeep job and delete its file:
+
+```sh
+launchctl bootout gui/$(id -u)/<label>
+rm ~/Library/LaunchAgents/dev.babylon.upkeep*.plist
+```
+
+where `<label>` is the job file's name without `.plist`.
 
 Install and rollback both write a new *installation identity* into the install record each time they change which release is active ([ADR 0009](docs/adr/0009-live-config-with-last-known-good-registry.md)): the release's name, a dot and a number used once. State Babylon keeps between runs, such as the last-known-good registry snapshot, carries it, so state from before an install or rollback is never valid after it, even when the same release becomes active again. A hook also checks that the identity names the release it runs from, and trusts no kept state otherwise. If the registry is already broken when you roll back, the snapshot belongs to the release you left, so rollback carries it over: the release you roll back to checks the registry the snapshot holds by its own rules, and if that registry passes, it becomes the snapshot of the rolled-back release and the hooks keep answering from it. If it does not pass (a newer release may accept a registry an older one rejects), or there is no snapshot, nothing is carried over, the hooks block, and rollback's warning names the two ways out, neither of which your agent can take, because its tools are blocked: repair `config/projects.toml` in the checkout from a terminal outside the agent, or run `~/.local/bin/babylon uninstall`.
 
 Install keeps the release that was active as the previous one only if it still starts (it must answer `--version`). Installing a fix over a broken release therefore leaves `babylon-previous` on the last release that worked.
+
+## Upkeep
+
+Upkeep keeps the installed Babylon verified without anyone running a command ([ADR 0019](docs/adr/0019-upkeep-runs-from-a-launchd-job.md)). `babylon upkeep` runs [the live suite](#the-live-suite) whenever the installed release or the Claude Code version changed, and records the result. It never installs.
+
+**What starts it:** a launchd job that `babylon install` writes and `just install` loads. launchd starts `~/.local/bin/babylon upkeep` when anything in `~/.local/bin` changes, which is every Claude Code update and every Babylon install or rollback, since each replaces a symlink there; when the checkout's `.git/logs/HEAD` grows, which is every commit, checkout or merge in it; at login; and every six hours, so a pair that failed while the machine was offline is tried again.
+
+**What it does and costs:** most runs find nothing new and end at once. When the pair is new, it runs the suite in a fresh clone of the installed commit, which takes minutes, almost all of it building, and costs about a third of a cent in tokens. It also works out whether the checkout's commit changes anything that is compiled, so a documentation commit raises no `installed-build` notice. A pair that passed is never run again; one that failed is run again after six hours.
+
+**Where to look:**
+- The upkeep record: `~/.local/state/babylon/upkeep.toml`.
+- The suite's log of the last run: `~/.local/state/babylon/upkeep/live.log`.
+- The job's own output, one line per run that launchd started, appended: `~/.local/state/babylon/upkeep/job.log`.
+- The job file: `~/Library/LaunchAgents/dev.babylon.upkeep<home>.plist`. `babylon doctor`'s `upkeep-job` check fails when it is missing or is not what install would write, at session start too, and in `doctor` also when launchd does not have it loaded. The fix is `just install`.
+
+**Forcing a run:** an agent runs `~/.local/bin/babylon upkeep --now`. It runs the suite even for a pair that failed less than six hours ago, and prints one line saying what it did.
+
+**Signing in:** the suite's headless Claude Code sessions sign in only when `USER` is set. launchd sets it, and `LOGNAME`, for a job in the login session, so the job file sets only `HOME`, the home it was written for. Upkeep finds everything under `HOME`, so a job only ever acts on its own home.
 
 ## The live suite
 
@@ -126,7 +156,7 @@ The tests in `just check` run `babylon` against recorded Claude Code payloads. O
 
 **Accepted limit:** the 20 minutes are kept by upkeep itself. An upkeep that is killed (at logout, say) leaves its suite running with nothing to stop it at 20 minutes; only `cargo-nextest`'s own limit of fifteen minutes a case still applies. A second upkeep started meanwhile may run the suite alongside it. Neither is guarded against.
 
-**What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent and takes about 15 seconds; the sessions run in parallel.
+**What it costs:** each session uses the cheapest model (Haiku), a one-line system prompt and only the Bash tool, and is capped at $0.05. A whole run costs about a third of a cent. The sessions run in parallel and take about 15 seconds together once the suite is built: `just live` in a checkout that is already built takes that long, while an upkeep run builds its fresh clone first and takes minutes.
 
 **What it leaves alone:** the sessions load no user-level settings (`--setting-sources project`), so none of your own hooks run, and no MCP servers, save no transcript and write no memory. Your `~/.claude/settings.json` is never read or written. Claude Code still signs in as usual, so the sessions keep your real `HOME`; the cases that need an installed Babylon run `babylon install` into a scratch home and reach it with a hook command that sets `HOME` to it first. Scratch folders go in the system's temporary folder; a failing case keeps its folder and prints where it is.
 
@@ -219,7 +249,7 @@ crates/babylon/       the babylon binary
 crates/statusline/    the statusline binary
 crates/babylon/benches/ the performance gate (hook.rs) and its committed baseline.toml
 config/projects.toml  the registry: projects outside ~/Projects, overrides, ignored folders
-justfile              setup, check, fmt, lint, test, build, bench and install recipes
+justfile              setup, check, fmt, lint, test, build, bench, install and uninstall recipes
 lefthook.yml          the pre-commit and commit-msg checks
 scripts/setup.sh      what `just setup` runs
 scripts/check-*.sh    the glossary and commit message checks
