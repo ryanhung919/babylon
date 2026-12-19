@@ -1164,6 +1164,10 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
     let done = AtomicBool::new(false);
 
     std::thread::scope(|scope| {
+        // The scope ends only when the watcher does, and the watcher only
+        // when `done` is set. Without this guard an install that fails
+        // below would leave the test waiting for ever.
+        let finish = Finish(&done);
         let watcher = scope.spawn(|| {
             let mut looks = 0u64;
             while !done.load(Ordering::Relaxed) {
@@ -1181,7 +1185,7 @@ fn the_stable_symlink_is_never_missing_while_builds_replace_each_other() {
             home.release_build(&machine.checkout, &format!("statusline {round}\n"));
             ok(machine.install());
         }
-        done.store(true, Ordering::Relaxed);
+        drop(finish);
         watcher
             .join()
             .expect("the watcher saw the symlink every time");

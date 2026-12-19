@@ -927,6 +927,16 @@ fn watch_snapshot(path: PathBuf, stop: Arc<AtomicBool>) -> thread::JoinHandle<us
     })
 }
 
+/// Sets `stop` when dropped, so the watcher and the workers end on every
+/// way out of a test, a failed assertion included, and never outlive it.
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runs hooks from `workers` threads until `stop`, each checking that the
 /// hook answered in silence. Returns how many ran.
 fn run_hooks(
@@ -964,6 +974,7 @@ fn concurrent_hooks_leave_whole_snapshots_and_end_on_the_last_registry() {
     replace_registry(&checkout, &generation(0));
     let home = Arc::new(home);
     let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Stop(Arc::clone(&stop));
     let watcher = watch_snapshot(home.join(SNAPSHOT), Arc::clone(&stop));
     let workers = run_hooks(&home, 8, &stop);
 
@@ -971,7 +982,7 @@ fn concurrent_hooks_leave_whole_snapshots_and_end_on_the_last_registry() {
         replace_registry(&checkout, &generation(number));
         thread::sleep(Duration::from_millis(10));
     }
-    stop.store(true, Ordering::Relaxed);
+    drop(stopping);
     let runs: usize = workers.into_iter().map(|w| w.join().expect("worker")).sum();
     let reads = watcher.join().expect("watcher");
     assert!(runs > 60, "only {runs} hooks ran");
@@ -996,6 +1007,7 @@ fn hooks_reading_the_snapshot_never_see_one_half_written() {
     assert_silent(&read_hook(&home, "Elsewhere/unrelated"), "first snapshot");
     let home = Arc::new(home);
     let stop = Arc::new(AtomicBool::new(false));
+    let stopping = Stop(Arc::clone(&stop));
     let watcher = watch_snapshot(home.join(SNAPSHOT), Arc::clone(&stop));
     let workers = run_hooks(&home, 8, &stop);
 
@@ -1005,7 +1017,7 @@ fn hooks_reading_the_snapshot_never_see_one_half_written() {
         replace_registry(&checkout, BROKEN);
         thread::sleep(Duration::from_millis(8));
     }
-    stop.store(true, Ordering::Relaxed);
+    drop(stopping);
     let runs: usize = workers.into_iter().map(|w| w.join().expect("worker")).sum();
     watcher.join().expect("watcher");
     assert!(runs > 40, "only {runs} hooks ran");
