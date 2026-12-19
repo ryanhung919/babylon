@@ -264,9 +264,6 @@ fn edit_registry(
         }
         let planned = plan(&file)?;
         file.check_edit(&planned, roots.home)?;
-        // The lock on this folder means no other edit is running, so every
-        // temporary file in it is one a killed run left.
-        files::clear_earlier_leftovers(&file.target);
         let replaced = files::replace(&file.target, file.text.as_bytes(), planned.text.as_bytes())?;
         if replaced {
             return Ok(());

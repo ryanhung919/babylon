@@ -197,20 +197,6 @@ fn clear_leftovers(folder: &Path, name: &str) {
     sweep(folder, &format!(".{name}.babylon-"));
 }
 
-/// Deletes the temporary files a killed `babylon add` or `babylon rm` of an
-/// earlier build left beside the file `target`: those builds named them
-/// `.<name>.<process ID>.tmp`, without the `babylon-` every write here
-/// uses. Only the registry's own folder holds such files, so only the
-/// registry edit calls this, holding its lock. Best effort.
-pub fn clear_earlier_leftovers(target: &Path) {
-    if let Ok(name) = file_name(target) {
-        sweep(
-            target.parent().unwrap_or(Path::new("/")),
-            &format!(".{name}."),
-        );
-    }
-}
-
 /// Deletes each file in `folder` named `prefix`, then a process ID, then
 /// `.tmp`.
 fn sweep(folder: &Path, prefix: &str) {

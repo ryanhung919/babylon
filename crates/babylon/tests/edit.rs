@@ -1666,10 +1666,10 @@ fn an_edit_clears_temporary_files_left_by_killed_runs() {
         // What two killed runs left: half a registry each, one of them
         // read-only as a registry kept read-only would leave it.
         let left = home.write(
-            "Projects/babylon/config/.projects.toml.4242.tmp",
+            "Projects/babylon/config/.projects.toml.babylon-4242.tmp",
             "projects_ro",
         );
-        let left_read_only = home.write("Projects/babylon/config/.projects.toml.7.tmp", "");
+        let left_read_only = home.write("Projects/babylon/config/.projects.toml.babylon-7.tmp", "");
         fs::set_permissions(&left_read_only, fs::Permissions::from_mode(0o444)).expect("set mode");
         // Not Babylon's temporary files, whatever they are.
         let unrelated = [
@@ -1679,7 +1679,7 @@ fn an_edit_clears_temporary_files_left_by_killed_runs() {
                 "someone's",
             ),
             home.write(
-                "Projects/babylon/config/.hooks.toml.4242.tmp",
+                "Projects/babylon/config/.hooks.toml.babylon-4242.tmp",
                 "another file's",
             ),
         ];
@@ -1741,7 +1741,7 @@ fn an_edit_replaces_a_temporary_file_a_killed_run_left_under_its_own_process_id(
     // The shell writes the file a killed run would have left under its
     // process ID, then becomes babylon under that same ID.
     let leave_a_temporary_file =
-        "printf 'projects_ro' > \"$HOME/Projects/babylon/config/.projects.toml.$$.tmp\"";
+        "printf 'projects_ro' > \"$HOME/Projects/babylon/config/.projects.toml.babylon-$$.tmp\"";
     let before: Vec<PathBuf> = home.files().into_keys().collect();
 
     let out = home
@@ -1768,8 +1768,9 @@ fn beside_a_symlinked_registry_an_edit_clears_leftover_temporary_files_too() {
     home.git_repo("Work/argus");
     let real = home.write("dotfiles/projects.toml", ROOT_ONLY);
     let link = home.symlink(&real, "Projects/babylon/config/projects.toml");
-    let another_runs = home.write("dotfiles/.projects.toml.4242.tmp", "projects_ro");
-    let leave_a_temporary_file = "printf 'projects_ro' > \"$HOME/dotfiles/.projects.toml.$$.tmp\"";
+    let another_runs = home.write("dotfiles/.projects.toml.babylon-4242.tmp", "projects_ro");
+    let leave_a_temporary_file =
+        "printf 'projects_ro' > \"$HOME/dotfiles/.projects.toml.babylon-$$.tmp\"";
 
     let out = home
         .babylon_after(leave_a_temporary_file, ["add", "Work/argus"])
