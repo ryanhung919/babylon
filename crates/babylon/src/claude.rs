@@ -384,7 +384,7 @@ mod tests {
 
     /// The registrations the spec asks for, written out by hand. What
     /// install writes into Claude's settings from them is in
-    /// `tests/install.rs`.
+    /// `tests/install/`.
     #[test]
     fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_session_start_as_lifecycle()
      {
