@@ -503,15 +503,10 @@ fn field<'a>(text: &'a str, name: &str) -> Option<(&'a str, &'a str)> {
     text.strip_prefix(name)?.split_once('\n')
 }
 
-/// FNV-1a, 64 bits: a short, well-known checksum. It only has to catch a
-/// damaged file, not resist tampering.
+/// The snapshot's checksum. It only has to catch a damaged file, not
+/// resist tampering.
 fn fnv1a64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
+    files::fnv1a64(bytes)
 }
 
 #[cfg(test)]

@@ -128,6 +128,17 @@ pub fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
+/// FNV-1a, 64 bits: a short, well-known checksum. It tells one text from
+/// another; it does not resist tampering.
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 /// Where `path` really is when it is a symlink, or a chain of them: the
 /// path of the file at the end, which need not exist. A path that is not a
 /// symlink comes back as it is. Writing beside the result, and renaming

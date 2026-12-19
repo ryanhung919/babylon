@@ -612,8 +612,8 @@ fn project_settings(context: &Context) -> Vec<Problem> {
                     user.display()
                 ),
                 format!(
-                    "delete Babylon's hook entries from {shown}; `babylon install` and \
-                     `uninstall` only ever edit {}",
+                    "delete Babylon's hook entries from {shown}; `babylon install` only ever \
+                     registers them in {}",
                     user.display()
                 ),
             ));

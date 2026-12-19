@@ -29,7 +29,8 @@
 //! the install record they need are in place. Uninstall removes the hook
 //! entries first, and stops if it cannot: a hook entry naming a binary that
 //! is gone would block every tool call (ADR 0005). For the same reason it
-//! removes nothing while a project's own settings still register the hook.
+//! takes the managed hook entries out of the projects' own settings files
+//! too, and removes nothing when one of those files cannot be edited.
 //!
 //! A broken `babylon` blocks every tool call too, so a new build becomes
 //! the active release only in a way that can be undone by one command:
@@ -143,6 +144,15 @@ impl Layout {
             self_test: state.join("self-test"),
             state,
         }
+    }
+
+    /// Where the copy of a project's settings file is kept before
+    /// uninstall takes a managed hook entry out of it: one name for each
+    /// file, made from a checksum of its path.
+    fn project_settings_backup(&self, settings: &Path) -> PathBuf {
+        let checksum = files::fnv1a64(settings.as_os_str().as_encoded_bytes());
+        self.state
+            .join(format!("claude-settings.backup.{checksum:016x}.json"))
     }
 
     /// What stands at a stable symlink's path.
@@ -865,7 +875,9 @@ fn previous_release(layout: &Layout) -> Result<(String, String), String> {
     Ok((release, version))
 }
 
-/// Runs `babylon uninstall` and returns the line to print.
+/// Runs `babylon uninstall` and returns what to print: a line for each
+/// project settings file it took a managed hook entry out of, then the
+/// result.
 pub fn uninstall(home: &Path) -> Result<String, String> {
     check_settings_location(home)?;
     let layout = Layout::new(home);
@@ -882,37 +894,47 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     if !installed {
         return Ok("babylon is not installed: nothing to remove\n".to_string());
     }
-    // Another settings file that registers the hook would be left naming a
-    // program that is gone, and Claude Code blocks a tool call when an
-    // enforcement hook's program is missing (ADR 0005). Babylon edits only
-    // the user-level file, so it stops here, before anything is changed.
-    // The install record names the checkout that says where the projects
-    // are; when it is unreadable there is nowhere to look.
-    let folders = checkout::locate_installed(home)
-        .map(|checkout| project_folders(&checkout, home))
-        .unwrap_or_default();
-    let elsewhere = settings::registered_elsewhere(home, &folders);
-    if !elsewhere.is_empty() {
-        let mut problem = "nothing was uninstalled, because these settings files still register \
-                           Babylon's hook, and Claude Code blocks tool calls on a hook entry \
-                           whose program is gone:\n"
-            .to_string();
-        for file in &elsewhere {
-            problem.push_str(&format!(
-                "  {} ({})\n",
-                file.path.display(),
-                file.events.join(", ")
-            ));
-        }
-        problem.push_str("remove the entry from each, then run `babylon uninstall` again");
-        return Err(problem);
+    // A project's own settings file that holds a managed hook entry would
+    // be left naming a program that is gone, and Claude Code blocks a tool
+    // call when an enforcement hook's program is missing (ADR 0005). A
+    // handler whose command is exactly the managed one is Babylon's
+    // wherever it stands (ADR 0008), so uninstall takes it out of those
+    // files too. First it checks that every file can be edited: one that
+    // cannot stops uninstall here, before anything is changed.
+    let search = Search::run(home, &layout);
+    settings::check_unregistrable(home)?;
+    let elsewhere = settings::removable_elsewhere(home, &search.folders).map_err(|problem| {
+        format!(
+            "{problem}; nothing was uninstalled. That file may hold a managed hook entry, and \
+             Claude Code blocks tool calls on a hook entry whose program is gone: put the file \
+             right or delete it, then run `babylon uninstall` again"
+        )
+    })?;
+    for warning in &search.unsearched {
+        eprintln!("babylon: warning: {warning}");
     }
 
     files::create_folder(&layout.state, 0o700)?;
     let _lock = Lock::take(&layout.state)?;
-    // The hook entries go first. If they cannot be removed, the binaries
-    // they run stay.
-    settings::unregister(home, &layout.settings_backup)?;
+    // The hook entries go first, the projects' before the user-level ones.
+    // If any cannot be removed, the binaries they run stay.
+    let mut report = String::new();
+    for file in &elsewhere {
+        let backup = layout.project_settings_backup(&file.path);
+        let outcome = settings::unregister_at(&file.path, &backup)
+            .map_err(|problem| stopped_after(problem, &report))?;
+        // Another program may have taken the entry out since the check.
+        if outcome.rewritten {
+            report.push_str(&format!(
+                "removed the managed hook entry from {} ({}); the file as it was is kept at {}\n",
+                file.path.display(),
+                file.events.join(", "),
+                backup.display()
+            ));
+        }
+    }
+    settings::unregister(home, &layout.settings_backup)
+        .map_err(|problem| stopped_after(problem, &report))?;
     for name in STABLE_SYMLINKS {
         let link = layout.bin.join(name);
         match layout.stable_symlink(name)? {
@@ -930,7 +952,90 @@ pub fn uninstall(home: &Path) -> Result<String, String> {
     removed(&record, fs::remove_file(&record))?;
     let snapshot = projects::snapshot_path(home);
     removed(&snapshot, fs::remove_file(&snapshot))?;
-    Ok("uninstalled babylon\n".to_string())
+    Ok(report + "uninstalled babylon\n")
+}
+
+/// The error of an uninstall that could not take the hook entries out of
+/// a settings file after `report` says it had edited others. The check
+/// before the first edit makes this rare: the file changed in between.
+fn stopped_after(problem: String, report: &str) -> String {
+    if report.is_empty() {
+        return problem;
+    }
+    format!(
+        "{problem}\nuninstall stopped there, with Babylon still installed. Before that it:\n\
+         {report}run `babylon uninstall` again once that file is put right"
+    )
+}
+
+/// Where `babylon uninstall` looks for project settings files that hold a
+/// managed hook entry.
+struct Search {
+    /// The folders to look in: Babylon's checkout and every project.
+    folders: Vec<PathBuf>,
+    /// What could not be searched, one warning each. Uninstall goes on
+    /// without it: it is the command that recovers a broken machine, so a
+    /// damaged install record or registry must not stop it.
+    unsearched: Vec<String>,
+}
+
+impl Search {
+    /// Finds the folders with what is still readable. The install record
+    /// names the checkout; when it cannot be read, each release's own copy
+    /// of it does. The checkout's registry says where the projects are;
+    /// when it cannot be used, the last-known-good snapshot does (ADR
+    /// 0009).
+    fn run(home: &Path, layout: &Layout) -> Search {
+        let by_hand = format!(
+            "if a project's .claude/settings.json or .claude/settings.local.json runs `{}`, \
+             remove that entry by hand",
+            settings::MANAGED_COMMAND
+        );
+        let record = checkout::record_path(home);
+        let mut checkouts: Vec<PathBuf> = checkout::recorded_in(&record).into_iter().collect();
+        if checkouts.is_empty() {
+            let mut releases: Vec<PathBuf> = fs::read_dir(&layout.releases)
+                .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+                .unwrap_or_default();
+            releases.sort();
+            for release in releases {
+                if let Some(checkout) = checkout::recorded_in(&release.join(RELEASE_RECORD))
+                    && !checkouts.contains(&checkout)
+                {
+                    checkouts.push(checkout);
+                }
+            }
+        }
+        let mut search = Search {
+            folders: Vec::new(),
+            unsearched: Vec::new(),
+        };
+        if checkouts.is_empty() {
+            search.unsearched.push(format!(
+                "Babylon's checkout could not be found (there is no usable install record at \
+                 {}, and no release holds a copy of one), so no project's settings file was \
+                 searched for a managed hook entry; {by_hand}",
+                record.display()
+            ));
+        }
+        // The identity as written is enough here: a snapshot only adds
+        // folders to look in, it decides nothing.
+        let installation = checkout::recorded_identity_in(&record);
+        for checkout in checkouts {
+            search.folders.push(checkout.clone());
+            match Projects::load(&checkout, home, SnapshotUse::read(installation.as_deref())) {
+                Ok(projects) => search
+                    .folders
+                    .extend(projects.projects.into_iter().map(|project| project.path)),
+                Err(problem) => search.unsearched.push(format!(
+                    "the projects could not be found ({problem}), so only {} was searched for \
+                     settings files that hold a managed hook entry; {by_hand}",
+                    checkout.display()
+                )),
+            }
+        }
+        search
+    }
 }
 
 /// Turns the result of removing `path` into this module's error. Already

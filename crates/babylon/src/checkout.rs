@@ -238,11 +238,6 @@ pub fn locate(home: &Path, dev_override: Option<&Path>) -> Result<Located, Strin
     find(home, dev_override, true)
 }
 
-/// Returns the canonical checkout named by the install record.
-pub fn locate_installed(home: &Path) -> Result<PathBuf, String> {
-    locate_installation(home).map(|located| located.checkout)
-}
-
 /// Returns the canonical checkout and installation identity named by the
 /// install record, for a hook. Hooks never honour the development override,
 /// so the error does not suggest setting it.

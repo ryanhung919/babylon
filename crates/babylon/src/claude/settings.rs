@@ -653,23 +653,63 @@ pub fn register(home: &Path, backup: &Path) -> Result<Outcome, String> {
     {
         files::create_folder(folder, 0o755)?;
     }
-    edit(home, backup, plan_register)
+    edit(&path, backup, plan_register)
 }
 
 /// Removes every managed hook entry from the user-level settings.
 pub fn unregister(home: &Path, backup: &Path) -> Result<Outcome, String> {
-    edit(home, backup, plan_unregister)
+    edit(&user_settings(home), backup, plan_unregister)
+}
+
+/// Removes every managed hook entry from the settings file at `path`, one
+/// that [`removable_elsewhere`] found, with the same edit and the same
+/// check as [`unregister`]. `backup` receives the file as it was. The
+/// caller holds Babylon's lock.
+pub fn unregister_at(path: &Path, backup: &Path) -> Result<Outcome, String> {
+    edit(path, backup, plan_unregister)
+}
+
+/// Checks, without changing anything, that [`unregister`] would be able to
+/// edit the user-level settings.
+pub fn check_unregistrable(home: &Path) -> Result<(), String> {
+    removable_at(&user_settings(home)).map(drop)
+}
+
+/// Checks, without changing anything, that every managed hook entry could
+/// be taken out of the settings file at `path`, and returns the events
+/// that have one: none when there is no file, or nothing of Babylon's in
+/// it.
+///
+/// A file that is not whole JSON is waited for, as an edit would, and then
+/// refused: it may be on its way to holding an entry, so it is never taken
+/// for a file without one.
+fn removable_at(path: &Path) -> Result<Vec<String>, String> {
+    when_whole(|not_whole| {
+        let target = files::follow_symlinks(path)?;
+        let seen = files::read(&target)?;
+        let original = whole(seen.as_deref()).inspect_err(|_| *not_whole = true)?;
+        let plan = plan_unregister(original, MANAGED_COMMAND)?;
+        if seen
+            .as_deref()
+            .is_some_and(|bytes| bytes != plan.text.as_bytes())
+        {
+            files::check_writable(&target)?;
+        }
+        // `whole` has parsed this text once already.
+        let settings = serde_json::from_str::<Value>(original).unwrap_or(Value::Null);
+        Ok(events_in(&settings))
+    })
+    .map_err(|problem| about(path, problem))
 }
 
 fn edit(
-    home: &Path,
+    path: &Path,
     backup: &Path,
     plan: fn(&str, &str) -> Result<Plan, String>,
 ) -> Result<Outcome, String> {
-    let path = user_settings(home);
     let mut duplicates = 0;
     let updated = when_whole(|not_whole| {
-        files::update(&path, backup, |bytes| {
+        files::update(path, backup, |bytes| {
             // An error here stops `update` before it writes anything, so a
             // file that is not whole never reaches the backup.
             let original = whole(bytes).inspect_err(|_| *not_whole = true)?;
@@ -680,7 +720,7 @@ fn edit(
             Ok((!unchanged).then_some(planned.text))
         })
     })
-    .map_err(|problem| about(&path, problem))?;
+    .map_err(|problem| about(path, problem))?;
     Ok(Outcome {
         rewritten: updated == Updated::Rewritten,
         duplicates,
@@ -697,8 +737,14 @@ pub fn registered_events(path: &Path) -> Vec<String> {
     let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
         return Vec::new();
     };
+    events_in(&settings)
+}
+
+/// The events that have a managed hook entry in parsed settings, each
+/// once, in the order written.
+fn events_in(settings: &Value) -> Vec<String> {
     let mut events: Vec<String> = Vec::new();
-    for (event, ..) in managed_in(&settings, MANAGED_COMMAND) {
+    for (event, ..) in managed_in(settings, MANAGED_COMMAND) {
         if !events.iter().any(|known| known == event) {
             events.push(event.to_string());
         }
@@ -726,6 +772,25 @@ pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> 
         }
     }
     found
+}
+
+/// The project settings files in `folders` that hold a managed hook entry,
+/// for `babylon uninstall`, which takes the entries out: a handler whose
+/// command is exactly the managed one is Babylon's wherever it stands
+/// (ADR 0008).
+///
+/// Unlike [`registered_elsewhere`] this never guesses. A file that cannot
+/// be read as settings, or could not be edited safely, is an error naming
+/// it, and the caller changes nothing.
+pub fn removable_elsewhere(home: &Path, folders: &[PathBuf]) -> Result<Vec<Elsewhere>, String> {
+    let mut found = Vec::new();
+    for path in project_files(home, folders) {
+        let events = removable_at(&path)?;
+        if !events.is_empty() {
+            found.push(Elsewhere { path, events });
+        }
+    }
+    Ok(found)
 }
 
 /// Every project settings file in `folders` that exists, each once, leaving
