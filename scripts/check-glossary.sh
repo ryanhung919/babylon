@@ -4,7 +4,8 @@
 # instead. Run it through `just lint`.
 #
 # The avoided terms are read from GLOSSARY.md itself: every `_Avoid_:` line,
-# paired with the `**Term**:` above it. A term added to the glossary is
+# paired with the `**Term**:` above it (its definition may follow on the
+# same line), with backticks, asterisks and surrounding quotes dropped. A term added to the glossary is
 # checked from then on without changing this script. A match is the whole
 # phrase, whatever its case.
 #
@@ -27,8 +28,8 @@ exempt() {
     exemptions+="$1"$'\t'"$2"$'\n'
 }
 # The reason is the third argument: it is documentation, not used.
-exempt 'Babylon hook' 'babylon hook' \
-    'the `babylon hook` command, always in lower case; the phrase in prose starts with a capital and is still caught'
+exempt 'Babylon hook' '`babylon hook[^`]*`|/babylon hook|^babylon hook:|"babylon hook[ :"]|babylon hook"' \
+    'the `babylon hook` command as code: in backticks, at the end of a path, as the prefix of its messages on stderr, and at the start or end of a string literal (a command line, or a message about the command). Elsewhere the phrase is prose, in either case, and is caught'
 exempt 'Workspace' 'workspace = true' \
     "Cargo's workspace inheritance in Cargo.toml"
 exempt 'home' '.*' 'the home directory and $HOME, which every path is built from'
@@ -61,26 +62,36 @@ exempt 'parser' '.*' "a file format's parser, such as the toml crate's"
 table="$(
     awk -F '\t' '
         FNR == NR { allowed[tolower($1)] = $2; next }
-        /^\*\*.+\*\*:[[:space:]]*$/ {
+        /^\*\*[^*]+\*\*:/ {
             term = $0
             sub(/^\*\*/, "", term)
-            sub(/\*\*:[[:space:]]*$/, "", term)
+            sub(/\*\*:.*$/, "", term)
             defined[tolower(term)] = 1
             terms++
             next
         }
         /^_Avoid_:/ {
+            avoids++
             line = $0
             sub(/^_Avoid_:/, "", line)
             count = split(line, phrases, ",")
             for (i = 1; i <= count; i++) {
                 phrase = phrases[i]
-                gsub(/^[[:space:]]+|[[:space:].]+$/, "", phrase)
+                gsub(/[`*]/, "", phrase)
+                # Spaces, a closing full stop and the quotes around the
+                # phrase, straight or curly (as octal bytes), in any order.
+                do {
+                    before = phrase
+                    gsub(/^[[:space:]]+|[[:space:].]+$/, "", phrase)
+                    sub("^(\"|\047|\342\200\234|\342\200\230)", "", phrase)
+                    sub("(\"|\047|\342\200\235|\342\200\231)$", "", phrase)
+                } while (phrase != before)
                 if (phrase != "") { avoid[++n] = phrase; of[n] = term }
             }
         }
         END {
             if (terms == 0) { print "error: found no terms in GLOSSARY.md" > "/dev/stderr"; exit 1 }
+            if (avoids == 0) { print "error: found no _Avoid_: lines in GLOSSARY.md" > "/dev/stderr"; exit 1 }
             for (i = 1; i <= n; i++) {
                 key = tolower(avoid[i])
                 if (key in defined || allowed[key] == ".*") continue
