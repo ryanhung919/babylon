@@ -34,8 +34,7 @@ fmt-check:
 fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
-# Lint all crates and tests with clippy; any warning fails. Also fails on a
-# Rust file too big for an agent to read whole (file-size, below).
+# Lint all crates and tests with clippy, any warning failing, and check no Rust file is too big to read whole
 lint: file-size
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
