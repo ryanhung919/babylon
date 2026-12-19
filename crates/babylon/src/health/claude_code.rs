@@ -13,14 +13,12 @@
 //! while its suite is still running.
 
 use std::fs;
-use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::process::Command;
+use std::time::{Duration, SystemTime};
 
 use super::{Context, DOCTOR, Problem, find_program, problem, search_path};
+use crate::run_with_deadline::{self, Failure, Stream};
 use crate::upkeep::record::{self, Pair, Verdict};
 
 /// How long `claude --version` may take before `doctor` gives up on it.
@@ -128,55 +126,28 @@ fn version_from_program(home: &Path) -> Result<String, Problem> {
 
 /// The version `claude --version` prints, the first word of its output.
 /// One deadline covers both the program's run and the reading of its
-/// output: a `claude` that exits while a program it started still holds its
-/// standard output open would otherwise keep the read waiting for ever.
+/// output ([`run_with_deadline`]).
 pub fn version_of(claude: &Path) -> Result<String, String> {
     let shown = claude.display();
-    let mut child = Command::new(claude)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("cannot run {shown}: {error}"))?;
-    let started = Instant::now();
-    let too_slow = || {
-        format!(
+    let finished = run_with_deadline::run(
+        Command::new(claude).arg("--version"),
+        Stream::Stdout,
+        VERSION_DEADLINE,
+    )
+    .map_err(|failure| match failure {
+        Failure::Start(error) => format!("cannot run {shown}: {error}"),
+        Failure::Wait(error) => format!("cannot wait for {shown}: {error}"),
+        Failure::TooSlow => format!(
             "`{shown} --version` did not finish within {} seconds, or a program it started \
              kept its output open",
             VERSION_DEADLINE.as_secs()
-        )
-    };
-    // The output is read on a thread of its own, so the wait for it can
-    // end. A thread still waiting when `doctor` exits ends with it.
-    let (sender, output) = mpsc::channel();
-    if let Some(mut stdout) = child.stdout.take() {
-        thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stdout.read_to_string(&mut text);
-            let _ = sender.send(text);
-        });
+        ),
+    })?;
+    if !finished.status.success() {
+        return Err(format!("`{shown} --version` failed ({})", finished.status));
     }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < VERSION_DEADLINE => {
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(too_slow());
-            }
-            Err(error) => return Err(format!("cannot wait for {shown}: {error}")),
-        }
-    };
-    let left = VERSION_DEADLINE.saturating_sub(started.elapsed());
-    let output = output.recv_timeout(left).map_err(|_| too_slow())?;
-    if !status.success() {
-        return Err(format!("`{shown} --version` failed ({status})"));
-    }
-    output
+    finished
+        .text
         .split_whitespace()
         .next()
         .map(str::to_string)

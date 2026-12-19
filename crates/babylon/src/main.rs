@@ -14,6 +14,7 @@ mod install;
 mod json_edit;
 mod ls;
 mod projects;
+mod run_with_deadline;
 mod self_test;
 #[cfg(test)]
 mod testing;

@@ -20,17 +20,16 @@
 //! the stable symlinks.
 
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::job::{self, Job};
 use crate::files;
 use crate::health;
+use crate::run_with_deadline::{self, Failure, Stream};
 
 /// How long one run of `launchctl` may take.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -166,51 +165,26 @@ impl Launchd {
     }
 
     /// Runs `launchctl` with `args` for at most `deadline`. One deadline
-    /// covers the run and the reading of what it printed, as for `claude
-    /// --version` (`health::version_of`).
+    /// covers the run and the reading of what it printed
+    /// ([`run_with_deadline`]).
     fn run(&self, args: &[&str], deadline: Duration) -> Result<Ran, String> {
         let shown = format!("`launchctl {}`", args.join(" "));
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("cannot run {}: {error}", self.program.display()))?;
-        let started = Instant::now();
-        let too_slow = || {
-            format!(
+        let finished = run_with_deadline::run(
+            Command::new(&self.program).args(args),
+            Stream::Stderr,
+            deadline,
+        )
+        .map_err(|failure| match failure {
+            Failure::Start(error) => format!("cannot run {}: {error}", self.program.display()),
+            Failure::Wait(error) => format!("cannot wait for {shown}: {error}"),
+            Failure::TooSlow => format!(
                 "{shown} did not finish within {:.0} seconds",
                 deadline.as_secs_f64()
-            )
-        };
-        let (sender, said) = mpsc::channel();
-        if let Some(mut stderr) = child.stderr.take() {
-            thread::spawn(move || {
-                let mut text = Vec::new();
-                let _ = stderr.read_to_end(&mut text);
-                let _ = sender.send(String::from_utf8_lossy(&text).into_owned());
-            });
-        }
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() < deadline => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(too_slow());
-                }
-                Err(error) => return Err(format!("cannot wait for {shown}: {error}")),
-            }
-        };
-        let left = deadline.saturating_sub(started.elapsed());
-        let said = said.recv_timeout(left).map_err(|_| too_slow())?;
+            ),
+        })?;
         Ok(Ran {
-            success: status.success(),
-            said,
+            success: finished.status.success(),
+            said: finished.text,
         })
     }
 }
