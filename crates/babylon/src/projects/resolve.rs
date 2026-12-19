@@ -14,8 +14,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
-use super::manifest;
 use super::snapshot::{self, Source, Use};
+use super::{Roots, manifest};
 
 /// Answers "where does this path belong?" for any number of paths, from one
 /// reading of the registry.
@@ -100,8 +100,8 @@ impl Resolver {
     /// whether a compatible snapshot may stand in for a live registry that
     /// cannot be used (ADR 0009). Fails only when neither can be used; the
     /// error is one line.
-    pub fn load(checkout: &Path, home: &Path, snapshot: Use) -> Result<Resolver, String> {
-        let (registry, source) = snapshot::load(checkout, home, snapshot)?;
+    pub fn load(roots: Roots, snapshot: Use) -> Result<Resolver, String> {
+        let (registry, source) = snapshot::load(roots, snapshot)?;
         let listed = registry
             .entries
             .into_iter()
@@ -120,8 +120,8 @@ impl Resolver {
             ignore: registry.ignore,
             listed,
             symlinked_children: OnceCell::new(),
-            checkout: real_path(checkout),
-            checkout_common_dir: worktree_at(&real_path(checkout))
+            checkout: real_path(roots.checkout),
+            checkout_common_dir: worktree_at(&real_path(roots.checkout))
                 .map(|worktree| worktree.common_dir),
             source,
         })
@@ -407,7 +407,14 @@ mod tests {
         fs::create_dir_all(base.join("Elsewhere/other/.git")).expect("other repository");
         fs::create_dir_all(base.join("Projects")).expect("projects root");
 
-        let resolver = Resolver::load(&checkout, base, Use::LiveOnly).expect("registry loads");
+        let resolver = Resolver::load(
+            Roots {
+                checkout: &checkout,
+                home: base,
+            },
+            Use::LiveOnly,
+        )
+        .expect("registry loads");
         let inside = |path: &Path| resolver.in_checkout(&resolver.resolve(path));
 
         assert!(inside(&checkout));

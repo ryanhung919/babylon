@@ -40,7 +40,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::registry::{self, Registry};
-use super::{Manifests, Projects, is_git_repository, location};
+use super::{Manifests, Projects, Roots, is_git_repository, location};
 use crate::files::{self, Lock, Untaken};
 
 /// How many times an edit is planned again after another edit changed the
@@ -59,14 +59,13 @@ pub struct Added {
     pub path: PathBuf,
 }
 
-/// Lists the repository at `path` in the registry of `checkout`.
+/// Lists the repository at `path` in the registry of `roots`.
 ///
 /// `id` defaults to the repository's folder name. A path already under the
 /// projects root gets an override entry, which needs an ID or a description
 /// that differs from what location gives.
 pub fn add(
-    checkout: &Path,
-    home: &Path,
+    roots: Roots,
     path: &Path,
     id: Option<&str>,
     description: Option<&str>,
@@ -106,9 +105,9 @@ pub fn add(
         check_description(description)?;
     }
     let place = location(&path);
-    let written_path = registry_path(&path, home)?;
+    let written_path = registry_path(&path, roots.home)?;
 
-    edit_registry(checkout, home, |file| {
+    edit_registry(roots, |file| {
         if let Some(listed) = file
             .registry
             .entries
@@ -197,9 +196,9 @@ pub fn add(
     Ok(Added { id, path })
 }
 
-/// Drops the listed project `id` from the registry of `checkout`.
-pub fn remove(checkout: &Path, home: &Path, id: &str) -> Result<(), String> {
-    edit_registry(checkout, home, |file| {
+/// Drops the listed project `id` from the registry of `roots`.
+pub fn remove(roots: Roots, id: &str) -> Result<(), String> {
+    edit_registry(roots, |file| {
         let Some(index) = file
             .registry
             .entries
@@ -246,15 +245,14 @@ struct Plan {
 /// Reads the registry, asks `plan` for the edit, checks it and writes it,
 /// planning again if another command changed the registry meanwhile.
 fn edit_registry(
-    checkout: &Path,
-    home: &Path,
+    roots: Roots,
     mut plan: impl FnMut(&RegistryFile) -> Result<Plan, String>,
 ) -> Result<(), String> {
     // Held until this function returns.
-    let (_lock, folder) = lock_registry(checkout, home)?;
+    let (_lock, folder) = lock_registry(roots)?;
 
     for _ in 0..ATTEMPTS {
-        let file = RegistryFile::read(checkout, home)?;
+        let file = RegistryFile::read(roots)?;
         // The lock covers one folder. A registry that is a symlink could
         // have been pointed somewhere else since the lock was taken.
         if file.target.parent() != Some(folder.as_path()) {
@@ -265,7 +263,7 @@ fn edit_registry(
             ));
         }
         let planned = plan(&file)?;
-        file.check_edit(&planned, home)?;
+        file.check_edit(&planned, roots.home)?;
         // The lock on this folder means no other edit is running, so every
         // temporary file in it is one a killed run left.
         files::clear_earlier_leftovers(&file.target);
@@ -277,7 +275,7 @@ fn edit_registry(
     Err(format!(
         "the registry {} kept changing while this edit was made, so nothing was written; \
          run the command again",
-        checkout.join(registry::PATH).display()
+        roots.registry().display()
     ))
 }
 
@@ -290,8 +288,8 @@ fn edit_registry(
 ///
 /// The wait is bounded: after [`LOCK_WAIT`] the edit fails instead of
 /// leaving the agent that ran it waiting on a command that may never end.
-fn lock_registry(checkout: &Path, home: &Path) -> Result<(Lock, PathBuf), String> {
-    let registry = checkout.join(registry::PATH);
+fn lock_registry(roots: Roots) -> Result<(Lock, PathBuf), String> {
+    let registry = roots.registry();
     // Following the symlinks opens nothing, so it cannot wait on a named
     // pipe standing where the registry or its folder should be. The folder
     // of a path that exists is a real folder.
@@ -301,7 +299,7 @@ fn lock_registry(checkout: &Path, home: &Path) -> Result<(Lock, PathBuf), String
     };
     let Some(folder) = folder.filter(|folder| folder.is_dir()) else {
         // There is no registry to edit. Say why in the words `ls` uses.
-        registry::read(checkout, home)?;
+        registry::read(roots)?;
         return Err(format!(
             "cannot edit the registry {}: the folder it is in cannot be found",
             registry.display()
@@ -362,10 +360,10 @@ struct RegistryFile {
 }
 
 impl RegistryFile {
-    fn read(checkout: &Path, home: &Path) -> Result<RegistryFile, String> {
-        let display_path = checkout.join(registry::PATH);
+    fn read(roots: Roots) -> Result<RegistryFile, String> {
+        let display_path = roots.registry();
         let text = registry::read_text(&display_path)?;
-        let registry = registry::check(&display_path, &text, home)?;
+        let registry = registry::check(&display_path, &text, roots.home)?;
         let target = fs::canonicalize(&display_path).map_err(|error| {
             format!(
                 "cannot resolve the registry {}: {error}",

@@ -29,6 +29,23 @@ use std::path::{Path, PathBuf};
 
 use registry::Registry;
 
+/// The two folders every registry operation starts from: the canonical
+/// Babylon checkout, whose `config/` holds the registry, and the home
+/// directory, which a leading `~` in the registry means and under which
+/// Babylon keeps its state, such as the registry snapshot.
+#[derive(Clone, Copy)]
+pub struct Roots<'a> {
+    pub checkout: &'a Path,
+    pub home: &'a Path,
+}
+
+impl Roots<'_> {
+    /// Where the registry is, as the checkout names it.
+    fn registry(&self) -> PathBuf {
+        self.checkout.join(registry::PATH)
+    }
+}
+
 /// One project.
 #[derive(Debug)]
 pub struct Project {
@@ -67,8 +84,8 @@ impl Projects {
     /// `snapshot` says whether a compatible snapshot may stand in for a live
     /// registry that cannot be used (ADR 0009). Fails only when neither can
     /// be used; the error is one line naming the problem.
-    pub fn load(checkout: &Path, home: &Path, snapshot: SnapshotUse) -> Result<Projects, String> {
-        let (registry, source) = snapshot::load(checkout, home, snapshot)?;
+    pub fn load(roots: Roots, snapshot: SnapshotUse) -> Result<Projects, String> {
+        let (registry, source) = snapshot::load(roots, snapshot)?;
         let mut projects = Projects::find(&registry, Manifests::Read);
         projects.source = source;
         Ok(projects)

@@ -25,7 +25,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use projects::{Projects, Resolver, SnapshotUse};
+use projects::{Projects, Resolver, Roots, SnapshotUse};
 
 const USAGE: &str = "\
 usage: babylon <command>
@@ -229,11 +229,12 @@ fn run(command: Command) -> Result<(), String> {
         Command::Ls { json } => {
             let home = home()?;
             let located = agent_checkout(&home)?;
-            let projects = Projects::load(
-                &located.checkout,
-                &home,
-                SnapshotUse::read(located.installation_id.as_ref()),
-            )?;
+            let roots = Roots {
+                checkout: &located.checkout,
+                home: &home,
+            };
+            let projects =
+                Projects::load(roots, SnapshotUse::read(located.installation_id.as_ref()))?;
             for warning in projects.source.warning().iter().chain(&projects.warnings) {
                 eprintln!("babylon: warning: {warning}");
             }
@@ -242,11 +243,12 @@ fn run(command: Command) -> Result<(), String> {
         Command::Why { path, json } => {
             let home = home()?;
             let located = agent_checkout(&home)?;
-            let resolver = Resolver::load(
-                &located.checkout,
-                &home,
-                SnapshotUse::read(located.installation_id.as_ref()),
-            )?;
+            let roots = Roots {
+                checkout: &located.checkout,
+                home: &home,
+            };
+            let resolver =
+                Resolver::load(roots, SnapshotUse::read(located.installation_id.as_ref()))?;
             if let Some(warning) = resolver.source().warning() {
                 eprintln!("babylon: warning: {warning}");
             }
@@ -262,19 +264,21 @@ fn run(command: Command) -> Result<(), String> {
         } => {
             let home = home()?;
             let checkout = agent_checkout(&home)?.checkout;
-            let added = projects::add(
-                &checkout,
-                &home,
-                &path,
-                id.as_deref(),
-                description.as_deref(),
-            )?;
+            let roots = Roots {
+                checkout: &checkout,
+                home: &home,
+            };
+            let added = projects::add(roots, &path, id.as_deref(), description.as_deref())?;
             print(&format!("added {}\t{}\n", added.id, added.path.display()))
         }
         Command::Rm { id } => {
             let home = home()?;
             let checkout = agent_checkout(&home)?.checkout;
-            projects::remove(&checkout, &home, &id)?;
+            let roots = Roots {
+                checkout: &checkout,
+                home: &home,
+            };
+            projects::remove(roots, &id)?;
             print(&format!("removed {id}\n"))
         }
         // None of these honours the development override: what is

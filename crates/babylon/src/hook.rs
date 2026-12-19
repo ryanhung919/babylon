@@ -22,7 +22,7 @@ use std::process::ExitCode;
 use crate::checkout::{self, Located};
 use crate::claude::{self, Parsed};
 use crate::health;
-use crate::projects::{Resolver, SnapshotUse};
+use crate::projects::{Resolver, Roots, SnapshotUse};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,26 +174,26 @@ struct Loaded {
 fn load() -> Result<Loaded, String> {
     let home = crate::home()?;
     let installed = checkout::locate_installation(&home)?;
-    let resolver = Resolver::load(
-        &installed.checkout,
-        &home,
-        SnapshotUse::keep(installed.installation_id.as_ref()),
-    )
-    .map_err(|problem| match installed.installation_id {
-        Some(_) => problem,
-        // A snapshot is tagged with an installation identity, and is this
-        // hook's to use only under an identity that names the release the
-        // hook runs from. A record that names none, or another release's
-        // (an install killed before it rewrote the record leaves that),
-        // gives it nothing to fall back on. Without this the reason would
-        // not say why.
-        None => format!(
-            "{problem}; and no last-known-good snapshot was consulted, because the install \
+    let roots = Roots {
+        checkout: &installed.checkout,
+        home: &home,
+    };
+    let resolver = Resolver::load(roots, SnapshotUse::keep(installed.installation_id.as_ref()))
+        .map_err(|problem| match installed.installation_id {
+            Some(_) => problem,
+            // A snapshot is tagged with an installation identity, and is this
+            // hook's to use only under an identity that names the release the
+            // hook runs from. A record that names none, or another release's
+            // (an install killed before it rewrote the record leaves that),
+            // gives it nothing to fall back on. Without this the reason would
+            // not say why.
+            None => format!(
+                "{problem}; and no last-known-good snapshot was consulted, because the install \
              record {} {}",
-            checkout::record_path(&home).display(),
-            checkout::why_untrusted(&installed)
-        ),
-    })?;
+                checkout::record_path(&home).display(),
+                checkout::why_untrusted(&installed)
+            ),
+        })?;
     Ok(Loaded {
         home,
         installed,

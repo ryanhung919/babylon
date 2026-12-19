@@ -65,7 +65,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::checkout::{self, InstallationId};
 use crate::claude::settings;
 use crate::files::{self, Lock};
-use crate::projects::{self, FirstSnapshot, Projects, SnapshotUse};
+use crate::projects::{self, FirstSnapshot, Projects, Roots, SnapshotUse};
 use crate::self_test;
 
 /// The binaries of a release, which are also the stable symlinks' names.
@@ -526,13 +526,16 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
     // install refuses an unusable registry either way. The registry is read
     // again once the lock is held, and what is live then becomes the
     // release's first snapshot (`FirstSnapshot::write`).
-    let snapshot =
-        FirstSnapshot::prepare(&build.checkout, home, &provisional).map_err(|problem| {
-            format!(
-                "{} cannot serve as Babylon's checkout: {problem}",
-                build.checkout.display()
-            )
-        })?;
+    let roots = Roots {
+        checkout: &build.checkout,
+        home,
+    };
+    let snapshot = FirstSnapshot::prepare(roots, &provisional).map_err(|problem| {
+        format!(
+            "{} cannot serve as Babylon's checkout: {problem}",
+            build.checkout.display()
+        )
+    })?;
     for name in STABLE_SYMLINKS {
         layout.check_not_foreign(
             name,
@@ -678,7 +681,7 @@ fn install_build(home: &Path, build: &Build) -> Result<String, String> {
             }
         );
     }
-    for elsewhere in settings::registered_elsewhere(home, &project_folders(&build.checkout, home)) {
+    for elsewhere in settings::registered_elsewhere(home, &project_folders(roots)) {
         eprintln!(
             "babylon: warning: duplicate registration: {} also holds a managed hook entry \
              ({}), which {} already does; remove it from {}",
@@ -749,14 +752,16 @@ pub fn rollback(home: &Path) -> Result<String, String> {
             // hooks answer from it instead of blocking the agent's tools,
             // the repair included.
             let provisional = InstallationId::new(&release, 0);
-            let (snapshot, broken) = match FirstSnapshot::prepare(&checkout, home, &provisional) {
+            let roots = Roots {
+                checkout: &checkout,
+                home,
+            };
+            let (snapshot, broken) = match FirstSnapshot::prepare(roots, &provisional) {
                 Ok(snapshot) => (Some(snapshot), None),
-                Err(live_problem) => {
-                    match FirstSnapshot::carry_over(&checkout, home, &provisional) {
-                        Ok(snapshot) => (Some(snapshot), Some((live_problem, None))),
-                        Err(why) => (None, Some((live_problem, Some(why)))),
-                    }
-                }
+                Err(live_problem) => match FirstSnapshot::carry_over(roots, &provisional) {
+                    Ok(snapshot) => (Some(snapshot), Some((live_problem, None))),
+                    Err(why) => (None, Some((live_problem, Some(why)))),
+                },
             };
             let recorded = record_activation(
                 home,
@@ -1031,7 +1036,11 @@ impl Search {
         let installation_id = checkout::recorded_installation_id_in(&record);
         for checkout in checkouts {
             search.folders.push(checkout.clone());
-            match Projects::load(&checkout, home, SnapshotUse::read(installation_id.as_ref())) {
+            let roots = Roots {
+                checkout: &checkout,
+                home,
+            };
+            match Projects::load(roots, SnapshotUse::read(installation_id.as_ref())) {
                 Ok(projects) => search
                     .folders
                     .extend(projects.projects.into_iter().map(|project| project.path)),
@@ -1197,9 +1206,9 @@ pub fn symlink_problems(home: &Path) -> Vec<SymlinkProblem> {
 /// The folders whose own Claude settings could hold a managed hook entry
 /// as well: the checkout and every project. Best effort: with an
 /// unreadable registry only the checkout is looked at.
-pub fn project_folders(checkout: &Path, home: &Path) -> Vec<PathBuf> {
-    let mut folders = vec![checkout.to_path_buf()];
-    if let Ok(projects) = Projects::load(checkout, home, SnapshotUse::LiveOnly) {
+pub fn project_folders(roots: Roots) -> Vec<PathBuf> {
+    let mut folders = vec![roots.checkout.to_path_buf()];
+    if let Ok(projects) = Projects::load(roots, SnapshotUse::LiveOnly) {
         folders.extend(projects.projects.into_iter().map(|project| project.path));
     }
     folders

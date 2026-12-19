@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::Roots;
 use crate::toml_problem;
 
 /// The registry's path inside a Babylon checkout.
@@ -56,13 +57,14 @@ struct FileEntry {
     package_manager: Option<String>,
 }
 
-/// Reads the registry from `checkout`. `home` expands a leading `~`.
+/// Reads the registry from the checkout of `roots`; their home expands a
+/// leading `~`.
 ///
 /// The error is a one-line description of what is wrong, naming the file.
-pub fn read(checkout: &Path, home: &Path) -> Result<Registry, String> {
-    let path = checkout.join(PATH);
+pub fn read(roots: Roots) -> Result<Registry, String> {
+    let path = roots.registry();
     let text = read_text(&path)?;
-    check(&path, &text, home)
+    check(&path, &text, roots.home)
 }
 
 /// Reads the registry's text from `path`, without validating it. A registry

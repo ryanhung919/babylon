@@ -25,7 +25,7 @@ use serde::Serialize;
 use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
 use crate::install::{self, SymlinkFix};
-use crate::projects::{self, Resolver, SnapshotUse, Source};
+use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
 
 /// The committed file, inside the Babylon checkout, that holds the Claude
 /// Code version Babylon was last verified against. Its one line that is not
@@ -185,7 +185,11 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
                 .ok()
                 .and_then(|located| located.recorded_installation_id.as_ref())
                 .filter(|id| active.as_deref().is_some_and(|active| id.is_of(active)));
-            Resolver::load(checkout, &home, SnapshotUse::read(trusted))
+            let roots = Roots {
+                checkout,
+                home: &home,
+            };
+            Resolver::load(roots, SnapshotUse::read(trusted))
                 .map(|resolver| registry_state(resolver.source()))
         }
     };
@@ -588,7 +592,10 @@ fn project_settings(context: &Context) -> Vec<Problem> {
         return Vec::new();
     };
     let user = settings::user_settings(&context.home);
-    let folders = install::project_folders(checkout, &context.home);
+    let folders = install::project_folders(Roots {
+        checkout,
+        home: &context.home,
+    });
     let mut problems = Vec::new();
     for (path, findings) in settings::inspect_elsewhere(&context.home, &folders) {
         let shown = path.display().to_string();
