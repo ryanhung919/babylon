@@ -11,18 +11,10 @@
 
 ```
 Opus 5.5 │ High │ dragunov │ research-engine
-ctx 73% │ cache 42m
+ctx 73% │ 82% 2h 2m · Tue 03:00 │ 57% 3d 4h · Thu 18:00 │ cache 42m
 ```
 
-When a quota is low, one group is added after the others, unlabelled, in the form Orca's usage bar uses:
-
-```
-ctx 73% │ cache 42m │ 18% 2h 2m · Tue 03:00
-```
-
-It is the binding quota: of the five-hour and seven-day allowances at 25% remaining or below, the one with less remaining; on a tie, the one that resets later. It needs no label, because its time left and reset time say when work can go on, whichever allowance it is.
-
-Everyday pacing is left to Orca's bar, which polls the account's usage every ten minutes or more. The statusline adds the quota at the moment it matters, current as of the last reply.
+The two quota groups are unlabelled, in the form Orca's usage bar uses, and always in the same order: the five-hour allowance, then the seven-day allowance. Their position is their label, so they are always shown. Unlike Orca's bar, which polls the account's usage every ten minutes or more, they are current as of the last reply.
 
 - `│` separates groups. `·` separates a quota from its reset time.
 - Every percentage is remaining capacity, never consumed capacity.
@@ -37,7 +29,8 @@ Everyday pacing is left to Orca's bar, which polls the account's usage every ten
 | Repository | Verbatim. |
 | Worktree | Shown only inside a linked worktree. The main checkout shows the repository alone. |
 | `ctx` | Remaining context, rounded down to a whole percent. |
-| Quota | The binding quota, shown only at 25% remaining or below, with no label: remaining allowance, `100 - used`, rounded down and never below 0; then the time left until its reset; then `·` and the reset time. |
+| Five-hour quota | No label. Remaining allowance, `100 - used`, rounded down and never below 0; then the time left until its reset; then `·` and the reset time. |
+| Seven-day quota | As the five-hour quota, for the seven-day allowance. |
 | `cache` | Minutes until the prompt cache goes cold, rounded up, two digits (`42m`, `01m`). `00m` only when the cache has expired. |
 
 Reset times are absolute, in the system's local timezone at that moment, as an English three-letter weekday and 24-hour time (`Tue 03:00`). They come from telemetry and are never assumed from a fixed schedule. The time left until a reset is rounded down, in its two largest units without padding: `3d 4h`, `2h 2m`, `42m`, `0m`.
@@ -61,8 +54,7 @@ Three colours, taken from the terminal's own palette so the theme decides the hu
 
 | Value | Default | Yellow | Red |
 |---|---|---|---|
-| `ctx` remaining | above 25% | 25% or below | 10% or below |
-| Quota remaining (shown only when yellow or red) | — | 25% or below | 10% or below |
+| `ctx` and quota remaining | above 25% | 25% or below | 10% or below |
 | `cache` | above 10 minutes | 1 to 10 minutes | expired |
 
 A session on a 5-minute cache TTL therefore always shows yellow or red.
@@ -74,16 +66,15 @@ A session on a 5-minute cache TTL therefore always shows yellow or red.
 
 A missing value is never shown as zero.
 
-- **Line 2 always keeps `ctx` and `cache`.** An absent value renders as `—` (`ctx —`), so the layout does not shift. A group the provider never reports (Codex's `cache`) is not shown at all.
-- **The quota group is shown only when a quota's remaining value is known and at 25% or below**, and then only for the binding quota. An absent, stale or healthy quota is not considered. An absent reset time drops both the time left and the `·` reset time.
+- **Line 2 keeps every group its provider reports, in its place.** An absent value renders as `—` (`ctx —`, or `—` for a quota), so the layout does not shift and an unlabelled quota is never mistaken for the other. An absent reset time drops both the time left and the `·` reset time. A group the provider never reports (Codex's `cache`) is not shown at all.
 - **Line 1 omits absent segments.**
 - **A quota whose reset time has passed is stale.** It renders as `—` with no reset time until new telemetry arrives.
 - **A cache with no expiry reported** renders as `cache —` (Claude Code).
-- **Malformed or empty input** renders line 1 as `—` and line 2 as its provider's placeholder groups (`ctx — │ cache —`; Codex `ctx —`). Claude Code: the exit status is always 0. Codex: the read is still answered with a valid tree; Codex stops reading a provider after an invalid response.
+- **Malformed or empty input** renders line 1 as `—` and line 2 as its provider's placeholder groups (`ctx — │ — │ — │ cache —`; Codex `ctx — │ — │ —`). Claude Code: the exit status is always 0. Codex: the read is still answered with a valid tree; Codex stops reading a provider after an invalid response.
 
 ## Narrow terminals
 
-- **Claude Code:** width comes from the `COLUMNS` environment variable. When line 2 does not fit, parts are dropped in this order: the quota's reset time with its `·`, the quota's time left, then the `cache` group. When line 1 does not fit, the effort segment is dropped, then the model. Nothing wraps and no token is cut. If `COLUMNS` is absent, both lines render in full.
+- **Claude Code:** width comes from the `COLUMNS` environment variable. When line 2 does not fit, parts are dropped in this order: the seven-day reset time with its `·`, the five-hour reset time with its `·`, the seven-day time left, the five-hour time left, then the `cache` group. The quota values themselves are never dropped, so the two stay in place. When line 1 does not fit, the effort segment is dropped, then the model. Nothing wraps and no token is cut. If `COLUMNS` is absent, both lines render in full.
 - **Codex:** the snapshot carries no width, so nothing is dropped. Each line is a row that does not wrap; Codex cuts a row wider than its footer at the right end with an ellipsis, even inside a token, so the end of each line goes first.
 
 ## Refresh
@@ -157,7 +148,7 @@ Golden-output tests over fixtures captured from each provider, with expected out
 - Claude Code: a full payload, a first-of-session payload, and a linked-worktree payload.
 - Codex: a full snapshot, a first-of-thread snapshot, and a linked-worktree snapshot.
 - Codex at the process level also answers `server/discover` with "method not found" and keeps serving.
-- Threshold edges: 26, 25, 11 and 10 percent remaining, for `ctx` and for each quota (26% hides a quota); both quotas low, each lower in turn, and a tie; cache at 601, 600, 1 and 0 seconds; a quota more than 100% used.
+- Threshold edges: 26, 25, 11 and 10 percent remaining, for `ctx` and for each quota; cache at 601, 600, 1 and 0 seconds; a quota more than 100% used.
 - Time left: days, hours and minutes, each unit boundary, and under a minute.
 - A quota whose reset time has passed.
 - Each narrow-width step for both lines, and `COLUMNS` absent (Claude Code).
