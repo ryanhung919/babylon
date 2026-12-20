@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use babylon_core::{Names, names_of};
+use statusline::names::{Names, names_of};
 
 /// A temporary folder, deleted when the test ends.
 struct Temp(PathBuf);
@@ -17,7 +17,7 @@ impl Temp {
         // and a counter.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
-            "babylon-core-{}-{}",
+            "statusline-names-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));

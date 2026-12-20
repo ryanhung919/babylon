@@ -4,8 +4,9 @@
 
 use std::path::Path;
 
-use crate::layout::{WorktreeKind, main_checkout_of_worktree, worktrees_above};
-use crate::paths::{read_small_file, real_path};
+use babylon_core::{
+    WorktreeKind, main_checkout_of_worktree, read_small_file, real_path, worktrees_above,
+};
 
 /// The longest repository `config` file read. A repository's config holds
 /// a few lines per remote and branch; one past this is left unread, and the

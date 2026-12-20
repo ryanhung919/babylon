@@ -97,7 +97,7 @@ pub fn main_checkout_of(path: &Path) -> Option<PathBuf> {
 }
 
 /// The main checkout of the repository `worktree` belongs to.
-pub(crate) fn main_checkout_of_worktree(worktree: &Worktree) -> Option<PathBuf> {
+pub fn main_checkout_of_worktree(worktree: &Worktree) -> Option<PathBuf> {
     match worktree.kind {
         WorktreeKind::Main => Some(worktree.root.clone()),
         // A linked worktree's common directory is the main checkout's

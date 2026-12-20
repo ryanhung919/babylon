@@ -69,7 +69,7 @@ fn codex() -> ExitCode {
                 snapshot,
                 Timestamp::now().as_second(),
                 &TimeZone::system(),
-                babylon_core::names_of,
+                statusline::names::names_of,
             )
         });
     match served {
