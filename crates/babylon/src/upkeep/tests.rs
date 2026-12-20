@@ -582,6 +582,49 @@ fn signed_out(temp: &Temp) -> PathBuf {
 }
 
 #[test]
+fn a_real_failure_then_a_second_attempt_that_got_no_answer_is_the_first_failure() {
+    let temp = Temp::new();
+    let runs = temp.join("runs");
+    // The first run fails for a reason of its own; the second gets no
+    // answer from Claude.
+    let justfile = printing(&runs, SIGNED_OUT).replace(
+        "    @printf",
+        &format!(
+            "    @if [ $(wc -l < '{}') -le 1 ]; then echo 'case lifecycle: the hook ran twice'; \
+             exit 1; fi\n    @printf",
+            runs.display()
+        ),
+    );
+    let home = installed_with(&temp, &justfile);
+
+    let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
+
+    let log = home.join(".local/state/babylon/upkeep/live.log");
+    assert_eq!(
+        said,
+        format!(
+            "upkeep: the live suite failed on Claude Code 2.1.353 with release \
+             0.1.0-00000000000000ab: case lifecycle: the hook ran twice; the second attempt \
+             could not reach Claude (Claude Code is not signed in); log in {}\n",
+            log.display()
+        )
+    );
+    let text = record_text(&home);
+    for line in [
+        "result = \"failed\"".to_string(),
+        "summary = \"case lifecycle: the hook ran twice\"".to_string(),
+        format!("log = \"{}\"", log.display()),
+    ] {
+        assert!(text.contains(&line), "{line:?} not in {text}");
+    }
+    assert!(fs::read_to_string(&log).expect("the log").contains(
+        "upkeep: the second attempt could not reach Claude (Claude Code is not signed in), \
+             so the first attempt's failure is the result"
+    ));
+    assert_eq!(times_run(&temp), 2);
+}
+
+#[test]
 fn upkeep_records_a_suite_that_got_no_answer_as_unreachable_and_says_it_tries_again() {
     let temp = Temp::new();
     let home = signed_out(&temp);

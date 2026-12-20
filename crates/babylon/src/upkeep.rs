@@ -239,6 +239,12 @@ fn outcome(pair: &Pair, ran: &Ran, layout: &Layout) -> String {
             log(&ran.suite.retried_log)
         ),
         Verdict::Passed => format!("the live suite passed {on}"),
+        Verdict::Failed if let Some(reason) = &ran.unreached => format!(
+            "the live suite failed {on}: {}; the second attempt could not reach Claude ({reason}); \
+             log in {}",
+            ran.suite.summary.as_deref().unwrap_or_default(),
+            log(&ran.suite.log)
+        ),
         Verdict::Failed => format!(
             "the live suite failed{} {on}: {}; log in {}",
             if ran.attempts > 1 { " twice" } else { "" },
@@ -356,6 +362,9 @@ struct Limit {
 struct Ran {
     suite: Suite,
     attempts: usize,
+    /// For a failure whose second attempt could not reach Claude: why. The
+    /// result is then the first attempt's failure.
+    unreached: Option<String>,
 }
 
 /// Exports the installed commit and runs `just live` in it, its output in
@@ -363,7 +372,9 @@ struct Ran {
 /// run. When it fails, waits `times.pause` and runs it once more in the
 /// same export; only a second failure is a failure. A run in which every
 /// case that did not pass got no answer from Claude is unreachable, and is
-/// not run again: a minute's wait signs no one in. A pass on the second
+/// not run again: a minute's wait signs no one in. A second attempt that
+/// got no answer, after a first that failed for a reason of its own, is
+/// that first failure. A pass on the second
 /// attempt keeps the first's summary, and a copy of the log in
 /// [`Layout::retried_log`]. A run stopped at its limit, one that could not
 /// start, and one that ran longer than `times.retried_within` before it
@@ -396,10 +407,10 @@ fn run_suite(
         return Ok(Ran {
             suite: failed(summary),
             attempts: 0,
+            unreached: None,
         });
     };
-    let mut attempts = 0;
-    let mut first_failure = None;
+    let (mut attempts, mut first_failure, mut unreached) = (0, None, None);
     loop {
         attempts += 1;
         // Where this run's output starts in the log: its summary is read
@@ -411,20 +422,24 @@ fn run_suite(
                 result: Verdict::Passed,
                 summary: None,
                 log: None,
-                // Kept apart, as the next run starts the log anew: a pass
-                // on the second attempt may hide a fault that comes and goes.
-                retried_log: first_failure.as_ref().and_then(|_| {
-                    fs::copy(&layout.log, &layout.retried_log)
-                        .ok()
-                        .map(|_| layout.retried_log.clone())
-                }),
+                retried_log: first_failure
+                    .as_ref()
+                    .and_then(|_| keep_retried_log(layout)),
                 first_failure,
                 ..failed(String::new())
             },
-            Ok(Ended::Exited(_)) if let Some(reason) = unreachable(&layout.log, from) => Suite {
-                result: Verdict::Unreachable,
-                ..failed(reason)
-            },
+            Ok(Ended::Exited(_)) if let Some(reason) = unreachable(&layout.log, from) => {
+                if let Some(first) = first_failure {
+                    note_unreached(&layout.log, &reason);
+                    unreached = Some(reason);
+                    failed(first)
+                } else {
+                    Suite {
+                        result: Verdict::Unreachable,
+                        ..failed(reason)
+                    }
+                }
+            }
             Ok(Ended::Exited(status)) => {
                 let summary = summary(&layout.log, from).unwrap_or_else(|| {
                     format!("`just live` failed ({status}) and printed nothing")
@@ -465,8 +480,35 @@ fn run_suite(
                 layout.log.display()
             )),
         };
-        return Ok(Ran { suite, attempts });
+        return Ok(Ran {
+            suite,
+            attempts,
+            unreached,
+        });
     }
+}
+
+/// Copies the log to [`Layout::retried_log`] after a pass on the second
+/// attempt. It is kept apart, as the next run starts the log anew: such a
+/// pass may hide a fault that comes and goes.
+fn keep_retried_log(layout: &Layout) -> Option<PathBuf> {
+    fs::copy(&layout.log, &layout.retried_log)
+        .ok()
+        .map(|_| layout.retried_log.clone())
+}
+
+/// Notes in the log that the second attempt could not reach Claude, for
+/// `reason`, after a first that failed for a reason of its own. That first
+/// failure is a real fault, which a second attempt that tested nothing
+/// does not clear, so it is the result.
+fn note_unreached(log: &Path, reason: &str) {
+    let _ = append(
+        log,
+        &format!(
+            "\nupkeep: the second attempt could not reach Claude ({reason}), so the first \
+             attempt's failure is the result\n"
+        ),
+    );
 }
 
 /// Runs `just live` once in the export, its output added to the log.

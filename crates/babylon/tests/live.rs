@@ -42,7 +42,7 @@ use serde_json::{Value, json};
 #[path = "live/unreachable.rs"]
 mod unreachable;
 
-use unreachable::{UNREACHABLE, no_answer};
+use unreachable::{UNREACHABLE, no_answer, still_retrying};
 
 /// The cheapest model.
 const MODEL: &str = "haiku";
@@ -667,6 +667,9 @@ impl Case {
             if started.elapsed() > SESSION_DEADLINE {
                 let _ = child.kill();
                 let _ = child.wait();
+                if let Some(reason) = still_retrying(&events_in(&stdout), SESSION_DEADLINE) {
+                    self.unanswered(&reason, &stdout);
+                }
                 panic!(
                     "the session ran past {SESSION_DEADLINE:?}; its output is in {}",
                     stdout.display()
@@ -674,20 +677,13 @@ impl Case {
             }
             thread::sleep(Duration::from_millis(100));
         };
-        let log = fs::read_to_string(&stdout).expect("read the session log");
-        let events: Vec<Value> = log
-            .lines()
-            .filter_map(|line| serde_json::from_str(line).ok())
-            .collect();
+        let events = events_in(&stdout);
         // Read before the exit status, which is not zero then: the result
-        // says why. Such a case still fails, as it showed nothing.
+        // says why. Such a case still fails, as it showed nothing. A session
+        // whose request failed after a hook misbehaved in it is unreachable
+        // too, by design: the pair is run again within hours.
         if let Some(reason) = no_answer(&events) {
-            panic!(
-                "{UNREACHABLE} {}: {reason}\nClaude gave no answer, so this case tested nothing; \
-                 the session's output is in {}",
-                self.name,
-                stdout.display()
-            );
+            self.unanswered(&reason, &stdout);
         }
         assert!(
             status.success(),
@@ -705,6 +701,16 @@ impl Case {
             session.cost()
         );
         session
+    }
+
+    /// Fails the case as one whose session got no answer from Claude.
+    fn unanswered(&self, reason: &str, stdout: &Path) -> ! {
+        panic!(
+            "{UNREACHABLE} {}: {reason}\nClaude gave no answer, so this case tested nothing; the \
+             session's output is in {}",
+            self.name,
+            stdout.display()
+        );
     }
 
     fn pass(&self, detail: &str) {
@@ -935,6 +941,16 @@ fn fixture_keys(name: &str) -> Vec<String> {
         .join(name);
     let text = fs::read_to_string(&path).expect("read the fixture");
     keys(&serde_json::from_str(&text).expect("a fixture is JSON"))
+}
+
+/// The events of a session's output, each line that is JSON; a line cut
+/// short by a session stopped mid-write is left out.
+fn events_in(stdout: &Path) -> Vec<Value> {
+    fs::read_to_string(stdout)
+        .expect("read the session log")
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }
 
 fn one_line(text: &str) -> String {
