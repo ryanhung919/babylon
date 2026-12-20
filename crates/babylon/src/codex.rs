@@ -20,13 +20,36 @@ mod config;
 pub use config::SERVER;
 use config::Wanted;
 
-/// Codex's folder inside the home directory, and its configuration.
+/// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";
-const CONFIG: &str = ".codex/config.toml";
 
 /// Codex's configuration file.
 pub fn config_file(home: &Path) -> PathBuf {
-    home.join(CONFIG)
+    config_in(&home.join(FOLDER))
+}
+
+/// The folder `CODEX_HOME` names, when it is set and not empty: Codex
+/// started with it reads its configuration there instead of in
+/// `~/.codex`. Orca sets it for each account, to a folder of its own that
+/// it rebuilds from `~/.codex/config.toml` each time it opens a Codex
+/// session (`docs/statusline.md`). Babylon never writes there.
+pub fn home_override() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Whether `folder` is Codex's own folder in the home directory, under
+/// another spelling or through a symlink.
+pub fn is_own_folder(home: &Path, folder: &Path) -> bool {
+    let own = home.join(FOLDER);
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    folder == own || resolved(folder) == resolved(&own)
+}
+
+/// The configuration file in a Codex home folder.
+pub fn config_in(folder: &Path) -> PathBuf {
+    folder.join("config.toml")
 }
 
 /// Whether Codex is installed: it keeps a folder in the home directory.

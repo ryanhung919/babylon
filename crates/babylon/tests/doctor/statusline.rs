@@ -4,11 +4,15 @@
 //! only, never at session start.
 
 use std::fs;
+use std::path::Path;
 
 use serde_json::Value;
 
-use super::support::{self, Home};
-use super::{assert_fails, assert_healthy, assert_session_start_silent, doctor, healthy, section};
+use super::support::{self, Home, Outcome};
+use super::{
+    ALL_OK, DEADLINE, assert_fails, assert_healthy, assert_session_start_silent, doctor, healthy,
+    section,
+};
 
 /// Settings holding Babylon's managed hook entries and `statusline` as
 /// the `statusLine` value, as JSON text.
@@ -215,4 +219,96 @@ fn a_codex_configuration_install_could_not_register_in_fails_with_what_is_wrong(
             &format!("fix: {repair}"),
         ],
     );
+}
+
+/// `doctor` run as Codex in Orca runs it, with `CODEX_HOME` naming
+/// `codex_home`.
+fn doctor_with_codex_home(home: &Home, codex_home: &Path) -> Outcome {
+    home.babylon(["doctor"])
+        .env("PATH", home.join("stubs"))
+        .env("CODEX_HOME", codex_home)
+        .run_within(DEADLINE)
+}
+
+#[test]
+fn a_codex_home_elsewhere_without_babylons_entries_fails_until_a_new_session_in_orca_copies_them() {
+    let (home, _) = healthy();
+    let registered = format!("{CODEX_OWN}\n{CODEX_SELECTION}\n{}", codex_entry(&home));
+    home.write(CODEX_CONFIG, &registered);
+    let orca = home.folder("orca/codex-accounts/1/home");
+    let orca_config = orca.join("config.toml");
+    let stale = codex_failure(
+        &format!(
+            "`CODEX_HOME` is {}, and {} does not hold the Babylon entries {} holds, so Codex \
+             started with it does not show Babylon's statusline",
+            orca.display(),
+            orca_config.display(),
+            home.join(CODEX_CONFIG).display()
+        ),
+        &format!(
+            "only the owner can act: open a new Codex session in Orca, which copies them in \
+             from {}; Babylon does not edit {}",
+            home.join(CODEX_CONFIG).display(),
+            orca.display()
+        ),
+    );
+
+    // No configuration there yet.
+    let out = doctor_with_codex_home(&home, &orca);
+    assert_eq!(section(&out, "codex-statusline"), stale);
+    assert_eq!(out.code, Some(1));
+    // Doctor only reads: nothing was written there.
+    assert!(!orca_config.exists());
+
+    // A copy from before install registered Babylon.
+    home.write("orca/codex-accounts/1/home/config.toml", CODEX_OWN);
+    assert_eq!(
+        section(&doctor_with_codex_home(&home, &orca), "codex-statusline"),
+        stale
+    );
+
+    // Copied in, as a new session in Orca does.
+    home.write("orca/codex-accounts/1/home/config.toml", &registered);
+    let out = doctor_with_codex_home(&home, &orca);
+    assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
+
+    // `CODEX_HOME` naming ~/.codex itself is the configuration already
+    // checked.
+    let out = doctor_with_codex_home(&home, &home.join(".codex/"));
+    assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
+}
+
+#[test]
+fn a_codex_home_elsewhere_is_not_checked_while_codex_itself_lacks_babylons_entries() {
+    let (home, checkout) = healthy();
+    let orca = home.folder("orca/codex-accounts/1/home");
+
+    // ~/.codex lacks them: that is the one problem, and its fix comes first.
+    home.write(CODEX_CONFIG, CODEX_OWN);
+    assert_eq!(
+        section(&doctor_with_codex_home(&home, &orca), "codex-statusline"),
+        codex_failure(
+            &format!(
+                "{} lacks Babylon's server entry `[mcp_servers.babylon-statusline]` and \
+                 Babylon's selection `tui.status_line_provider`, so Codex does not show \
+                 Babylon's statusline",
+                home.join(CODEX_CONFIG).display()
+            ),
+            &format!("run `cd {} && just install`", checkout.display())
+        )
+    );
+
+    // The owner kept a selection of their own: there is nothing of
+    // Babylon's to copy in.
+    home.write(
+        CODEX_CONFIG,
+        &format!("{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}"),
+    );
+    let out = doctor_with_codex_home(&home, &orca);
+    assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
+
+    // No Codex in the home directory: install registers nothing for it.
+    fs::remove_dir_all(home.join(".codex")).expect("remove ~/.codex");
+    let out = doctor_with_codex_home(&home, &orca);
+    assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
 }
