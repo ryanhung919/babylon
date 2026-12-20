@@ -23,6 +23,13 @@
 //!   checkout in the temporary home, so each read looks at git's files as in
 //!   a real thread.
 //!
+//! Before the Codex runs are measured, one server is talked to as Codex
+//! talks to it, over pipes, each request's reply waited for before the
+//! next is sent: the measured runs read their requests from a file, which
+//! a server that answers only once its input has ended would also pass.
+//! Every run has a deadline, so a statusline that hangs fails the
+//! benchmark instead of stopping it.
+//!
 //! Each case is gated on work done alone, instructions executed and peak
 //! memory, against `benches/statusline-baseline.toml`: the smallest of
 //! several runs under `/usr/bin/time -l` may grow by 10%, and peak memory
@@ -39,16 +46,16 @@
 //! and `record` measures everything and rewrites the baseline file.
 
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, ChildStdout, Command, ExitCode, Output, Stdio};
-use std::time::Instant;
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::{Duration, Instant};
 
 // Shared with `benches/hook.rs`, which uses the parts for the hook.
 #[allow(dead_code)]
 mod perf_gate;
 
 use babylon_core::codex::STATUSLINE_RESOURCE as FOOTER;
+use perf_gate::deadline::{Server, output_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
@@ -58,6 +65,14 @@ use serde_json::{Value, json};
 /// How many reads the Codex process serves in the run the cost of a read
 /// is taken from.
 const READS: u64 = 200;
+
+/// How long a Codex server has to answer a request: the deadline Codex
+/// gives a read, 5 seconds.
+const READ_DEADLINE: Duration = Duration::from_secs(5);
+
+/// How long one measured process has, under `/usr/bin/time`. A Codex
+/// server serving [`READS`] reads takes well under a second.
+const RUN_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Claude Code renders, and Codex reads, timed.
 const TIMED_RUNS: usize = 300;
@@ -103,6 +118,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     println!("`statusline` performance, {}\n", binary.display());
 
     let claude = fixture.measure_claude()?;
+    fixture.talk(1)?;
     let codex = fixture.measure_codex()?;
     report_work(&claude, &codex);
 
@@ -299,14 +315,14 @@ impl Fixture {
     }
 
     /// One run of `statusline <provider>` under `/usr/bin/time -l` with
-    /// `input` on standard input, which must exit with status 0.
+    /// `input` on standard input, which must exit with status 0 within
+    /// [`RUN_DEADLINE`].
     fn run_on(&self, provider: &str, input: &Path) -> Result<Output, String> {
         let input = File::open(input).map_err(|error| error.to_string())?;
-        let output = self
-            .command(provider, true)
-            .stdin(Stdio::from(input))
-            .output()
-            .map_err(|error| format!("cannot run /usr/bin/time: {error}"))?;
+        let output = output_within(
+            self.command(provider, true).stdin(Stdio::from(input)),
+            RUN_DEADLINE,
+        )?;
         if !output.status.success() {
             return Err(format!(
                 "statusline {provider} exited with {}:\n{}",
@@ -354,78 +370,53 @@ impl Fixture {
     }
 
     /// The wall-clock time of [`TIMED_RUNS`] reads served by one
-    /// `statusline codex` process over pipes, as Codex talks to it: from
-    /// writing the request to reading the whole reply. Sorted, in
-    /// milliseconds.
+    /// `statusline codex` process, after [`WARMUP_RUNS`] thrown away.
+    /// Sorted, in milliseconds.
     fn time_codex(&self) -> Result<Vec<f64>, String> {
-        let mut child = self
-            .command("codex", false)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("cannot start statusline codex: {error}"))?;
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("statusline codex was started without pipes".into());
-        };
-        // Closing standard input, which `time_reads` does as it returns,
-        // ends the server.
-        let times = self.time_reads(input, BufReader::new(output));
-        if times.is_err() {
-            let _ = child.kill();
-        }
-        let status = child.wait().map_err(|error| error.to_string())?;
-        let times = times?;
-        if !status.success() {
-            return Err(format!("statusline codex exited with {status}"));
-        }
+        let mut times = self.talk(WARMUP_RUNS + TIMED_RUNS)?.split_off(WARMUP_RUNS);
+        times.sort_unstable_by(f64::total_cmp);
         Ok(times)
     }
 
-    /// Talks to a `statusline codex` server through its standard input and
-    /// output: the handshake, then [`WARMUP_RUNS`] reads thrown away and
-    /// [`TIMED_RUNS`] reads timed.
-    fn time_reads(
-        &self,
-        mut input: ChildStdin,
-        mut output: BufReader<ChildStdout>,
-    ) -> Result<Vec<f64>, String> {
-        // A request answered with one reply, or a notification answered
-        // with none.
-        let mut send = |message: &str, answered: bool| -> Result<String, String> {
-            input
-                .write_all(format!("{message}\n").as_bytes())
-                .and_then(|()| input.flush())
-                .map_err(|error| format!("cannot write to statusline codex: {error}"))?;
-            let mut reply = String::new();
-            if answered {
-                match output.read_line(&mut reply) {
-                    Ok(0) => return Err("statusline codex closed its output".into()),
-                    Ok(_) => {}
-                    Err(error) => {
-                        return Err(format!("cannot read from statusline codex: {error}"));
-                    }
-                }
-            }
-            Ok(reply)
+    /// Talks to one `statusline codex` server over pipes, as Codex does:
+    /// the handshake, then `reads` reads of the footer, each request's
+    /// reply waited for at most [`READ_DEADLINE`] before the next is sent,
+    /// then the end of its input, after which it must exit with status 0.
+    /// Each read's time, from writing the request to reading the whole
+    /// reply, in milliseconds, in order.
+    fn talk(&self, reads: usize) -> Result<Vec<f64>, String> {
+        let mut server = Server::start(&mut self.command("codex", false))
+            .map_err(|error| format!("statusline codex: {error}"))?;
+        let ask = |server: &mut Server, method: &str, request: &str| {
+            server
+                .ask(request, READ_DEADLINE)
+                .map_err(|error| format!("statusline codex, sent `{method}`: {error}"))
         };
-        for message in handshake_lines().lines() {
-            send(message, message.contains("\"id\""))?;
+        for message in handshake() {
+            let method = message["method"].as_str().unwrap_or_default();
+            if message.get("id").is_some() {
+                ask(&mut server, method, &message.to_string())?;
+            } else {
+                server
+                    .tell(&message.to_string())
+                    .map_err(|error| format!("statusline codex, sent `{method}`: {error}"))?;
+            }
         }
-        let mut times = Vec::with_capacity(TIMED_RUNS);
-        for n in 0..(WARMUP_RUNS + TIMED_RUNS) {
+        let mut times = Vec::with_capacity(reads);
+        for n in 0..reads {
             let request = self.read_request(HANDSHAKE_REPLIES + n as u64).to_string();
             let start = Instant::now();
-            let reply = send(&request, true)?;
+            let reply = ask(&mut server, "resources/read", &request)?;
             let elapsed = start.elapsed();
             check_read(&reply, &self.codex_model)?;
-            if n >= WARMUP_RUNS {
-                times.push(elapsed.as_secs_f64() * 1000.0);
-            }
+            times.push(elapsed.as_secs_f64() * 1000.0);
         }
-        times.sort_unstable_by(f64::total_cmp);
+        let status = server
+            .finish(READ_DEADLINE)
+            .map_err(|error| format!("statusline codex: {error}"))?;
+        if !status.success() {
+            return Err(format!("statusline codex exited with {status}"));
+        }
         Ok(times)
     }
 }
@@ -436,9 +427,9 @@ impl Drop for Fixture {
     }
 }
 
-/// What Codex sends a statusline server before its first read, one JSON-RPC
-/// message per line: discovery, the handshake and the tool listing.
-fn handshake_lines() -> String {
+/// What Codex sends a statusline server before its first read:
+/// discovery, the handshake and the tool listing.
+fn handshake() -> [Value; 4] {
     [
         json!({"jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": {}}),
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
@@ -449,9 +440,14 @@ fn handshake_lines() -> String {
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
     ]
-    .iter()
-    .map(|message| format!("{message}\n"))
-    .collect()
+}
+
+/// [`handshake`], one JSON-RPC message per line.
+fn handshake_lines() -> String {
+    handshake()
+        .iter()
+        .map(|message| format!("{message}\n"))
+        .collect()
 }
 
 /// Fails unless `reply` is a read's result naming `model`: a reply that

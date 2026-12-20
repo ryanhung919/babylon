@@ -2,7 +2,8 @@
 //! measurements: reading `/usr/bin/time -l`, the percentiles, the committed
 //! baseline files and the pass-or-fail rule; and the load average both
 //! harnesses print beside their times. What the two harnesses do alike
-//! around their measurements is in [`harness`].
+//! around their measurements is in [`harness`]; running the measured
+//! program with a deadline, in [`deadline`].
 //!
 //! This file is a module of three programs: the harnesses `benches/hook.rs`
 //! and `benches/statusline.rs`, and `tests/perf_gate.rs`, which tests it with
@@ -15,6 +16,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
+pub mod deadline;
 pub mod harness;
 
 /// A measure may grow this much over the baseline before the performance gate fails:
