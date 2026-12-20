@@ -14,7 +14,13 @@
 mod perf_gate;
 
 use std::cell::Cell;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use perf_gate::deadline::{Server, output_within};
 use perf_gate::{
     Baseline, MEMORY_CAP, Measured, Outcome, StatuslineBaseline, Usage, WorkBaseline,
     parse_time_output, percentile,
@@ -486,7 +492,6 @@ fn the_work_of_several_runs_is_the_smallest_of_each_figure_beside_the_median() {
 #[test]
 fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
     use perf_gate::harness::{Mode, start};
-    use std::path::Path;
 
     // This test's own source stands in for the binary: a file that exists.
     let binary = Path::new(file!());
@@ -535,5 +540,122 @@ fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
             Baseline::parse
         ),
         Err("/nowhere/babylon does not exist; build it with `cargo build --release`".to_string())
+    );
+}
+
+// Running the measured program with a deadline.
+
+/// `sh -c script`.
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    command
+}
+
+#[test]
+fn a_server_that_answers_each_line_as_it_comes_is_answered_and_ends() {
+    let mut server = Server::start(&mut shell(
+        "while read -r line; do echo \"got $line\"; done",
+    ))
+    .expect("the server starts");
+    let deadline = Duration::from_secs(20);
+
+    assert_eq!(server.ask("one", deadline), Ok("got one".to_string()));
+    assert_eq!(server.ask("two", deadline), Ok("got two".to_string()));
+    assert!(server.finish(deadline).is_ok_and(|status| status.success()));
+}
+
+/// A server that keeps its replies until its input ends answers nothing
+/// while it is waited for; the wait ends at the deadline.
+#[test]
+fn a_server_that_answers_only_when_its_input_ends_fails_at_the_deadline() {
+    let mut server = Server::start(&mut shell("while read -r line; do :; done; echo late"))
+        .expect("the server starts");
+    let started = Instant::now();
+
+    let reply = server.ask("one", Duration::from_millis(300));
+
+    assert_eq!(
+        reply,
+        Err("it did not answer within 0.3 seconds".to_string())
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_server_that_does_not_end_when_its_input_ends_fails_at_the_deadline() {
+    let mut server = Server::start(&mut shell(
+        "while read -r line; do :; done; while :; do :; done",
+    ))
+    .expect("the server starts");
+    let started = Instant::now();
+
+    let ended = server.finish(Duration::from_millis(300));
+
+    assert_eq!(
+        ended,
+        Err("it did not end within 0.3 seconds once its input ended".to_string())
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_program_run_to_its_end_gives_its_output() {
+    let output = output_within(
+        &mut shell("echo out; echo err >&2"),
+        Duration::from_secs(20),
+    )
+    .expect("it ends");
+
+    assert!(output.status.success());
+    assert_eq!(
+        (&output.stdout[..], &output.stderr[..]),
+        (&b"out\n"[..], &b"err\n"[..])
+    );
+}
+
+/// A program that hangs under another, as the statusline under
+/// `/usr/bin/time`, is stopped at the deadline, the one under it too.
+#[test]
+fn a_program_that_hangs_is_stopped_at_the_deadline_with_the_one_it_started() {
+    let pid_file = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("perf-gate-hang-{}", std::process::id()));
+    let _ = fs::remove_file(&pid_file);
+    let started = Instant::now();
+
+    let output = output_within(
+        &mut shell(&format!(
+            "/bin/sh -c 'echo $$ > {}; while :; do :; done'; echo never",
+            pid_file.display()
+        )),
+        Duration::from_millis(500),
+    );
+
+    assert!(
+        output
+            .as_ref()
+            .is_err_and(|error| error.ends_with("did not end within 0.5 seconds")),
+        "{output:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let pid = fs::read_to_string(&pid_file).expect("the program under it started");
+    let _ = fs::remove_file(&pid_file);
+    // Signal 0 only asks whether the process is there. A killed process
+    // can linger a moment until its new parent collects it.
+    let gone = (0..100).any(|_| {
+        let there = Command::new("/bin/kill")
+            .args(["-s", "0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if there {
+            thread::sleep(Duration::from_millis(20));
+        }
+        !there
+    });
+    assert!(
+        gone,
+        "the program under it, {}, is still running",
+        pid.trim()
     );
 }
