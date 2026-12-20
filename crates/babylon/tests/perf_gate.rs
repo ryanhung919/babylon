@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use perf_gate::deadline::{Server, output_within};
+use perf_gate::deadline::{Server, output_within, status_within};
 use perf_gate::{
     Baseline, MEMORY_CAP, Measured, Outcome, StatuslineBaseline, Usage, WorkBaseline,
     parse_time_output, percentile,
@@ -612,6 +612,27 @@ fn a_program_run_to_its_end_gives_its_output() {
         (&output.stdout[..], &output.stderr[..]),
         (&b"out\n"[..], &b"err\n"[..])
     );
+}
+
+/// A run whose wall-clock time is taken gives its exit status, and one
+/// that hangs is stopped at the deadline, not waited for for ever.
+#[test]
+fn a_timed_run_gives_its_exit_status_and_one_that_hangs_is_stopped_at_the_deadline() {
+    let ended = status_within(&mut shell("exit 3"), Duration::from_secs(20)).expect("it ends");
+    assert_eq!(ended.code(), Some(3));
+
+    let started = Instant::now();
+    let hung = status_within(
+        shell("while :; do :; done").stdout(Stdio::null()),
+        Duration::from_millis(300),
+    );
+
+    assert!(
+        hung.as_ref()
+            .is_err_and(|error| error.ends_with("did not end within 0.3 seconds")),
+        "{hung:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 /// A program that hangs under another, as the statusline under
