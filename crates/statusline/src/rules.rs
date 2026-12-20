@@ -2,6 +2,9 @@
 //! lines (ADR 0020). Nothing here knows which provider filled the readout:
 //! every provider shows the same lines by these rules.
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
 /// What the statusline shows in place of a value it does not know.
 pub const ABSENT: &str = "—";
 
@@ -64,12 +67,11 @@ pub struct Group {
 }
 
 /// Turns a readout into the two lines. `now` is in seconds since the Unix
-/// epoch; `offset_seconds` is the local timezone's offset from UTC, which
-/// reset times are shown in.
-pub fn lines(readout: &Readout, now: i64, offset_seconds: i32) -> Lines {
+/// epoch; `timezone` is the local timezone, which reset times are shown in.
+pub fn lines(readout: &Readout, now: i64, timezone: &TimeZone) -> Lines {
     Lines {
         first: first_line(readout),
-        second: second_line(readout, now, offset_seconds),
+        second: second_line(readout, now, timezone),
     }
 }
 
@@ -92,15 +94,15 @@ fn first_line(readout: &Readout) -> Vec<String> {
     }
 }
 
-fn second_line(readout: &Readout, now: i64, offset_seconds: i32) -> Vec<Group> {
+fn second_line(readout: &Readout, now: i64, timezone: &TimeZone) -> Vec<Group> {
     let mut groups = vec![
         Group {
             label: "ctx",
             value: percent(readout.context_remaining),
             reset_time: None,
         },
-        quota_group("5h", readout.five_hour, offset_seconds),
-        quota_group("7d", readout.seven_day, offset_seconds),
+        quota_group("5h", readout.five_hour, timezone),
+        quota_group("7d", readout.seven_day, timezone),
     ];
     let cache = match readout.cache {
         Cache::NotReported => None,
@@ -119,12 +121,10 @@ fn second_line(readout: &Readout, now: i64, offset_seconds: i32) -> Vec<Group> {
 
 /// A quota shows its remaining capacity, `100 - used`. Its reset time is
 /// shown only alongside a known value.
-fn quota_group(label: &'static str, quota: Quota, offset_seconds: i32) -> Group {
+fn quota_group(label: &'static str, quota: Quota, timezone: &TimeZone) -> Group {
     let remaining = quota.used_percent.map(|used| 100.0 - used);
     let reset_time = match remaining {
-        Some(_) => quota
-            .resets_at
-            .and_then(|at| reset_time(at, offset_seconds)),
+        Some(_) => quota.resets_at.and_then(|at| reset_time(at, timezone)),
         None => None,
     };
     Group {
@@ -151,23 +151,14 @@ fn cache_minutes(expires_at: i64, now: i64) -> String {
     format!("{:02}m", seconds.div_ceil(60))
 }
 
-/// The weekdays, starting from the Unix epoch's own: 1970-01-01 was a
-/// Thursday.
-const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
-
 /// A reset time in local time, as an English three-letter weekday and
-/// 24-hour time: `Tue 03:00`. `None` for a time too far out to represent.
-fn reset_time(at: i64, offset_seconds: i32) -> Option<String> {
-    let local = at.checked_add(i64::from(offset_seconds))?;
-    // `div_euclid` and `rem_euclid` round towards minus infinity, so times
-    // before 1970 still land on the right day and a positive time of day.
-    let day = local.div_euclid(SECONDS_PER_DAY);
-    let second_of_day = local.rem_euclid(SECONDS_PER_DAY);
-    let weekday = WEEKDAYS[day.rem_euclid(7) as usize];
-    let hour = second_of_day / 3600;
-    let minute = second_of_day % 3600 / 60;
-    Some(format!("{weekday} {hour:02}:{minute:02}"))
+/// 24-hour time: `Tue 03:00`. The timezone's offset is the one in force at
+/// that moment, so a reset time after a daylight-saving change shows its own
+/// local time. `None` for a time too far out to represent.
+fn reset_time(at: i64, timezone: &TimeZone) -> Option<String> {
+    let at = Timestamp::from_second(at).ok()?;
+    // `%a` is always the English weekday abbreviation, whatever the locale.
+    Some(timezone.to_datetime(at).strftime("%a %H:%M").to_string())
 }
 
 /// `medium` becomes `Medium`. The rest of the word is left as it is.

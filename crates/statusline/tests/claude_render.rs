@@ -1,10 +1,11 @@
 //! Golden tests of the Claude Code render, `statusline::claude::render`: a
-//! payload, a time, a timezone offset and a width in, two lines out.
+//! payload, a time, a timezone and a width in, two lines out.
 //!
 //! Every expected line is written by hand from the fixture and the spec
 //! (`docs/statusline.md`). Reset times were worked out with `date -r` in the
 //! named timezone, never with the code under test.
 
+use jiff::tz::{self, TimeZone};
 use statusline::claude::render;
 
 const FULL: &str = include_str!("fixtures/claude-code/2.1.353/full.json");
@@ -14,10 +15,10 @@ const LINKED_WORKTREE: &str = include_str!("fixtures/claude-code/2.1.353/linked-
 /// 2026-12-20 06:26:40 UTC: 2255 seconds before the full fixture's cache
 /// expires, 2319 before the linked-worktree fixture's.
 const NOW: i64 = 1_797_748_000;
-/// Singapore, UTC+8, in seconds.
-const SINGAPORE: i32 = 8 * 3600;
-/// New York in winter, UTC-5, in seconds.
-const NEW_YORK: i32 = -5 * 3600;
+/// Singapore, UTC+8 all year.
+const SINGAPORE: &TimeZone = &TimeZone::fixed(tz::offset(8));
+/// New York in winter, UTC-5.
+const NEW_YORK_WINTER: &TimeZone = &TimeZone::fixed(tz::offset(-5));
 
 #[test]
 fn full_payload_renders_both_lines() {
@@ -50,9 +51,26 @@ fn linked_worktree_payload_shows_the_worktree_after_the_repository() {
 fn reset_times_are_shown_in_the_given_timezone() {
     // In New York the seven-day reset time falls on the evening before.
     assert_eq!(
-        render(FULL, NOW, NEW_YORK, None),
+        render(FULL, NOW, NEW_YORK_WINTER, None),
         "Opus 5.5 │ Medium │ capture-remote\n\
          ctx 89% │ 5h 85% · Sun 03:30 │ 7d 57% · Thu 19:00 │ cache 38m\n"
+    );
+}
+
+#[test]
+fn a_reset_time_after_a_daylight_saving_change_shows_its_own_offset() {
+    // New York's rule since 2007: UTC-5, and UTC-4 from the second Sunday
+    // of March to the first Sunday of November.
+    let new_york = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").expect("a valid POSIX TZ string");
+    // Now is Thursday 2027-03-11 19:00 in New York, UTC-5. The seven-day
+    // reset time falls after clocks go forward on Sunday 2027-03-14: Monday
+    // 20:00 at UTC-4, not the 19:00 that now's offset would give.
+    let now = 1_804_809_600;
+    let payload =
+        r#"{"rate_limits": {"seven_day": {"used_percentage": 43, "resets_at": 1805155200}}}"#;
+    assert_eq!(
+        render(payload, now, &new_york, None),
+        "—\nctx — │ 5h — │ 7d 57% · Mon 20:00 │ cache —\n"
     );
 }
 
