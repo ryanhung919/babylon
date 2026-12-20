@@ -2,9 +2,9 @@
 //! read, and when a measurement passes or fails against the committed
 //! baseline.
 //!
-//! The harness that takes the measurements is `benches/hook.rs`; it needs a
-//! release build and a quiet-enough machine, so it is not part of `just
-//! check`. What it decides is pure arithmetic on numbers, and that is tested
+//! The harnesses that take the measurements are `benches/hook.rs` and
+//! `benches/statusline.rs`; they need a release build and a quiet-enough
+//! machine, so they are not part of `just check`. What it decides is pure arithmetic on numbers, and that is tested
 //! here with numbers written out by hand.
 
 // The performance gate's logic lives in a file both this test and the harness include.
