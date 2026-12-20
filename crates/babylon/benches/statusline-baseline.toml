@@ -1,0 +1,18 @@
+# The performance baseline for the statusline (ADR 0017, ADR 0020).
+# Written by `just bench-baseline`; change it only by running that
+# recipe and committing the result, so a change shows up in review.
+# Measured with `/usr/bin/time -l`, the smallest of several runs.
+
+# One `statusline claude` rendering the recorded full payload:
+# CPU instructions, and peak memory in bytes.
+[claude]
+instructions = 27257481
+peak_memory = 1442128
+
+# One `resources/read` of `statusline codex` with the recorded full
+# snapshot: the instructions a process serving many reads executes
+# beyond one serving none, per read, and the peak memory in bytes of
+# the process after many reads.
+[codex]
+instructions = 527315
+peak_memory = 1753400
