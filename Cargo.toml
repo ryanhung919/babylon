@@ -26,6 +26,11 @@ serde_json = { version = "1.0.157", features = ["raw_value"] }
 # TOML: the registry, the install record and Cargo/Python manifests. Only
 # reading is needed, so the TOML writer (`display`) is left out.
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+# Dates and time zones: the statusline's local timezone offset, read from
+# `TZ` or the system setting (`/etc/localtime`) without unsafe code. Only
+# the system time zone and the system's zoneinfo files are needed, so the
+# bundled database and the larger lookup tables (`tz-fat`) are left out.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 
 # Lints every crate inherits through `[lints] workspace = true`.
 [workspace.lints.rust]
