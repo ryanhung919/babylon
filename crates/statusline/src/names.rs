@@ -2,15 +2,15 @@
 //! linked worktree, the worktree's. Read from files only, as Claude Code
 //! reports them (`docs/statusline.md`).
 
+use std::fs;
+use std::io::Read;
 use std::path::Path;
 
-use babylon_core::{
-    WorktreeKind, main_checkout_of_worktree, read_small_file, real_path, worktrees_above,
-};
+use babylon_core::{WorktreeKind, main_checkout_of_worktree, real_path, worktrees_above};
 
-/// The longest repository `config` file read. A repository's config holds
-/// a few lines per remote and branch; one past this is left unread, and the
-/// repository is then named after its folder.
+/// How much of a repository's `config` file is read. A repository's config
+/// holds a few lines per remote and branch, with `origin` near the top; a
+/// longer file is read up to here.
 const CONFIG_LIMIT: u64 = 64 * 1024;
 
 /// What a path is called, each part unknown when it cannot be told.
@@ -32,7 +32,7 @@ pub fn names_of(path: &Path) -> Names {
     let Some(worktree) = worktrees_above(&real_path(path)).next() else {
         return Names::default();
     };
-    let repository = read_small_file(&worktree.common_dir.join("config"), CONFIG_LIMIT)
+    let repository = read_start(&worktree.common_dir.join("config"), CONFIG_LIMIT)
         .and_then(|config| origin_url(&config))
         .and_then(|url| last_part(&url))
         .or_else(|| {
@@ -53,6 +53,34 @@ pub fn names_of(path: &Path) -> Names {
         repository,
         worktree: worktree_name,
     }
+}
+
+/// The whole lines among the first `limit` bytes of the file at `path`, or
+/// the whole file if it is shorter. A line the limit cuts is left out, so a
+/// value is never read cut short. Bytes that are not UTF-8, such as a
+/// comment in another encoding, become U+FFFD and the rest is still read.
+/// `None` if `path` is not a
+/// regular file (a named pipe would wait for a writer for ever) or cannot
+/// be read.
+fn read_start(path: &Path, limit: u64) -> Option<String> {
+    // `fs::metadata` follows symlinks, so this checks what the file really
+    // is, not the link to it.
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    // `take` stops reading after the limit; one byte more than the limit
+    // tells a file that is cut from one that fits exactly.
+    fs::File::open(path)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > limit {
+        let last_line_end = bytes.iter().rposition(|&byte| byte == b'\n');
+        bytes.truncate(last_line_end.map_or(0, |end| end + 1));
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// The `url` of the `[remote "origin"]` section of a git config file.
