@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -89,9 +89,14 @@ struct Server {
 
 impl Server {
     fn start() -> Server {
+        Server::start_in("UTC")
+    }
+
+    /// Starts the server with `TZ` set to `timezone`.
+    fn start_in(timezone: &str) -> Server {
         let mut child = Command::new(env!("CARGO_BIN_EXE_statusline"))
             .arg("codex")
-            .env("TZ", "UTC")
+            .env("TZ", timezone)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -367,6 +372,77 @@ fn codex_handshake_listing_two_reads_and_an_unknown_method_then_exit_on_closed_i
         server.request(json!(9), "prompts/list", json!({})),
         error(json!(9), -32601, "Method not found")
     );
+
+    let (status, rest, stderr) = server.close();
+    assert_eq!(status, Some(0));
+    assert!(rest.is_empty(), "{rest:?}");
+    assert_eq!(stderr, "");
+}
+
+/// The real clock, in whole seconds since 1970.
+fn seconds_now() -> i64 {
+    let since_1970 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the clock is after 1970");
+    i64::try_from(since_1970.as_secs()).expect("the seconds fit")
+}
+
+/// The part of a quota group after its time left: ` · ` and the local
+/// reset time. The time left depends on when the test runs; this does not.
+fn reset_time(group: &[String]) -> String {
+    let text = group.concat();
+    match text.split_once(" · ") {
+        Some((_, reset_time)) => reset_time.to_owned(),
+        None => panic!("{text:?} has no reset time"),
+    }
+}
+
+#[test]
+fn each_read_renders_at_the_real_time_of_that_read_in_the_tz_timezone() {
+    // 2100-01-01 00:00 UTC, a Friday, is 08:00 in Singapore, which keeps no
+    // daylight saving time. Far enough ahead never to have passed.
+    let far_future = 4_102_444_800_i64;
+    // Two seconds from now by the real clock: ahead at the first read,
+    // passed by the second.
+    let soon = seconds_now() + 2;
+    let quotas = snapshot(
+        "/",
+        "GPT-6.3-Astra",
+        "high",
+        json!({}),
+        json!([{
+            "limit_id": "codex",
+            "limit_name": "codex",
+            "primary_limit": {"used_percent": 18.0, "window_minutes": 300, "resets_at": far_future},
+            "secondary_limit": {"used_percent": 43.0, "window_minutes": 10080, "resets_at": soon}
+        }]),
+    );
+    let mut server = Server::start_in("Asia/Singapore");
+
+    let tree = tree_of(
+        &server.request(json!(1), "resources/read", read_params(&quotas)),
+        json!(1),
+    );
+    let line_2 = groups(&tree, 1);
+    assert_eq!(line_2.len(), 3, "{line_2:?}");
+    assert!(line_2[1][0].starts_with("82% "), "{line_2:?}");
+    assert_eq!(reset_time(&line_2[1]), "Fri 08:00");
+    // Not yet passed: 57% left, then a time left and a reset time.
+    assert!(line_2[2][0].starts_with("57% "), "{line_2:?}");
+    assert!(!reset_time(&line_2[2]).is_empty(), "{line_2:?}");
+
+    // Wait until the seven-day reset time is in the past by the real clock.
+    while seconds_now() <= soon {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let tree = tree_of(
+        &server.request(json!(2), "resources/read", read_params(&quotas)),
+        json!(2),
+    );
+    let line_2 = groups(&tree, 1);
+    assert_eq!(reset_time(&line_2[1]), "Fri 08:00");
+    // The same snapshot, read later: the seven-day quota is now stale.
+    assert_eq!(line_2[2], ["—"]);
 
     let (status, rest, stderr) = server.close();
     assert_eq!(status, Some(0));
