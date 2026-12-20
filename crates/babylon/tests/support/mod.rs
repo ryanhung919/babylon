@@ -522,8 +522,9 @@ impl Home {
 
     /// Puts a build of Babylon into the checkout at `checkout`, where
     /// `cargo build --release` leaves one: `target/release/babylon` is a
-    /// copy of the binary under test, and `target/release/statusline` is a
-    /// stand-in holding `statusline`. Returns the path of the `babylon`
+    /// copy of the binary under test, and `target/release/statusline` is
+    /// [`statusline_stand_in`] of `statusline`, a stand-in that passes
+    /// install's self-test. Returns the path of the `babylon`
     /// copy, to run with [`Home::run`]. `babylon install` installs the
     /// build it is run from, so tests of it run this copy. A copy already
     /// there is replaced by a new file, never written over: see
@@ -534,7 +535,8 @@ impl Home {
         let babylon = folder.join("babylon");
         place_binary_under_test(&babylon);
         let stand_in = folder.join("statusline");
-        fs::write(&stand_in, statusline).expect("write the statusline stand-in");
+        fs::write(&stand_in, statusline_stand_in(statusline))
+            .expect("write the statusline stand-in");
         fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755))
             .expect("make the stand-in executable");
         babylon
@@ -597,6 +599,15 @@ impl Drop for Home {
 /// that has already run, macOS remembers its code signature, finds the
 /// changed bytes do not match and kills the next run of it with a signal.
 /// A rename gives the path a new file, which the system checks afresh.
+/// A stand-in `statusline` that answers install's self-test as the real
+/// one does, written by hand, with `text` added as comment lines: each text
+/// makes another file, and so another release.
+pub fn statusline_stand_in(text: &str) -> String {
+    let stand_in = include_str!("../fixtures/statusline-stand-in.sh");
+    let comments: String = text.lines().map(|line| format!("# {line}\n")).collect();
+    format!("{stand_in}{comments}")
+}
+
 fn place_binary_under_test(path: &Path) {
     // Unique among the threads of this process and among test processes.
     static NEXT: AtomicUsize = AtomicUsize::new(0);

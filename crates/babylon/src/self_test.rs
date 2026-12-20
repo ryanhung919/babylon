@@ -39,6 +39,10 @@ use crate::claude::{self, Parsed};
 use crate::files;
 use crate::hook::HookKind;
 
+mod statusline;
+
+pub use statusline::run as run_statusline;
+
 /// Builds the table of recorded payloads. `include_str!` copies a file's
 /// text into the program when it is compiled; this macro (a piece of code
 /// that writes code) spares repeating the folder for every name.
@@ -74,6 +78,9 @@ const MALFORMED: &str = "{bad";
 /// How long a candidate has to answer when the hook table sets no timeout.
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Whose time a hook's deadline is, for the message when it runs out.
+const HOOK_TIME: &str = "the time Claude Code gives a hook";
+
 /// How long the self-test sleeps between two looks at a running candidate.
 const POLL: Duration = Duration::from_millis(1);
 
@@ -106,7 +113,14 @@ pub fn starts(program: &Path, scratch: &Path) -> Result<(), String> {
     let result = (|| {
         clear(scratch)?;
         files::create_folder(scratch, 0o700)?;
-        let ended = answer(program, "--version", scratch, scratch, b"", deadline())?;
+        let ended = answer(
+            program,
+            "--version",
+            scratch,
+            scratch,
+            b"",
+            (deadline(), HOOK_TIME),
+        )?;
         match ended.status.code() {
             Some(0) => Ok(()),
             _ => Err(format!("asked for its version, {}", describe(ended.status))),
@@ -222,7 +236,7 @@ fn exercise(
             scratch,
             &home,
             payload.as_bytes(),
-            deadline,
+            (deadline, HOOK_TIME),
         )
         .map_err(|problem| format!("{case}: {problem}"))?;
         // Which rule applies is read from the payload by this program's
@@ -240,7 +254,7 @@ fn exercise(
         scratch,
         &home,
         MALFORMED.as_bytes(),
-        deadline,
+        (deadline, HOOK_TIME),
     )
     .map_err(|problem| format!("{case}: {problem}"))?;
     blocked(&ended).map_err(|problem| format!("{case}: {problem}"))
@@ -281,14 +295,15 @@ struct Ended {
 }
 
 /// Runs `candidate <command>` once with `payload` on standard input and
-/// waits for it, at most `deadline`.
+/// waits for it, at most `deadline`, which is `whose` time (for a hook,
+/// "the time Claude Code gives a hook").
 fn answer(
     candidate: &Path,
     command: &str,
     scratch: &Path,
     home: &Path,
     payload: &[u8],
-    deadline: Duration,
+    (deadline, whose): (Duration, &str),
 ) -> Result<Ended, String> {
     let (stdin, stdout, stderr) = (
         scratch.join("stdin"),
@@ -329,7 +344,7 @@ fn answer(
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!(
-                    "it did not answer within {}, the time Claude Code gives a hook",
+                    "it did not answer within {}, {whose}",
                     seconds(deadline)
                 ));
             }

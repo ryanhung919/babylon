@@ -1,13 +1,16 @@
 //! The performance gate's decisions (ADR 0017), apart from taking the
 //! measurements: reading `/usr/bin/time -l`, the percentiles, the committed
-//! baseline file and the pass-or-fail rule.
+//! baseline files and the pass-or-fail rule; and the load average both
+//! harnesses print beside their times.
 //!
-//! This file is a module of two programs: the harness `benches/hook.rs`, and
-//! `tests/perf_gate.rs`, which tests it with numbers written out by hand. A
-//! module in a folder, `perf_gate/mod.rs`, because Cargo would treat a plain
+//! This file is a module of three programs: the harnesses `benches/hook.rs`
+//! and `benches/statusline.rs`, and `tests/perf_gate.rs`, which tests it with
+//! numbers written out by hand. A module in a folder, `perf_gate/mod.rs`, because Cargo would treat a plain
 //! `benches/perf_gate.rs` as a benchmark of its own. Named `perf_gate`, not
 //! `gate`, because the glossary's "gate" is the first-touch instruction
 //! decision.
+
+use std::process::Command;
 
 use serde::Deserialize;
 
@@ -138,13 +141,44 @@ pub struct Outcome {
 /// `with_time` is set: `just install` gates on work done alone, so that
 /// installing during heavy load does not fail at random.
 pub fn judge(baseline: &Baseline, measured: &Measured, with_time: bool) -> Vec<Outcome> {
+    let mut outcomes = judge_work(
+        &WorkBaseline {
+            instructions: baseline.instructions,
+            peak_memory: baseline.peak_memory,
+        },
+        &Usage {
+            instructions: measured.instructions,
+            peak_memory: measured.peak_memory,
+        },
+    );
+    if with_time {
+        let ratio_limit = baseline.time_ratio * (1.0 + TIME_RATIO_TOLERANCE);
+        outcomes.push(Outcome {
+            name: "time ratio",
+            passed: measured.time_ratio <= ratio_limit,
+            detail: format!(
+                "{:.2} measured, {:.2} allowed (baseline {:.2} + {}%)",
+                measured.time_ratio,
+                ratio_limit,
+                baseline.time_ratio,
+                (TIME_RATIO_TOLERANCE * 100.0).round()
+            ),
+        });
+    }
+    outcomes
+}
+
+/// Judges work done alone, instructions and peak memory, against a
+/// baseline: each may grow by 10%, and peak memory never past
+/// [`MEMORY_CAP`].
+pub fn judge_work(baseline: &WorkBaseline, measured: &Usage) -> Vec<Outcome> {
     let limit = |base: u64| base + base * REGRESSION_PERCENT / 100;
     // Whole-number arithmetic, so the limit is exact: 10% of 1_000_000 is
     // 100_000. The fraction of a unit is dropped, which rounds the limit down.
     let instructions_limit = limit(baseline.instructions);
     let memory_limit = limit(baseline.peak_memory).min(MEMORY_CAP);
 
-    let mut outcomes = vec![
+    vec![
         Outcome {
             name: "instructions",
             passed: measured.instructions <= instructions_limit,
@@ -168,22 +202,7 @@ pub fn judge(baseline: &Baseline, measured: &Measured, with_time: bool) -> Vec<O
                 MEMORY_CAP
             ),
         },
-    ];
-    if with_time {
-        let ratio_limit = baseline.time_ratio * (1.0 + TIME_RATIO_TOLERANCE);
-        outcomes.push(Outcome {
-            name: "time ratio",
-            passed: measured.time_ratio <= ratio_limit,
-            detail: format!(
-                "{:.2} measured, {:.2} allowed (baseline {:.2} + {}%)",
-                measured.time_ratio,
-                ratio_limit,
-                baseline.time_ratio,
-                (TIME_RATIO_TOLERANCE * 100.0).round()
-            ),
-        });
-    }
-    outcomes
+    ]
 }
 
 /// The outcomes of a run, and whether the work measures were taken again.
@@ -226,4 +245,108 @@ pub fn judge_with_remeasure(
         outcomes: judge(baseline, &again, with_time),
         remeasured: true,
     })
+}
+
+/// [`judge_work`], with a failure measured once more from scratch by
+/// calling `remeasure`, as [`judge_with_remeasure`] does for the hook: the
+/// second measurement decides.
+pub fn judge_work_with_remeasure(
+    baseline: &WorkBaseline,
+    first: &Usage,
+    remeasure: impl FnOnce() -> Result<Usage, String>,
+) -> Result<Verdict, String> {
+    let outcomes = judge_work(baseline, first);
+    if outcomes.iter().all(|outcome| outcome.passed) {
+        return Ok(Verdict {
+            outcomes,
+            remeasured: false,
+        });
+    }
+    let second = remeasure()?;
+    Ok(Verdict {
+        outcomes: judge_work(baseline, &second),
+        remeasured: true,
+    })
+}
+
+/// The instructions one Codex read costs: what a process that served
+/// `reads` reads executed beyond one that served none, shared out among
+/// them. The fraction of an instruction is dropped. Noise that makes the
+/// process with no reads the dearer one charges a read nothing.
+pub fn per_read(many: u64, none: u64, reads: u64) -> u64 {
+    many.saturating_sub(none) / reads
+}
+
+/// One statusline case's baseline: work done, without a time ratio, which
+/// the statusline is not gated on.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkBaseline {
+    pub instructions: u64,
+    pub peak_memory: u64,
+}
+
+/// The committed statusline baseline (ADR 0017, 0020): a Claude Code
+/// render, and a Codex read.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatuslineBaseline {
+    /// One `statusline claude` process rendering the full payload.
+    pub claude: WorkBaseline,
+    /// One `resources/read` of a `statusline codex` process: its
+    /// instructions per read, and the peak memory of a process after many.
+    pub codex: WorkBaseline,
+}
+
+impl StatuslineBaseline {
+    /// Reads a statusline baseline file's text.
+    pub fn parse(text: &str) -> Result<StatuslineBaseline, String> {
+        toml::from_str(text).map_err(|error| error.to_string())
+    }
+
+    /// The statusline baseline file's text.
+    pub fn render(&self) -> String {
+        format!(
+            "# The performance baseline for the statusline (ADR 0017, ADR 0020).\n\
+             # Written by `just bench-baseline`; change it only by running that\n\
+             # recipe and committing the result, so a change shows up in review.\n\
+             # Measured with `/usr/bin/time -l`, the smallest of several runs.\n\
+             \n\
+             # One `statusline claude` rendering the recorded full payload:\n\
+             # CPU instructions, and peak memory in bytes.\n\
+             [claude]\n\
+             instructions = {}\n\
+             peak_memory = {}\n\
+             \n\
+             # One `resources/read` of `statusline codex` with the recorded full\n\
+             # snapshot: the instructions a process serving many reads executes\n\
+             # beyond one serving none, per read, and the peak memory in bytes of\n\
+             # the process after many reads.\n\
+             [codex]\n\
+             instructions = {}\n\
+             peak_memory = {}\n",
+            self.claude.instructions,
+            self.claude.peak_memory,
+            self.codex.instructions,
+            self.codex.peak_memory
+        )
+    }
+}
+
+/// The load average (1, 5 and 15 minutes) as macOS reports it, or a note
+/// that it could not be read.
+pub fn load_average() -> String {
+    Command::new("sysctl")
+        .args(["-n", "vm.loadavg"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_matches(['{', '}'])
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_else(|| "unavailable".into())
 }
