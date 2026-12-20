@@ -1,7 +1,9 @@
 //! Codex configurations Babylon cannot read, parse or write. Install finds
 //! out before its first change and changes nothing. Uninstall is how a
-//! broken Babylon is taken off the machine, so a Codex file it cannot edit
-//! never keeps the rest of Babylon installed.
+//! broken Babylon is taken off the machine, so a Codex file it cannot read
+//! or parse never keeps the rest of Babylon installed. (One it can read,
+//! that holds Babylon's entries and cannot be written, stops uninstall
+//! before its first change: see `locked`.)
 //!
 //! Every expected message here is written by hand.
 

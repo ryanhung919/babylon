@@ -212,3 +212,76 @@ fn uninstall_finds_a_locked_folder_before_its_first_change() {
         ),
     );
 }
+
+/// What uninstall adds when Codex's configuration stops it, written by
+/// hand.
+const CODEX_BY_HAND: &str = "; nothing was uninstalled. Make that file and its folder writable, \
+    or take Babylon's entries out of it by hand (its `[mcp_servers.babylon-statusline]` table \
+    and a `status_line_provider` that names `babylon-statusline`), then run `babylon uninstall` \
+    again\n";
+
+/// A machine with the owner-shaped Claude Code settings and Codex, with
+/// Babylon installed in both.
+fn installed_in_both() -> Machine {
+    let machine = Machine::with_owner_settings();
+    machine.home.write(CONFIG, PLAIN);
+    ok(machine.install());
+    assert_ne!(machine.home.read(SETTINGS), OWNER);
+    assert_ne!(machine.home.read(CONFIG), PLAIN);
+    machine
+}
+
+/// Codex's configuration is edited after Claude Code's settings. One that
+/// holds Babylon's entries and cannot be rewritten is found before either
+/// is touched.
+#[test]
+fn a_locked_codex_configuration_stops_uninstall_before_its_first_change() {
+    let machine = installed_in_both();
+    let config = machine.home.join(CONFIG);
+    let _locked = Locked::lock(&config);
+
+    assert_refused(
+        &machine,
+        || machine.uninstall(),
+        &format!(
+            "babylon: cannot change the Codex configuration {config}: {config} cannot be \
+             written to ({LOCKED}), so it was not changed{CODEX_BY_HAND}",
+            config = config.display()
+        ),
+    );
+}
+
+#[test]
+fn a_locked_codex_folder_stops_uninstall_before_its_first_change() {
+    let machine = installed_in_both();
+    let folder = machine.home.join(".codex");
+    let _locked = Locked::lock(&folder);
+
+    assert_refused(
+        &machine,
+        || machine.uninstall(),
+        &format!(
+            "babylon: cannot change the Codex configuration {}: nothing can be written in the \
+             folder {}: {LOCKED}{CODEX_BY_HAND}",
+            machine.home.join(CONFIG).display(),
+            folder.display()
+        ),
+    );
+}
+
+/// A configuration that holds nothing of Babylon's is not rewritten, so
+/// it does not matter whether it could be.
+#[test]
+fn a_locked_codex_configuration_without_babylons_entries_does_not_stop_uninstall() {
+    let owners = plain_selecting(OWNERS);
+    let machine = Machine::with_codex(&owners);
+    ok(machine.install());
+    let config = machine.home.join(CONFIG);
+    let folder = machine.home.join(".codex");
+    let _locked = (Locked::lock(&config), Locked::lock(&folder));
+
+    let stdout = ok(machine.uninstall());
+
+    assert!(stdout.ends_with("uninstalled babylon\n"), "{stdout}");
+    assert_eq!(machine.home.read(CONFIG), owners);
+}

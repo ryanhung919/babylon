@@ -197,24 +197,14 @@ pub fn unregister(
     if let Err(problem) = readable {
         return Ok(Unregistered::unsearched(problem));
     }
-    let restorable = saved.to_restore(|text| config::saved_value(text).map(drop));
+    let restorable = saved.to_restore(check_restorable);
     let wanted = sought(home);
     let mut decided = OnUninstall::Leave;
     let mut foreign_entry = false;
-    // Whether the last look at the file found it naming Babylon's server
-    // and not whole.
     let mut damaged = false;
     let edited = edit(&path, backup, |bytes, not_whole| {
-        damaged = false;
-        let text = match as_text(bytes) {
-            Ok(Some(text)) => text,
-            Ok(None) => return Ok(None),
-            Err(_) if !config::names_server(bytes.unwrap_or_default()) => return Ok(None),
-            Err(problem) => {
-                damaged = true;
-                not_whole.saw(bytes);
-                return Err(problem);
-            }
+        let Some(text) = searchable(bytes, not_whole, &mut damaged)? else {
+            return Ok(None);
         };
         let planned = config::plan_uninstall(text, &wanted, restorable.original())?;
         foreign_entry = planned.foreign_entry;
@@ -231,6 +221,73 @@ pub fn unregister(
         foreign_entry,
         unsearched: None,
     })
+}
+
+/// Whether the text of a saved original can go back into the
+/// configuration, for [`SavedOriginal::to_restore`].
+fn check_restorable(text: &str) -> Result<(), String> {
+    config::saved_value(text).map(drop)
+}
+
+/// The configuration's text for uninstall to search for Babylon's
+/// entries, from what one look at the file found. `None` is a file with
+/// nothing of Babylon's in it: no file at all, or one that is not whole
+/// TOML and does not name Babylon's server.
+///
+/// One that names it and is not whole is an error, reported to
+/// `not_whole` so that the file is read again, and `damaged` says so.
+/// `damaged` is set on every look: it describes the last one.
+fn searchable<'a>(
+    bytes: Option<&'a [u8]>,
+    not_whole: &mut NotWhole,
+    damaged: &mut bool,
+) -> Result<Option<&'a str>, String> {
+    *damaged = false;
+    match as_text(bytes) {
+        Ok(text) => Ok(text),
+        Err(_) if !config::names_server(bytes.unwrap_or_default()) => Ok(None),
+        Err(problem) => {
+            *damaged = true;
+            not_whole.saw(bytes);
+            Err(problem)
+        }
+    }
+}
+
+/// Checks, without changing anything, that [`unregister`] would be able
+/// to rewrite the configuration, if it would rewrite it at all.
+///
+/// It reads the file as [`unregister`] does. A file that would be left as
+/// it is passes, whatever state it is in: one that holds nothing of
+/// Babylon's, and one that cannot be read or is not whole, which
+/// [`unregister`] leaves with a warning. The error is for a file that
+/// holds Babylon's entries and cannot be rewritten, so that uninstall can
+/// stop before its first change and not after Claude Code's settings.
+pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), String> {
+    let path = config_file(home);
+    let restorable = saved.to_restore(check_restorable);
+    let wanted = sought(home);
+    let mut damaged = false;
+    let checked = when_whole(|not_whole| {
+        let read =
+            files::follow_symlinks(&path).and_then(|target| Ok((files::read(&target)?, target)));
+        let Ok((seen, target)) = read else {
+            return Ok(());
+        };
+        let Some(text) = searchable(seen.as_deref(), not_whole, &mut damaged)? else {
+            return Ok(());
+        };
+        let planned = config::plan_uninstall(text, &wanted, restorable.original())?;
+        if planned.planned.text != text {
+            files::check_writable(&target)?;
+            files::check_folder_writable(&target)?;
+        }
+        Ok(())
+    });
+    match checked {
+        Err(_) if damaged => Ok(()),
+        checked => checked.map_err(|problem| about(&path, problem)),
+    }
 }
 
 /// Whether Codex's configuration holds Babylon's server entry, and with
