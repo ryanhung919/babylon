@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::{BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS};
 use crate::files;
+use crate::statusline_slot::SavedOriginal;
 
 /// Where everything installed lives, under one home directory.
 pub(super) struct Layout {
@@ -21,6 +22,9 @@ pub(super) struct Layout {
     pub(super) state: PathBuf,
     /// The copy of Claude's settings kept before each change to them.
     pub(super) settings_backup: PathBuf,
+    /// Where the statusline Babylon replaced in Claude Code's settings is
+    /// kept, for uninstall to put back.
+    pub(super) claude_statusline: SavedOriginal,
     /// The scratch folder of the self-test. It exists only while an install
     /// runs, or after one was killed.
     pub(super) self_test: PathBuf,
@@ -35,6 +39,7 @@ impl Layout {
             releases: share.join("releases"),
             share,
             settings_backup: state.join("claude-settings.backup.json"),
+            claude_statusline: SavedOriginal::at(state.join("claude-statusline.original.json")),
             self_test: state.join("self-test"),
             state,
         }

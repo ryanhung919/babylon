@@ -13,8 +13,10 @@
 //! ~/.local/state/babylon/install.toml                     the install record
 //! ~/.local/state/babylon/registry-snapshot.toml           the last-known-good registry
 //! ~/.local/state/babylon/claude-settings.backup.json      the settings before the last change
+//! ~/.local/state/babylon/claude-statusline.original.json  the statusline Babylon replaced
 //! ~/.local/state/babylon/self-test/                       scratch, only while install runs
 //! ~/.claude/settings.json                                 gains the managed hook entries
+//!                                                         and Babylon's statusline
 //! ~/Library/LaunchAgents/dev.babylon.upkeep<home>.plist   the upkeep job file (ADR 0019)
 //! ```
 //!
@@ -32,6 +34,12 @@
 //! is gone would block every tool call (ADR 0005). For the same reason it
 //! takes the managed hook entries out of the projects' own settings files
 //! too, and removes nothing when one of those files cannot be edited.
+//!
+//! The statusline is registered with the hooks, in the same rewrite of the
+//! settings, and taken out with them. A statusline that is not Babylon's
+//! is replaced only when install is given `--replace-statusline`; what was
+//! there is saved first, and uninstall puts it back unless the owner has
+//! set another one since (see `statusline_slot`).
 //!
 //! A broken `babylon` blocks every tool call too, so a new build becomes
 //! the active release only in a way that can be undone by one command:
@@ -81,6 +89,19 @@ pub use status::{
     symlink_problems,
 };
 pub use uninstall::uninstall;
+
+/// The choices `babylon install` is given on its command line. Every one
+/// is off unless its flag is there (ADR 0016: no command asks a question).
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// `--launchd`: also make launchd run the upkeep job. Only then is
+    /// `launchctl` started (ADR 0019).
+    pub launchd: bool,
+    /// `--replace-statusline`: the owner's authorization to replace a
+    /// provider's statusline that is not Babylon's. It is one choice for
+    /// every provider install registers the statusline with.
+    pub replace_statusline: bool,
+}
 
 /// The binaries of a release, which are also the stable symlinks' names.
 const BINARIES: [&str; 2] = ["babylon", "statusline"];

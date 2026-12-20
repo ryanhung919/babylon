@@ -22,6 +22,7 @@ mod project_settings;
 mod refusals;
 mod rollback;
 mod settings;
+mod statusline;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -99,6 +100,18 @@ impl Machine {
         self.home
             .run(&self.babylon, ["uninstall"])
             .run_within(DEADLINE)
+    }
+
+    /// The line install prints, after its result, when it found a
+    /// statusline that is not Babylon's and was not told to replace it, as
+    /// on a machine with the owner-shaped settings. Written by hand.
+    fn left_statusline(&self) -> String {
+        format!(
+            "left the statusline in {} as it is, because it is not Babylon's; `babylon install \
+             --replace-statusline` replaces it and keeps a copy for `babylon uninstall` to put \
+             back\n",
+            self.home.join(SETTINGS).display()
+        )
     }
 
     /// The line install prints when it wrote the upkeep job file, written

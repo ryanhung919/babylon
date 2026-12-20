@@ -66,7 +66,10 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
     );
     assert_eq!(
         stdout,
-        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {second}\n{}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     assert_eq!(
         target(&after, ".local/bin/statusline"),

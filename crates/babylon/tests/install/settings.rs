@@ -53,7 +53,7 @@ fn the_mode_and_a_symlinked_settings_file_are_kept() {
 }
 
 #[test]
-fn a_machine_without_claude_settings_gets_a_private_settings_file_with_only_the_hooks() {
+fn a_machine_without_claude_settings_gets_a_private_file_with_the_hooks_and_the_statusline() {
     let machine = Machine::new();
     let home = &machine.home;
 
@@ -87,6 +87,11 @@ fn a_machine_without_claude_settings_gets_a_private_settings_file_with_only_the_
         ]
       }}
     ]
+  }},
+  "statusLine": {{
+    "type": "command",
+    "command": "~/.local/bin/statusline claude",
+    "refreshInterval": 60
   }}
 }}
 "#
@@ -156,7 +161,12 @@ fn a_changed_managed_entry_is_updated_where_it_stands() {
             }}
         ]
     }},
-    "model": "m"
+    "model": "m",
+    "statusLine": {{
+        "type": "command",
+        "command": "~/.local/bin/statusline claude",
+        "refreshInterval": 60
+    }}
 }}
 "#
     );
@@ -503,14 +513,21 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
     let parsed: serde_json::Value = serde_json::from_str(&home.read(SETTINGS)).expect("JSON");
     assert_eq!(
         parsed,
-        serde_json::json!({ "hooks": {
-            "PreToolUse": [{ "matcher": "*", "hooks": [
-                { "type": "command", "command": command, "timeout": 5, "onFailure": "block" }
-            ] }],
-            "SessionStart": [{ "hooks": [
-                { "type": "command", "command": command, "timeout": 5 }
-            ] }],
-        } })
+        serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{ "matcher": "*", "hooks": [
+                    { "type": "command", "command": command, "timeout": 5, "onFailure": "block" }
+                ] }],
+                "SessionStart": [{ "hooks": [
+                    { "type": "command", "command": command, "timeout": 5 }
+                ] }],
+            },
+            "statusLine": {
+                "type": "command",
+                "command": "~/.local/bin/statusline claude",
+                "refreshInterval": 60
+            },
+        })
     );
 }
 
