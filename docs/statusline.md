@@ -126,7 +126,7 @@ Fixtures: `crates/statusline/tests/fixtures/claude-code/2.1.353/`.
 - `workspace.git_worktree` is git's name for the worktree, the folder under the repository's `.git/worktrees/`, which can differ from the worktree's own folder name. It is absent in the main checkout.
 - `workspace.repo.name` is taken from the remote, so it can differ from the directory name.
 - `COLUMNS` and `LINES` are set when the terminal has a size. Standard input and output are not a terminal.
-- The VS Code terminal palette maps ANSI yellow to `#e8c96b` and ANSI red to `#d47563`. Ghostty's `Claude Dark` palette has not been inspected.
+- ANSI yellow is `#e8c96b` and ANSI red `#d47563` in both the VS Code terminal palette and Ghostty's `Claude Dark` theme (its `palette = 3` and `palette = 1`).
 
 ## Observed on Codex 0.179.0
 
