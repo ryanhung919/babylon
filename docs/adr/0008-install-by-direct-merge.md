@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0020
 ---
 # Install by direct merge into provider configuration, not as a plugin
 
@@ -25,3 +25,7 @@ Hooks are global, but enforcement is scoped by the operation's actual target, no
 - New-project initialization activates scaffold and command policy in a greenfield directory, before any repository exists there.
 - Operations entirely inside unrelated repositories are no-ops by default.
 - **Residual limitation:** a fail-closed hook that crashes before it can determine scope may block operations even in unrelated repositories. Babylon does not claim isolation from this failure mode.
+
+## Amended by ADR 0020
+
+Install also registers the statusline with Codex, in `~/.codex/config.toml`: an MCP server entry and `tui.status_line_provider`, under the statusline rules above. Codex is otherwise left alone.

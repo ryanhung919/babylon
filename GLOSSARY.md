@@ -93,12 +93,16 @@ An instruction version the provider's own loader placed in an agent's context wh
 _Avoid_: Preloaded, built-in
 
 **Provider**:
-A coding agent product whose native hooks Babylon integrates with. Claude Code is the only one today.
+A coding agent product Babylon integrates with: through its native hooks (Claude Code only, today) or its statusline (Claude Code and Codex).
 _Avoid_: Agent, vendor
 
 **Adapter**:
-The thin provider-specific translation between a provider's native hook contract and Babylon's own events and decisions.
+The thin provider-specific translation between a provider's native contract and Babylon's own types: hook payloads and responses to events and decisions, or statusline telemetry to a readout and the lines back to the provider's output.
 _Avoid_: Plugin, integration
+
+**Readout**:
+The provider-neutral values one statusline render shows: model, effort, repository, worktree, remaining context, the two quotas with their reset times, and the cache expiry, each of which may be unknown. An adapter fills it from its provider's telemetry; the shared rules turn it into the two lines.
+_Avoid_: Status values, stats
 
 **Discovery dialect**:
 A provider's rule for which instruction files apply to a target, evaluated as if the agent had been started in the target's repository and honouring that provider's effective configuration and exclusions.
