@@ -255,6 +255,20 @@ fn a_segment_made_only_of_control_characters_is_left_out() {
 }
 
 #[test]
+fn reset_and_expiry_times_in_fractional_epoch_seconds_are_read() {
+    // The full fixture's five-hour reset time and cache expiry, each with
+    // a fraction of a second, which is dropped.
+    let payload = r#"{
+        "prompt_cache": {"expires_at": 1797750255.5},
+        "rate_limits": {"five_hour": {"used_percentage": 15, "resets_at": 1797755400.9}}
+    }"#;
+    assert_eq!(
+        render(payload, NOW, SINGAPORE, None),
+        "—\nctx — │ 85% 2h 3m · Sun 16:30 │ — │ cache 38m\n"
+    );
+}
+
+#[test]
 fn a_quota_whose_reset_time_has_passed_is_stale() {
     // The five-hour reset time passed a second ago; the seven-day one is a
     // minute away, Sun 14:27 in Singapore.

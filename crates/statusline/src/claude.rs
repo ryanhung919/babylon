@@ -52,7 +52,7 @@ pub fn readout(payload: &str) -> Readout {
             .and_then(Value::as_f64),
         five_hour: quota(field(&payload, &["rate_limits", "five_hour"])),
         seven_day: quota(field(&payload, &["rate_limits", "seven_day"])),
-        cache: match field(&payload, &["prompt_cache", "expires_at"]).and_then(Value::as_i64) {
+        cache: match field(&payload, &["prompt_cache", "expires_at"]).and_then(epoch_seconds) {
             Some(at) => Cache::ExpiresAt(at),
             None => Cache::Unknown,
         },
@@ -67,6 +67,17 @@ fn quota(window: Option<&Value>) -> Quota {
             .and_then(Value::as_f64),
         resets_at: window
             .and_then(|window| window.get("resets_at"))
-            .and_then(Value::as_i64),
+            .and_then(epoch_seconds),
     }
+}
+
+/// A time in seconds since the Unix epoch, whole or with a fraction, which
+/// is dropped.
+fn epoch_seconds(value: &Value) -> Option<i64> {
+    // `floor` drops the fraction. `as` turns the float into an integer,
+    // stopping a time too far out for an `i64` at its largest or smallest
+    // value, which the rules treat like any other far-off or past time.
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|seconds| seconds.floor() as i64))
 }
