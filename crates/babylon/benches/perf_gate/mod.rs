@@ -1,14 +1,16 @@
 //! The performance gate's decisions (ADR 0017), apart from taking the
 //! measurements: reading `/usr/bin/time -l`, the percentiles, the committed
-//! baseline files and the pass-or-fail rule.
+//! baseline files and the pass-or-fail rule; and the load average both
+//! harnesses print beside their times.
 //!
 //! This file is a module of three programs: the harnesses `benches/hook.rs`
 //! and `benches/statusline.rs`, and `tests/perf_gate.rs`, which tests it with
-//! numbers written out by hand. A
-//! module in a folder, `perf_gate/mod.rs`, because Cargo would treat a plain
+//! numbers written out by hand. A module in a folder, `perf_gate/mod.rs`, because Cargo would treat a plain
 //! `benches/perf_gate.rs` as a benchmark of its own. Named `perf_gate`, not
 //! `gate`, because the glossary's "gate" is the first-touch instruction
 //! decision.
+
+use std::process::Command;
 
 use serde::Deserialize;
 
@@ -329,4 +331,22 @@ impl StatuslineBaseline {
             self.codex.peak_memory
         )
     }
+}
+
+/// The load average (1, 5 and 15 minutes) as macOS reports it, or a note
+/// that it could not be read.
+pub fn load_average() -> String {
+    Command::new("sysctl")
+        .args(["-n", "vm.loadavg"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .trim_matches(['{', '}'])
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_else(|| "unavailable".into())
 }
