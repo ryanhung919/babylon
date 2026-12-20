@@ -63,6 +63,19 @@ pub const MANAGED_HOOKS: &str = r#"{
 }
 "#;
 
+/// Babylon's `statusLine` setting as install writes it into the
+/// user-level Claude Code settings, written by hand.
+pub const MANAGED_STATUSLINE: &str =
+    r#"{ "type": "command", "command": "~/.local/bin/statusline claude", "refreshInterval": 60 }"#;
+
+/// User-level Claude Code settings as install leaves them: [`MANAGED_HOOKS`]
+/// and [`MANAGED_STATUSLINE`].
+pub fn managed_settings() -> String {
+    let mut settings: serde_json::Value = serde_json::from_str(MANAGED_HOOKS).expect("JSON");
+    settings["statusLine"] = serde_json::from_str(MANAGED_STATUSLINE).expect("JSON");
+    serde_json::to_string_pretty(&settings).expect("JSON") + "\n"
+}
+
 /// The label of the upkeep job of `home`, worked out here by the rule and
 /// not by Babylon: the prefix, then the home's path with each `/` as a `.`,
 /// letters, digits, `_` and `-` as themselves, and any other byte as `%`
@@ -404,8 +417,8 @@ impl Home {
     /// the session-start checks see: [`Home::installed_release`], plus the
     /// release's `statusline`, the stable symlinks `~/.local/bin/babylon`
     /// and `~/.local/bin/statusline` leading into it, user-level Claude
-    /// settings holding [`MANAGED_HOOKS`], and the upkeep job file install
-    /// writes for this home and `checkout`.
+    /// settings as install leaves them ([`managed_settings`]), and the
+    /// upkeep job file install writes for this home and `checkout`.
     pub fn healthy_install(&self, checkout: &Path) -> PathBuf {
         let record = self.installed_release(checkout);
         let release = format!(".local/share/babylon/releases/{RELEASE}");
@@ -418,7 +431,7 @@ impl Home {
             &self.join(&format!("{release}/statusline")),
             ".local/bin/statusline",
         );
-        self.claude_settings(MANAGED_HOOKS);
+        self.claude_settings(&managed_settings());
         self.write(
             &upkeep_job_file(&self.root),
             &upkeep_job_text(&self.root, checkout),

@@ -149,7 +149,7 @@ fn assert_doctor_fails(home: &Home, checkout: &Path, problem: &str) {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 9 checks failed (upkeep-job)\n"),
+            .ends_with("unhealthy: 1 of 10 checks failed (upkeep-job)\n"),
         "{out:?}"
     );
     assert_eq!(out.code, Some(1));

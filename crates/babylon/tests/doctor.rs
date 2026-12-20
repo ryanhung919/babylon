@@ -35,10 +35,11 @@ const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// The output of `doctor` when every check passes.
-const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    hooks\nok    registry\n\
+const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    hooks\n\
+                      ok    claude-statusline\nok    registry\n\
                       ok    installed-build\nok    project-settings\nok    tools\n\
                       ok    claude-code-version\nok    upkeep-job\n\
-                      healthy: all 9 checks passed\n";
+                      healthy: all 10 checks passed\n";
 
 /// Points the checkout's branch `main`, which its `HEAD` names, at
 /// `commit`, as a commit in the checkout would.
@@ -207,7 +208,7 @@ fn a_healthy_installation_passes_every_check_and_session_start_says_nothing() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], true);
-    assert_eq!(json["checks"].as_array().map(Vec::len), Some(9));
+    assert_eq!(json["checks"].as_array().map(Vec::len), Some(10));
     assert_session_start_silent(&home);
 }
 
@@ -231,9 +232,10 @@ fn not_installed_is_reported_once_and_nothing_else_fails_for_it() {
             "FAIL  install-record\n      \
              problem: Babylon is not installed: there is no install record at {}\n      \
              fix: run `just install` in the Babylon checkout\n\
-             ok    symlinks\nok    hooks\nok    registry\nok    installed-build\n\
-             ok    project-settings\nok    tools\nok    claude-code-version\n\
-             ok    upkeep-job\nunhealthy: 1 of 9 checks failed (install-record)\n",
+             ok    symlinks\nok    hooks\nok    claude-statusline\nok    registry\n\
+             ok    installed-build\nok    project-settings\nok    tools\n\
+             ok    claude-code-version\nok    upkeep-job\n\
+             unhealthy: 1 of 10 checks failed (install-record)\n",
             home.join(INSTALL_RECORD).display()
         )
     );
@@ -312,7 +314,7 @@ fn a_damaged_install_record_fails_once_and_session_start_says_babylon_is_broken(
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 9 checks failed (install-record)\n"),
+            .ends_with("unhealthy: 1 of 10 checks failed (install-record)\n"),
         "{}",
         out.stdout
     );
@@ -456,6 +458,60 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hoo
     assert_eq!(start.stdout.lines().count(), 1);
 }
 
+/// Settings holding Babylon's managed hook entries and `statusline` as
+/// the `statusLine` value, as JSON text.
+fn settings_with_statusline(statusline: &str) -> String {
+    let mut settings: Value = serde_json::from_str(support::MANAGED_HOOKS).expect("JSON");
+    settings["statusLine"] = serde_json::from_str(statusline).expect("JSON");
+    settings.to_string()
+}
+
+#[test]
+fn a_claude_statusline_missing_or_not_as_install_writes_it_fails_and_one_kept_by_the_owner_passes()
+{
+    let (home, checkout) = healthy();
+    let settings = home.join(".claude/settings.json");
+    let fix = format!("      fix: run `cd {} && just install`", checkout.display());
+
+    // No statusLine at all: install would write Babylon's.
+    home.claude_settings(support::MANAGED_HOOKS);
+    let out = doctor(&home, &[]);
+    assert_eq!(
+        section(&out, "claude-statusline"),
+        format!(
+            "FAIL  claude-statusline\n      \
+             problem: {} has no `statusLine`, so Claude Code does not show Babylon's statusline\n\
+             {fix}",
+            settings.display()
+        )
+    );
+    assert_eq!(out.code, Some(1));
+    assert_session_start_silent(&home);
+
+    // Babylon's command, but not as install writes it.
+    home.claude_settings(&settings_with_statusline(
+        r#"{"type": "command", "command": "~/.local/bin/statusline claude"}"#,
+    ));
+    let out = doctor(&home, &[]);
+    assert_eq!(
+        section(&out, "claude-statusline"),
+        format!(
+            "FAIL  claude-statusline\n      \
+             problem: the `statusLine` in {} runs Babylon's statusline but is not what install \
+             writes\n{fix}",
+            settings.display()
+        )
+    );
+
+    // Someone else's, which install keeps without --replace-statusline:
+    // the owner's decision, so it passes and says nothing.
+    let theirs = settings_with_statusline(r#"{"type": "command", "command": "~/bin/mine"}"#);
+    home.claude_settings(&theirs);
+    assert_healthy(&home);
+    // Doctor only reads.
+    assert_eq!(fs::read_to_string(&settings).expect("read"), theirs);
+}
+
 #[test]
 fn a_project_registering_the_hook_again_fails_doctor_but_not_session_start() {
     let (home, _) = healthy();
@@ -578,8 +634,8 @@ fn a_checkout_at_another_commit_than_the_installed_build_fails_installed_build()
     );
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], false);
-    assert_eq!(json["checks"][4]["name"], "installed-build");
-    assert_eq!(json["checks"][4]["passed"], false);
+    assert_eq!(json["checks"][5]["name"], "installed-build");
+    assert_eq!(json["checks"][5]["passed"], false);
     assert_eq!(
         notice(&home),
         "Babylon is unhealthy (installed-build): the checkout is at bbbbbbb, the installed \
@@ -652,7 +708,7 @@ fn install_records_the_commit_and_rollback_the_release_it_rolled_back_from() {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 9 checks failed (installed-build)\n"),
+            .ends_with("unhealthy: 1 of 10 checks failed (installed-build)\n"),
         "{}",
         out.stdout
     );

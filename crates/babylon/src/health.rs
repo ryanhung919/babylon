@@ -22,6 +22,7 @@ use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
 use crate::install::{self, SymlinkFix};
 use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
+use crate::statusline_slot::OnInstall;
 use crate::upkeep;
 
 mod claude_code;
@@ -129,6 +130,11 @@ pub const CHECKS: &[Check] = &[
         name: "hooks",
         at_session_start: true,
         run: hooks,
+    },
+    Check {
+        name: "claude-statusline",
+        at_session_start: false,
+        run: claude_statusline,
     },
     Check {
         name: "registry",
@@ -535,6 +541,30 @@ fn hooks(context: &Context) -> Vec<Problem> {
             }
         })
         .collect()
+}
+
+/// The user-level settings hold Babylon's statusline as install writes it.
+/// A statusline that is not Babylon's, which install keeps unless the
+/// owner passes `--replace-statusline`, is the owner's decision and
+/// passes. Settings that cannot be read as JSON are the hooks check's to
+/// report. Not installed, nothing is missing.
+fn claude_statusline(context: &Context) -> Vec<Problem> {
+    if context.not_installed {
+        return Vec::new();
+    }
+    let user = settings::user_settings(&context.home);
+    let user = user.display();
+    let text = match settings::statusline_on_install(&context.home) {
+        Ok(None | Some(OnInstall::Leave | OnInstall::Keep)) => return Vec::new(),
+        Ok(Some(OnInstall::Take { .. })) => {
+            format!("{user} has no `statusLine`, so Claude Code does not show Babylon's statusline")
+        }
+        Ok(Some(OnInstall::Rewrite)) => format!(
+            "the `statusLine` in {user} runs Babylon's statusline but is not what install writes"
+        ),
+        Err(text) => format!("Babylon's statusline cannot be registered in {user}: {text}"),
+    };
+    vec![problem(text, install_fix(context))]
 }
 
 /// A handler that runs `babylon hook` under another spelling: no managed
