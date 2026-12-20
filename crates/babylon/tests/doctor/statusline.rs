@@ -200,6 +200,26 @@ fn codex_without_babylons_server_entry_or_selection_fails_and_a_selection_kept_b
     );
     assert_healthy(&home);
 
+    // The owner's selection, with Babylon's server entry left beside it:
+    // Codex starts that server in every session for nothing.
+    home.write(
+        CODEX_CONFIG,
+        &format!(
+            "{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}\n{}",
+            codex_entry(&home)
+        ),
+    );
+    assert_eq!(
+        section(&doctor(&home, &[]), "codex-statusline"),
+        codex_failure(
+            &format!(
+                "{config} holds Babylon's server entry `[mcp_servers.babylon-statusline]`, which \
+                 Codex starts in every session though the selection is the owner's"
+            ),
+            &format!("{install}, which takes the entry out")
+        )
+    );
+
     // Babylon not installed: nothing of it is missing from Codex either.
     home.write(CODEX_CONFIG, CODEX_OWN);
     fs::remove_file(home.join(support::INSTALL_RECORD)).expect("remove the record");

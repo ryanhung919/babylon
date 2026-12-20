@@ -593,8 +593,9 @@ fn claude_statusline(context: &Context) -> Vec<Problem> {
 /// Where Codex is installed, its configuration holds Babylon's server
 /// entry and selection, as install writes them. A selection that is not
 /// Babylon's, which install keeps unless the owner passes
-/// `--replace-statusline`, is the owner's decision and passes. Not
-/// installed, nothing is missing.
+/// `--replace-statusline`, is the owner's decision and passes, unless
+/// Babylon's server entry was left beside it. Not installed, nothing is
+/// missing.
 ///
 /// When they are there, and `CODEX_HOME` names a folder, the
 /// configuration Codex reads from that folder must hold them too. Orca
@@ -624,6 +625,17 @@ fn codex_statusline(context: &Context) -> Vec<Problem> {
             )];
         }
     };
+    // Install takes this entry out: Codex starts every server entry in
+    // every session, and this one would run for a statusline not shown.
+    if found.selection == OnInstall::Keep && found.entry {
+        return vec![problem(
+            format!(
+                "{shown} holds Babylon's server entry `[mcp_servers.babylon-statusline]`, which \
+                 Codex starts in every session though the selection is the owner's"
+            ),
+            format!("{}, which takes the entry out", install_fix(context)),
+        )];
+    }
     let selection = match found.selection {
         OnInstall::Leave | OnInstall::Keep => None,
         OnInstall::Take { .. } => Some("Babylon's selection `tui.status_line_provider`"),
