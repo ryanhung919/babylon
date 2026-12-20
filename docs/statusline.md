@@ -48,6 +48,8 @@ Reset times are absolute, in the system's local timezone at that moment, as an E
 | Quota, seven-day | `rate_limits.seven_day` | In the same entry, the window whose `window_minutes` is 10080 |
 | `cache` | `prompt_cache.expires_at` | Not reported: the group is not shown |
 
+The repository's name comes from the `url` of its `origin` remote, in any header form git reads (`[remote "origin"]`, a value on the header's own line, `[remote.origin]` with the remote's name in any case), else from the main checkout's folder. Only the first 64 KiB of the git `config` is read, and a line cut by that limit is not, so a long file still names its repository and a cut-off URL never gives a wrong name. A `thread.workspace.cwd` that is not an absolute path names nothing, since it would be read against the server's own folder. Claude Code's `repo.name` counts as absent when it is empty or holds only control characters.
+
 ## Colour
 
 Three colours, taken from the terminal's own palette so the theme decides the hue: default foreground, yellow (warning) and red (critical). No hex values and no colour configuration. Only the value token is coloured (`62%`, `42m`); labels, separators and reset times stay default.
@@ -92,11 +94,11 @@ A missing value is never shown as zero.
 - Control characters and escape sequences in telemetry strings are stripped before output, so telemetry cannot inject terminal sequences.
 - Raw telemetry is never logged.
 - A statusline failure never blocks the session.
-- Codex: only elements and properties of UI extensions version 1 are used (`row`, `col`, `text` and its `color`), so the tree is valid on every client that reads providers.
+- Codex: only elements and properties of UI extensions version 1 are used (`col` and `row` with `gap`, `row` with `wrap: "nowrap"`, `text` and its `color`, a coloured value being a `text` inside its group's `text`), so the tree is valid on every client that reads providers. A tree whose text would pass Codex's 16 KiB limit is replaced by the placeholder tree, since Codex stops reading a provider after an invalid response.
 
 ## Performance budgets
 
-Measured on the release ARM64 binary on the development machine with realistic telemetry, gated as in ADR 0017:
+Measured on the release ARM64 binary on the development machine with realistic telemetry. `just bench` gates instructions and peak memory as in ADR 0017; wall-clock time is reported with the load average and not gated:
 
 - Claude Code: a render, p95 at or below 10 ms.
 - Codex: a read, p95 at or below 10 ms.
@@ -109,7 +111,9 @@ Measured on the release ARM64 binary on the development machine with realistic t
 - **Claude Code:** the `statusLine` setting points at `~/.local/bin/statusline claude`, with `refreshInterval` 60.
 - **Codex:** an MCP server entry `babylon-statusline` running `~/.local/bin/statusline codex`, and `tui.status_line_provider` set to `{ server = "babylon-statusline", tool = "statusline" }`.
 
-In both, a statusline that is not Babylon's is replaced only with `--replace-statusline`. The original value is saved once and survives repeated installs and upgrades. Uninstall restores it only if the current value is still Babylon's, so a statusline the owner configured later is never overwritten.
+The Codex entry holds the full path of `~/.local/bin/statusline`, since Codex starts it without a shell and does not read `~`. Babylon writes only `~/.codex/config.toml`; Orca copies it into its own Codex homes (see "Observed on Codex 0.179.0").
+
+In both, a statusline that is not Babylon's is replaced only with `--replace-statusline`, and the original value is saved first. It survives repeated installs and upgrades; an install that finds the setting empty clears it, so a copy left by a killed run never comes back. When the owner's Codex selection is kept, install adds no server entry and takes out one an earlier install left, so nothing runs for a statusline that is not shown. Uninstall restores the original only if the current value is still Babylon's, so a statusline the owner configured later is never overwritten, and then deletes the saved copy. It also takes out a Codex selection naming `babylon-statusline` whose server entry is gone. Uninstall finishes past a Codex configuration it cannot read or parse, with a warning naming what to delete by hand.
 
 ## Not shown
 
