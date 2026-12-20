@@ -39,14 +39,6 @@ pub fn home_override() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Whether `folder` is Codex's own folder in the home directory, under
-/// another spelling or through a symlink.
-pub fn is_own_folder(home: &Path, folder: &Path) -> bool {
-    let own = home.join(FOLDER);
-    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    folder == own || resolved(folder) == resolved(&own)
-}
-
 /// The configuration file in a Codex home folder.
 pub fn config_in(folder: &Path) -> PathBuf {
     folder.join("config.toml")

@@ -588,7 +588,7 @@ fn claude_statusline(context: &Context) -> Vec<Problem> {
 /// `--replace-statusline`, is the owner's decision and passes. Not
 /// installed, nothing is missing.
 ///
-/// When they are there, and `CODEX_HOME` names another folder, the
+/// When they are there, and `CODEX_HOME` names a folder, the
 /// configuration Codex reads from that folder must hold them too. Orca
 /// copies them in when it opens a Codex session; Babylon never writes
 /// there.
@@ -629,9 +629,8 @@ fn codex_statusline(context: &Context) -> Vec<Problem> {
     if lacks.is_empty() {
         let registered = found.entry && found.selection == OnInstall::Leave;
         return match &context.codex_home {
-            Some(folder) if registered && !codex::is_own_folder(&context.home, folder) => {
-                codex_home_copy(context, folder)
-            }
+            // `CODEX_HOME` naming `~/.codex` itself finds the same file.
+            Some(folder) if registered => codex_home_copy(context, folder),
             _ => Vec::new(),
         };
     }

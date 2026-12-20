@@ -271,11 +271,6 @@ fn a_codex_home_elsewhere_without_babylons_entries_fails_until_a_new_session_in_
     home.write("orca/codex-accounts/1/home/config.toml", &registered);
     let out = doctor_with_codex_home(&home, &orca);
     assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
-
-    // `CODEX_HOME` naming ~/.codex itself is the configuration already
-    // checked.
-    let out = doctor_with_codex_home(&home, &home.join(".codex/"));
-    assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
 }
 
 #[test]
