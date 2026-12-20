@@ -392,20 +392,13 @@ const REF_HOPS: usize = 5;
 /// `None` when it cannot be told: no repository, a branch with no commit
 /// yet, or refs kept in a form other than files (git's `reftable`).
 pub fn head_commit(worktree: &Path) -> Option<String> {
-    let dot_git = worktree.join(".git");
-    let (git_dir, common_dir) = if fs::metadata(&dot_git).ok()?.is_dir() {
-        (dot_git.clone(), dot_git)
-    } else {
-        // A linked worktree's `.git` file reads `gitdir: <path>`; its git
-        // directory's `commondir` names the shared one, relative to it.
-        let text = fs::read_to_string(&dot_git).ok()?;
-        let git_dir = worktree.join(text.strip_prefix("gitdir:")?.trim());
-        let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-            Ok(common) => git_dir.join(common.trim()),
-            Err(_) => git_dir.clone(),
-        };
-        (git_dir, common_dir)
-    };
+    // `babylon-core` reads the `.git` folder or file, and for a linked
+    // worktree the `commondir` that names the shared directory.
+    let babylon_core::Worktree {
+        git_dir,
+        common_dir,
+        ..
+    } = babylon_core::worktree_at(worktree)?;
     let mut value = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     for _ in 0..REF_HOPS {
         let text = value.trim();
