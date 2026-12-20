@@ -39,7 +39,10 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_
     // The next install has nothing else to do, and removes it.
     assert_eq!(
         ok(machine.install()),
-        format!("installed babylon 0.1.0 as release {third}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {third}\n{}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
 
     let mut kept = vec![second.clone(), third.clone()];
@@ -51,7 +54,8 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_
     assert_eq!(
         ok(machine.install()),
         format!(
-            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{ROLL_BACK}"
+            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{}{ROLL_BACK}",
+            machine.left_statusline()
         )
     );
     assert_eq!(machine.releases(), kept);
@@ -142,7 +146,10 @@ fn after_a_rollback_the_newer_build_can_be_installed_again() {
 
     assert_eq!(
         stdout,
-        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {second}\n{}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     assert_eq!(machine.release_at(".local/bin/babylon"), second);
     assert_eq!(machine.release_at(PREVIOUS), first);
