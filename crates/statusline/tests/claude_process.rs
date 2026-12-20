@@ -127,6 +127,6 @@ fn an_extra_argument_after_claude_is_a_usage_error() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "usage: statusline claude | statusline --version\n"
+        "usage: statusline claude | statusline codex | statusline --version\n"
     );
 }

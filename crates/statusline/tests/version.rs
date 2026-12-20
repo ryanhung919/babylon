@@ -33,7 +33,7 @@ fn unknown_argument_is_a_usage_error() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "usage: statusline claude | statusline --version\n"
+        "usage: statusline claude | statusline codex | statusline --version\n"
     );
 }
 
@@ -44,7 +44,7 @@ fn no_argument_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "usage: statusline claude | statusline --version\n"
+        "usage: statusline claude | statusline codex | statusline --version\n"
     );
 }
 
