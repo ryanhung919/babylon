@@ -173,6 +173,35 @@ impl SavedOriginal {
         }
     }
 
+    /// Checks, without changing anything, that [`SavedOriginal::set`] can
+    /// work: nothing but a regular file stands at the path, and its folder,
+    /// if it exists, can be written to. An install asks before its first
+    /// change, so that it never stops half-way on this.
+    pub fn check_settable(&self) -> Result<(), String> {
+        let unusable = |problem: &str| {
+            format!(
+                "{} {problem}, so the statusline Babylon replaces could not be kept there; \
+                 nothing was changed",
+                self.path.display()
+            )
+        };
+        match fs::symlink_metadata(&self.path) {
+            Ok(metadata) if !metadata.is_file() => return Err(unusable("is not a regular file")),
+            _ => {}
+        }
+        let Some(Ok(folder)) = self.path.parent().map(fs::metadata) else {
+            // No folder yet: install creates it before anything else.
+            return Ok(());
+        };
+        // 0o200 is the owner's write bit.
+        if !folder.is_dir()
+            || std::os::unix::fs::PermissionsExt::mode(&folder.permissions()) & 0o200 == 0
+        {
+            return Err(unusable("is in a folder that cannot be written to"));
+        }
+        Ok(())
+    }
+
     /// Removes the saved original. Already gone is fine.
     pub fn forget(&self) -> Result<(), String> {
         match fs::remove_file(&self.path) {

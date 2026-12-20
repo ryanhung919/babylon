@@ -5,6 +5,7 @@
 
 use std::fs;
 
+use super::NO_CODEX;
 use super::{DEADLINE, Machine, OWNER, OWNER_INSTALLED, ROLL_BACK, SETTINGS, failed, ok};
 use crate::support::Outcome;
 
@@ -174,7 +175,7 @@ fn the_saved_original_survives_repeated_installs_and_an_upgrade() {
             format!(
                 "babylon 0.1.0 is already installed as release {release}: nothing changed\n\
                  {}",
-                super::NO_PREVIOUS
+                super::NO_CODEX.to_string() + super::NO_PREVIOUS
             )
         );
         assert_eq!(home.files(), before);
@@ -186,7 +187,7 @@ fn the_saved_original_survives_repeated_installs_and_an_upgrade() {
     assert_ne!(upgraded, release);
     assert_eq!(
         stdout,
-        format!("installed babylon 0.1.0 as release {upgraded}\n{ROLL_BACK}")
+        format!("installed babylon 0.1.0 as release {upgraded}\n{NO_CODEX}{ROLL_BACK}")
     );
     assert_eq!(
         home.read(SETTINGS),

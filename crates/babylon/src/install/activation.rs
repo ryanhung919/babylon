@@ -16,6 +16,7 @@ use super::{
 };
 use crate::checkout::{self, InstallationId};
 use crate::claude::settings;
+use crate::codex;
 use crate::files::{self, Lock};
 use crate::projects::{self, FirstSnapshot, Roots};
 use crate::self_test;
@@ -254,8 +255,25 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
         &settings::user_settings(home),
         &layout.claude_statusline,
     );
-    Ok(result + &statusline + &job.report() + &loaded + &layout.recovery(release))
+    let codex_statusline = match &activated.codex {
+        Some(codex) => statusline_slot::install_report(
+            &codex.statusline,
+            &codex::config_file(home),
+            &layout.codex_statusline,
+        ),
+        None => NO_CODEX.to_string(),
+    };
+    Ok(result
+        + &statusline
+        + &job.report()
+        + &loaded
+        + &codex_statusline
+        + &layout.recovery(release))
 }
+
+/// The line install prints on a machine without Codex.
+const NO_CODEX: &str =
+    "Codex is not installed (there is no ~/.codex), so its statusline was not registered\n";
 
 /// What the checks before an install found, for the steps after them.
 struct CheckedInstall {
@@ -306,6 +324,9 @@ fn check_install(
         )?;
     }
     settings::check_registrable(home, options.replace_statusline)?;
+    if codex::is_present(home) {
+        codex::check_registrable(home, options.replace_statusline, &layout.codex_statusline)?;
+    }
     // A successful install records no rollback, which clears one.
     let provenance = checkout::Provenance {
         commit: build.commit.clone(),
@@ -435,6 +456,9 @@ struct Activated {
     changed: bool,
     /// What registering the hook entries and the statusline did.
     registered: settings::Registered,
+    /// What registering the statusline with Codex did. `None` on a machine
+    /// without Codex.
+    codex: Option<codex::Registered>,
 }
 
 /// Makes the candidate the active release: the stable symlinks move to it,
@@ -483,9 +507,21 @@ fn activate_candidate(
                 saved: &layout.claude_statusline,
             },
         )?;
+        // Codex only where it is installed: nothing is created for it.
+        let codex = match codex::is_present(home) {
+            true => Some(codex::register(
+                home,
+                &layout.codex_backup,
+                options.replace_statusline,
+                &layout.codex_statusline,
+            )?),
+            false => None,
+        };
+        let rewritten = registered.rewritten || codex.as_ref().is_some_and(|codex| codex.rewritten);
         Ok(Activated {
-            changed: moved || recorded.changed || registered.rewritten,
+            changed: moved || recorded.changed || rewritten,
             registered,
+            codex,
         })
     })();
     activated.map_err(|problem: String| {

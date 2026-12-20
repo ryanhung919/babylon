@@ -25,6 +25,11 @@ pub(super) struct Layout {
     /// Where the statusline Babylon replaced in Claude Code's settings is
     /// kept, for uninstall to put back.
     pub(super) claude_statusline: SavedOriginal,
+    /// The copy of Codex's configuration kept before each change to it.
+    pub(super) codex_backup: PathBuf,
+    /// Where the statusline selection Babylon replaced in Codex's
+    /// configuration is kept, for uninstall to put back.
+    pub(super) codex_statusline: SavedOriginal,
     /// The scratch folder of the self-test. It exists only while an install
     /// runs, or after one was killed.
     pub(super) self_test: PathBuf,
@@ -40,6 +45,8 @@ impl Layout {
             share,
             settings_backup: state.join("claude-settings.backup.json"),
             claude_statusline: SavedOriginal::at(state.join("claude-statusline.original.json")),
+            codex_backup: state.join("codex-config.backup.toml"),
+            codex_statusline: SavedOriginal::at(state.join("codex-statusline.original.toml")),
             self_test: state.join("self-test"),
             state,
         }
