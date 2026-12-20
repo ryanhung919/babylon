@@ -68,6 +68,9 @@ fn uninstall_passes_over_a_damaged_configuration_that_holds_nothing_of_babylons(
         b"[tui\nbroken\n".as_slice(),
         b"model = ".as_slice(),
         &[0xff, 0xfe, b'\n'],
+        // Empty for good, which is also what Babylon's own uninstall
+        // leaves of a configuration that held nothing else.
+        b"",
     ] {
         let machine = Machine::new();
         let home = &machine.home;
@@ -174,6 +177,40 @@ fn uninstall_waits_for_a_configuration_caught_half_written() {
     assert_eq!(stderr, "");
     assert_eq!(home.read(CONFIG), plain_selecting(OWNERS));
     assert!(!home.join(ORIGINAL).exists());
+}
+
+/// Caught earlier in that write, the file does not name Babylon's server
+/// yet, or is still empty, as a program that writes in place leaves it
+/// first. It is not taken for a file with nothing of Babylon's in it:
+/// that would forget the saved original a moment before Babylon's
+/// selection lands.
+#[test]
+fn uninstall_waits_for_a_configuration_cut_off_before_babylons_name() {
+    for cut in ["on-request", "", "\n \n"] {
+        let machine = Machine::with_codex(&plain_selecting(OWNERS));
+        let home = &machine.home;
+        ok(machine.install_replacing());
+        let whole = home.read(CONFIG);
+        let half = match cut {
+            // Cut off in the middle of a string, three lines in.
+            "on-request" => &whole[..whole.find(cut).expect("the policy")],
+            blank => blank,
+        };
+        assert!(!half.contains("babylon-statusline"), "{half}");
+        let path = home.write(CONFIG, half);
+
+        let stderr = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                fs::write(&path, &whole).expect("the other program writes the rest");
+            });
+            uninstalled(&machine, machine.uninstall())
+        });
+
+        assert_eq!(stderr, "", "{half:?}");
+        assert_eq!(home.read(CONFIG), plain_selecting(OWNERS), "{half:?}");
+        assert!(!home.join(ORIGINAL).exists(), "{half:?}");
+    }
 }
 
 #[test]

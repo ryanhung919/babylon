@@ -175,10 +175,12 @@ impl Unregistered {
 /// Uninstall is how a broken Babylon is taken off a machine, so a file
 /// that cannot be searched for Babylon's entries does not stop it:
 ///
-/// - a file that is not whole TOML and does not name Babylon's server
-///   holds nothing of Babylon's, and is passed over;
-/// - one that does name it is waited for, as a write in progress, and
-///   then left with the reason in [`Unregistered::unsearched`];
+/// - a file that is not whole TOML, or is empty, is waited for, as
+///   another program's write in progress ([`searchable`]);
+/// - one that stays so and does not name Babylon's server holds nothing
+///   of Babylon's, and is passed over;
+/// - one that stays so and does name it is left with the reason in
+///   [`Unregistered::unsearched`];
 /// - so is one that cannot be read at all.
 ///
 /// An error is left for a file that was read and understood but could not
@@ -201,9 +203,9 @@ pub fn unregister(
     let wanted = sought(home);
     let mut decided = OnUninstall::Leave;
     let mut foreign_entry = false;
-    let mut damaged = false;
+    let mut unwhole = None;
     let edited = edit(&path, backup, |bytes, not_whole| {
-        let Some(text) = searchable(bytes, not_whole, &mut damaged)? else {
+        let Some(text) = searchable(bytes, not_whole, &mut unwhole)? else {
             return Ok(None);
         };
         let planned = config::plan_uninstall(text, &wanted, restorable.original())?;
@@ -211,10 +213,17 @@ pub fn unregister(
         decided = planned.planned.step;
         Ok(Some(planned.planned.text))
     });
-    match edited {
-        Err(problem) if damaged => return Ok(Unregistered::unsearched(problem)),
-        edited => edited?,
-    };
+    match (edited, unwhole) {
+        (Err(problem), Some(Unwhole::NamesServer)) => {
+            return Ok(Unregistered::unsearched(problem));
+        }
+        // Waited for, and still not whole: passed over, as it holds
+        // nothing of Babylon's.
+        (Err(_), Some(Unwhole::Nameless)) => {}
+        (edited, _) => {
+            edited?;
+        }
+    }
     Ok(Unregistered {
         original: saved.settle(restorable, &decided),
         statusline: decided,
@@ -229,29 +238,41 @@ fn check_restorable(text: &str) -> Result<(), String> {
     config::saved_value(text).map(drop)
 }
 
+/// What a configuration that uninstall found not whole has in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unwhole {
+    /// Babylon's server name: Babylon's entries may be in the file.
+    NamesServer,
+    /// Nothing that names Babylon's server.
+    Nameless,
+}
+
 /// The configuration's text for uninstall to search for Babylon's
-/// entries, from what one look at the file found. `None` is a file with
-/// nothing of Babylon's in it: no file at all, or one that is not whole
-/// TOML and does not name Babylon's server.
+/// entries, from what one look at the file found. `None` is no file.
 ///
-/// One that names it and is not whole is an error, reported to
-/// `not_whole` so that the file is read again, and `damaged` says so.
-/// `damaged` is set on every look: it describes the last one.
+/// A file that is not whole TOML is an error, reported to `not_whole` so
+/// that the file is read again for a moment ([`when_whole`]): it may be
+/// another program's write in progress, with Babylon's entries still to
+/// land in it. An empty file is not whole either, since a program that
+/// writes in place empties the file first. `unwhole` says what such a
+/// file has in it. It is set on every look, and describes the last one.
 fn searchable<'a>(
     bytes: Option<&'a [u8]>,
     not_whole: &mut NotWhole,
-    damaged: &mut bool,
+    unwhole: &mut Option<Unwhole>,
 ) -> Result<Option<&'a str>, String> {
-    *damaged = false;
-    match as_text(bytes) {
-        Ok(text) => Ok(text),
-        Err(_) if !config::names_server(bytes.unwrap_or_default()) => Ok(None),
-        Err(problem) => {
-            *damaged = true;
-            not_whole.saw(bytes);
-            Err(problem)
-        }
-    }
+    *unwhole = None;
+    let problem = match as_text(bytes) {
+        Ok(Some(text)) if text.trim().is_empty() => "it is empty".to_string(),
+        Ok(text) => return Ok(text),
+        Err(problem) => problem,
+    };
+    *unwhole = Some(match config::names_server(bytes.unwrap_or_default()) {
+        true => Unwhole::NamesServer,
+        false => Unwhole::Nameless,
+    });
+    not_whole.saw(bytes);
+    Err(problem)
 }
 
 /// Checks, without changing anything, that [`unregister`] would be able
@@ -267,14 +288,14 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
     let path = config_file(home);
     let restorable = saved.to_restore(check_restorable);
     let wanted = sought(home);
-    let mut damaged = false;
+    let mut unwhole = None;
     let checked = when_whole(|not_whole| {
         let read =
             files::follow_symlinks(&path).and_then(|target| Ok((files::read(&target)?, target)));
         let Ok((seen, target)) = read else {
             return Ok(());
         };
-        let Some(text) = searchable(seen.as_deref(), not_whole, &mut damaged)? else {
+        let Some(text) = searchable(seen.as_deref(), not_whole, &mut unwhole)? else {
             return Ok(());
         };
         let planned = config::plan_uninstall(text, &wanted, restorable.original())?;
@@ -285,7 +306,7 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
         Ok(())
     });
     match checked {
-        Err(_) if damaged => Ok(()),
+        Err(_) if unwhole.is_some() => Ok(()),
         checked => checked.map_err(|problem| about(&path, problem)),
     }
 }
