@@ -11,8 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::claude::settings::{NotWhole, when_whole};
-use crate::files::{self, Updated};
+use crate::files::{self, NotWhole, Updated, when_whole};
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal};
 
 mod config;

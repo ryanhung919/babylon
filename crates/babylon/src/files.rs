@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod whole;
+
+pub use whole::{NotWhole, when_whole};
+
 /// How long a command waits for another Babylon command to release the lock
 /// before it gives up. Uninstall and rollback hold it for well under a
 /// second. An install holds it through the self-test of its candidate,
