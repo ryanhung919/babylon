@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::files::{self, NotWhole, Updated, when_whole};
+use crate::install;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled};
 
 mod config;
@@ -22,9 +23,6 @@ use config::Wanted;
 /// Codex's folder inside the home directory, and its configuration.
 const FOLDER: &str = ".codex";
 const CONFIG: &str = ".codex/config.toml";
-
-/// The statusline's stable symlink inside the home directory.
-const STATUSLINE: &str = ".local/bin/statusline";
 
 /// Codex's configuration file.
 pub fn config_file(home: &Path) -> PathBuf {
@@ -39,7 +37,7 @@ pub fn is_present(home: &Path) -> bool {
 /// The server entry for this home directory. Its path must be text, to be
 /// written into TOML.
 fn wanted(home: &Path) -> Result<Wanted, String> {
-    let program = home.join(STATUSLINE);
+    let program = install::statusline_symlink(home);
     match program.to_str() {
         Some(program) => Ok(Wanted::running(program.to_string())),
         None => Err(format!(
@@ -198,7 +196,11 @@ pub fn unregister(
     }
     let restorable = saved.to_restore(|text| config::saved_value(text).map(drop));
     // A path that is not text was never written into the file.
-    let wanted = Wanted::running(home.join(STATUSLINE).to_string_lossy().into_owned());
+    let wanted = Wanted::running(
+        install::statusline_symlink(home)
+            .to_string_lossy()
+            .into_owned(),
+    );
     let mut decided = OnUninstall::Leave;
     let mut foreign_entry = false;
     // Whether the last look at the file found it naming Babylon's server
@@ -237,7 +239,11 @@ pub fn unregister(
 /// it perhaps Babylon's selection. A file that is missing or cannot be
 /// read holds neither.
 pub fn is_registered(home: &Path) -> bool {
-    let wanted = Wanted::running(home.join(STATUSLINE).to_string_lossy().into_owned());
+    let wanted = Wanted::running(
+        install::statusline_symlink(home)
+            .to_string_lossy()
+            .into_owned(),
+    );
     files::read(&config_file(home))
         .ok()
         .flatten()

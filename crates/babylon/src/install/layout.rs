@@ -6,9 +6,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS};
+use super::{
+    BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS, STATUSLINE,
+};
 use crate::files;
 use crate::statusline_slot::SavedOriginal;
+
+/// The statusline's stable symlink under `home`, `~/.local/bin/statusline`
+/// with the home directory's own path: what a provider that starts a
+/// program without a shell, as Codex does, is given to run.
+pub fn statusline_symlink(home: &Path) -> PathBuf {
+    Layout::new(home).bin.join(STATUSLINE)
+}
 
 /// Where everything installed lives, under one home directory.
 pub(super) struct Layout {

@@ -48,6 +48,7 @@ use std::time::Instant;
 #[allow(dead_code)]
 mod perf_gate;
 
+use babylon_core::codex::STATUSLINE_RESOURCE as FOOTER;
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
@@ -78,9 +79,6 @@ const CODEX_FULL: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../statusline/tests/fixtures/codex/0.179.0/full.json"
 ));
-
-/// The resource Codex reads for the footer (`docs/statusline.md`).
-const FOOTER: &str = "ui://babylon-statusline/footer";
 
 /// The requests Codex sends before reading that are answered: discovery,
 /// `initialize` and the tool listing. The `initialized` notification

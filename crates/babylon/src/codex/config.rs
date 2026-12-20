@@ -36,25 +36,31 @@
 
 use std::ops::Range;
 
+use babylon_core::codex::{STATUSLINE_SERVER, STATUSLINE_TOOL};
 use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
 
 use crate::statusline_slot::{OnInstall, OnUninstall, Slot, on_install, on_uninstall};
 
 /// The MCP server entry's name, which is also what the selection names.
-pub const SERVER: &str = "babylon-statusline";
+pub const SERVER: &str = STATUSLINE_SERVER;
 
 const MCP_SERVERS: &str = "mcp_servers";
 const TUI: &str = "tui";
 const SELECTION: &str = "status_line_provider";
 
-/// Babylon's selection, as install writes it into a `[tui]` table, and as
-/// a table of its own where the file has no `[tui]` table to put it in.
-/// The second form is all Babylon's, so uninstall takes it out whole and
-/// leaves no empty `[tui]` behind.
-const SELECTION_INLINE: &str = r#"{ server = "babylon-statusline", tool = "statusline" }"#;
-const SELECTION_BLOCK: &str =
-    "[tui.status_line_provider]\nserver = \"babylon-statusline\"\ntool = \"statusline\"\n";
+/// Babylon's selection, as install writes it into a `[tui]` table. The
+/// two names hold only letters and hyphens, so they need no escaping.
+fn selection_inline() -> String {
+    format!(r#"{{ server = "{SERVER}", tool = "{STATUSLINE_TOOL}" }}"#)
+}
+
+/// Babylon's selection as a table of its own, where the file has no
+/// `[tui]` table to put it in. This form is all Babylon's, so uninstall
+/// takes it out whole and leaves no empty `[tui]` behind.
+fn selection_block() -> String {
+    format!("[{TUI}.{SELECTION}]\nserver = \"{SERVER}\"\ntool = \"{STATUSLINE_TOOL}\"\n")
+}
 
 const UNSAFE: &str = "Babylon's edit of its entries did not pass its own check, so the file was \
     not changed; it may spell `tui` or `mcp_servers` as an inline table or with dotted keys, \
@@ -98,7 +104,10 @@ impl Wanted {
 fn wanted_selection() -> Value {
     let mut selection = Table::new();
     selection.insert("server".to_string(), Value::String(SERVER.to_string()));
-    selection.insert("tool".to_string(), Value::String("statusline".to_string()));
+    selection.insert(
+        "tool".to_string(),
+        Value::String(STATUSLINE_TOOL.to_string()),
+    );
     Value::Table(selection)
 }
 
@@ -353,13 +362,14 @@ fn with_new_selection(text: &str, value: &str, block: Option<&str>) -> Result<St
 /// `text` with Babylon's selection in the slot.
 fn with_babylons_selection(text: &str) -> Result<String, String> {
     match Located::read(text)?.spelled(TUI, SELECTION) {
-        Some(Spelled::Pair { value, .. }) => Ok(splice(text, value, SELECTION_INLINE)),
+        Some(Spelled::Pair { value, .. }) => Ok(splice(text, value, &selection_inline())),
         Some(Spelled::Block(lines)) => {
-            let block = ending_as(text, lines.end, SELECTION_BLOCK);
+            let block = selection_block();
+            let block = ending_as(text, lines.end, &block);
             Ok(splice(text, lines, block))
         }
         Some(Spelled::Unhandled) => Err(UNSAFE.to_string()),
-        None => with_new_selection(text, SELECTION_INLINE, Some(SELECTION_BLOCK)),
+        None => with_new_selection(text, &selection_inline(), Some(&selection_block())),
     }
 }
 
