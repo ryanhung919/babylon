@@ -4,10 +4,13 @@
 //! layouts written by hand in a temporary folder.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -71,11 +74,17 @@ fn repository() -> Temp {
     temp
 }
 
-/// The running server, its input and its output.
+/// How long a reply or the exit may take before the test fails rather
+/// than waits for ever.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The running server, its input, and the lines of its output as a thread
+/// reads them, so a reply that never comes fails the test instead of
+/// hanging it.
 struct Server {
     child: Child,
     input: Option<ChildStdin>,
-    output: BufReader<ChildStdout>,
+    output: Receiver<String>,
 }
 
 impl Server {
@@ -89,7 +98,17 @@ impl Server {
             .spawn()
             .expect("statusline starts");
         let input = child.stdin.take();
-        let output = BufReader::new(child.stdout.take().expect("standard output is piped"));
+        let stdout = child.stdout.take().expect("standard output is piped");
+        let (sender, output) = mpsc::channel();
+        // The thread ends when the server's standard output closes.
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
         Server {
             child,
             input,
@@ -107,9 +126,10 @@ impl Server {
     /// Sends one line and reads the one reply it gets.
     fn ask(&mut self, line: &str) -> Value {
         self.send(line);
-        let mut reply = String::new();
-        self.output.read_line(&mut reply).expect("a reply is read");
-        assert!(reply.ends_with('\n'), "a whole line: {reply:?}");
+        let reply = self
+            .output
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| panic!("no reply to {line:?}"));
         serde_json::from_str(&reply).expect("the reply is JSON")
     }
 
@@ -120,17 +140,33 @@ impl Server {
     }
 
     /// Closes standard input and waits for the server to exit. Returns its
-    /// exit status, anything left on standard output and its standard error.
-    fn close(mut self) -> (Option<i32>, String, String) {
+    /// exit status, any lines it wrote after the last reply, and its
+    /// standard error.
+    fn close(mut self) -> (Option<i32>, Vec<String>, String) {
         drop(self.input.take());
-        let output = self.child.wait_with_output().expect("statusline exits");
-        let mut rest = String::new();
-        std::io::Read::read_to_string(&mut self.output, &mut rest).expect("output is read");
-        (
-            output.status.code(),
-            rest,
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
+        let deadline = Instant::now() + PATIENCE;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("the server's status") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "the server did not exit");
+            thread::sleep(Duration::from_millis(10));
+        };
+        let rest = self.output.iter().collect();
+        let mut stderr = String::new();
+        if let Some(mut pipe) = self.child.stderr.take() {
+            pipe.read_to_string(&mut stderr)
+                .expect("standard error is read");
+        }
+        (status.code(), rest, stderr)
+    }
+}
+
+impl Drop for Server {
+    /// A test that fails part-way leaves no server running.
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -334,7 +370,7 @@ fn codex_handshake_listing_two_reads_and_an_unknown_method_then_exit_on_closed_i
 
     let (status, rest, stderr) = server.close();
     assert_eq!(status, Some(0));
-    assert_eq!(rest, "");
+    assert!(rest.is_empty(), "{rest:?}");
     assert_eq!(stderr, "");
 }
 
@@ -383,6 +419,6 @@ fn bad_requests_get_json_rpc_errors_and_the_server_keeps_serving() {
 
     let (status, rest, stderr) = server.close();
     assert_eq!(status, Some(0));
-    assert_eq!(rest, "");
+    assert!(rest.is_empty(), "{rest:?}");
     assert_eq!(stderr, "");
 }
