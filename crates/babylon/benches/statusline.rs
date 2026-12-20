@@ -54,7 +54,7 @@ use std::time::{Duration, Instant};
 #[allow(dead_code)]
 mod perf_gate;
 
-use babylon_core::codex::STATUSLINE_RESOURCE as FOOTER;
+use babylon_shared::codex::STATUSLINE_RESOURCE as FOOTER;
 use perf_gate::deadline::{RUN_DEADLINE, Server, output_within, status_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,

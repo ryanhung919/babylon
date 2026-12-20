@@ -6,14 +6,14 @@ version = 4
 name = "babylon"
 version = "0.1.0"
 dependencies = [
- "babylon-core",
+ "babylon-shared",
  "serde",
  "serde_json",
  "toml",
 ]
 
 [[package]]
-name = "babylon-core"
+name = "babylon-shared"
 version = "0.1.0"
 
 [[package]]
@@ -181,7 +181,7 @@ dependencies = [
 name = "statusline"
 version = "0.1.0"
 dependencies = [
- "babylon-core",
+ "babylon-shared",
  "jiff",
  "serde_json",
  "unicode-width",

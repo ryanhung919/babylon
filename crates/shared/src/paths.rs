@@ -90,7 +90,7 @@ mod tests {
         fn new() -> Temp {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let path = std::env::temp_dir().join(format!(
-                "babylon-core-{}-{}",
+                "babylon-shared-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

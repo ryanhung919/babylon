@@ -39,7 +39,7 @@
 
 use std::ops::Range;
 
-use babylon_core::codex::{STATUSLINE_SERVER, STATUSLINE_TOOL};
+use babylon_shared::codex::{STATUSLINE_SERVER, STATUSLINE_TOOL};
 use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
 
