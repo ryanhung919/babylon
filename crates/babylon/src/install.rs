@@ -87,6 +87,7 @@ mod uninstall;
 mod upkeep_job;
 
 pub use activation::install;
+pub use layout::statusline_symlink;
 pub use rollback::rollback;
 pub use status::{
     SymlinkFix, active_complete_release, active_release, project_folders, recovery_command,
@@ -107,15 +108,19 @@ pub struct Options {
     pub replace_statusline: bool,
 }
 
+/// The two binaries of a release, by name.
+const BABYLON: &str = "babylon";
+const STATUSLINE: &str = "statusline";
+
 /// The binaries of a release, which are also the stable symlinks' names.
-const BINARIES: [&str; 2] = ["babylon", "statusline"];
+const BINARIES: [&str; 2] = [BABYLON, STATUSLINE];
 
 /// The stable symlink that keeps the previous release reachable: it names
 /// the `babylon` of the release that was active before the last install.
 const PREVIOUS: &str = "babylon-previous";
 
 /// Every stable symlink Babylon owns in `~/.local/bin`.
-const STABLE_SYMLINKS: [&str; 3] = [BINARIES[0], BINARIES[1], PREVIOUS];
+const STABLE_SYMLINKS: [&str; 3] = [BABYLON, STATUSLINE, PREVIOUS];
 
 /// A file in the install record's format kept inside each release folder,
 /// naming the checkout the release was installed from. Rollback reads the

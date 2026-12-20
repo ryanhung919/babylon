@@ -8,10 +8,11 @@ pub mod server;
 
 use std::path::Path;
 
-use babylon_core::Names;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
+use crate::json::field;
+use crate::names::Names;
 use crate::rules::{self, Cache, Quota, Readout};
 use crate::tree;
 
@@ -27,7 +28,7 @@ const TEXT_LIMIT: usize = 16 * 1024;
 /// pure function apart from `names_of`: `now` is in seconds since the Unix
 /// epoch, `timezone` is the local timezone, and `names_of` names the
 /// repository and linked worktree of a working directory (in the binary,
-/// [`babylon_core::names_of`]). Malformed or empty input renders the
+/// [`crate::names::names_of`]). Malformed or empty input renders the
 /// placeholder tree.
 pub fn tree(
     snapshot: &str,
@@ -105,11 +106,6 @@ pub fn readout(snapshot: &Value, names_of: impl Fn(&Path) -> Names) -> Readout {
         seven_day: quota(codex_limit, SEVEN_DAY_MINUTES),
         cache: Cache::NotReported,
     }
-}
-
-/// Follows a path of object keys into the snapshot.
-fn field<'a>(snapshot: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter().try_fold(snapshot, |value, key| value.get(key))
 }
 
 /// The window of the `codex` rate limit entry that is `minutes` long,

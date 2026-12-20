@@ -4,12 +4,13 @@
 
 use std::path::Path;
 
-use crate::layout::{WorktreeKind, main_checkout_of_worktree, worktrees_above};
-use crate::paths::{read_small_file, real_path};
+use babylon_core::{
+    Longer, WorktreeKind, main_checkout_of_worktree, read_small_file, real_path, worktrees_above,
+};
 
-/// The longest repository `config` file read. A repository's config holds
-/// a few lines per remote and branch; one past this is left unread, and the
-/// repository is then named after its folder.
+/// How much of a repository's `config` file is read. A repository's config
+/// holds a few lines per remote and branch, with `origin` near the top; a
+/// longer file is read up to here.
 const CONFIG_LIMIT: u64 = 64 * 1024;
 
 /// What a path is called, each part unknown when it cannot be told.
@@ -31,8 +32,12 @@ pub fn names_of(path: &Path) -> Names {
     let Some(worktree) = worktrees_above(&real_path(path)).next() else {
         return Names::default();
     };
-    let repository = read_small_file(&worktree.common_dir.join("config"), CONFIG_LIMIT)
-        .and_then(|config| origin_url(&config))
+    // A line the limit cuts is left out, so a URL is never read cut short.
+    // Bytes that are not UTF-8, such as a comment in another encoding,
+    // become U+FFFD and the rest is still read.
+    let config = worktree.common_dir.join("config");
+    let repository = read_small_file(&config, CONFIG_LIMIT, Longer::WholeLines)
+        .and_then(|config| origin_url(&String::from_utf8_lossy(&config)))
         .and_then(|url| last_part(&url))
         .or_else(|| {
             let main_checkout = main_checkout_of_worktree(&worktree)?;
@@ -58,10 +63,13 @@ pub fn names_of(path: &Path) -> Names {
 fn origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
     for line in config.lines() {
-        let line = line.trim();
+        let mut line = line.trim();
+        // A header can carry a value after it on the same line:
+        // `[remote "origin"] url = …`.
         if let Some(header) = line.strip_prefix('[') {
-            in_origin = header.split(']').next().is_some_and(is_origin_header);
-            continue;
+            let (header, rest) = header.split_once(']').unwrap_or((header, ""));
+            in_origin = is_origin_header(header);
+            line = rest.trim();
         }
         if !in_origin {
             continue;
@@ -94,13 +102,17 @@ fn config_value(raw: &str) -> String {
     value.trim().to_string()
 }
 
-/// Whether a section header, between its brackets, is `remote "origin"`.
-/// The section's name ignores case; the subsection's does not.
+/// Whether a section header, between its brackets, is `remote "origin"`
+/// or the older `remote.origin`. The section's name ignores case; the
+/// subsection's does only in the dotted form, which git reads lowercased.
 fn is_origin_header(header: &str) -> bool {
-    let Some((section, subsection)) = header.trim().split_once(char::is_whitespace) else {
-        return false;
-    };
-    section.eq_ignore_ascii_case("remote") && subsection.trim() == "\"origin\""
+    let header = header.trim();
+    if let Some((section, subsection)) = header.split_once(char::is_whitespace) {
+        return section.eq_ignore_ascii_case("remote") && subsection.trim() == "\"origin\"";
+    }
+    header.split_once('.').is_some_and(|(section, subsection)| {
+        section.eq_ignore_ascii_case("remote") && subsection.eq_ignore_ascii_case("origin")
+    })
 }
 
 /// The last part of a remote's URL, without a `.git` suffix:

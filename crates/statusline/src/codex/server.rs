@@ -12,14 +12,12 @@
 
 use std::io::{self, BufRead, Write};
 
+use babylon_core::codex::{
+    STATUSLINE_RESOURCE as RESOURCE_URI, STATUSLINE_SERVER as SERVER_NAME,
+    STATUSLINE_TOOL as TOOL_NAME,
+};
 use serde_json::{Map, Value, json};
 
-/// The server's name in Codex's configuration and in `initialize`.
-const SERVER_NAME: &str = "babylon-statusline";
-/// The tool Codex is configured to read the statusline from.
-const TOOL_NAME: &str = "statusline";
-/// The resource Codex reads for each refresh of the footer.
-pub const RESOURCE_URI: &str = "ui://babylon-statusline/footer";
 /// Where in a read's parameters Codex puts the thread snapshot.
 const SNAPSHOT_KEY: &str = "com.openai/codex-statusline-state";
 /// The MCP version the server speaks, the one Codex's bundled starter uses.

@@ -5,7 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{COMMAND, DEADLINE, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, failed, ok};
+use super::codex::PLAIN;
+use super::{
+    COMMAND, DEADLINE, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, assert_unchanged, failed,
+    ok,
+};
 use crate::support::{self, nonce_of, without_nonce};
 
 #[test]
@@ -37,6 +41,62 @@ fn temporary_files_left_by_a_killed_run_are_cleared() {
     assert_eq!(left, [Path::new(".claude/.settings.json.12345.tmp")]);
 }
 
+/// Before its first change, an install tries the state folder by making a
+/// file beside each saved original, and beside the install record, and
+/// removing it again. A run killed in
+/// between leaves that file, and the saved original itself may never be
+/// written again: an install that finds the slot empty saves nothing, and
+/// one that finds Babylon's statusline in place leaves it alone. Every
+/// install and uninstall clears the file all the same.
+#[test]
+fn a_file_a_killed_check_left_beside_a_saved_original_is_cleared() {
+    const LEFT: [&str; 3] = [
+        ".local/state/babylon/.claude-statusline.original.json.babylon-99999.tmp",
+        ".local/state/babylon/.codex-statusline.original.toml.babylon-99999.tmp",
+        // The same check's file beside the install record, which
+        // uninstall removes without writing it.
+        ".local/state/babylon/.install.toml.babylon-99999.tmp",
+    ];
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    let leave = || LEFT.map(|path| home.write(path, ""));
+    let left = || LEFT.into_iter().filter(|path| home.join(path).exists());
+
+    // Each slot is empty: nothing is saved.
+    leave();
+    ok(machine.install());
+    assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
+
+    // Babylon's statusline is in each slot already: nothing is replaced.
+    leave();
+    ok(machine.install());
+    assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
+
+    // Nothing was saved, so uninstall has nothing to put back or forget.
+    leave();
+    ok(machine.uninstall());
+    assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
+}
+
+/// An uninstall that cannot read Codex's configuration passes over it, and
+/// still clears what a killed check left beside Codex's saved original.
+#[test]
+fn an_uninstall_that_cannot_read_codexs_configuration_still_clears_the_file_a_killed_check_left() {
+    const LEFT: &str = ".local/state/babylon/.codex-statusline.original.toml.babylon-99999.tmp";
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    ok(machine.install());
+    fs::remove_file(home.join(".codex/config.toml")).expect("remove Codex's configuration");
+    home.folder(".codex/config.toml");
+    home.write(LEFT, "");
+
+    // It finishes, with a warning about the configuration it passed over.
+    let outcome = machine.uninstall();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+
+    assert!(!home.join(LEFT).exists(), "{LEFT} was left");
+}
+
 #[test]
 fn an_install_gives_up_when_another_holds_the_lock_and_changes_nothing() {
     let machine = Machine::with_owner_settings();
@@ -58,7 +118,7 @@ fn an_install_gives_up_when_another_holds_the_lock_and_changes_nothing() {
             state.display()
         )
     );
-    assert_eq!(home.files(), before);
+    assert_unchanged(&before, home);
 
     // Released in time, the lock only delays.
     std::thread::scope(|scope| {

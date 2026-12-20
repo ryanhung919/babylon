@@ -14,7 +14,13 @@
 mod perf_gate;
 
 use std::cell::Cell;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use perf_gate::deadline::{Server, output_within, status_within};
 use perf_gate::{
     Baseline, MEMORY_CAP, Measured, Outcome, StatuslineBaseline, Usage, WorkBaseline,
     parse_time_output, percentile,
@@ -407,5 +413,271 @@ fn a_statusline_baseline_missing_a_case_or_with_an_unknown_field_is_an_error() {
              [codex]\ninstructions = 1\npeak_memory = 2\n"
         )
         .is_err()
+    );
+}
+
+// What the two benchmark programs share around their measurements.
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+#[test]
+fn a_benchmark_program_is_told_what_to_run_and_which_binary_in_either_order() {
+    use perf_gate::harness::{Mode, parse_args};
+    use std::path::PathBuf;
+
+    assert_eq!(
+        parse_args(args(&["work", "--binary", "target/release/babylon"])),
+        Ok((Mode::Work, PathBuf::from("target/release/babylon")))
+    );
+    // `cargo bench` adds `--bench` of its own.
+    assert_eq!(
+        parse_args(args(&["--binary", "/b", "full", "--bench"])),
+        Ok((Mode::Full, PathBuf::from("/b")))
+    );
+    assert_eq!(
+        parse_args(args(&["record", "--binary", "/b"])),
+        Ok((Mode::Record, PathBuf::from("/b")))
+    );
+    assert_eq!(
+        parse_args(args(&["--binary", "/b"])),
+        Err("say what to run: full, work or record".to_string())
+    );
+    assert_eq!(
+        parse_args(args(&["full"])),
+        Err("--binary <path> is required".to_string())
+    );
+    assert_eq!(
+        parse_args(args(&["full", "--binary"])),
+        Err("--binary needs a path".to_string())
+    );
+    assert_eq!(
+        parse_args(args(&["full", "--fast"])),
+        Err("unknown argument `--fast`".to_string())
+    );
+}
+
+#[test]
+fn the_work_of_several_runs_is_the_smallest_of_each_figure_beside_the_median() {
+    use perf_gate::harness::{WORK_RUNS, Work};
+
+    // Run n of 15 uses 1000 + n instructions and 5000 - n bytes: the
+    // smallest are run 1's 1001 and run 15's 4985, the median run 8's 1008.
+    let mut run = 0;
+    let work = Work::of_runs(|| {
+        run += 1;
+        Ok(Usage {
+            instructions: 1000 + run,
+            peak_memory: 5000 - run,
+        })
+    });
+
+    assert_eq!(WORK_RUNS, 15);
+    assert_eq!(
+        work,
+        Ok(Work {
+            instructions: 1001,
+            median_instructions: 1008,
+            peak_memory: 4985,
+        })
+    );
+    // One run that cannot be measured fails the lot.
+    assert_eq!(
+        Work::of_runs(|| Err("no counters".to_string())),
+        Err("no counters".to_string())
+    );
+}
+
+#[test]
+fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
+    use perf_gate::harness::{Mode, start};
+
+    // This test's own source stands in for the binary: a file that exists.
+    let binary = Path::new(file!());
+    let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join(binary);
+    let committed = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/baseline.toml");
+
+    assert!(matches!(
+        start(&Mode::Work, &binary, committed, Baseline::parse),
+        Ok(Some(_))
+    ));
+    assert_eq!(
+        start(
+            &Mode::Record,
+            &binary,
+            "/nowhere/baseline.toml",
+            Baseline::parse
+        ),
+        Ok(None)
+    );
+    let missing = start(
+        &Mode::Full,
+        &binary,
+        "/nowhere/baseline.toml",
+        Baseline::parse,
+    );
+    assert!(
+        missing.as_ref().is_err_and(|error| error
+            .starts_with("cannot read the baseline /nowhere/baseline.toml: ")
+            && error.ends_with("; record one with `just bench-baseline`")),
+        "{missing:?}"
+    );
+    assert_eq!(
+        start(&Mode::Full, &binary, committed, |_| Err::<Baseline, _>(
+            "bad".to_string()
+        )),
+        Err(format!("{committed} is not a valid baseline: bad"))
+    );
+    assert_eq!(
+        start(
+            &Mode::Record,
+            Path::new("/nowhere/babylon"),
+            committed,
+            Baseline::parse
+        ),
+        Err("/nowhere/babylon does not exist; build it with `cargo build --release`".to_string())
+    );
+}
+
+// Running the measured program with a deadline.
+
+/// `sh -c script`.
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", script]);
+    command
+}
+
+#[test]
+fn a_server_that_answers_each_line_as_it_comes_is_answered_and_ends() {
+    let mut server = Server::start(&mut shell(
+        "while read -r line; do echo \"got $line\"; done",
+    ))
+    .expect("the server starts");
+    let deadline = Duration::from_secs(20);
+
+    assert_eq!(server.ask("one", deadline), Ok("got one".to_string()));
+    assert_eq!(server.ask("two", deadline), Ok("got two".to_string()));
+    assert!(server.finish(deadline).is_ok_and(|status| status.success()));
+}
+
+/// A server that keeps its replies until its input ends answers nothing
+/// while it is waited for; the wait ends at the deadline.
+#[test]
+fn a_server_that_answers_only_when_its_input_ends_fails_at_the_deadline() {
+    let mut server = Server::start(&mut shell("while read -r line; do :; done; echo late"))
+        .expect("the server starts");
+    let started = Instant::now();
+
+    let reply = server.ask("one", Duration::from_millis(300));
+
+    assert_eq!(
+        reply,
+        Err("it did not answer within 0.3 seconds".to_string())
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_server_that_does_not_end_when_its_input_ends_fails_at_the_deadline() {
+    let mut server = Server::start(&mut shell(
+        "while read -r line; do :; done; while :; do :; done",
+    ))
+    .expect("the server starts");
+    let started = Instant::now();
+
+    let ended = server.finish(Duration::from_millis(300));
+
+    assert_eq!(
+        ended,
+        Err("it did not end within 0.3 seconds once its input ended".to_string())
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn a_program_run_to_its_end_gives_its_output() {
+    let output = output_within(
+        &mut shell("echo out; echo err >&2"),
+        Duration::from_secs(20),
+    )
+    .expect("it ends");
+
+    assert!(output.status.success());
+    assert_eq!(
+        (&output.stdout[..], &output.stderr[..]),
+        (&b"out\n"[..], &b"err\n"[..])
+    );
+}
+
+/// A run whose wall-clock time is taken gives its exit status, and one
+/// that hangs is stopped at the deadline, not waited for for ever.
+#[test]
+fn a_timed_run_gives_its_exit_status_and_one_that_hangs_is_stopped_at_the_deadline() {
+    let ended = status_within(&mut shell("exit 3"), Duration::from_secs(20)).expect("it ends");
+    assert_eq!(ended.code(), Some(3));
+
+    let started = Instant::now();
+    let hung = status_within(
+        shell("while :; do :; done").stdout(Stdio::null()),
+        Duration::from_millis(300),
+    );
+
+    assert!(
+        hung.as_ref()
+            .is_err_and(|error| error.ends_with("did not end within 0.3 seconds")),
+        "{hung:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+/// A program that hangs under another, as the statusline under
+/// `/usr/bin/time`, is stopped at the deadline, the one under it too.
+#[test]
+fn a_program_that_hangs_is_stopped_at_the_deadline_with_the_one_it_started() {
+    let pid_file = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("perf-gate-hang-{}", std::process::id()));
+    let _ = fs::remove_file(&pid_file);
+    let started = Instant::now();
+
+    let output = output_within(
+        &mut shell(&format!(
+            "/bin/sh -c 'echo $$ > {}; while :; do :; done'; echo never",
+            pid_file.display()
+        )),
+        // Long enough for the program under it to start on a busy machine.
+        Duration::from_secs(2),
+    );
+
+    assert!(
+        output
+            .as_ref()
+            .is_err_and(|error| error.ends_with("did not end within 2 seconds")),
+        "{output:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let pid = fs::read_to_string(&pid_file).expect("the program under it started");
+    let _ = fs::remove_file(&pid_file);
+    // Signal 0 only asks whether the process is there. A killed process
+    // can linger a moment until its new parent collects it.
+    let gone = (0..100).any(|_| {
+        let there = Command::new("/bin/kill")
+            .args(["-s", "0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if there {
+            thread::sleep(Duration::from_millis(20));
+        }
+        !there
+    });
+    assert!(
+        gone,
+        "the program under it, {}, is still running",
+        pid.trim()
     );
 }

@@ -9,9 +9,9 @@
 
 use std::path::Path;
 
-use babylon_core::Names;
 use jiff::tz::{self, TimeZone};
 use serde_json::{Value, json};
+use statusline::names::Names;
 
 use statusline::codex;
 

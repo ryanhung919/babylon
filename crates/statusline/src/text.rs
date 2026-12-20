@@ -3,6 +3,8 @@
 //! nothing itself: each tone becomes a colour, and the drop ranks the rules
 //! gave say what to leave out when a line is too wide.
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::rules::{Group, Lines, Part, Tone};
 
 /// Separates the groups of a line.
@@ -49,9 +51,9 @@ struct Written {
 impl Written {
     fn push(&mut self, text: &str) {
         self.text.push_str(text);
-        // One column per character: every character the rules produce is
-        // one column wide.
-        self.columns += text.chars().count();
+        // The columns the terminal gives the text: a wide character, such
+        // as one in a CJK or emoji name, takes two.
+        self.columns += text.width();
     }
 
     /// A value token in its tone's colour, back to the default foreground

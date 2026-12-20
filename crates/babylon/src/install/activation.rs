@@ -12,7 +12,8 @@ use super::layout::Layout;
 use super::status::project_folders;
 use super::upkeep_job;
 use super::{
-    BINARIES, Options, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, VERSION, check_settings_location,
+    BABYLON, BINARIES, Options, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, STATUSLINE, VERSION,
+    check_settings_location,
 };
 use crate::checkout::{self, InstallationId};
 use crate::claude::settings;
@@ -146,7 +147,7 @@ impl Build {
                 program.display()
             )
         };
-        if program.file_name().is_none_or(|name| name != BINARIES[0]) {
+        if program.file_name().is_none_or(|name| name != BABYLON) {
             return Err(not_a_build());
         }
         let checkout = projects::main_checkout_of(folder).ok_or_else(not_a_build)?;
@@ -323,10 +324,11 @@ fn check_install(
             "nothing was installed; move it away and run the command again",
         )?;
     }
-    settings::check_registrable(home, options.replace_statusline)?;
+    settings::check_registrable(home, &layout.claude_slot(options))?;
     if codex::is_present(home) {
-        codex::check_registrable(home, options.replace_statusline, &layout.codex_statusline)?;
+        codex::check_registrable(home, &layout.codex_slot(options))?;
     }
+    check_recordable(home, layout, &release)?;
     // A successful install records no rollback, which clears one.
     let provenance = checkout::Provenance {
         commit: build.commit.clone(),
@@ -347,6 +349,52 @@ fn check_install(
         snapshot,
         provenance,
         release_record,
+    })
+}
+
+/// Checks, without changing anything, that [`record_activation`] will be
+/// able to write the registry snapshot and the install record. It runs
+/// right after the stable symlinks have moved, so a failure there leaves
+/// a release active that nothing recorded.
+///
+/// Both files are in Babylon's state folder and are replaced by a new
+/// file renamed into place, so the folder must take a new file and each
+/// file that is there must be replaceable. Trying is the only way to
+/// know ([`files::check_folder_writable`]). A state folder that is not
+/// there yet is made before anything else, and that fails with nothing
+/// changed.
+///
+/// Nothing is tried when `release` is the active one already: no stable
+/// symlink moves then, and an install that finds nothing to do must
+/// leave the folder untouched.
+///
+/// This runs before Babylon's lock is taken, as every check that can
+/// refuse with nothing changed does: the lock is a change itself, and
+/// its folder may not exist yet. So a `babylon uninstall` that holds the
+/// lock may remove either file at any moment, also between the look at
+/// it here and the try. A file that is gone passes
+/// ([`files::check_writable`]): it is written as a new file, which the
+/// folder's check covers.
+fn check_recordable(home: &Path, layout: &Layout, release: &str) -> Result<(), String> {
+    if already_active(layout, release) || !layout.state.is_dir() {
+        return Ok(());
+    }
+    let record = checkout::record_path(home);
+    let checked = [&record, &projects::snapshot_path(home)]
+        .into_iter()
+        .filter(|file| file.is_file())
+        .try_for_each(|file| files::check_writable(file).map(drop))
+        .and_then(|()| files::check_folder_writable(&record));
+    checked.map_err(|problem| {
+        format!("cannot record which release is active: {problem}; nothing was installed")
+    })
+}
+
+/// Whether the stable symlink of every binary names `release` already.
+fn already_active(layout: &Layout, release: &str) -> bool {
+    let folder = layout.releases.join(release);
+    BINARIES.iter().all(|name| {
+        fs::read_link(layout.bin.join(name)).is_ok_and(|target| target == folder.join(name))
     })
 }
 
@@ -396,17 +444,14 @@ fn self_test_candidate(
     named_before: &[OsString],
 ) -> Result<(), String> {
     let folder = layout.releases.join(&checked.release);
-    let already_active = BINARIES.iter().all(|name| {
-        fs::read_link(layout.bin.join(name)).is_ok_and(|target| target == folder.join(name))
-    });
-    if (candidate_written || !already_active)
+    if (candidate_written || !already_active(layout, &checked.release))
         && let Err(problem) = self_test::run(
-            &folder.join(BINARIES[0]),
+            &folder.join(BABYLON),
             &layout.self_test,
             &checked.release,
             checked.snapshot.registry_text(),
         )
-        .and_then(|()| self_test::run_statusline(&folder.join(BINARIES[1]), &layout.self_test))
+        .and_then(|()| self_test::run_statusline(&folder.join(STATUSLINE), &layout.self_test))
     {
         // The candidate's folder goes, unless a stable symlink names it.
         layout.prune_and_warn(named_before);
@@ -426,13 +471,13 @@ fn self_test_candidate(
 /// the release before it, and the current one is pruned later. Says
 /// whether `babylon-previous` moved.
 fn keep_way_back(layout: &Layout, release: &str) -> Result<bool, String> {
-    let Some(current) = layout.release_at(BINARIES[0])? else {
+    let Some(current) = layout.release_at(BABYLON)? else {
         return Ok(false);
     };
     if current == release {
         return Ok(false);
     }
-    let previous = layout.releases.join(&current).join(BINARIES[0]);
+    let previous = layout.releases.join(&current).join(BABYLON);
     let starts = match layout.missing_from(&current) {
         Some(missing) => Err(format!("there is no {}", missing.display())),
         None => self_test::starts(&previous, &layout.self_test),
@@ -499,21 +544,14 @@ fn activate_candidate(
         if let Some(problem) = recorded.snapshot_problem {
             return Err(problem);
         }
-        let registered = settings::register(
-            home,
-            &layout.settings_backup,
-            &settings::StatuslineSlot {
-                replace: options.replace_statusline,
-                saved: &layout.claude_statusline,
-            },
-        )?;
+        let registered =
+            settings::register(home, &layout.settings_backup, &layout.claude_slot(options))?;
         // Codex only where it is installed: nothing is created for it.
         let codex = match codex::is_present(home) {
             true => Some(codex::register(
                 home,
                 &layout.codex_backup,
-                options.replace_statusline,
-                &layout.codex_statusline,
+                &layout.codex_slot(options),
             )?),
             false => None,
         };

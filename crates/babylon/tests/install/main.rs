@@ -21,6 +21,7 @@ mod damage;
 mod identity;
 mod job;
 mod job_failures;
+mod locked;
 mod project_settings;
 mod refusals;
 mod rollback;
@@ -250,6 +251,18 @@ fn failed(outcome: Outcome) -> String {
     assert!(outcome.stderr.starts_with("babylon: "), "{outcome:?}");
     assert!(!outcome.stderr.contains("panicked"), "{outcome:?}");
     outcome.stderr
+}
+
+/// Asserts that nothing under `home` was created, removed, changed or
+/// rewritten since `before`. A folder's modification time may have moved:
+/// install and uninstall try each folder they would write in, by making a
+/// file there and removing it again.
+#[track_caller]
+fn assert_unchanged(before: &BTreeMap<PathBuf, Entry>, home: &Home) {
+    assert_eq!(
+        support::changes(before, &home.files()),
+        Vec::<String>::new()
+    );
 }
 
 fn contents(snapshot: &BTreeMap<PathBuf, Entry>, path: &str) -> (String, u32) {

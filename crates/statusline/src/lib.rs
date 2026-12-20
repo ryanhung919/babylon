@@ -9,9 +9,14 @@
 //!   into a readout and renders it with the text emitter.
 //! - [`codex`]: the Codex adapter, an MCP server that reads each thread
 //!   snapshot into a readout and renders it with the UI tree emitter.
+//! - `json`: follows a path of keys into the JSON either provider sends.
+//! - [`names`]: the repository's and linked worktree's names for a working
+//!   directory, which Codex does not report, read from its git files.
 
 pub mod claude;
 pub mod codex;
+mod json;
+pub mod names;
 pub mod rules;
 pub mod text;
 pub mod tree;

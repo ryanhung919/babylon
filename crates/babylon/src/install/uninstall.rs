@@ -67,9 +67,18 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     // handler whose command is exactly the managed one is Babylon's
     // wherever it stands (ADR 0008), so uninstall takes it out of those
     // files too. First it checks that every file can be edited: one that
-    // cannot stops uninstall here, before anything is changed.
+    // cannot stops uninstall here, before anything is changed. So does
+    // Codex's configuration, where it holds Babylon's entries.
     let search = Search::run(home, &layout);
     settings::check_unregistrable(home, &layout.claude_statusline)?;
+    codex::check_unregistrable(home, &layout.codex_statusline).map_err(|problem| {
+        format!(
+            "{problem}; nothing was uninstalled. Put that right, or take Babylon's entries out \
+             of that file by hand (its `[mcp_servers.{server}]` table and a \
+             `status_line_provider` that names `{server}`), then run `babylon uninstall` again",
+            server = codex::SERVER
+        )
+    })?;
     let elsewhere = settings::removable_elsewhere(home, &search.folders).map_err(|problem| {
         format!(
             "{problem}; nothing was uninstalled. That file may hold a managed hook entry, and \
@@ -109,21 +118,7 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
         &unregistered.statusline,
         &settings::user_settings(home),
     ));
-    if let Some(problem) = &unregistered.original_lost {
-        eprintln!(
-            "babylon: warning: the statusline Babylon replaced could not be put back, because \
-             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
-             and that file was left as it is",
-            settings::user_settings(home).display()
-        );
-    }
-    if let Some(problem) = &unregistered.original_left {
-        eprintln!(
-            "babylon: warning: the statusline Babylon replaced is back in {}, but its saved \
-             copy is still there: {problem}",
-            settings::user_settings(home).display()
-        );
-    }
+    warn_about_saved_original(&unregistered.original, &settings::user_settings(home));
     unregister_codex(home, &layout, &mut report)?;
     // The hook entries are out, so nothing below can leave a tool call
     // blocked. The upkeep job goes before the stable symlinks: it watches
@@ -143,9 +138,8 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     removed(&layout.share, fs::remove_dir_all(&layout.share))?;
     // What an install killed during its self-test left.
     self_test::clear(&layout.self_test)?;
-    removed(&record, fs::remove_file(&record))?;
-    let snapshot = projects::snapshot_path(home);
-    removed(&snapshot, fs::remove_file(&snapshot))?;
+    remove_with_leftovers(&record)?;
+    remove_with_leftovers(&projects::snapshot_path(home))?;
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
     for handler in settings::other_forms(home, &search.folders) {
@@ -165,12 +159,13 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
 /// owner needs to know to `report`. A configuration that cannot be read or
 /// parsed is left with a warning, and uninstall goes on. An error, which
 /// stops uninstall with the executables still in place, is for one that
-/// holds Babylon's entries and could not be rewritten.
+/// holds Babylon's entries and could not be rewritten, although
+/// [`codex::check_unregistrable`] found that it could.
 fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
     // Codex's configuration next, while the `statusline` it runs is still
-    // there. It comes after Claude Code's on purpose: a Codex file that
-    // cannot be edited must not keep a hook entry in, since uninstall is
-    // how a Babylon that blocks every tool call is taken off.
+    // there. The check before the first change found that it can be
+    // rewritten, so an error here is rare: the file changed in between.
+    // The hook entries are out by then, and stay out.
     let config = codex::config_file(home);
     let codex = codex::unregister(home, &layout.codex_backup, &layout.codex_statusline).map_err(
         |problem| {
@@ -194,19 +189,7 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
             server = codex::SERVER
         );
     }
-    if let Some(problem) = &codex.original_lost {
-        eprintln!(
-            "babylon: warning: the statusline Babylon replaced could not be put back, because \
-             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
-             and that file was left as it is",
-            config.display()
-        );
-    }
-    if let Some(problem) = &codex.original_left {
-        eprintln!(
-            "babylon: warning: a saved statusline that is no longer needed was left: {problem}"
-        );
-    }
+    warn_about_saved_original(&codex.original, &config);
     if codex.foreign_entry {
         eprintln!(
             "babylon: warning: {} has an MCP server named `{}` that is not the entry Babylon \
@@ -217,6 +200,15 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
         );
     }
     Ok(())
+}
+
+/// Prints what the owner needs to know about a saved original that
+/// uninstall could not put back or could not remove. `configuration` is
+/// the provider's file.
+fn warn_about_saved_original(settled: &statusline_slot::Settled, configuration: &Path) {
+    for warning in statusline_slot::uninstall_warnings(settled, configuration) {
+        eprintln!("babylon: warning: {warning}");
+    }
 }
 
 /// The error of an uninstall that could not take the hook entries out of
@@ -304,6 +296,15 @@ impl Search {
         }
         search
     }
+}
+
+/// Removes the file at `path`, which install writes in Babylon's state
+/// folder, and what a killed run left beside it: a half-written file, or
+/// the file an install's check of the folder made. Nothing writes `path`
+/// again after an uninstall, which is what would clear those otherwise.
+fn remove_with_leftovers(path: &Path) -> Result<(), String> {
+    files::clear_leftovers(path)?;
+    removed(path, fs::remove_file(path))
 }
 
 /// Turns the result of removing `path` into this module's error. Already
