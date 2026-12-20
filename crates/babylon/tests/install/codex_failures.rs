@@ -203,7 +203,6 @@ fn uninstall_refuses_before_its_first_change_a_configuration_it_does_not_edit() 
 /// file there and watches it go. The first time, uninstall is about to
 /// read. The second time, it has read the part that is there and has come
 /// back for another look: it is waiting.
-#[track_caller]
 fn uninstall_as_the_rest_lands(machine: &Machine, whole: &str) -> Outcome {
     let home = &machine.home;
     let ended = AtomicBool::new(false);
