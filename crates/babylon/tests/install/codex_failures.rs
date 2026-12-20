@@ -10,9 +10,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::codex::{BABYLONS, CONFIG, ORIGINAL, OWNERS, PLAIN, assert_refused, plain_selecting};
+use super::concurrency::Finish;
 use super::locked::CODEX_BY_HAND;
 use super::{Machine, NO_CODEX, ok};
 use crate::support::Outcome;
@@ -187,6 +189,46 @@ fn uninstall_refuses_before_its_first_change_a_configuration_it_does_not_edit() 
     );
 }
 
+/// Runs `babylon uninstall` on a machine whose Codex configuration another
+/// program is part-way through writing, and has that program write the
+/// rest, making the file `whole`, only once uninstall has read the part
+/// that is there and gone back to read again. An uninstall that decided
+/// from its first read fails the test here, however fast or slow either
+/// of them runs: no pause is long enough to promise that order.
+///
+/// What tells the other program where uninstall is: an edit of Babylon's
+/// clears away the temporary files a killed run left beside the file,
+/// each time just before it reads the file under Babylon's lock, and
+/// nothing else in an uninstall does. So the other program puts such a
+/// file there and watches it go. The first time, uninstall is about to
+/// read. The second time, it has read the part that is there and has come
+/// back for another look: it is waiting.
+#[track_caller]
+fn uninstall_as_the_rest_lands(machine: &Machine, whole: &str) -> Outcome {
+    let home = &machine.home;
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let uninstall = scope.spawn(|| {
+            let _finish = Finish(&ended);
+            machine.uninstall()
+        });
+        for reads in 0..2 {
+            let leftover = home.write(".codex/.config.toml.babylon-1.tmp", "");
+            while leftover.exists() {
+                assert!(
+                    !ended.load(Ordering::Relaxed),
+                    "uninstall ended before the rest of the configuration landed: it had read \
+                     the part that was there {reads} time(s) under its lock, and did not wait \
+                     for the rest"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        home.write(CONFIG, whole);
+        uninstall.join().expect("uninstall ran")
+    })
+}
+
 /// The same file, caught while another program writes it in place: the
 /// text lands a moment later, and uninstall waits for it.
 #[test]
@@ -197,15 +239,9 @@ fn uninstall_waits_for_a_configuration_caught_half_written() {
     let whole = home.read(CONFIG);
     // Cut off inside Babylon's server entry, in the middle of a string.
     let cut = whole.find("/.local/bin/statusline").expect("the entry");
-    let path = home.write(CONFIG, &whole[..cut]);
+    home.write(CONFIG, &whole[..cut]);
 
-    let stderr = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(150));
-            fs::write(&path, &whole).expect("the other program writes the rest");
-        });
-        uninstalled(&machine, machine.uninstall())
-    });
+    let stderr = uninstalled(&machine, uninstall_as_the_rest_lands(&machine, &whole));
 
     assert_eq!(stderr, "");
     assert_eq!(home.read(CONFIG), plain_selecting(OWNERS));
@@ -230,15 +266,9 @@ fn uninstall_waits_for_a_configuration_cut_off_before_babylons_name() {
             blank => blank,
         };
         assert!(!half.contains("babylon-statusline"), "{half}");
-        let path = home.write(CONFIG, half);
+        home.write(CONFIG, half);
 
-        let stderr = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                std::thread::sleep(Duration::from_millis(150));
-                fs::write(&path, &whole).expect("the other program writes the rest");
-            });
-            uninstalled(&machine, machine.uninstall())
-        });
+        let stderr = uninstalled(&machine, uninstall_as_the_rest_lands(&machine, &whole));
 
         assert_eq!(stderr, "", "{half:?}");
         assert_eq!(home.read(CONFIG), plain_selecting(OWNERS), "{half:?}");
