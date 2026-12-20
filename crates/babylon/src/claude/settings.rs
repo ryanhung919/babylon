@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use super::HOOKS;
 use crate::files::{self, Updated, when_whole};
-use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal};
+use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled};
 
 mod inspect;
 mod statusline;
@@ -220,12 +220,8 @@ pub struct Registered {
 pub struct Unregistered {
     /// What was done about the statusline.
     pub statusline: OnUninstall,
-    /// Why the saved original could not be put back, when Babylon's
-    /// statusline was taken out with nothing in its place because of it.
-    pub original_lost: Option<String>,
-    /// Why the saved original, now back in the settings, could not be
-    /// removed from where it was kept.
-    pub original_left: Option<String>,
+    /// What became of the saved original.
+    pub original: Settled,
 }
 
 /// How install treats the statusline slot of the user-level settings.
@@ -264,11 +260,13 @@ fn plan_unregistered(original: &str, saved: Option<&str>) -> Result<(String, OnU
 }
 
 /// Checks, without changing anything, that [`register`] would be able to
-/// edit the user-level settings. `replace` is as in [`StatuslineSlot`].
-pub fn check_registrable(home: &Path, replace: bool) -> Result<(), String> {
+/// edit the user-level settings and to save the statusline it replaces.
+pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), String> {
     let path = user_settings(home);
     editable(&path, |original| {
-        plan_registered(original, replace).map(|(text, ..)| text)
+        let (text, _, step) = plan_registered(original, slot.replace)?;
+        slot.saved.check_can_follow(&step)?;
+        Ok(text)
     })
     .map(drop)
 }
@@ -290,13 +288,10 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
     let mut duplicates = 0;
     let mut decided = OnInstall::Leave;
     // `edit` may plan more than once, when another program changes the
-    // file meanwhile. Each time the saved original follows what that plan
-    // replaces, so it is always the statusline the rewrite took out.
+    // file meanwhile.
     let rewritten = edit(&path, backup, |original| {
         let (text, surplus, step) = plan_registered(original, slot.replace)?;
-        if let OnInstall::Take { original } = &step {
-            slot.saved.set(original.as_deref())?;
-        }
+        slot.saved.follow(&step)?;
         duplicates = surplus;
         decided = step;
         Ok(text)
@@ -308,20 +303,10 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
     })
 }
 
-/// The saved original if it can be put back into the settings, or why it
-/// cannot.
-fn restorable(saved: &SavedOriginal) -> Result<Option<String>, String> {
-    let Some(text) = saved.read()? else {
-        return Ok(None);
-    };
-    statusline::check_restorable(&text)
-        .map_err(|problem| format!("{} {problem}", saved.path().display()))?;
-    Ok(Some(text))
-}
-
 /// Removes every managed hook entry from the user-level settings, and
 /// Babylon's statusline if it is still there: the original saved in
-/// `saved` goes back in its place, and is then forgotten.
+/// `saved` goes back in its place. The saved original is then forgotten,
+/// whatever was decided ([`SavedOriginal::settle`]).
 ///
 /// A saved original that cannot be read does not stop this. Uninstall is
 /// how a broken Babylon is taken off a machine, so Babylon's statusline is
@@ -331,25 +316,15 @@ pub fn unregister(
     backup: &Path,
     saved: &SavedOriginal,
 ) -> Result<Unregistered, String> {
-    let (original, unusable) = match restorable(saved) {
-        Ok(original) => (original, None),
-        Err(problem) => (None, Some(problem)),
-    };
+    let restorable = saved.to_restore(statusline::check_restorable);
     let mut decided = OnUninstall::Leave;
     edit(&user_settings(home), backup, |settings| {
-        let (text, step) = plan_unregistered(settings, original.as_deref())?;
+        let (text, step) = plan_unregistered(settings, restorable.original())?;
         decided = step;
         Ok(text)
     })?;
-    // Only now that the original is back in the settings. A run killed
-    // before this line leaves it in both places.
-    let original_left = match &decided {
-        OnUninstall::Restore(_) => saved.forget().err(),
-        OnUninstall::Leave | OnUninstall::Remove => None,
-    };
     Ok(Unregistered {
-        original_lost: unusable.filter(|_| decided == OnUninstall::Remove),
-        original_left,
+        original: saved.settle(restorable, &decided),
         statusline: decided,
     })
 }
@@ -371,9 +346,9 @@ pub fn unregister_at(path: &Path, backup: &Path) -> Result<Outcome, String> {
 /// Checks, without changing anything, that [`unregister`] would be able to
 /// edit the user-level settings.
 pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), String> {
-    let original = restorable(saved).unwrap_or(None);
+    let restorable = saved.to_restore(statusline::check_restorable);
     editable(&user_settings(home), |settings| {
-        plan_unregistered(settings, original.as_deref()).map(|(text, _)| text)
+        plan_unregistered(settings, restorable.original()).map(|(text, _)| text)
     })
     .map(drop)
 }

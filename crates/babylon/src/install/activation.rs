@@ -323,7 +323,13 @@ fn check_install(
             "nothing was installed; move it away and run the command again",
         )?;
     }
-    settings::check_registrable(home, options.replace_statusline)?;
+    settings::check_registrable(
+        home,
+        &settings::StatuslineSlot {
+            replace: options.replace_statusline,
+            saved: &layout.claude_statusline,
+        },
+    )?;
     if codex::is_present(home) {
         codex::check_registrable(home, options.replace_statusline, &layout.codex_statusline)?;
     }

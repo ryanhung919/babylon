@@ -18,6 +18,16 @@
 //!   alone, so it survives repeated installs and upgrades.
 //! - Uninstall puts the saved original back only while the slot still
 //!   holds Babylon's statusline. One the owner configured later stays.
+//! - Uninstall is the last thing to need the saved original, which may
+//!   hold a secret, so it forgets it afterwards whatever it decided. The
+//!   one exception is a saved original that was needed and could not be
+//!   read: that file is left for the owner.
+//!
+//! The saved original's own rules are [`SavedOriginal`]'s, for every
+//! provider: when it is checked ([`SavedOriginal::check_can_follow`]),
+//! written ([`SavedOriginal::follow`]), read back
+//! ([`SavedOriginal::to_restore`]) and forgotten
+//! ([`SavedOriginal::settle`]).
 
 use std::fs;
 use std::io;
@@ -139,15 +149,11 @@ impl SavedOriginal {
         SavedOriginal { path }
     }
 
-    /// Where it is kept.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// The saved text, or `None` when nothing is saved. A file that cannot
-    /// be the text of a value (unreadable, not UTF-8, or blank) is an
-    /// error that says what was found; it is never taken for a statusline.
-    pub fn read(&self) -> Result<Option<String>, String> {
+    /// The saved text without the space around it, or `None` when nothing
+    /// is saved. A file that cannot be the text of a value (unreadable,
+    /// not UTF-8, or blank) is an error that says what was found; it is
+    /// never taken for a statusline.
+    fn read(&self) -> Result<Option<String>, String> {
         let Some(bytes) = files::read(&self.path)? else {
             return Ok(None);
         };
@@ -156,17 +162,91 @@ impl SavedOriginal {
         if text.trim().is_empty() {
             return Err(about("is empty"));
         }
-        Ok(Some(text))
+        Ok(Some(text.trim().to_string()))
+    }
+
+    /// The saved original as uninstall may use it: read, and passed by
+    /// `check`, which says what is wrong with a text that is not one value
+    /// in the provider's file format.
+    ///
+    /// A saved original that cannot be used does not stop uninstall, which
+    /// is how a broken Babylon is taken off a machine: it counts as none,
+    /// and [`SavedOriginal::settle`] says afterwards whether that lost the
+    /// owner anything.
+    pub fn to_restore(&self, check: impl FnOnce(&str) -> Result<(), String>) -> Restorable {
+        let read = self.read().and_then(|saved| match saved {
+            Some(text) => match check(&text) {
+                Ok(()) => Ok(Some(text)),
+                Err(problem) => Err(format!("{} {problem}", self.path.display())),
+            },
+            None => Ok(None),
+        });
+        match read {
+            Ok(original) => Restorable {
+                original,
+                unusable: None,
+            },
+            Err(problem) => Restorable {
+                original: None,
+                unusable: Some(problem),
+            },
+        }
+    }
+
+    /// Makes the saved original follow what an install's plan replaces:
+    /// where the plan takes the slot, what was in it is saved, or whatever
+    /// was saved is forgotten if the slot was empty (a file left by a run
+    /// that was killed must never be put back later). Any other plan
+    /// replaces nothing and leaves the saved original alone.
+    ///
+    /// The caller holds Babylon's lock, and calls this inside the plan,
+    /// each time the edit is planned and before the provider's file is
+    /// written: the saved original is then always what that rewrite took
+    /// out, and a run killed in between leaves the original in both
+    /// places, never in neither. If this fails, the plan fails, and the
+    /// provider's file is not written.
+    pub fn follow(&self, step: &OnInstall) -> Result<(), String> {
+        match step {
+            OnInstall::Take { original } => self.set(original.as_deref()),
+            OnInstall::Leave | OnInstall::Rewrite | OnInstall::Keep => Ok(()),
+        }
+    }
+
+    /// Checks, without changing anything, that [`SavedOriginal::follow`]
+    /// could do what `step` asks of it. An install asks before its first
+    /// change, so that it never stops half-way on this.
+    pub fn check_can_follow(&self, step: &OnInstall) -> Result<(), String> {
+        match step {
+            OnInstall::Take { .. } => self.check_settable(),
+            OnInstall::Leave | OnInstall::Rewrite | OnInstall::Keep => Ok(()),
+        }
+    }
+
+    /// Finishes with the saved original once uninstall has written what it
+    /// `decided` into the provider's file, and not before: a run killed
+    /// before this leaves the original in both places.
+    ///
+    /// The saved original is forgotten whatever was decided. Uninstall is
+    /// the last thing to need it, also when the slot is no longer
+    /// Babylon's, and it may hold a secret. It is left only when it was
+    /// needed and could not be used: Babylon's statusline was then taken
+    /// out with nothing in its place, and the file is the owner's only
+    /// copy of what was there.
+    pub fn settle(&self, restorable: Restorable, decided: &OnUninstall) -> Settled {
+        let lost = restorable
+            .unusable
+            .filter(|_| *decided == OnUninstall::Remove);
+        let left = match lost {
+            Some(_) => None,
+            None => self.forget().err(),
+        };
+        Settled { lost, left }
     }
 
     /// Makes `original` the saved original, atomically, in a file only the
     /// owner can read: a statusline command may carry a secret. `None`
     /// forgets whatever is saved.
-    ///
-    /// The caller holds Babylon's lock, and calls this before it writes
-    /// Babylon's statusline over the original: a run killed in between
-    /// leaves the original in both places, never in neither.
-    pub fn set(&self, original: Option<&str>) -> Result<(), String> {
+    fn set(&self, original: Option<&str>) -> Result<(), String> {
         match original {
             Some(text) => files::put(&self.path, text.as_bytes(), 0o600).map(drop),
             None => self.forget(),
@@ -175,9 +255,8 @@ impl SavedOriginal {
 
     /// Checks, without changing anything, that [`SavedOriginal::set`] can
     /// work: nothing but a regular file stands at the path, and its folder,
-    /// if it exists, can be written to. An install asks before its first
-    /// change, so that it never stops half-way on this.
-    pub fn check_settable(&self) -> Result<(), String> {
+    /// if it exists, can be written to.
+    fn check_settable(&self) -> Result<(), String> {
         let unusable = |problem: &str| {
             format!(
                 "{} {problem}, so the statusline Babylon replaces could not be kept there; \
@@ -203,13 +282,41 @@ impl SavedOriginal {
     }
 
     /// Removes the saved original. Already gone is fine.
-    pub fn forget(&self) -> Result<(), String> {
+    fn forget(&self) -> Result<(), String> {
         match fs::remove_file(&self.path) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(format!("cannot remove {}: {error}", self.path.display())),
         }
     }
+}
+
+/// The saved original as uninstall found it
+/// ([`SavedOriginal::to_restore`]).
+pub struct Restorable {
+    original: Option<String>,
+    /// Why what is saved cannot be put back.
+    unusable: Option<String>,
+}
+
+impl Restorable {
+    /// The text to put back, if a usable one is saved.
+    pub fn original(&self) -> Option<&str> {
+        self.original.as_deref()
+    }
+}
+
+/// What became of the saved original at the end of an uninstall
+/// ([`SavedOriginal::settle`]).
+#[derive(Debug, Default)]
+pub struct Settled {
+    /// Why the saved original could not be put back, when Babylon's
+    /// statusline was taken out with nothing in its place because of it.
+    /// The saved file is then left where it is, for the owner to read.
+    pub lost: Option<String>,
+    /// Why the saved original could not be removed once uninstall had no
+    /// more use for it.
+    pub left: Option<String>,
 }
 
 #[cfg(test)]

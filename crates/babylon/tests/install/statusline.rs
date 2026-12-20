@@ -6,6 +6,7 @@
 use std::fs;
 
 use super::NO_CODEX;
+use super::codex::assert_refused;
 use super::{DEADLINE, Machine, OWNER, OWNER_INSTALLED, ROLL_BACK, SETTINGS, failed, ok};
 use crate::support::Outcome;
 
@@ -200,7 +201,7 @@ fn the_saved_original_survives_repeated_installs_and_an_upgrade() {
 }
 
 #[test]
-fn a_statusline_configured_after_install_survives_uninstall() {
+fn a_statusline_configured_after_install_survives_uninstall_and_the_saved_one_is_forgotten() {
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
     ok(machine.install_replacing_statusline());
@@ -214,6 +215,28 @@ fn a_statusline_configured_after_install_survives_uninstall() {
     // it: the saved original was not put over it.
     assert_eq!(home.read(SETTINGS), with_statusline(OWNER, later));
     assert_eq!(stdout, machine.uninstalled());
+    // Uninstall was the last thing that could need the saved original,
+    // which may hold a secret: it is not left behind.
+    assert!(!home.join(ORIGINAL).exists());
+}
+
+/// An uninstall killed after it put the original back and before it forgot
+/// the saved copy leaves the original in both places. The next uninstall
+/// finds the slot no longer Babylon's, leaves it, and forgets the copy.
+#[test]
+fn an_uninstall_after_a_killed_one_forgets_the_saved_original_it_left() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install_replacing_statusline());
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+    // What the killed uninstall wrote: the hooks out and the owner's
+    // statusline back, with everything else still installed.
+    home.claude_settings(OWNER);
+
+    ok(machine.uninstall());
+
+    assert_eq!(home.read(SETTINGS), OWNER);
+    assert!(!home.join(ORIGINAL).exists());
 }
 
 #[test]
@@ -447,18 +470,21 @@ fn a_saved_original_that_cannot_be_read_does_not_stop_uninstall() {
     }
 }
 
-/// The original is saved before the settings are written. When it cannot
-/// be saved, the owner's statusline is not replaced.
+/// The original is saved before the settings are written, so install
+/// checks that it can be saved before its first change. When it cannot,
+/// the owner's statusline is not replaced and nothing else has moved: no
+/// release, no stable symlink.
 #[test]
-fn a_statusline_that_cannot_be_saved_is_not_replaced() {
+fn a_statusline_that_cannot_be_saved_stops_install_before_its_first_change() {
     let machine = Machine::with_owner_settings();
-    let home = &machine.home;
-    home.folder(ORIGINAL);
+    machine.home.folder(ORIGINAL);
 
-    let stderr = failed(machine.install_replacing_statusline());
-
-    assert!(stderr.contains("cannot write"), "{stderr}");
-    assert_eq!(home.read(SETTINGS), OWNER);
+    assert_refused(
+        &machine,
+        || machine.install_replacing_statusline(),
+        "is not a regular file, so the statusline Babylon replaces could not be kept there",
+    );
+    assert_eq!(machine.home.read(SETTINGS), OWNER);
 }
 
 /// A read-only settings file is refused before anything is installed, also

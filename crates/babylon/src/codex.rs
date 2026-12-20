@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::files::{self, NotWhole, Updated, when_whole};
-use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal};
+use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled};
 
 mod config;
 
@@ -102,10 +102,7 @@ pub fn check_registrable(home: &Path, replace: bool, saved: &SavedOriginal) -> R
             }
             files::check_folder_writable(target.parent().unwrap_or(Path::new("/")))?;
         }
-        if matches!(planned.step, OnInstall::Take { .. }) {
-            saved.check_settable()?;
-        }
-        Ok(())
+        saved.check_can_follow(&planned.step)
     })
     .map_err(|problem| about(&path, problem))
 }
@@ -133,11 +130,7 @@ pub fn register(
     let rewritten = edit(&config_file(home), backup, |bytes, not_whole| {
         let original = as_text(bytes).inspect_err(|_| not_whole.saw(bytes))?;
         let planned = config::plan_install(original.unwrap_or(""), &wanted, replace)?;
-        // The saved original follows what this plan replaces, also when
-        // the edit is planned a second time.
-        if let OnInstall::Take { original } = &planned.step {
-            saved.set(original.as_deref())?;
-        }
+        saved.follow(&planned.step)?;
         decided = planned.step;
         Ok(Some(planned.text))
     })?;
@@ -151,13 +144,8 @@ pub fn register(
 pub struct Unregistered {
     /// What was done about the selection.
     pub statusline: OnUninstall,
-    /// Why the saved original could not be put back, when Babylon's
-    /// selection was taken out with nothing in its place because of it.
-    /// The saved file is then left where it is, for the owner to read.
-    pub original_lost: Option<String>,
-    /// Why the saved original could not be removed once uninstall had no
-    /// more use for it.
-    pub original_left: Option<String>,
+    /// What became of the saved original.
+    pub original: Settled,
     /// Whether a `babylon-statusline` server entry that is not Babylon's
     /// was left in the configuration.
     pub foreign_entry: bool,
@@ -172,8 +160,7 @@ impl Unregistered {
     fn unsearched(problem: String) -> Unregistered {
         Unregistered {
             statusline: OnUninstall::Leave,
-            original_lost: None,
-            original_left: None,
+            original: Settled::default(),
             foreign_entry: false,
             unsearched: Some(problem),
         }
@@ -196,10 +183,9 @@ impl Unregistered {
 /// An error is left for a file that was read and understood but could not
 /// be rewritten: Babylon's entries are in it for certain.
 ///
-/// The saved original is forgotten afterwards whatever was decided:
-/// uninstall is the last thing to need it, also when the selection is no
-/// longer Babylon's. The exceptions are a saved original that could not
-/// be read when it was needed, and a configuration left unsearched.
+/// The saved original is forgotten afterwards whatever was decided
+/// ([`SavedOriginal::settle`]), but not beside a configuration left
+/// unsearched: that one may still hold Babylon's selection.
 pub fn unregister(
     home: &Path,
     backup: &Path,
@@ -210,14 +196,7 @@ pub fn unregister(
     if let Err(problem) = readable {
         return Ok(Unregistered::unsearched(problem));
     }
-    let (original, unusable) = match saved.read() {
-        Ok(Some(text)) => match config::saved_value(text.trim()) {
-            Ok(_) => (Some(text.trim().to_string()), None),
-            Err(problem) => (None, Some(format!("{} {problem}", saved.path().display()))),
-        },
-        Ok(None) => (None, None),
-        Err(problem) => (None, Some(problem)),
-    };
+    let restorable = saved.to_restore(|text| config::saved_value(text).map(drop));
     // A path that is not text was never written into the file.
     let wanted = Wanted::running(home.join(STATUSLINE).to_string_lossy().into_owned());
     let mut decided = OnUninstall::Leave;
@@ -237,7 +216,7 @@ pub fn unregister(
                 return Err(problem);
             }
         };
-        let planned = config::plan_uninstall(text, &wanted, original.as_deref())?;
+        let planned = config::plan_uninstall(text, &wanted, restorable.original())?;
         decided = planned.step;
         foreign_entry = planned.foreign_entry;
         Ok(Some(planned.text))
@@ -246,17 +225,9 @@ pub fn unregister(
         Err(problem) if damaged => return Ok(Unregistered::unsearched(problem)),
         edited => edited?,
     };
-    let original_lost = unusable.filter(|_| decided == OnUninstall::Remove);
-    // Only now that the configuration is written. A run killed before
-    // this line leaves the original in both places.
-    let original_left = match original_lost {
-        Some(_) => None,
-        None => saved.forget().err(),
-    };
     Ok(Unregistered {
+        original: saved.settle(restorable, &decided),
         statusline: decided,
-        original_lost,
-        original_left,
         foreign_entry,
         unsearched: None,
     })

@@ -109,7 +109,7 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
         &unregistered.statusline,
         &settings::user_settings(home),
     ));
-    if let Some(problem) = &unregistered.original_lost {
+    if let Some(problem) = &unregistered.original.lost {
         eprintln!(
             "babylon: warning: the statusline Babylon replaced could not be put back, because \
              {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
@@ -117,11 +117,9 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
             settings::user_settings(home).display()
         );
     }
-    if let Some(problem) = &unregistered.original_left {
+    if let Some(problem) = &unregistered.original.left {
         eprintln!(
-            "babylon: warning: the statusline Babylon replaced is back in {}, but its saved \
-             copy is still there: {problem}",
-            settings::user_settings(home).display()
+            "babylon: warning: a saved statusline that is no longer needed was left: {problem}"
         );
     }
     unregister_codex(home, &layout, &mut report)?;
@@ -194,7 +192,7 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
             server = codex::SERVER
         );
     }
-    if let Some(problem) = &codex.original_lost {
+    if let Some(problem) = &codex.original.lost {
         eprintln!(
             "babylon: warning: the statusline Babylon replaced could not be put back, because \
              {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
@@ -202,7 +200,7 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
             config.display()
         );
     }
-    if let Some(problem) = &codex.original_left {
+    if let Some(problem) = &codex.original.left {
         eprintln!(
             "babylon: warning: a saved statusline that is no longer needed was left: {problem}"
         );
