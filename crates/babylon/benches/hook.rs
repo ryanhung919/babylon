@@ -44,7 +44,7 @@ use std::time::Instant;
 #[allow(dead_code)]
 mod perf_gate;
 
-use perf_gate::deadline::{RUN_DEADLINE, output_within};
+use perf_gate::deadline::{RUN_DEADLINE, output_within, status_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
@@ -326,15 +326,15 @@ impl Fixture {
     }
 
     fn git_init(&self, folder: &Path) -> Result<(), String> {
-        let status = Command::new("git")
-            .env_clear()
+        let mut git = Command::new("git");
+        git.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(folder)
             .args(["init", "--quiet", "--initial-branch=main"])
-            .status()
-            .map_err(|error| format!("cannot run git: {error}"))?;
+            .stdin(Stdio::null());
+        let status = status_within(&mut git, RUN_DEADLINE)?;
         if status.success() {
             Ok(())
         } else {
@@ -482,7 +482,7 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
         let mut command = fixture.command(program)?;
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let start = Instant::now();
-        let status = command.status().map_err(|error| error.to_string())?;
+        let status = status_within(&mut command, RUN_DEADLINE)?;
         let elapsed = start.elapsed();
         if !status.success() {
             return Err(format!("{} hook exited with {status}", program.display()));

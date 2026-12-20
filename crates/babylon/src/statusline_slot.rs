@@ -179,6 +179,12 @@ pub struct SavedOriginal {
 }
 
 impl SavedOriginal {
+    /// Removes what a killed check or write left beside the saved
+    /// original. Best effort: the path always has a usable name.
+    pub fn clear_leftovers(&self) {
+        let _ = files::clear_leftovers(&self.path);
+    }
+
     /// The saved original kept at `path`.
     pub fn at(path: PathBuf) -> SavedOriginal {
         SavedOriginal { path }
@@ -275,8 +281,8 @@ impl SavedOriginal {
     /// copy of what was there.
     pub fn settle(&self, restorable: Restorable, decided: &OnUninstall) -> Settled {
         // A killed run's leftovers go whatever was decided, as in
-        // `follow`. Best effort: the path always has a usable name.
-        let _ = files::clear_leftovers(&self.path);
+        // `follow`.
+        self.clear_leftovers();
         let lost = restorable
             .unusable
             .filter(|_| *decided == OnUninstall::Remove);

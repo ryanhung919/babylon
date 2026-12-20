@@ -194,6 +194,9 @@ pub fn unregister(
     backup: &Path,
     saved: &SavedOriginal,
 ) -> Result<Unregistered, String> {
+    // Cleared first, so that the early returns below leave nothing a
+    // killed run left beside the saved original either.
+    saved.clear_leftovers();
     let path = config_file(home);
     let readable = files::follow_symlinks(&path).and_then(|target| files::read(&target));
     if let Err(problem) = readable {

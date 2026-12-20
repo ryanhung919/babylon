@@ -78,6 +78,25 @@ fn a_file_a_killed_check_left_beside_a_saved_original_is_cleared() {
     assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
 }
 
+/// An uninstall that cannot read Codex's configuration passes over it, and
+/// still clears what a killed check left beside Codex's saved original.
+#[test]
+fn an_uninstall_that_cannot_read_codexs_configuration_still_clears_the_file_a_killed_check_left() {
+    const LEFT: &str = ".local/state/babylon/.codex-statusline.original.toml.babylon-99999.tmp";
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    ok(machine.install());
+    fs::remove_file(home.join(".codex/config.toml")).expect("remove Codex's configuration");
+    home.folder(".codex/config.toml");
+    home.write(LEFT, "");
+
+    // It finishes, with a warning about the configuration it passed over.
+    let outcome = machine.uninstall();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+
+    assert!(!home.join(LEFT).exists(), "{LEFT} was left");
+}
+
 #[test]
 fn an_install_gives_up_when_another_holds_the_lock_and_changes_nothing() {
     let machine = Machine::with_owner_settings();
