@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use statusline::codex;
 
+const FULL: &str = include_str!("fixtures/codex/0.179.0/full.json");
 const FIRST_OF_THREAD: &str = include_str!("fixtures/codex/0.179.0/first-of-thread.json");
 const LINKED_WORKTREE: &str = include_str!("fixtures/codex/0.179.0/linked-worktree.json");
 
@@ -86,6 +87,31 @@ fn placeholder() -> Value {
             text(json!(["—"])),
         ],
     )
+}
+
+/// 2026-12-20 10:30:00 UTC, Sunday 18:30 in Singapore, minutes after the
+/// full fixture was captured: 17465 seconds (4h 51m 5s) before its
+/// five-hour reset time, Sun 23:21 in Singapore, and 580267 (6d 17h 11m 7s)
+/// before its seven-day one, Sun 11:41 a week later.
+const AFTER_FULL: i64 = 1_797_762_600;
+
+#[test]
+fn a_full_snapshot_shows_every_group_of_both_lines() {
+    assert_eq!(
+        codex::tree(FULL, AFTER_FULL, SINGAPORE, names_of),
+        lines(
+            vec![
+                text(json!(["GPT-6.3-Astra"])),
+                text(json!(["Medium"])),
+                text(json!(["capture-remote"])),
+            ],
+            vec![
+                text(json!(["ctx 96%"])),
+                text(json!(["99% 4h 51m · Sun 23:21"])),
+                text(json!(["84% 6d 17h · Sun 11:41"])),
+            ],
+        )
+    );
 }
 
 #[test]
