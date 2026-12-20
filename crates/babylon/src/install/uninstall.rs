@@ -162,8 +162,10 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
 }
 
 /// Takes Babylon's entries out of Codex's configuration and adds what the
-/// owner needs to know to `report`. An error stops uninstall with the
-/// executables still in place.
+/// owner needs to know to `report`. A configuration that cannot be read or
+/// parsed is left with a warning, and uninstall goes on. An error, which
+/// stops uninstall with the executables still in place, is for one that
+/// holds Babylon's entries and could not be rewritten.
 fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
     // Codex's configuration next, while the `statusline` it runs is still
     // there. It comes after Claude Code's on purpose: a Codex file that
@@ -184,6 +186,14 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
         &codex.statusline,
         &config,
     ));
+    if let Some(problem) = &codex.unsearched {
+        eprintln!(
+            "babylon: warning: {problem}; Babylon's entries may still be in that file, where \
+             they name a `statusline` that is now gone: delete its `[mcp_servers.{server}]` \
+             table and a `status_line_provider` that names `{server}` by hand",
+            server = codex::SERVER
+        );
+    }
     if let Some(problem) = &codex.original_lost {
         eprintln!(
             "babylon: warning: the statusline Babylon replaced could not be put back, because \

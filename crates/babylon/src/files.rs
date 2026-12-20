@@ -381,6 +381,27 @@ pub fn check_writable(path: &Path) -> Result<u32, String> {
     Ok(mode)
 }
 
+/// Checks that a new file can be made in `folder`: it is there, and is
+/// not read-only. Every change in this module writes a new file beside
+/// the old one and renames it into place, so it is the folder that must
+/// take the write, also when the file itself is there and writable.
+pub fn check_folder_writable(folder: &Path) -> Result<(), String> {
+    match fs::metadata(folder) {
+        Ok(metadata) if !metadata.is_dir() => Err(format!("{} is not a folder", folder.display())),
+        // 0o200 is the owner's write bit.
+        Ok(metadata) if metadata.permissions().mode() & 0o200 == 0 => Err(format!(
+            "the folder {} is read-only, so nothing can be written in it",
+            folder.display()
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(format!(
+            "there is no folder {} to write it in",
+            folder.display()
+        )),
+        Err(error) => Err(format!("cannot read {}: {error}", folder.display())),
+    }
+}
+
 /// What [`update`] did.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Updated {

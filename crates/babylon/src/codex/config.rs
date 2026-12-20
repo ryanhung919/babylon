@@ -16,9 +16,11 @@
 //! Babylon's only when it says exactly that and nothing more.
 //!
 //! The *selection*, `tui.status_line_provider`, is Codex's statusline
-//! slot. It is Babylon's when its `server` is `babylon-statusline`. What
-//! install and uninstall may do with it is decided in
-//! [`crate::statusline_slot`], as for Claude Code.
+//! slot. It is Babylon's when its `server` is `babylon-statusline` and the
+//! server entry of that name is Babylon's: an owner who keeps a server of
+//! their own under that name, and selects it, owns both. What install and
+//! uninstall may do with the slot is decided in [`crate::statusline_slot`],
+//! as for Claude Code.
 //!
 //! The file is edited as text, one splice at a time, so every other byte
 //! stays as it was. The `toml` crate says where each key and value is;
@@ -27,6 +29,10 @@
 //! it must say exactly what the original says. A file that spells these
 //! tables in a way the splices do not handle fails that check and is left
 //! alone.
+//!
+//! A file whose last line has no newline keeps that ending through every
+//! splice (see [`ends_mid_line`]). Install followed by uninstall therefore
+//! gives back the file it started from, byte for byte.
 
 use std::ops::Range;
 
@@ -252,16 +258,46 @@ fn splice(text: &str, range: Range<usize>, with: &str) -> String {
     format!("{}{with}{}", &text[..range.start], &text[range.end..])
 }
 
+/// Whether `text` ends in the middle of a line: its last line has no
+/// newline. Lines written at the end of such a text get no final newline
+/// either, and taking lines out of its end takes the newline before them
+/// along. The text then ends as it did before, which is how uninstall
+/// gives back exactly the file install found.
+fn ends_mid_line(text: &str) -> bool {
+    !text.is_empty() && !text.ends_with('\n')
+}
+
+/// `block`, whole lines, as it is written at `at` in `text`: without its
+/// final newline at the end of a text that [`ends_mid_line`].
+fn ending_as<'b>(text: &str, at: usize, block: &'b str) -> &'b str {
+    if at == text.len() && ends_mid_line(text) {
+        block.strip_suffix('\n').unwrap_or(block)
+    } else {
+        block
+    }
+}
+
 /// `text` with `block`, whole lines, at its end after one blank line.
 fn append(text: &str, block: &str) -> String {
-    let mut out = text.to_string();
-    if !out.is_empty() {
-        if !out.ends_with('\n') {
-            out.push('\n');
-        }
-        out.push('\n');
+    if text.is_empty() {
+        return block.to_string();
     }
-    out + block
+    let block = ending_as(text, text.len(), block);
+    if ends_mid_line(text) {
+        format!("{text}\n\n{block}")
+    } else {
+        format!("{text}\n{block}")
+    }
+}
+
+/// `text` without the whole lines `lines`.
+fn cut_lines(text: &str, lines: Range<usize>) -> String {
+    let mut start = lines.start;
+    if lines.end == text.len() && ends_mid_line(text) {
+        // The newline that ended the line before them.
+        start = start.saturating_sub(1);
+    }
+    splice(text, start..lines.end, "")
 }
 
 /// `text` without the lines `lines`, and without one blank line beside
@@ -277,16 +313,15 @@ fn cut_block(text: &str, lines: Range<usize>) -> String {
     } else if blank_before && end == text.len() {
         start = before.start;
     }
-    splice(text, start..end, "")
+    cut_lines(text, start..end)
 }
 
 /// `text` without one of Babylon's entries, spelled as `spelled`.
 fn without(text: &str, spelled: Spelled) -> Result<String, String> {
     match spelled {
-        Spelled::Pair { key, value } => Ok(splice(
+        Spelled::Pair { key, value } => Ok(cut_lines(
             text,
             line_start(text, key.start)..line_end(text, value.end),
-            "",
         )),
         Spelled::Block(lines) => Ok(cut_block(text, lines)),
         Spelled::Unhandled => Err(UNSAFE.to_string()),
@@ -300,12 +335,15 @@ fn with_new_selection(text: &str, value: &str, block: Option<&str>) -> Result<St
     let located = Located::read(text)?;
     Ok(match (located.after_header(TUI), block) {
         (Some(at), _) => {
-            let newline = if at == text.len() && !text.ends_with('\n') {
-                "\n"
-            } else {
-                ""
+            let line = format!("{SELECTION} = {value}\n");
+            // A header that is the file's last line has no newline to go
+            // after.
+            let newline = match at == text.len() && ends_mid_line(text) {
+                true => "\n",
+                false => "",
             };
-            splice(text, at..at, &format!("{newline}{SELECTION} = {value}\n"))
+            let line = format!("{newline}{}", ending_as(text, at, &line));
+            splice(text, at..at, &line)
         }
         (None, Some(block)) => append(text, block),
         (None, None) => append(text, &format!("[{TUI}]\n{SELECTION} = {value}\n")),
@@ -316,7 +354,10 @@ fn with_new_selection(text: &str, value: &str, block: Option<&str>) -> Result<St
 fn with_babylons_selection(text: &str) -> Result<String, String> {
     match Located::read(text)?.spelled(TUI, SELECTION) {
         Some(Spelled::Pair { value, .. }) => Ok(splice(text, value, SELECTION_INLINE)),
-        Some(Spelled::Block(lines)) => Ok(splice(text, lines, SELECTION_BLOCK)),
+        Some(Spelled::Block(lines)) => {
+            let block = ending_as(text, lines.end, SELECTION_BLOCK);
+            Ok(splice(text, lines, block))
+        }
         Some(Spelled::Unhandled) => Err(UNSAFE.to_string()),
         None => with_new_selection(text, SELECTION_INLINE, Some(SELECTION_BLOCK)),
     }
@@ -388,12 +429,16 @@ pub(super) struct Planned<Step> {
     pub(super) foreign_entry: bool,
 }
 
-/// What the slot holds. The text of a selection that is not Babylon's is
-/// worked out only when it is to be replaced.
-fn slot(doc: &Table) -> Slot {
+/// What the slot holds. A selection is Babylon's only when it names
+/// Babylon's server and `entry_is_babylons`: the server entry of that name
+/// is Babylon's exactly (ADR 0020). The text of a selection that is not
+/// Babylon's is worked out only when it is to be replaced.
+fn slot(doc: &Table, entry_is_babylons: bool) -> Slot {
     match member(doc, TUI, SELECTION) {
         None => Slot::Empty,
-        Some(value) if value.get("server").and_then(Value::as_str) == Some(SERVER) => {
+        Some(value)
+            if entry_is_babylons && value.get("server").and_then(Value::as_str) == Some(SERVER) =>
+        {
             Slot::Babylons {
                 as_wanted: *value == wanted_selection(),
             }
@@ -402,17 +447,27 @@ fn slot(doc: &Table) -> Slot {
     }
 }
 
-/// Whether `text` holds Babylon's server entry or Babylon's selection.
+/// Whether `text` holds Babylon's server entry. Babylon's selection is
+/// there only together with it.
 pub(super) fn is_registered(text: &str, wanted: &Wanted) -> bool {
-    text.parse::<Table>().is_ok_and(|doc| {
-        member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry())
-            || matches!(slot(&doc), Slot::Babylons { .. })
-    })
+    text.parse::<Table>()
+        .is_ok_and(|doc| member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry()))
 }
 
-/// Plans the configuration after install: the server entry added, and
-/// Babylon's selection in the slot unless one that is not Babylon's is
-/// there and `replace` does not allow replacing it.
+/// Whether `bytes` have Babylon's server name anywhere in them. Asked of
+/// a file that cannot be read as TOML: one without the name holds nothing
+/// of Babylon's, whatever else is wrong with it.
+pub(super) fn names_server(bytes: &[u8]) -> bool {
+    bytes
+        .windows(SERVER.len())
+        .any(|window| window == SERVER.as_bytes())
+}
+
+/// Plans the configuration after install: the server entry added and
+/// Babylon's selection in the slot. Where the slot holds a selection that
+/// is not Babylon's and `replace` does not allow replacing it, nothing is
+/// added at all: Codex starts every server entry in every session, and
+/// this one would run for a statusline that is not shown.
 pub(super) fn plan_install(
     original: &str,
     wanted: &Wanted,
@@ -420,30 +475,36 @@ pub(super) fn plan_install(
 ) -> Result<Planned<OnInstall>, String> {
     let doc = parse(original)?;
     let entry = wanted.entry();
-    let mut text = match member(&doc, MCP_SERVERS, SERVER) {
-        None => append(original, &wanted.block()),
-        Some(found) if *found == entry => original.to_string(),
-        Some(_) => {
-            return Err(format!(
-                "it already has an MCP server named `{SERVER}` that is not the one Babylon \
-                 registers, so nothing was changed; remove that `[{MCP_SERVERS}.{SERVER}]` entry \
-                 or give it another name, and run the command again"
-            ));
-        }
-    };
-    let slot = match slot(&doc) {
+    let found = member(&doc, MCP_SERVERS, SERVER);
+    if found.is_some_and(|found| *found != entry) {
+        return Err(format!(
+            "it already has an MCP server named `{SERVER}` that is not the one Babylon \
+             registers, so nothing was changed; remove that `[{MCP_SERVERS}.{SERVER}]` entry \
+             or give it another name, and run the command again"
+        ));
+    }
+    // The entry is Babylon's, or is about to be: a selection naming it is
+    // Babylon's too.
+    let slot = match slot(&doc, true) {
         Slot::Other(_) if replace => Slot::Other(Located::read(original)?.selection_text()?),
         slot => slot,
     };
     let step = on_install(slot, replace);
-    let selection = match step {
-        OnInstall::Leave | OnInstall::Keep => member(&doc, TUI, SELECTION).cloned(),
-        OnInstall::Rewrite | OnInstall::Take { .. } => {
-            text = with_babylons_selection(&text)?;
-            Some(wanted_selection())
-        }
+    let selected = member(&doc, TUI, SELECTION);
+    let with_entry = || match found {
+        None => append(original, &wanted.block()),
+        Some(_) => original.to_string(),
     };
-    check(original, &text, Some(&entry), selection.as_ref())?;
+    let (text, entry, selection) = match &step {
+        OnInstall::Keep => (original.to_string(), found.cloned(), selected.cloned()),
+        OnInstall::Leave => (with_entry(), Some(entry), selected.cloned()),
+        OnInstall::Rewrite | OnInstall::Take { .. } => (
+            with_babylons_selection(&with_entry())?,
+            Some(entry),
+            Some(wanted_selection()),
+        ),
+    };
+    check(original, &text, entry.as_ref(), selection.as_ref())?;
     Ok(Planned {
         text,
         step,
@@ -454,14 +515,17 @@ pub(super) fn plan_install(
 /// Plans the configuration after uninstall. `saved` is the saved original,
 /// which [`saved_value`] has passed. Babylon's selection gives way to it,
 /// or is taken out when nothing is saved; one that is not Babylon's stays.
-/// Babylon's server entry is taken out.
+/// Babylon's server entry is taken out. A server entry of that name that
+/// is not Babylon's stays, and so does a selection that names it.
 pub(super) fn plan_uninstall(
     original: &str,
     wanted: &Wanted,
     saved: Option<&str>,
 ) -> Result<Planned<OnUninstall>, String> {
     let doc = parse(original)?;
-    let step = on_uninstall(&slot(&doc), saved);
+    let found = member(&doc, MCP_SERVERS, SERVER);
+    let ours = found == Some(&wanted.entry());
+    let step = on_uninstall(&slot(&doc, ours), saved);
     let mut text = original.to_string();
     let selection = match &step {
         OnUninstall::Leave => member(&doc, TUI, SELECTION).cloned(),
@@ -475,8 +539,6 @@ pub(super) fn plan_uninstall(
             None
         }
     };
-    let found = member(&doc, MCP_SERVERS, SERVER);
-    let ours = found == Some(&wanted.entry());
     if ours {
         let spelled = Located::read(&text)?.spelled(MCP_SERVERS, SERVER);
         text = without(&text, spelled.ok_or(UNSAFE)?)?;

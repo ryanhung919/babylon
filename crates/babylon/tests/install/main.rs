@@ -14,6 +14,7 @@ mod support;
 
 mod basics;
 mod codex;
+mod codex_failures;
 mod concurrency;
 mod damage;
 mod identity;

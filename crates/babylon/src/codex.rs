@@ -57,28 +57,28 @@ fn about(path: &Path, problem: String) -> String {
 }
 
 /// What was read from the configuration as text: `None` for no file. A
-/// file that is not UTF-8 or not TOML is not whole, and is reported to
-/// `not_whole` so that it is read again (it may be on its way in).
-fn whole<'a>(bytes: Option<&'a [u8]>, not_whole: &mut NotWhole) -> Result<Option<&'a str>, String> {
+/// file that is not UTF-8 or not TOML is not whole. The caller says what
+/// that means: it may be on its way in, and worth reading again.
+fn as_text(bytes: Option<&[u8]>) -> Result<Option<&str>, String> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    let text = std::str::from_utf8(bytes)
-        .map_err(|_| "it is not UTF-8 text".to_string())
-        .and_then(|text| config::check_whole(text).map(|()| text));
-    text.map(Some).inspect_err(|_| not_whole.saw(Some(bytes)))
+    let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
+    config::check_whole(text)?;
+    Ok(Some(text))
 }
 
-/// Edits the configuration into what `plan` makes of its text, keeping
-/// the file as it was in `backup`. `plan` runs again whenever the file was
-/// not whole or changed underneath the edit; `None` leaves the file alone.
+/// Edits the configuration into what `plan` makes of its bytes, keeping
+/// the file as it was in `backup`. `plan` runs again whenever it reported
+/// the file as not whole or the file changed underneath the edit; `None`
+/// leaves the file alone.
 fn edit(
     path: &Path,
     backup: &Path,
-    mut plan: impl FnMut(Option<&str>) -> Result<Option<String>, String>,
+    mut plan: impl FnMut(Option<&[u8]>, &mut NotWhole) -> Result<Option<String>, String>,
 ) -> Result<bool, String> {
     let updated =
-        when_whole(|not_whole| files::update(path, backup, |bytes| plan(whole(bytes, not_whole)?)))
+        when_whole(|not_whole| files::update(path, backup, |bytes| plan(bytes, not_whole)))
             .map_err(|problem| about(path, problem))?;
     Ok(updated == Updated::Rewritten)
 }
@@ -91,10 +91,16 @@ pub fn check_registrable(home: &Path, replace: bool, saved: &SavedOriginal) -> R
     when_whole(|not_whole| {
         let target = files::follow_symlinks(&path)?;
         let seen = files::read(&target)?;
-        let original = whole(seen.as_deref(), not_whole)?;
+        let original = as_text(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
         let planned = config::plan_install(original.unwrap_or(""), &wanted, replace)?;
-        if original.is_some_and(|original| original != planned.text) {
-            files::check_writable(&target)?;
+        if original != Some(planned.text.as_str()) {
+            // The edit writes a new file beside the configuration and
+            // renames it into place. A symlink that leads nowhere has no
+            // file yet, and may have no folder.
+            if original.is_some() {
+                files::check_writable(&target)?;
+            }
+            files::check_folder_writable(target.parent().unwrap_or(Path::new("/")))?;
         }
         if matches!(planned.step, OnInstall::Take { .. }) {
             saved.check_settable()?;
@@ -124,7 +130,8 @@ pub fn register(
 ) -> Result<Registered, String> {
     let wanted = wanted(home)?;
     let mut decided = OnInstall::Leave;
-    let rewritten = edit(&config_file(home), backup, |original| {
+    let rewritten = edit(&config_file(home), backup, |bytes, not_whole| {
+        let original = as_text(bytes).inspect_err(|_| not_whole.saw(bytes))?;
         let planned = config::plan_install(original.unwrap_or(""), &wanted, replace)?;
         // The saved original follows what this plan replaces, also when
         // the edit is planned a second time.
@@ -154,21 +161,55 @@ pub struct Unregistered {
     /// Whether a `babylon-statusline` server entry that is not Babylon's
     /// was left in the configuration.
     pub foreign_entry: bool,
+    /// Why the configuration was left as it is although Babylon's entries
+    /// may be in it: it could not be read, or it names Babylon's server
+    /// and is not whole TOML. The saved original is then left too.
+    pub unsearched: Option<String>,
+}
+
+impl Unregistered {
+    /// The configuration was left alone, because of `problem`.
+    fn unsearched(problem: String) -> Unregistered {
+        Unregistered {
+            statusline: OnUninstall::Leave,
+            original_lost: None,
+            original_left: None,
+            foreign_entry: false,
+            unsearched: Some(problem),
+        }
+    }
 }
 
 /// Takes Babylon's server entry out of Codex's configuration, and
 /// Babylon's selection if it is still there: the original saved in `saved`
 /// goes back in its place. A machine without the file is left as it is.
 ///
+/// Uninstall is how a broken Babylon is taken off a machine, so a file
+/// that cannot be searched for Babylon's entries does not stop it:
+///
+/// - a file that is not whole TOML and does not name Babylon's server
+///   holds nothing of Babylon's, and is passed over;
+/// - one that does name it is waited for, as a write in progress, and
+///   then left with the reason in [`Unregistered::unsearched`];
+/// - so is one that cannot be read at all.
+///
+/// An error is left for a file that was read and understood but could not
+/// be rewritten: Babylon's entries are in it for certain.
+///
 /// The saved original is forgotten afterwards whatever was decided:
 /// uninstall is the last thing to need it, also when the selection is no
-/// longer Babylon's. The one exception is a saved original that could not
-/// be read when it was needed.
+/// longer Babylon's. The exceptions are a saved original that could not
+/// be read when it was needed, and a configuration left unsearched.
 pub fn unregister(
     home: &Path,
     backup: &Path,
     saved: &SavedOriginal,
 ) -> Result<Unregistered, String> {
+    let path = config_file(home);
+    let readable = files::follow_symlinks(&path).and_then(|target| files::read(&target));
+    if let Err(problem) = readable {
+        return Ok(Unregistered::unsearched(problem));
+    }
     let (original, unusable) = match saved.read() {
         Ok(Some(text)) => match config::saved_value(text.trim()) {
             Ok(_) => (Some(text.trim().to_string()), None),
@@ -181,15 +222,30 @@ pub fn unregister(
     let wanted = Wanted::running(home.join(STATUSLINE).to_string_lossy().into_owned());
     let mut decided = OnUninstall::Leave;
     let mut foreign_entry = false;
-    edit(&config_file(home), backup, |text| {
-        let Some(text) = text else {
-            return Ok(None);
+    // Whether the last look at the file found it naming Babylon's server
+    // and not whole.
+    let mut damaged = false;
+    let edited = edit(&path, backup, |bytes, not_whole| {
+        damaged = false;
+        let text = match as_text(bytes) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(None),
+            Err(_) if !config::names_server(bytes.unwrap_or_default()) => return Ok(None),
+            Err(problem) => {
+                damaged = true;
+                not_whole.saw(bytes);
+                return Err(problem);
+            }
         };
         let planned = config::plan_uninstall(text, &wanted, original.as_deref())?;
         decided = planned.step;
         foreign_entry = planned.foreign_entry;
         Ok(Some(planned.text))
-    })?;
+    });
+    match edited {
+        Err(problem) if damaged => return Ok(Unregistered::unsearched(problem)),
+        edited => edited?,
+    };
     let original_lost = unusable.filter(|_| decided == OnUninstall::Remove);
     // Only now that the configuration is written. A run killed before
     // this line leaves the original in both places.
@@ -202,11 +258,13 @@ pub fn unregister(
         original_lost,
         original_left,
         foreign_entry,
+        unsearched: None,
     })
 }
 
-/// Whether Codex's configuration holds Babylon's server entry or
-/// selection. A file that is missing or cannot be read holds neither.
+/// Whether Codex's configuration holds Babylon's server entry, and with
+/// it perhaps Babylon's selection. A file that is missing or cannot be
+/// read holds neither.
 pub fn is_registered(home: &Path) -> bool {
     let wanted = Wanted::running(home.join(STATUSLINE).to_string_lossy().into_owned());
     files::read(&config_file(home))
