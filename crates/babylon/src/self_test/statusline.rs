@@ -97,11 +97,15 @@ fn claude(candidate: &Path, scratch: &Path, home: &Path, deadline: Duration) -> 
     )?;
     exited_with_0(&ended)?;
     let model = model_of(CLAUDE_FULL, &["model", "display_name"]);
-    if String::from_utf8_lossy(&ended.stdout).contains(&model) {
+    let printed = String::from_utf8_lossy(&ended.stdout);
+    let lines: Vec<&str> = printed.lines().collect();
+    if matches!(lines.as_slice(), [first, _] if first.starts_with(&model)) && !printed.contains('{')
+    {
         return Ok(());
     }
     Err(format!(
-        "it printed {}, which does not name the payload's model `{model}`",
+        "it printed {}, which is not two lines of text, the first starting with the payload's \
+         model `{model}`",
         quote(&ended.stdout)
     ))
 }
@@ -208,12 +212,43 @@ fn codex(
     };
     let model = model_of(CODEX_FULL, &["thread", "model", "display_name"]);
     match tree {
-        Some(tree) if tree.to_string().contains(&model) => Ok(()),
+        Some(tree) if is_rendered(&tree, &model) => Ok(()),
         _ => Err(format!(
-            "its read of the footer is not one JSON tree naming the snapshot's model `{model}`: \
-             {}",
+            "its read of the footer is not one JSON tree of two rows, the first starting with \
+             the snapshot's model `{model}`: {}",
             quote(read.to_string().as_bytes())
         )),
+    }
+}
+
+/// Whether `tree` is the statusline's two lines as Codex's UI tree: a
+/// `col` of two `row`s, the first row's text starting with `model`, and no
+/// text holding a `{`, as JSON echoed back would.
+fn is_rendered(tree: &Value, model: &str) -> bool {
+    let rows = match tree["children"].as_array().map(Vec::as_slice) {
+        Some(rows @ [_, _]) if tree["type"] == "col" => rows,
+        _ => return false,
+    };
+    if !rows.iter().all(|row| row["type"] == "row") {
+        return false;
+    }
+    let mut texts = Vec::new();
+    texts_of(&rows[0], &mut texts);
+    let first_row_starts_with_model = texts.first().is_some_and(|text| text.starts_with(model));
+    texts_of(&rows[1], &mut texts);
+    first_row_starts_with_model && !texts.iter().any(|text| text.contains('{'))
+}
+
+/// The text in `node`, in order: its strings, and those of the nodes
+/// under it.
+fn texts_of<'a>(node: &'a Value, texts: &mut Vec<&'a str>) {
+    match node {
+        Value::String(text) => texts.push(text),
+        _ => {
+            for child in node["children"].as_array().into_iter().flatten() {
+                texts_of(child, texts);
+            }
+        }
     }
 }
 
@@ -312,10 +347,33 @@ mod tests {
         assert_eq!(
             self_test(&placeholders),
             Err(format!(
-                "{CLAUDE}it printed `—\nctx — │ — │ — │ cache —`, which does not name the \
-                 payload's model `Opus 5.5`"
+                "{CLAUDE}it printed `—\nctx — │ — │ — │ cache —`, which is not two lines of \
+                 text, the first starting with the payload's model `Opus 5.5`"
             ))
         );
+    }
+
+    /// Output that holds the model but is not the statusline's two lines:
+    /// the payload echoed back, raw JSON after the model, a third line.
+    #[test]
+    fn a_claude_code_render_that_is_not_two_lines_starting_with_the_model_fails() {
+        let not_rendered = [
+            "while read -r line; do echo \"$line\"; done; exit 0",
+            "echo 'Opus 5.5 | Medium'; echo '{\"model\":\"Opus 5.5\"}'; exit 0",
+            "echo 'Opus 5.5 | Medium'; echo 'ctx 89%'; echo 'ctx 89%'; exit 0",
+            "echo 'ctx 89%'; echo 'Opus 5.5 | Medium'; exit 0",
+        ];
+        for body in not_rendered {
+            let problem = self_test(&but("claude", body)).expect_err(body);
+            assert!(
+                problem.starts_with(&format!("{CLAUDE}it printed `"))
+                    && problem.ends_with(
+                        ", which is not two lines of text, the first starting with the \
+                         payload's model `Opus 5.5`"
+                    ),
+                "{body}: {problem}"
+            );
+        }
     }
 
     #[test]
@@ -430,15 +488,46 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":3,"result":{"contents":[{"uri":"ui://babylon-statusline/footer","mimeType":"text/plain","text":"\"GPT-6.3-Astra\""}]}}"#,
         ];
         for read in bad_reads {
-            let problem = self_test(&replies_but(3, read)).expect_err(read);
-            assert!(
-                problem.starts_with(&format!(
-                    "{CODEX}its read of the footer is not one JSON tree naming the snapshot's \
-                     model `GPT-6.3-Astra`: "
-                )),
-                "{problem}"
-            );
+            assert_not_a_rendered_tree(read);
         }
+    }
+
+    /// A read of the footer whose text holds the model but is not the
+    /// statusline's tree: the snapshot echoed back, raw JSON in the first
+    /// row, one row, the model in the second row.
+    #[test]
+    fn a_codex_read_that_is_not_two_rows_starting_with_the_model_fails() {
+        let reply = |tree: &str| {
+            json!({"jsonrpc": "2.0", "id": 3, "result": {"contents": [{
+                "uri": FOOTER, "mimeType": "application/json", "text": tree
+            }]}})
+            .to_string()
+        };
+        let not_rendered = [
+            reply(r#"{"thread":{"model":{"display_name":"GPT-6.3-Astra"}}}"#),
+            reply(
+                r#"{"type":"col","children":[{"type":"row","children":["GPT-6.3-Astra {thread: {}}"]},{"type":"row","children":["ctx 96%"]}]}"#,
+            ),
+            reply(r#"{"type":"col","children":[{"type":"row","children":["GPT-6.3-Astra"]}]}"#),
+            reply(
+                r#"{"type":"col","children":[{"type":"row","children":["ctx 96%"]},{"type":"row","children":["GPT-6.3-Astra"]}]}"#,
+            ),
+        ];
+        for read in &not_rendered {
+            assert_not_a_rendered_tree(read);
+        }
+    }
+
+    /// The self-test fails a stand-in whose read of the footer is `read`.
+    fn assert_not_a_rendered_tree(read: &str) {
+        let problem = self_test(&replies_but(3, read)).expect_err(read);
+        assert!(
+            problem.starts_with(&format!(
+                "{CODEX}its read of the footer is not one JSON tree of two rows, the first \
+                 starting with the snapshot's model `GPT-6.3-Astra`: "
+            )),
+            "{read}: {problem}"
+        );
     }
 
     #[test]

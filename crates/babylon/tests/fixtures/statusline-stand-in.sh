@@ -19,7 +19,7 @@ case "$1" in
     echo '{"jsonrpc":"2.0","id":0,"error":{"code":-32601,"message":"Method not found"}}'
     echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"babylon-statusline","version":"0.1.0"}}}'
     echo '{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"statusline","inputSchema":{"type":"object"},"_meta":{"openai/ui":{"entrypoints":[{"type":"statusline","resourceUri":"ui://babylon-statusline/footer"}]}}}]}}'
-    echo '{"jsonrpc":"2.0","id":3,"result":{"contents":[{"uri":"ui://babylon-statusline/footer","mimeType":"application/json","text":"{\"type\":\"col\",\"children\":[{\"type\":\"row\",\"children\":[\"GPT-6.3-Astra\"]}]}"}]}}'
+    echo '{"jsonrpc":"2.0","id":3,"result":{"contents":[{"uri":"ui://babylon-statusline/footer","mimeType":"application/json","text":"{\"type\":\"col\",\"children\":[{\"type\":\"row\",\"children\":[\"GPT-6.3-Astra\"]},{\"type\":\"row\",\"children\":[\"ctx 96%\"]}]}"}]}}'
     ;;
   *) exit 2 ;;
 esac
