@@ -1,5 +1,5 @@
 [package]
-name = "babylon-core"
+name = "babylon-shared"
 description = "What Babylon's two binaries share: reading a worktree's git layout, and the names Codex finds the statusline by (ADR 0020)."
 version.workspace = true
 edition.workspace = true

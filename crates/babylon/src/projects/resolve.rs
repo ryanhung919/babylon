@@ -7,14 +7,14 @@
 //! repository that is neither directly under the root nor listed (to find
 //! symlinks leading to it). It reads no manifest for a description and never
 //! runs git. Worktree membership comes from the git common directory, read
-//! from the `.git` folder or file on disk by `babylon-core` (ADR 0010).
+//! from the `.git` folder or file on disk by `babylon-shared` (ADR 0010).
 
 use std::cell::OnceCell;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use babylon_core::{Worktree, real_path, worktree_at, worktrees_above};
-pub use babylon_core::{WorktreeKind, main_checkout_of};
+use babylon_shared::{Worktree, real_path, worktree_at, worktrees_above};
+pub use babylon_shared::{WorktreeKind, main_checkout_of};
 
 use super::snapshot::{self, Source, Use};
 use super::{Roots, manifest};

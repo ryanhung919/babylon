@@ -64,6 +64,6 @@ fn statusline_does_not_depend_on_the_babylon_crate() {
         .collect();
     assert_eq!(
         names,
-        ["babylon-core", "jiff", "serde_json", "unicode-width"]
+        ["babylon-shared", "jiff", "serde_json", "unicode-width"]
     );
 }

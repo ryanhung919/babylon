@@ -1,8 +1,8 @@
 # The Cargo workspace: one build covering every crate (ADR 0013).
 # `babylon` and `statusline` each build one binary named after the crate.
-# `babylon-core` is the library both use (ADR 0020).
+# `babylon-shared` is the library both use (ADR 0020).
 [workspace]
-members = ["crates/babylon", "crates/core", "crates/statusline"]
+members = ["crates/babylon", "crates/shared", "crates/statusline"]
 resolver = "3"
 
 # Package fields every crate inherits with `field.workspace = true`.
@@ -15,7 +15,7 @@ publish = false
 # A crate opts in with `name.workspace = true` in its own Cargo.toml.
 [workspace.dependencies]
 # What both binaries share (ADR 0020).
-babylon-core = { path = "crates/core" }
+babylon-shared = { path = "crates/shared" }
 # serde turns Rust structs into and out of data formats; `derive` writes that
 # code for each struct marked `#[derive(Serialize, Deserialize)]`.
 serde = { version = "1.0.230", features = ["derive"] }

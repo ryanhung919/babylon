@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use babylon_core::{
+use babylon_shared::{
     Longer, WorktreeKind, main_checkout_of_worktree, read_small_file, real_path, worktrees_above,
 };
 

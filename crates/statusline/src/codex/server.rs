@@ -12,7 +12,7 @@
 
 use std::io::{self, BufRead, Write};
 
-use babylon_core::codex::{
+use babylon_shared::codex::{
     STATUSLINE_RESOURCE as RESOURCE_URI, STATUSLINE_SERVER as SERVER_NAME,
     STATUSLINE_TOOL as TOOL_NAME,
 };
