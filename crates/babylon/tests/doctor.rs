@@ -884,3 +884,137 @@ fn a_claude_whose_version_is_not_a_version_word_is_not_taken_for_one() {
         );
     }
 }
+
+/// Points `~/.local/bin/claude` into a `versions` folder, as Claude Code's
+/// installer makes it, so that session start can tell the version.
+fn claude_link(home: &Home, version: &str) {
+    let relative = format!(".local/share/claude/versions/{version}");
+    let target = home.write(
+        &relative,
+        &format!("#!/bin/sh\necho '{version} (Claude Code)'\n"),
+    );
+    home.set_mode(&relative, 0o755);
+    home.symlink(&target, ".local/bin/claude");
+}
+
+/// Sets the modification time of the symlink `~/.local/bin/<name>` itself
+/// to `hours` hours ago: `touch -A` moves it back from now.
+fn changed_hours_ago(home: &Home, name: &str, hours: u32) {
+    let link = home.join(&format!(".local/bin/{name}"));
+    for args in [
+        vec!["-h".to_string()],
+        vec![
+            "-h".to_string(),
+            "-A".to_string(),
+            format!("-{hours:02}0000"),
+        ],
+    ] {
+        let status = std::process::Command::new("/usr/bin/touch")
+            .args(&args)
+            .arg(&link)
+            .status()
+            .expect("touch runs");
+        assert!(status.success());
+    }
+}
+
+/// Writes the upkeep record by hand: one result for the installed release
+/// with Claude Code 2.1.352, finished now, as a retry would renew it.
+fn suite_result(home: &Home, result: &str, summary: &str) -> PathBuf {
+    let log = home.join(".local/state/babylon/upkeep/live.log");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("after 1970")
+        .as_secs();
+    home.write(
+        ".local/state/babylon/upkeep.toml",
+        &format!(
+            "[suite]\nrelease = \"{RELEASE}\"\nclaude_code = \"2.1.352\"\nresult = \"{result}\"\n\
+             finished_at = {now}\nsummary = \"{summary}\"\nlog = \"{}\"\n",
+            log.display()
+        ),
+    );
+    log
+}
+
+#[test]
+fn an_unreachable_pair_is_quiet_for_a_day_after_the_pair_changed_then_says_claude_was_not_reached()
+{
+    let (home, _) = healthy();
+    claude_link(&home, "2.1.352");
+    suite_result(&home, "unreachable", "Claude Code is not signed in");
+
+    // Past the hour's grace, within a day of the later change: Babylon
+    // installed two hours ago, Claude Code updated long before.
+    changed_hours_ago(&home, "claude", 30);
+    changed_hours_ago(&home, "babylon", 2);
+    assert_healthy(&home);
+    assert_session_start_silent(&home);
+
+    // Claude Code updated two hours ago, Babylon installed long before.
+    changed_hours_ago(&home, "claude", 2);
+    changed_hours_ago(&home, "babylon", 30);
+    assert_healthy(&home);
+    assert_session_start_silent(&home);
+
+    // Both more than a day ago. The result finished just now, as each
+    // retry renews it; that does not hold the problem back.
+    changed_hours_ago(&home, "claude", 25);
+    changed_hours_ago(&home, "babylon", 30);
+    let out = doctor(&home, &[]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert_eq!(
+        section(&out, "claude-code-version"),
+        format!(
+            "FAIL  claude-code-version\n      \
+             problem: the live suite could not reach Claude on Claude Code 2.1.352 with release \
+             {RELEASE}: Claude Code is not signed in\n      \
+             fix: upkeep tries again by itself; if Claude Code is signed out, sign in; \
+             `~/.local/bin/babylon upkeep --now` runs it at once"
+        )
+    );
+    assert_eq!(
+        notice(&home),
+        format!(
+            "Babylon is unhealthy (claude-code-version): the live suite could not reach Claude \
+             on Claude Code 2.1.352 with release {RELEASE}: Claude Code is not signed in. \
+             `~/.local/bin/babylon doctor` says what is wrong and what fixes it."
+        )
+    );
+}
+
+#[test]
+fn a_failed_pair_is_reported_at_once_and_a_passed_one_never() {
+    let (home, _) = healthy();
+    claude_link(&home, "2.1.352");
+    // The pair changed just now.
+    let log = suite_result(&home, "failed", "case tilde failed");
+
+    let out = doctor(&home, &[]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert_eq!(
+        section(&out, "claude-code-version"),
+        format!(
+            "FAIL  claude-code-version\n      \
+             problem: the live suite failed on Claude Code 2.1.352 with release {RELEASE}: \
+             case tilde failed\n      \
+             fix: read the log {}, fix the cause, then run `~/.local/bin/babylon upkeep --now`",
+            log.display()
+        )
+    );
+    assert_eq!(
+        notice(&home),
+        format!(
+            "Babylon is unhealthy (claude-code-version): the live suite failed on Claude Code \
+             2.1.352 with release {RELEASE}: case tilde failed. `~/.local/bin/babylon doctor` \
+             says what is wrong and what fixes it."
+        )
+    );
+
+    // Long after the pair changed, a pass is still quiet.
+    suite_result(&home, "passed", "");
+    changed_hours_ago(&home, "claude", 30);
+    changed_hours_ago(&home, "babylon", 30);
+    assert_healthy(&home);
+    assert_session_start_silent(&home);
+}
