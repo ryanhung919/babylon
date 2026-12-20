@@ -20,6 +20,7 @@ use serde::Serialize;
 
 use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
+use crate::codex;
 use crate::install::{self, SymlinkFix};
 use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
 use crate::statusline_slot::OnInstall;
@@ -135,6 +136,11 @@ pub const CHECKS: &[Check] = &[
         name: "claude-statusline",
         at_session_start: false,
         run: claude_statusline,
+    },
+    Check {
+        name: "codex-statusline",
+        at_session_start: false,
+        run: codex_statusline,
     },
     Check {
         name: "registry",
@@ -565,6 +571,57 @@ fn claude_statusline(context: &Context) -> Vec<Problem> {
         Err(text) => format!("Babylon's statusline cannot be registered in {user}: {text}"),
     };
     vec![problem(text, install_fix(context))]
+}
+
+/// Where Codex is installed, its configuration holds Babylon's server
+/// entry and selection, as install writes them. A selection that is not
+/// Babylon's, which install keeps unless the owner passes
+/// `--replace-statusline`, is the owner's decision and passes. Not
+/// installed, nothing is missing.
+fn codex_statusline(context: &Context) -> Vec<Problem> {
+    if context.not_installed || !codex::is_present(&context.home) {
+        return Vec::new();
+    }
+    let config = codex::config_file(&context.home);
+    let shown = config.display();
+    let found = match codex::found(&config, &context.home) {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            return vec![problem(
+                format!("there is no {shown}, so Codex does not show Babylon's statusline"),
+                install_fix(context),
+            )];
+        }
+        Err(text) => {
+            return vec![problem(
+                format!("Babylon's statusline cannot be registered in {shown}: {text}"),
+                format!(
+                    "repair {shown} as the problem says, then {}",
+                    install_fix(context)
+                ),
+            )];
+        }
+    };
+    let selection = match found.selection {
+        OnInstall::Leave | OnInstall::Keep => None,
+        OnInstall::Take { .. } => Some("Babylon's selection `tui.status_line_provider`"),
+        OnInstall::Rewrite => {
+            Some("Babylon's selection `tui.status_line_provider` as install writes it")
+        }
+    };
+    let entry = (!found.entry && found.selection != OnInstall::Keep)
+        .then_some("Babylon's server entry `[mcp_servers.babylon-statusline]`");
+    let lacks: Vec<&str> = entry.into_iter().chain(selection).collect();
+    if lacks.is_empty() {
+        return Vec::new();
+    }
+    vec![problem(
+        format!(
+            "{shown} lacks {}, so Codex does not show Babylon's statusline",
+            lacks.join(" and ")
+        ),
+        install_fix(context),
+    )]
 }
 
 /// A handler that runs `babylon hook` under another spelling: no managed

@@ -314,6 +314,28 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
     }
 }
 
+/// What a Codex configuration holds of Babylon's, as `babylon doctor`
+/// reports it.
+pub struct Found {
+    /// Whether it holds Babylon's server entry for this home directory.
+    pub entry: bool,
+    /// What install, without `--replace-statusline`, would do with the
+    /// selection.
+    pub selection: OnInstall,
+}
+
+/// Reads the Codex configuration at `path` for what it holds of Babylon's
+/// entries for `home`, and only reads. `Ok(None)`: there is no such file.
+/// An error says why install could not register Babylon's entries in it.
+pub fn found(path: &Path, home: &Path) -> Result<Option<Found>, String> {
+    let wanted = wanted(home)?;
+    let Some(bytes) = files::read(path)? else {
+        return Ok(None);
+    };
+    let text = as_text(Some(&bytes))?.unwrap_or_default();
+    config::found(text, &wanted).map(Some)
+}
+
 /// Whether Codex's configuration holds Babylon's server entry or
 /// Babylon's selection. A file that is missing or cannot be read holds
 /// neither.
