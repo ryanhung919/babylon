@@ -1,0 +1,389 @@
+//! The statusline's registration with Codex (ADR 0008 as amended by ADR
+//! 0020): with `~/.codex` present, install adds the MCP server entry
+//! `babylon-statusline` to `~/.codex/config.toml` and selects it as the
+//! statusline provider, under the rules Claude Code's statusline follows.
+//!
+//! Every expected file here is written by hand.
+
+use std::fs;
+
+use super::{DEADLINE, Machine, NO_CODEX, failed, ok};
+use crate::support::Outcome;
+
+const CONFIG: &str = ".codex/config.toml";
+/// Where the provider selection Babylon replaced is kept.
+const ORIGINAL: &str = ".local/state/babylon/codex-statusline.original.toml";
+/// Where the configuration as it was before the last change is kept.
+const CONFIG_BACKUP: &str = ".local/state/babylon/codex-config.backup.toml";
+
+/// A configuration shaped like one Codex keeps: comments, a `[tui]` table,
+/// another MCP server and a table Codex rewrites itself.
+const PLAIN: &str = r#"# Codex
+model = "gpt-5.5"   # the default model
+approval_policy = "on-request"
+
+[tui]
+theme = "nord"
+
+[mcp_servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+
+[hooks.state."/Users/me/Projects/x"]
+trusted = true
+"#;
+
+/// [`PLAIN`] with a provider selection in its `[tui]` table.
+fn plain_selecting(selection: &str) -> String {
+    PLAIN.replace(
+        "[tui]\n",
+        &format!("[tui]\nstatus_line_provider = {selection}\n"),
+    )
+}
+
+/// The selection install writes, and one of the owner's own.
+const BABYLONS: &str = r#"{ server = "babylon-statusline", tool = "statusline" }"#;
+const OWNERS: &str = r#"{ server = "work", tool = "usage" }"#;
+
+impl Machine {
+    /// A machine with Codex on it, whose configuration is `config`.
+    fn with_codex(config: &str) -> Machine {
+        let machine = Machine::new();
+        machine.home.write(CONFIG, config);
+        machine
+    }
+
+    /// The server entry install appends, after one blank line.
+    fn server_entry(&self) -> String {
+        format!(
+            "\n[mcp_servers.babylon-statusline]\ncommand = \"{}/.local/bin/statusline\"\nargs = [\"codex\"]\n",
+            self.home.path().display()
+        )
+    }
+
+    /// The line install prints when it replaced the owner's selection.
+    fn replaced_codex_statusline(&self) -> String {
+        format!(
+            "replaced the statusline in {} with Babylon's; the one that was there is kept at {} \
+             and `babylon uninstall` puts it back\n",
+            self.home.join(CONFIG).display(),
+            self.home.join(ORIGINAL).display()
+        )
+    }
+
+    /// The line install prints when it left the owner's selection.
+    fn left_codex_statusline(&self) -> String {
+        format!(
+            "left the statusline in {} as it is, because it is not Babylon's; `babylon install \
+             --replace-statusline` replaces it and keeps a copy for `babylon uninstall` to put \
+             back\n",
+            self.home.join(CONFIG).display()
+        )
+    }
+
+    fn install_replacing(&self) -> Outcome {
+        self.home
+            .run(&self.babylon, ["install", "--replace-statusline"])
+            .run_within(DEADLINE)
+    }
+}
+
+#[test]
+fn without_codex_install_changes_nothing_for_it_and_says_so_in_one_line() {
+    let machine = Machine::new();
+
+    let stdout = ok(machine.install());
+
+    assert_eq!(stdout.matches(NO_CODEX).count(), 1, "{stdout}");
+    assert!(!machine.home.join(".codex").exists());
+    assert!(!machine.home.join(ORIGINAL).exists());
+}
+
+#[test]
+fn install_adds_the_server_entry_and_selects_it_in_the_tui_table() {
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    home.set_mode(CONFIG, 0o640);
+
+    let stdout = ok(machine.install());
+
+    // One line goes in under `[tui]` and one table at the end. Every other
+    // byte, and the file's mode, is as it was.
+    let installed = plain_selecting(BABYLONS) + &machine.server_entry();
+    assert_eq!(home.read(CONFIG), installed);
+    assert_eq!(home.mode(CONFIG), 0o640);
+    // The file as it was is kept, and nothing was replaced.
+    assert_eq!(home.read(CONFIG_BACKUP), PLAIN);
+    assert!(!home.join(ORIGINAL).exists());
+    assert!(!stdout.contains(NO_CODEX), "{stdout}");
+    assert!(!stdout.contains("statusline in"), "{stdout}");
+
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), PLAIN);
+    assert_eq!(home.mode(CONFIG), 0o640);
+}
+
+/// The table install appends where the file has no `[tui]` table.
+const SELECTION_TABLE: &str =
+    "\n[tui.status_line_provider]\nserver = \"babylon-statusline\"\ntool = \"statusline\"\n";
+
+#[test]
+fn without_a_tui_table_both_entries_go_at_the_end_and_uninstall_takes_them_out_again() {
+    let original = "model = \"gpt-5.5\"\n\n[mcp_servers.context7]\ncommand = \"npx\"\n";
+    let machine = Machine::with_codex(original);
+    let home = &machine.home;
+
+    ok(machine.install());
+    let installed = format!("{original}{}{SELECTION_TABLE}", machine.server_entry());
+    assert_eq!(home.read(CONFIG), installed);
+
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), original);
+}
+
+#[test]
+fn a_codex_without_a_configuration_file_gets_one() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.folder(".codex");
+
+    ok(machine.install());
+
+    let installed = format!("{}{SELECTION_TABLE}", machine.server_entry());
+    assert_eq!(home.read(CONFIG), installed.trim_start_matches('\n'));
+    assert_eq!(home.mode(CONFIG), 0o600);
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), "");
+}
+
+#[test]
+fn a_selection_of_the_owners_is_left_without_the_flag() {
+    let owners = plain_selecting(OWNERS);
+    let machine = Machine::with_codex(&owners);
+    let home = &machine.home;
+
+    let stdout = ok(machine.install());
+
+    // The server entry is there to choose; the selection is the owner's.
+    assert_eq!(home.read(CONFIG), owners.clone() + &machine.server_entry());
+    assert!(
+        stdout.contains(&machine.left_codex_statusline()),
+        "{stdout}"
+    );
+    assert!(!home.join(ORIGINAL).exists());
+
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), owners);
+}
+
+#[test]
+fn with_the_flag_it_is_replaced_saved_once_and_put_back_by_uninstall() {
+    let owners = plain_selecting(OWNERS);
+    let machine = Machine::with_codex(&owners);
+    let home = &machine.home;
+
+    let stdout = ok(machine.install_replacing());
+    let installed = plain_selecting(BABYLONS) + &machine.server_entry();
+    assert_eq!(home.read(CONFIG), installed);
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+    assert_eq!(home.mode(ORIGINAL), 0o600);
+    assert!(
+        stdout.contains(&machine.replaced_codex_statusline()),
+        "{stdout}"
+    );
+
+    // Installing again, with or without the flag, writes nothing at all.
+    let before = home.files();
+    for outcome in [machine.install_replacing(), machine.install()] {
+        let stdout = ok(outcome);
+        assert!(stdout.contains("nothing changed"), "{stdout}");
+        assert_eq!(
+            crate::support::changes(&before, &home.files()),
+            Vec::<String>::new()
+        );
+    }
+    // An upgrade keeps the saved original too.
+    machine.install_build("#!/bin/sh\necho statusline two\n");
+    assert_eq!(home.read(CONFIG), installed);
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+
+    let stdout = ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), owners);
+    assert!(!home.join(ORIGINAL).exists());
+    let put_back = format!(
+        "put back the statusline that was in {} before Babylon's\n",
+        home.join(CONFIG).display()
+    );
+    assert!(stdout.contains(&put_back), "{stdout}");
+}
+
+#[test]
+fn a_selection_the_owner_made_later_survives_uninstall_and_the_saved_one_is_forgotten() {
+    let machine = Machine::with_codex(&plain_selecting(OWNERS));
+    let home = &machine.home;
+    ok(machine.install_replacing());
+
+    let later = plain_selecting("\"default\"") + &machine.server_entry();
+    home.write(CONFIG, &later);
+    ok(machine.uninstall());
+
+    assert_eq!(home.read(CONFIG), plain_selecting("\"default\""));
+    assert!(!home.join(ORIGINAL).exists());
+}
+
+#[test]
+fn a_selection_written_as_a_table_of_its_own_is_replaced_in_place_and_put_back_on_one_line() {
+    let table = "[tui.status_line_provider]\nserver = \"work\" # mine\ntool = \"usage\"\n";
+    let owners = format!("{PLAIN}\n{table}");
+    let machine = Machine::with_codex(&owners);
+    let home = &machine.home;
+
+    ok(machine.install_replacing());
+    let ours = format!("{PLAIN}{SELECTION_TABLE}{}", machine.server_entry());
+    assert_eq!(home.read(CONFIG), ours);
+    assert_eq!(
+        home.read(ORIGINAL),
+        "{ server = \"work\", tool = \"usage\" }"
+    );
+
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), plain_selecting(OWNERS));
+}
+
+#[test]
+fn a_symlinked_configuration_stays_a_symlink() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    let real = home.write("dotfiles/codex.toml", PLAIN);
+    home.folder(".codex");
+    home.symlink(&real, CONFIG);
+
+    ok(machine.install());
+
+    assert_eq!(
+        fs::read_link(home.join(CONFIG)).expect("still a symlink"),
+        real
+    );
+    let installed = plain_selecting(BABYLONS) + &machine.server_entry();
+    assert_eq!(home.read("dotfiles/codex.toml"), installed);
+    ok(machine.uninstall());
+    assert_eq!(home.read("dotfiles/codex.toml"), PLAIN);
+    assert!(home.join(CONFIG).is_symlink());
+}
+
+/// Asserts that install refuses with `reason` and changes nothing at all.
+#[track_caller]
+fn assert_refused(machine: &Machine, outcome: impl FnOnce() -> Outcome, reason: &str) {
+    let before = machine.home.files();
+    let stderr = failed(outcome());
+    assert!(stderr.contains(reason), "{stderr}");
+    assert_eq!(
+        crate::support::changes(&before, &machine.home.files()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_server_entry_of_that_name_that_is_not_babylons_makes_install_refuse() {
+    let theirs = format!("{PLAIN}\n[mcp_servers.babylon-statusline]\ncommand = \"other\"\n");
+    let machine = Machine::with_codex(&theirs);
+
+    assert_refused(
+        &machine,
+        || machine.install(),
+        "it already has an MCP server named `babylon-statusline` that is not the one Babylon \
+         registers, so nothing was changed; remove that `[mcp_servers.babylon-statusline]` entry \
+         or give it another name, and run the command again",
+    );
+}
+
+#[test]
+fn a_configuration_that_is_damaged_or_spelled_another_way_is_refused_and_never_crashes() {
+    for (config, reason) in [
+        ("[tui\ntheme = 1\n", "it is not valid TOML (line 1: "),
+        ("\u{0}\u{1}", "it is not valid TOML"),
+        ("tui = \"x\"\n", "did not pass its own check"),
+        ("mcp_servers = 3\n", "did not pass its own check"),
+        ("tui = { theme = \"nord\" }\n", "did not pass its own check"),
+        ("[[mcp_servers]]\nx = 1\n", "did not pass its own check"),
+    ] {
+        let machine = Machine::with_codex(config);
+        assert_refused(&machine, || machine.install(), reason);
+    }
+    // Not text at all.
+    let machine = Machine::new();
+    fs::create_dir_all(machine.home.join(".codex")).expect("folder");
+    fs::write(machine.home.join(CONFIG), [0xff, 0xfe]).expect("write");
+    assert_refused(&machine, || machine.install(), "it is not UTF-8 text");
+    // Dotted keys cannot be carried to the saved original.
+    let machine = Machine::with_codex("[tui]\nstatus_line_provider.server = \"work\"\n");
+    assert_refused(
+        &machine,
+        || machine.install_replacing(),
+        "is written in a way Babylon does not rewrite",
+    );
+}
+
+#[test]
+fn a_saved_original_that_cannot_be_written_stops_install_before_its_first_change() {
+    let machine = Machine::with_codex(&plain_selecting(OWNERS));
+    machine.home.folder(ORIGINAL);
+
+    assert_refused(
+        &machine,
+        || machine.install_replacing(),
+        "is not a regular file, so the statusline Babylon replaces could not be kept there",
+    );
+}
+
+#[test]
+fn a_damaged_saved_original_does_not_stop_uninstall_and_is_left_for_the_owner() {
+    let machine = Machine::with_codex(&plain_selecting(OWNERS));
+    let home = &machine.home;
+    ok(machine.install_replacing());
+    home.write(ORIGINAL, "{ server = ");
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("could not be put back") && outcome.stderr.contains(ORIGINAL),
+        "{outcome:?}"
+    );
+    assert_eq!(home.read(CONFIG), PLAIN);
+    assert_eq!(home.read(ORIGINAL), "{ server = ");
+}
+
+#[test]
+fn a_run_killed_after_saving_the_original_loses_nothing() {
+    // What such a run leaves: the owner's selection in both places, and
+    // the temporary file it was writing.
+    let owners = plain_selecting(OWNERS);
+    let machine = Machine::with_codex(&owners);
+    let home = &machine.home;
+    home.write(ORIGINAL, OWNERS);
+    home.write(".codex/.config.toml.babylon-1.tmp", "half a fi");
+
+    ok(machine.install());
+    assert_eq!(home.read(CONFIG), owners.clone() + &machine.server_entry());
+    assert!(!home.join(".codex/.config.toml.babylon-1.tmp").exists());
+
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), owners);
+    assert!(!home.join(ORIGINAL).exists());
+}
+
+#[test]
+fn several_installs_at_once_leave_one_registration_in_codex() {
+    let machine = Machine::with_codex(PLAIN);
+
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4).map(|_| scope.spawn(|| machine.install())).collect();
+        for run in runs {
+            ok(run.join().expect("install ran"));
+        }
+    });
+
+    let installed = plain_selecting(BABYLONS) + &machine.server_entry();
+    assert_eq!(machine.home.read(CONFIG), installed);
+}

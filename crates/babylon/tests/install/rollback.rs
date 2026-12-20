@@ -4,6 +4,7 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use super::NO_CODEX;
 use super::{
     Machine, OWNER, OWNER_INSTALLED, PREVIOUS, RECORD, ROLL_BACK, SETTINGS, STILL_BLOCKED,
     assert_no_leftovers, assert_no_objection, assert_no_scratch, failed, ok, printed_command,
@@ -40,7 +41,7 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_
     assert_eq!(
         ok(machine.install()),
         format!(
-            "installed babylon 0.1.0 as release {third}\n{}{ROLL_BACK}",
+            "installed babylon 0.1.0 as release {third}\n{}{NO_CODEX}{ROLL_BACK}",
             machine.left_statusline()
         )
     );
@@ -54,7 +55,7 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_
     assert_eq!(
         ok(machine.install()),
         format!(
-            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{}{ROLL_BACK}",
+            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{}{NO_CODEX}{ROLL_BACK}",
             machine.left_statusline()
         )
     );
@@ -147,7 +148,7 @@ fn after_a_rollback_the_newer_build_can_be_installed_again() {
     assert_eq!(
         stdout,
         format!(
-            "installed babylon 0.1.0 as release {second}\n{}{ROLL_BACK}",
+            "installed babylon 0.1.0 as release {second}\n{}{NO_CODEX}{ROLL_BACK}",
             machine.left_statusline()
         )
     );

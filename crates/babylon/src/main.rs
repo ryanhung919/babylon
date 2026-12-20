@@ -7,6 +7,7 @@
 
 mod checkout;
 mod claude;
+mod codex;
 mod files;
 mod health;
 mod hook;

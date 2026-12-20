@@ -9,6 +9,7 @@ use super::layout::{Layout, Standing};
 use super::{RELEASE_RECORD, STABLE_SYMLINKS, check_settings_location, upkeep_job};
 use crate::checkout;
 use crate::claude::settings;
+use crate::codex;
 use crate::files::{self, Lock};
 use crate::projects::{self, Projects, Roots, SnapshotUse};
 use crate::self_test;
@@ -21,6 +22,8 @@ fn anything_installed(home: &Path, layout: &Layout) -> Result<bool, String> {
         // Babylon's statusline alone counts: left behind, Claude Code would
         // go on running a `statusline` that is gone.
         || settings::statusline_registered(home)
+        // So does what Babylon put in Codex's configuration.
+        || codex::is_registered(home)
         || fs::symlink_metadata(&layout.share).is_ok()
         || fs::symlink_metadata(checkout::record_path(home)).is_ok()
         || fs::symlink_metadata(projects::snapshot_path(home)).is_ok()
@@ -121,6 +124,7 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
             settings::user_settings(home).display()
         );
     }
+    unregister_codex(home, &layout, &mut report)?;
     // The hook entries are out, so nothing below can leave a tool call
     // blocked. The upkeep job goes before the stable symlinks: it watches
     // their folder and would start a `babylon` that is on its way out.
@@ -155,6 +159,54 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
         );
     }
     Ok(report + "uninstalled babylon\n")
+}
+
+/// Takes Babylon's entries out of Codex's configuration and adds what the
+/// owner needs to know to `report`. An error stops uninstall with the
+/// executables still in place.
+fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
+    // Codex's configuration next, while the `statusline` it runs is still
+    // there. It comes after Claude Code's on purpose: a Codex file that
+    // cannot be edited must not keep a hook entry in, since uninstall is
+    // how a Babylon that blocks every tool call is taken off.
+    let config = codex::config_file(home);
+    let codex = codex::unregister(home, &layout.codex_backup, &layout.codex_statusline).map_err(
+        |problem| {
+            let problem = format!(
+                "{problem}; Babylon's hook entries are out of Claude Code's settings, and \
+                 everything else is still installed, so Codex's statusline still runs. Put \
+                 that file right and run `babylon uninstall` again"
+            );
+            stopped_after(problem, report)
+        },
+    )?;
+    report.push_str(&statusline_slot::uninstall_report(
+        &codex.statusline,
+        &config,
+    ));
+    if let Some(problem) = &codex.original_lost {
+        eprintln!(
+            "babylon: warning: the statusline Babylon replaced could not be put back, because \
+             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
+             and that file was left as it is",
+            config.display()
+        );
+    }
+    if let Some(problem) = &codex.original_left {
+        eprintln!(
+            "babylon: warning: a saved statusline that is no longer needed was left: {problem}"
+        );
+    }
+    if codex.foreign_entry {
+        eprintln!(
+            "babylon: warning: {} has an MCP server named `{}` that is not the entry Babylon \
+             registers, so it was left in place; if it runs Babylon's statusline it will fail \
+             now that Babylon is gone, so delete it by hand",
+            config.display(),
+            codex::SERVER
+        );
+    }
+    Ok(())
 }
 
 /// The error of an uninstall that could not take the hook entries out of

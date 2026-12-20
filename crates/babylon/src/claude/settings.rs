@@ -100,14 +100,14 @@ fn whole(bytes: Option<&[u8]>) -> Result<&str, String> {
 /// Filled in by an attempt of [`when_whole`] that found the settings file
 /// not whole.
 #[derive(Default)]
-struct NotWhole {
+pub(crate) struct NotWhole {
     /// What the file held.
     seen: Option<Vec<u8>>,
 }
 
 impl NotWhole {
     /// Records that the file held `bytes` and was not whole.
-    fn saw(&mut self, bytes: Option<&[u8]>) {
+    pub(crate) fn saw(&mut self, bytes: Option<&[u8]>) {
         self.seen = Some(bytes.unwrap_or_default().to_vec());
     }
 }
@@ -120,7 +120,9 @@ impl NotWhole {
 /// changed meanwhile, or is empty as a program writing in place leaves
 /// it, may be another program's write in progress. A file that held the
 /// same text all along is damaged: no write is going to finish it.
-fn when_whole<T>(mut attempt: impl FnMut(&mut NotWhole) -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn when_whole<T>(
+    mut attempt: impl FnMut(&mut NotWhole) -> Result<T, String>,
+) -> Result<T, String> {
     let started = Instant::now();
     let mut first: Option<Vec<u8>> = None;
     let mut changed = false;

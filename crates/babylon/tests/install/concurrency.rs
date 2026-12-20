@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use super::NO_CODEX;
 use super::job::{assert_job_file, job_file};
 use super::{
     DEADLINE, Machine, OWNER, OWNER_INSTALLED, PREVIOUS, RECORD, ROLL_BACK, SETTINGS, SNAPSHOT,
@@ -67,7 +68,7 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
     assert_eq!(
         stdout,
         format!(
-            "installed babylon 0.1.0 as release {second}\n{}{ROLL_BACK}",
+            "installed babylon 0.1.0 as release {second}\n{}{NO_CODEX}{ROLL_BACK}",
             machine.left_statusline()
         )
     );

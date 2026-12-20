@@ -5,6 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use super::NO_CODEX;
 use super::job::job_file;
 use super::{
     BACKUP, DEADLINE, Machine, NO_PREVIOUS, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, SNAPSHOT,
@@ -33,7 +34,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
     let wrote = machine.wrote_job();
     let installed = format!("installed babylon 0.1.0 as release {release}\n");
     let left = machine.left_statusline();
-    assert_eq!(stdout, format!("{installed}{left}{wrote}{NO_PREVIOUS}"));
+    assert_eq!(stdout, installed + &left + &wrote + NO_CODEX + NO_PREVIOUS);
     assert_no_scratch(home);
 
     let after = home.files();
@@ -144,7 +145,7 @@ fn a_second_install_writes_nothing() {
         stdout,
         format!(
             "babylon 0.1.0 is already installed as release {release}: nothing changed\n\
-             {}{NO_PREVIOUS}",
+             {}{NO_CODEX}{NO_PREVIOUS}",
             machine.left_statusline()
         )
     );
