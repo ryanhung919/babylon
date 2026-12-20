@@ -1,6 +1,7 @@
 //! The `statusline` binary. `statusline claude` renders Claude Code's
-//! statusline from the payload on standard input; `statusline --version`
-//! reports the version.
+//! statusline from the payload on standard input; `statusline codex` serves
+//! Codex's statusline over MCP until standard input closes;
+//! `statusline --version` reports the version.
 
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-const USAGE: &str = "usage: statusline claude | statusline --version";
+const USAGE: &str = "usage: statusline claude | statusline codex | statusline --version";
 
 fn main() -> ExitCode {
     // Skip the first argument, which is the program's own path.
@@ -18,6 +19,7 @@ fn main() -> ExitCode {
             claude();
             ExitCode::SUCCESS
         }
+        [command] if command == "codex" => codex(),
         [flag] if flag == "--version" => {
             let version = concat!("statusline ", env!("CARGO_PKG_VERSION"));
             // A failed write to standard output is a failure, not a panic.
@@ -52,4 +54,26 @@ fn claude() {
     let lines = statusline::claude::render(&payload, now.as_second(), &timezone, width);
     // Claude Code shows nothing if this write fails; there is no one to tell.
     let _ = io::stdout().write_all(lines.as_bytes());
+}
+
+/// Serves Codex until it closes standard input. Each read renders at its own
+/// time, in the local timezone at that time, with the repository and
+/// worktree read from the snapshot's working directory. The exit status is
+/// 0 when standard input closes, 1 if it or standard output fails.
+fn codex() -> ExitCode {
+    let served =
+        statusline::codex::server::serve(io::stdin().lock(), io::stdout().lock(), |snapshot| {
+            // The system timezone is looked up again on each read: jiff keeps it
+            // for at most five minutes, so a change of timezone shows up.
+            statusline::codex::tree_of(
+                snapshot,
+                Timestamp::now().as_second(),
+                &TimeZone::system(),
+                babylon_core::names_of,
+            )
+        });
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }

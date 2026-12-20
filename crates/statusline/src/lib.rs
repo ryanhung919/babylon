@@ -3,9 +3,15 @@
 //! - [`rules`]: the readout and the shared rules that turn it into two
 //!   lines. Knows nothing of any provider.
 //! - [`text`]: the text emitter, which writes the lines as terminal text.
+//! - [`tree`]: the UI tree emitter, which writes the lines as the JSON tree
+//!   Codex shows in its footer.
 //! - [`claude`]: the Claude Code adapter, which reads Claude Code's payload
 //!   into a readout and renders it with the text emitter.
+//! - [`codex`]: the Codex adapter, an MCP server that reads each thread
+//!   snapshot into a readout and renders it with the UI tree emitter.
 
 pub mod claude;
+pub mod codex;
 pub mod rules;
 pub mod text;
+pub mod tree;

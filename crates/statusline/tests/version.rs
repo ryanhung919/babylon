@@ -33,7 +33,7 @@ fn unknown_argument_is_a_usage_error() {
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "usage: statusline claude | statusline --version\n"
+        "usage: statusline claude | statusline codex | statusline --version\n"
     );
 }
 
@@ -44,7 +44,7 @@ fn no_argument_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "usage: statusline claude | statusline --version\n"
+        "usage: statusline claude | statusline codex | statusline --version\n"
     );
 }
 
@@ -62,5 +62,5 @@ fn statusline_does_not_depend_on_the_babylon_crate() {
         .filter_map(|line| line.split(['.', '=', ' ']).next())
         .filter(|name| !name.is_empty() && !name.starts_with('#'))
         .collect();
-    assert_eq!(names, ["jiff", "serde_json"]);
+    assert_eq!(names, ["babylon-core", "jiff", "serde_json"]);
 }
