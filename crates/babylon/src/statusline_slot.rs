@@ -240,7 +240,13 @@ impl SavedOriginal {
     /// out, and a run killed in between leaves the original in both
     /// places, never in neither. If this fails, the plan fails, and the
     /// provider's file is not written.
+    ///
+    /// Whatever the plan, the leftovers of a killed run beside the saved
+    /// original are cleared first: [`SavedOriginal::check_can_follow`]
+    /// makes a file there to try the folder, and most plans never write
+    /// the saved original, which is what would clear it otherwise.
     pub fn follow(&self, step: &OnInstall) -> Result<(), String> {
+        files::clear_leftovers(&self.path)?;
         match step {
             OnInstall::Take { original } => self.set(original.as_deref()),
             OnInstall::Leave | OnInstall::Rewrite | OnInstall::Keep => Ok(()),
@@ -268,6 +274,9 @@ impl SavedOriginal {
     /// out with nothing in its place, and the file is the owner's only
     /// copy of what was there.
     pub fn settle(&self, restorable: Restorable, decided: &OnUninstall) -> Settled {
+        // A killed run's leftovers go whatever was decided, as in
+        // `follow`. Best effort: the path always has a usable name.
+        let _ = files::clear_leftovers(&self.path);
         let lost = restorable
             .unusable
             .filter(|_| *decided == OnUninstall::Remove);

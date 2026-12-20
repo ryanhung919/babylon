@@ -88,23 +88,20 @@ impl Layout {
             .join(format!("claude-settings.backup.{checksum:016x}.json"))
     }
 
+    /// What one read of the stable symlink `name` found.
+    fn link(&self, name: &str) -> Result<Link, String> {
+        let link = self.bin.join(name);
+        Link::of(fs::read_link(&link), &self.releases)
+            .map_err(|error| format!("cannot read {}: {error}", link.display()))
+    }
+
     /// What stands at a stable symlink's path.
     pub(super) fn stable_symlink(&self, name: &str) -> Result<Standing, String> {
-        let link = self.bin.join(name);
-        match fs::symlink_metadata(&link) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Standing::Nothing),
-            Err(error) => Err(format!("cannot read {}: {error}", link.display())),
-            Ok(metadata) => {
-                // Babylon's own is a symlink into the releases folder.
-                let ours = metadata.is_symlink()
-                    && fs::read_link(&link).is_ok_and(|target| target.starts_with(&self.releases));
-                Ok(if ours {
-                    Standing::Ours
-                } else {
-                    Standing::Foreign
-                })
-            }
-        }
+        Ok(match self.link(name)? {
+            Link::Nothing => Standing::Nothing,
+            Link::Ours { .. } => Standing::Ours,
+            Link::Foreign => Standing::Foreign,
+        })
     }
 
     /// Refuses when something that is not Babylon's stands where the stable
@@ -123,16 +120,10 @@ impl Layout {
     /// leads to: `<release>/<binary>` for one install made. `None` when
     /// nothing of Babylon's is at the symlink's path.
     pub(super) fn leads_to(&self, name: &str) -> Result<Option<PathBuf>, String> {
-        if self.stable_symlink(name)? != Standing::Ours {
-            return Ok(None);
-        }
-        let link = self.bin.join(name);
-        let target = fs::read_link(&link)
-            .map_err(|error| format!("cannot read {}: {error}", link.display()))?;
-        Ok(target
-            .strip_prefix(&self.releases)
-            .ok()
-            .map(Path::to_path_buf))
+        Ok(match self.link(name)? {
+            Link::Ours { below } => Some(below),
+            Link::Nothing | Link::Foreign => None,
+        })
     }
 
     /// The release whose `babylon` the stable symlink `name` leads to, for
@@ -279,6 +270,45 @@ struct Pruned {
     warnings: Vec<String>,
 }
 
+/// What one read of a stable symlink's path found, and for Babylon's own
+/// symlink, where it leads. [`Standing`] is this without the path.
+///
+/// Many callers ask before Babylon's lock is taken, while a `babylon
+/// uninstall` that holds it may be removing the symlink. So the path is
+/// read once, with the one call that both tells a symlink from anything
+/// else and gives its target, and the answer is made from that alone.
+/// Looking first and reading after would take a symlink removed in
+/// between for something that is not Babylon's, and refuse an install.
+#[derive(Debug, PartialEq)]
+enum Link {
+    Nothing,
+    /// A symlink into Babylon's releases folder, to the path `below` it.
+    Ours {
+        below: PathBuf,
+    },
+    Foreign,
+}
+
+impl Link {
+    /// What `read`, the operating system's answer to reading the symlink
+    /// at a path, says is there. `releases` is Babylon's releases folder.
+    fn of(read: io::Result<PathBuf>, releases: &Path) -> io::Result<Link> {
+        match read {
+            Ok(target) => Ok(match target.strip_prefix(releases) {
+                Ok(below) => Link::Ours {
+                    below: below.to_path_buf(),
+                },
+                Err(_) => Link::Foreign,
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Link::Nothing),
+            // The answer for a path that holds a file or a folder: there
+            // is something, and it is not a symlink.
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(Link::Foreign),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// What is at a stable symlink's path.
 #[derive(PartialEq)]
 pub(super) enum Standing {
@@ -288,4 +318,65 @@ pub(super) enum Standing {
     /// Something Babylon did not put there. It is never replaced or
     /// removed.
     Foreign,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Temp;
+
+    /// A stable symlink that an uninstall removes while it is being read
+    /// is gone, and nothing stands in an install's way. It is not taken
+    /// for something Babylon did not put there, which install refuses to
+    /// replace.
+    #[test]
+    fn a_stable_symlink_removed_while_it_is_read_is_nothing_not_something_foreign() {
+        let releases = Path::new("/home/.local/share/babylon/releases");
+        let gone = io::Error::from(io::ErrorKind::NotFound);
+
+        assert_eq!(Link::of(Err(gone), releases).expect("read"), Link::Nothing);
+    }
+
+    /// Each thing that can stand at a stable symlink's path, as the file
+    /// system itself reports it.
+    #[test]
+    fn what_stands_at_a_stable_symlinks_path_is_told_from_one_read_of_it() {
+        let temp = Temp::new();
+        let layout = Layout::new(temp.path());
+        let release = layout.releases.join("0.1.0-abc");
+        fs::create_dir_all(&layout.bin).expect("create the folder");
+        let link = |name: &str, target: &Path| {
+            std::os::unix::fs::symlink(target, layout.bin.join(name)).expect("make the symlink");
+        };
+        // The target need not exist: the symlink is Babylon's by where it
+        // leads.
+        link("ours", &release.join("babylon"));
+        link("elsewhere", Path::new("/usr/bin/true"));
+        link("nowhere", &temp.join("missing"));
+        fs::write(layout.bin.join("file"), "").expect("write");
+        fs::create_dir(layout.bin.join("folder")).expect("create the folder");
+
+        let found = |name: &str| layout.link(name).expect("read");
+        assert_eq!(
+            found("ours"),
+            Link::Ours {
+                below: PathBuf::from("0.1.0-abc/babylon")
+            }
+        );
+        assert_eq!(found("elsewhere"), Link::Foreign);
+        assert_eq!(found("nowhere"), Link::Foreign);
+        assert_eq!(found("file"), Link::Foreign);
+        assert_eq!(found("folder"), Link::Foreign);
+        assert_eq!(found("absent"), Link::Nothing);
+        // Something that cannot be read at all is an error, never a guess.
+        assert_eq!(
+            layout
+                .link("file/below")
+                .expect_err("a file is not a folder"),
+            format!(
+                "cannot read {}: Not a directory (os error 20)",
+                layout.bin.join("file/below").display()
+            )
+        );
+    }
 }

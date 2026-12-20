@@ -14,8 +14,17 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// How long one measured process has, alone or under `/usr/bin/time`.
+/// The longest, a Codex server serving a few hundred reads, takes well
+/// under a second.
+pub const RUN_DEADLINE: Duration = Duration::from_secs(60);
+
 /// How often a running program is looked at while it is waited for.
 const POLL: Duration = Duration::from_millis(1);
+
+/// How often one is looked at when the wait itself is being timed
+/// ([`status_within`]): the time read is late by at most this.
+const TIMED_POLL: Duration = Duration::from_micros(50);
 
 /// Runs `command` to its end, keeping what it writes to standard output
 /// and error, for at most `deadline`. Its standard input is whatever the
@@ -31,7 +40,7 @@ pub fn output_within(command: &mut Command, deadline: Duration) -> Result<Output
     let until = Instant::now() + deadline;
     let stdout = read_all(child.stdout.take());
     let stderr = read_all(child.stderr.take());
-    let Some(status) = wait_until(&mut child, until, true)? else {
+    let Some(status) = wait_until(&mut child, until, true, POLL)? else {
         return Err(format!(
             "{command:?} did not end within {} seconds",
             deadline.as_secs_f64()
@@ -49,6 +58,23 @@ pub fn output_within(command: &mut Command, deadline: Duration) -> Result<Output
         status,
         stdout,
         stderr,
+    })
+}
+
+/// Runs `command` to its end for at most `deadline` and returns its exit
+/// status, with standard input, output and error as the caller set them.
+/// For a run whose wall-clock time the caller takes: it is looked at
+/// every [`TIMED_POLL`], so the time is late by no more than that. Past
+/// the deadline it is killed.
+pub fn status_within(command: &mut Command, deadline: Duration) -> Result<ExitStatus, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start {command:?}: {error}"))?;
+    wait_until(&mut child, Instant::now() + deadline, false, TIMED_POLL)?.ok_or_else(|| {
+        format!(
+            "{command:?} did not end within {} seconds",
+            deadline.as_secs_f64()
+        )
     })
 }
 
@@ -121,7 +147,7 @@ impl Server {
     /// Ends its input and waits at most `deadline` for it to end.
     pub fn finish(&mut self, deadline: Duration) -> Result<ExitStatus, String> {
         drop(self.input.take());
-        wait_until(&mut self.child, Instant::now() + deadline, false)?.ok_or_else(|| {
+        wait_until(&mut self.child, Instant::now() + deadline, false, POLL)?.ok_or_else(|| {
             format!(
                 "it did not end within {} seconds once its input ended",
                 deadline.as_secs_f64()
@@ -156,18 +182,20 @@ fn read_all(stream: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
     all
 }
 
-/// Waits for `child` to end, until `until`. `None` means it was still
-/// running then and has been killed, with its process group when `group`
-/// is set (the child must then lead a group of its own).
+/// Waits for `child` to end, until `until`, looking every `poll`. `None`
+/// means it was still running then and has been killed, with its process
+/// group when `group` is set (the child must then lead a group of its
+/// own).
 fn wait_until(
     child: &mut Child,
     until: Instant,
     group: bool,
+    poll: Duration,
 ) -> Result<Option<ExitStatus>, String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(Some(status)),
-            Ok(None) if Instant::now() < until => thread::sleep(POLL),
+            Ok(None) if Instant::now() < until => thread::sleep(poll),
             Ok(None) => break,
             Err(error) => return Err(format!("cannot wait for it: {error}")),
         }

@@ -4,11 +4,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::paths::{read_small_file, real_path};
+use crate::paths::{Longer, read_small_file, real_path};
 
 /// The longest `.git` or `commondir` file read: each holds one path on one
 /// line, and paths are far shorter than this.
 const SHORT_FILE_LIMIT: u64 = 16 * 1024;
+
+/// The text of a `.git` or `commondir` file. `None` when it is longer than
+/// [`SHORT_FILE_LIMIT`], is not UTF-8, or is not a regular file.
+fn read_short_text(path: &Path) -> Option<String> {
+    String::from_utf8(read_small_file(path, SHORT_FILE_LIMIT, Longer::Refused)?).ok()
+}
 
 /// A git worktree found on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,7 +57,7 @@ pub fn worktree_at(folder: &Path) -> Option<Worktree> {
     }
     // A `.git` file reads `gitdir: <path>`, the path relative to the folder
     // holding the file when it is not absolute.
-    let text = read_small_file(&dot_git, SHORT_FILE_LIMIT)?;
+    let text = read_short_text(&dot_git)?;
     let git_dir = folder.join(text.strip_prefix("gitdir:")?.trim());
     // A linked worktree's git directory has a `commondir` file naming the
     // repository's shared one, relative to the git directory. Without it
@@ -66,7 +72,7 @@ pub fn worktree_at(folder: &Path) -> Option<Worktree> {
             kind: WorktreeKind::Main,
         });
     }
-    let common = read_small_file(&commondir, SHORT_FILE_LIMIT)?;
+    let common = read_short_text(&commondir)?;
     Some(Worktree {
         root: folder.to_path_buf(),
         common_dir: fs::canonicalize(git_dir.join(common.trim())).ok()?,

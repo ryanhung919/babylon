@@ -193,12 +193,24 @@ fn temporary_name(name: &str, pid: u32) -> String {
     format!(".{name}.babylon-{pid}.tmp")
 }
 
-/// Deletes every temporary file a killed run left in `folder` for the file
-/// `name`. The caller holds Babylon's lock, so no live run owns one. Every
-/// function that may write `name` calls this first, even when it then
-/// finds nothing to write. Best effort: one that cannot be deleted is left.
-fn clear_leftovers(folder: &Path, name: &str) {
-    sweep(folder, &format!(".{name}.babylon-"));
+/// Deletes every temporary file a killed run left beside the file
+/// `target`: a half-written one, or the file a check of its folder made
+/// ([`check_folder_writable`]). The caller holds Babylon's lock, so no
+/// live run owns one that it still needs.
+///
+/// Every function that may write `target` calls this first, even when it
+/// then finds nothing to write. So does a caller outside this module that
+/// may leave or remove the file without writing it: a leftover beside a
+/// file that is never written again would otherwise stay for good. Best
+/// effort: one that cannot be deleted is left. The error is for a path
+/// with no usable file name.
+pub fn clear_leftovers(target: &Path) -> Result<(), String> {
+    let name = file_name(target)?;
+    sweep(
+        target.parent().unwrap_or(Path::new("/")),
+        &format!(".{name}.babylon-"),
+    );
+    Ok(())
 }
 
 /// Deletes each file in `folder` named `prefix`, then a process ID, then
@@ -271,7 +283,7 @@ fn write_temporary(target: &Path, contents: &[u8], mode: u32) -> Result<PathBuf,
 /// `mode`, atomically. Returns whether anything was written: a file that
 /// already holds exactly that is left untouched.
 pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
-    clear_leftovers(path.parent().unwrap_or(Path::new("/")), &file_name(path)?);
+    clear_leftovers(path)?;
     if let Ok(metadata) = fs::symlink_metadata(path)
         && metadata.is_file()
         && metadata.permissions().mode() & 0o7777 == mode
@@ -297,10 +309,7 @@ pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
 /// `target` must have its symlinks followed already, and the caller must
 /// hold Babylon's lock on its folder.
 pub fn replace(target: &Path, expected: &[u8], contents: &[u8]) -> Result<bool, String> {
-    clear_leftovers(
-        target.parent().unwrap_or(Path::new("/")),
-        &file_name(target)?,
-    );
+    clear_leftovers(target)?;
     let mode = fs::metadata(target)
         .map_err(|error| format!("cannot read {}: {error}", target.display()))?
         .permissions()
@@ -343,7 +352,7 @@ fn swap_in(
 pub fn point_symlink(link: &Path, target: &Path) -> Result<bool, String> {
     let name = file_name(link)?;
     let folder = link.parent().unwrap_or(Path::new("/"));
-    clear_leftovers(folder, &name);
+    clear_leftovers(link)?;
     if fs::read_link(link).is_ok_and(|existing| existing == target) {
         return Ok(false);
     }
@@ -363,7 +372,7 @@ pub fn point_symlink(link: &Path, target: &Path) -> Result<bool, String> {
 }
 
 /// The permission bits of the file at `path`, refusing one that cannot
-/// be written to.
+/// be written to. `None` when there is no file there.
 ///
 /// A read-only file is refused by its permission bits: renaming a new
 /// file over it would work, and would quietly undo a protection someone
@@ -372,12 +381,20 @@ pub fn point_symlink(link: &Path, target: &Path) -> Result<bool, String> {
 /// read-only volume has the owner's write bit and still cannot be
 /// replaced. So the file is also opened for writing, which is the
 /// operating system's own answer, and closed again with nothing written.
-pub fn check_writable(path: &Path) -> Result<u32, String> {
-    let mode = fs::metadata(path)
-        .map_err(|error| format!("cannot read {}: {error}", path.display()))?
-        .permissions()
-        .mode()
-        & 0o7777;
+///
+/// A file that is gone is not a file that cannot be written: a write
+/// makes a new one, and whether that works is the folder's to say
+/// ([`check_folder_writable`]). The caller often saw the file a moment
+/// ago, and runs without Babylon's lock, so a `babylon uninstall` or
+/// another program may remove the file before this function looks, or
+/// between its own two looks. Both give `None`, never an error.
+pub fn check_writable(path: &Path) -> Result<Option<u32>, String> {
+    let gone = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let mode = match fs::metadata(path) {
+        Ok(metadata) => metadata.permissions().mode() & 0o7777,
+        Err(error) if gone(&error) => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
     // 0o200 is the owner's write bit.
     if mode & 0o200 == 0 {
         return Err(format!(
@@ -385,13 +402,14 @@ pub fn check_writable(path: &Path) -> Result<u32, String> {
             path.display()
         ));
     }
-    if let Err(error) = fs::OpenOptions::new().write(true).open(path) {
-        return Err(format!(
+    match fs::OpenOptions::new().write(true).open(path) {
+        Ok(_) => Ok(Some(mode)),
+        Err(error) if gone(&error) => Ok(None),
+        Err(error) => Err(format!(
             "{} cannot be written to ({error}), so it was not changed",
             path.display()
-        ));
+        )),
     }
-    Ok(mode)
 }
 
 /// Checks that the file `target` can be written in its folder, by doing
@@ -407,7 +425,8 @@ pub fn check_writable(path: &Path) -> Result<u32, String> {
 ///
 /// The file made is the temporary file a write of `target` by this
 /// process would make. Should the process be killed between making and
-/// removing it, the next write of `target` clears it away as a leftover.
+/// removing it, it is cleared away as a leftover ([`clear_leftovers`]) by
+/// the next run that may write `target`, whether or not it does.
 pub fn check_folder_writable(target: &Path) -> Result<(), String> {
     let folder = target.parent().unwrap_or(Path::new("/"));
     match fs::metadata(folder) {
@@ -497,10 +516,7 @@ fn update_with(
 ) -> Result<Updated, String> {
     for attempt in 0..ATTEMPTS {
         let target = follow_symlinks(path)?;
-        clear_leftovers(
-            target.parent().unwrap_or(Path::new("/")),
-            &file_name(&target)?,
-        );
+        clear_leftovers(&target)?;
         let seen = read(&target)?;
         let Some(new) = edit(seen.as_deref())? else {
             return Ok(Updated::Unchanged);
@@ -509,7 +525,12 @@ fn update_with(
             return Ok(Updated::Unchanged);
         }
         let mode = match &seen {
-            Some(_) => check_writable(&target)?,
+            Some(_) => match check_writable(&target)? {
+                Some(mode) => mode,
+                // Deleted since it was read: a change by another program,
+                // like the ones looked for below. Plan again.
+                None => continue,
+            },
             // A new settings file may come to hold secrets: private.
             None => 0o600,
         };
@@ -676,6 +697,56 @@ mod tests {
         assert_eq!(attempts, 5);
         assert_eq!(fs::read_to_string(&file).expect("read"), "theirs 4");
         assert_eq!(temp.names(""), ["backup", "settings.json"]);
+    }
+
+    /// A file that is not there is not a file that cannot be written to:
+    /// a write makes a new one. Only a file that is there can be refused.
+    #[test]
+    fn a_file_that_is_gone_is_not_refused_as_one_that_cannot_be_written() {
+        let temp = Temp::new();
+        let file = temp.join("install.toml");
+
+        assert_eq!(check_writable(&file), Ok(None));
+
+        fs::write(&file, "").expect("write");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).expect("set permissions");
+        assert_eq!(check_writable(&file), Ok(Some(0o640)));
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o440)).expect("set permissions");
+        assert_eq!(
+            check_writable(&file),
+            Err(format!(
+                "{} is read-only, so it was not changed",
+                file.display()
+            ))
+        );
+    }
+
+    /// The other program deletes the file after Babylon read it and before
+    /// Babylon asks whether it can be written to. That is a change like any
+    /// other, not a file that cannot be written: the edit is planned again,
+    /// from no file.
+    #[test]
+    fn a_file_deleted_between_the_read_and_the_writability_check_is_planned_again() {
+        let temp = Temp::new();
+        let file = temp.join("settings.json");
+        let backup = temp.join("backup");
+        fs::write(&file, "original").expect("write");
+        let mut edits = Vec::new();
+
+        let result = update(&file, &backup, |bytes| {
+            edits.push(text(bytes));
+            if bytes.is_some() {
+                fs::remove_file(&file).expect("the other program deletes it");
+            }
+            append_ours(bytes)
+        });
+
+        assert_eq!(result, Ok(Updated::Rewritten));
+        assert_eq!(fs::read_to_string(&file).expect("read"), "+ours");
+        assert_eq!(edits, [Some("original".to_string()), None]);
+        // Nothing was replaced, so there is nothing to keep a copy of.
+        assert_eq!(temp.names(""), ["settings.json"]);
     }
 
     /// An edit that fails, or that asks for no change, writes nothing: no

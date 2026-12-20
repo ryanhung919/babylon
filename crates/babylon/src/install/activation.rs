@@ -367,6 +367,14 @@ fn check_install(
 /// Nothing is tried when `release` is the active one already: no stable
 /// symlink moves then, and an install that finds nothing to do must
 /// leave the folder untouched.
+///
+/// This runs before Babylon's lock is taken, as every check that can
+/// refuse with nothing changed does: the lock is a change itself, and
+/// its folder may not exist yet. So a `babylon uninstall` that holds the
+/// lock may remove either file at any moment, also between the look at
+/// it here and the try. A file that is gone passes
+/// ([`files::check_writable`]): it is written as a new file, which the
+/// folder's check covers.
 fn check_recordable(home: &Path, layout: &Layout, release: &str) -> Result<(), String> {
     if already_active(layout, release) || !layout.state.is_dir() {
         return Ok(());

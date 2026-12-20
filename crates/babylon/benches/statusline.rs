@@ -55,7 +55,7 @@ use std::time::{Duration, Instant};
 mod perf_gate;
 
 use babylon_core::codex::STATUSLINE_RESOURCE as FOOTER;
-use perf_gate::deadline::{Server, output_within};
+use perf_gate::deadline::{RUN_DEADLINE, Server, output_within, status_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
@@ -69,10 +69,6 @@ const READS: u64 = 200;
 /// How long a Codex server has to answer a request: the deadline Codex
 /// gives a read, 5 seconds.
 const READ_DEADLINE: Duration = Duration::from_secs(5);
-
-/// How long one measured process has, under `/usr/bin/time`. A Codex
-/// server serving [`READS`] reads takes well under a second.
-const RUN_DEADLINE: Duration = Duration::from_secs(60);
 
 /// Claude Code renders, and Codex reads, timed.
 const TIMED_RUNS: usize = 300;
@@ -352,7 +348,7 @@ impl Fixture {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
             let start = Instant::now();
-            let status = command.status().map_err(|error| error.to_string())?;
+            let status = status_within(&mut command, RUN_DEADLINE)?;
             let elapsed = start.elapsed();
             if !status.success() {
                 return Err(format!("statusline claude exited with {status}"));

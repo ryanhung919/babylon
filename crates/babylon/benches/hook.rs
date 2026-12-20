@@ -44,6 +44,7 @@ use std::time::Instant;
 #[allow(dead_code)]
 mod perf_gate;
 
+use perf_gate::deadline::{RUN_DEADLINE, output_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
@@ -260,14 +261,15 @@ impl Fixture {
     /// would make the performance gate measure the wrong path.
     fn check_in_scope(&self, binary: &Path) -> Result<(), String> {
         let folder = self.home.join("Projects").join(PROJECT);
-        let output = Command::new(binary)
-            .env_clear()
-            .env("HOME", &self.home)
-            .current_dir(&self.home)
-            .arg("why")
-            .arg(&folder)
-            .output()
-            .map_err(|error| format!("cannot run {} why: {error}", binary.display()))?;
+        let output = output_within(
+            Command::new(binary)
+                .env_clear()
+                .env("HOME", &self.home)
+                .current_dir(&self.home)
+                .arg("why")
+                .arg(&folder),
+            RUN_DEADLINE,
+        )?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let expected = format!("project: {PROJECT}");
         if output.status.success() && stdout.lines().any(|line| line == expected) {
@@ -292,10 +294,7 @@ impl Fixture {
     /// the real one. With the snapshot in place, the runs measured compare
     /// it and write nothing.
     fn check_snapshot(&self, hook: &Path) -> Result<(), String> {
-        let output = self
-            .command(hook)?
-            .output()
-            .map_err(|error| format!("cannot run {} hook: {error}", hook.display()))?;
+        let output = output_within(&mut self.command(hook)?, RUN_DEADLINE)?;
         if !output.status.success() || !output.stdout.is_empty() {
             return Err(format!(
                 "the first hook run was not a silent success (exit {:?}):\nstdout: {}\nstderr: {}",
@@ -351,25 +350,27 @@ impl Fixture {
         let program = self.home.join("empty");
         write(&source, "fn main() {}\n")?;
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let output = Command::new(rustc)
-            .args([
-                "--edition=2024",
-                "-C",
-                "opt-level=3",
-                "-C",
-                "lto=fat",
-                "-C",
-                "codegen-units=1",
-                "-C",
-                "panic=abort",
-                "-C",
-                "strip=symbols",
-                "-o",
-            ])
-            .arg(&program)
-            .arg(&source)
-            .output()
-            .map_err(|error| format!("cannot run rustc to build the empty reference: {error}"))?;
+        let output = output_within(
+            Command::new(rustc)
+                .args([
+                    "--edition=2024",
+                    "-C",
+                    "opt-level=3",
+                    "-C",
+                    "lto=fat",
+                    "-C",
+                    "codegen-units=1",
+                    "-C",
+                    "panic=abort",
+                    "-C",
+                    "strip=symbols",
+                    "-o",
+                ])
+                .arg(&program)
+                .arg(&source),
+            RUN_DEADLINE,
+        )
+        .map_err(|problem| format!("building the empty reference failed: {problem}"))?;
         if output.status.success() {
             Ok(program)
         } else {
@@ -417,9 +418,7 @@ fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
             .env("HOME", &fixture.home)
             .current_dir(&fixture.home)
             .stdin(Stdio::from(payload));
-        let output = command
-            .output()
-            .map_err(|error| format!("cannot run /usr/bin/time: {error}"))?;
+        let output = output_within(&mut command, RUN_DEADLINE)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         // A no-op hook exits 0 and prints nothing. Anything else means the
         // run did not take the path being measured.
