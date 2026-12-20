@@ -1,0 +1,95 @@
+//! The names a statusline shows for a path: its repository's and, inside a
+//! linked worktree, the worktree's. Read from files only, as Claude Code
+//! reports them (`docs/statusline.md`).
+
+use std::path::Path;
+
+use crate::layout::{WorktreeKind, main_checkout_of_worktree, worktrees_above};
+use crate::paths::{read_small_file, real_path};
+
+/// The longest repository `config` file read. A repository's config holds
+/// a few lines per remote and branch; one past this is left unread, and the
+/// repository is then named after its folder.
+const CONFIG_LIMIT: u64 = 64 * 1024;
+
+/// What a path is called, each part unknown when it cannot be told.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Names {
+    /// The repository's name: the last part of the `origin` remote's URL
+    /// without a `.git` suffix, else the main checkout's folder name.
+    pub repository: Option<String>,
+    /// Git's name for the linked worktree the path is in: the folder under
+    /// the repository's `worktrees/`, which can differ from the worktree's
+    /// own folder name. `None` in the main checkout.
+    pub worktree: Option<String>,
+}
+
+/// The names of the repository and linked worktree `path` is in, read from
+/// the nearest usable worktree at or above it. Both are `None` when `path`
+/// is in no repository.
+pub fn names_of(path: &Path) -> Names {
+    let Some(worktree) = worktrees_above(&real_path(path)).next() else {
+        return Names::default();
+    };
+    let repository = read_small_file(&worktree.common_dir.join("config"), CONFIG_LIMIT)
+        .and_then(|config| origin_url(&config))
+        .and_then(|url| last_part(&url))
+        .or_else(|| {
+            let main_checkout = main_checkout_of_worktree(&worktree)?;
+            main_checkout.file_name()?.to_str().map(str::to_string)
+        });
+    // A linked worktree's git directory is `<common>/worktrees/<name>`, and
+    // that last folder's name is git's name for the worktree.
+    let worktree_name = match worktree.kind {
+        WorktreeKind::Main => None,
+        WorktreeKind::Linked => worktree
+            .git_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string),
+    };
+    Names {
+        repository,
+        worktree: worktree_name,
+    }
+}
+
+/// The `url` of the `[remote "origin"]` section of a git config file.
+fn origin_url(config: &str) -> Option<String> {
+    let mut in_origin = false;
+    for line in config.lines() {
+        let line = line.trim();
+        if let Some(header) = line.strip_prefix('[') {
+            in_origin = header.split(']').next().is_some_and(is_origin_header);
+            continue;
+        }
+        if !in_origin {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("url") {
+            return Some(value.trim().to_string());
+        }
+    }
+    None
+}
+
+/// Whether a section header, between its brackets, is `remote "origin"`.
+/// The section's name ignores case; the subsection's does not.
+fn is_origin_header(header: &str) -> bool {
+    let Some((section, subsection)) = header.trim().split_once(char::is_whitespace) else {
+        return false;
+    };
+    section.eq_ignore_ascii_case("remote") && subsection.trim() == "\"origin\""
+}
+
+/// The last part of a remote's URL, without a `.git` suffix:
+/// `git@github.com:owner/Tower.git` and `https://host/owner/Tower/` are both
+/// `Tower`.
+fn last_part(url: &str) -> Option<String> {
+    let last = url.trim_end_matches('/').rsplit(['/', ':']).next()?;
+    let name = last.strip_suffix(".git").unwrap_or(last);
+    (!name.is_empty()).then(|| name.to_string())
+}

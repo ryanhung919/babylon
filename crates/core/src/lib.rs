@@ -7,7 +7,9 @@
 //! and the linked worktree of a working directory.
 
 mod layout;
+mod names;
 mod paths;
 
 pub use layout::{Worktree, WorktreeKind, main_checkout_of, worktree_at, worktrees_above};
+pub use names::{Names, names_of};
 pub use paths::real_path;
