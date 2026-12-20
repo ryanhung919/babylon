@@ -475,6 +475,17 @@ pub(super) fn is_registered(text: &str, wanted: &Wanted) -> bool {
     })
 }
 
+/// What `text` holds of Babylon's entries, as install sees them: an error
+/// is why install could not register them.
+pub(super) fn found(text: &str, wanted: &Wanted) -> Result<super::Found, String> {
+    let selection = plan_install(text, wanted, false)?.step;
+    let doc = parse(text)?;
+    Ok(super::Found {
+        entry: member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry()),
+        selection,
+    })
+}
+
 /// Whether `bytes` have Babylon's server name anywhere in them. Asked of
 /// a file that cannot be read as TOML: one without the name holds nothing
 /// of Babylon's, whatever else is wrong with it.

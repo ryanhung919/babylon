@@ -429,6 +429,20 @@ pub fn statusline_registered(home: &Path) -> bool {
         .is_some_and(|text| statusline::is_registered(&text))
 }
 
+/// What install, without `--replace-statusline`, would do with the
+/// `statusLine` of the user-level settings: what `babylon doctor` reports.
+/// Only reads. `Ok(None)` when the file cannot be read as JSON at all,
+/// which the hooks check reports; a missing file holds no statusline.
+pub fn statusline_on_install(home: &Path) -> Result<Option<OnInstall>, String> {
+    let Ok(bytes) = files::read(&user_settings(home)) else {
+        return Ok(None);
+    };
+    let Ok(text) = whole(bytes.as_deref()) else {
+        return Ok(None);
+    };
+    statusline::plan_install(text, false).map(|planned| Some(planned.step))
+}
+
 /// The events that have a managed hook entry in the settings file at
 /// `path`, in the order written. Empty when the file is missing or cannot
 /// be read as settings: that is someone else's problem to report.

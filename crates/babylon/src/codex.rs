@@ -20,13 +20,28 @@ mod config;
 pub use config::SERVER;
 use config::Wanted;
 
-/// Codex's folder inside the home directory, and its configuration.
+/// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";
-const CONFIG: &str = ".codex/config.toml";
 
 /// Codex's configuration file.
 pub fn config_file(home: &Path) -> PathBuf {
-    home.join(CONFIG)
+    config_in(&home.join(FOLDER))
+}
+
+/// The folder `CODEX_HOME` names, when it is set and not empty: Codex
+/// started with it reads its configuration there instead of in
+/// `~/.codex`. Orca sets it for each account, to a folder of its own that
+/// it rebuilds from `~/.codex/config.toml` each time it opens a Codex
+/// session (`docs/statusline.md`). Babylon never writes there.
+pub fn home_override() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The configuration file in a Codex home folder.
+pub fn config_in(folder: &Path) -> PathBuf {
+    folder.join("config.toml")
 }
 
 /// Whether Codex is installed: it keeps a folder in the home directory.
@@ -312,6 +327,28 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
         Err(_) if unwhole.is_some() => Ok(()),
         checked => checked.map_err(|problem| about(&path, problem)),
     }
+}
+
+/// What a Codex configuration holds of Babylon's, as `babylon doctor`
+/// reports it.
+pub struct Found {
+    /// Whether it holds Babylon's server entry for this home directory.
+    pub entry: bool,
+    /// What install, without `--replace-statusline`, would do with the
+    /// selection.
+    pub selection: OnInstall,
+}
+
+/// Reads the Codex configuration at `path` for what it holds of Babylon's
+/// entries for `home`, and only reads. `Ok(None)`: there is no such file.
+/// An error says why install could not register Babylon's entries in it.
+pub fn found(path: &Path, home: &Path) -> Result<Option<Found>, String> {
+    let wanted = wanted(home)?;
+    let Some(bytes) = files::read(path)? else {
+        return Ok(None);
+    };
+    let text = as_text(Some(&bytes))?.unwrap_or_default();
+    config::found(text, &wanted).map(Some)
 }
 
 /// Whether Codex's configuration holds Babylon's server entry or

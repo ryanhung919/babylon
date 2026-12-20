@@ -20,8 +20,10 @@ use serde::Serialize;
 
 use crate::checkout::{self, Located};
 use crate::claude::settings::{self, Finding};
+use crate::codex;
 use crate::install::{self, SymlinkFix};
 use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
+use crate::statusline_slot::OnInstall;
 use crate::upkeep;
 
 mod claude_code;
@@ -75,6 +77,9 @@ pub struct Context {
     /// Whether a check may start a program: for `doctor`, not for the
     /// `SessionStart` hook.
     pub starts_programs: bool,
+    /// The folder `CODEX_HOME` names in `doctor`'s environment: the Codex
+    /// configuration a Codex started from there reads.
+    pub codex_home: Option<PathBuf>,
 }
 
 /// Which registry the hooks would read, as `doctor` reports it.
@@ -129,6 +134,16 @@ pub const CHECKS: &[Check] = &[
         name: "hooks",
         at_session_start: true,
         run: hooks,
+    },
+    Check {
+        name: "claude-statusline",
+        at_session_start: false,
+        run: claude_statusline,
+    },
+    Check {
+        name: "codex-statusline",
+        at_session_start: false,
+        run: codex_statusline,
     },
     Check {
         name: "registry",
@@ -197,8 +212,12 @@ pub fn run(context: &Context, which: Checks) -> Vec<Outcome> {
 
 /// The context for `babylon doctor`. `dev_override` is the development
 /// override's value: it names the checkout when there is no install
-/// record, as for `ls`.
-pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
+/// record, as for `ls`. `codex_home` is what `CODEX_HOME` names.
+pub fn doctor_context(
+    home: PathBuf,
+    dev_override: Option<&Path>,
+    codex_home: Option<PathBuf>,
+) -> Context {
     let installed = checkout::locate_installation(&home);
     let not_installed = checkout::record_missing(&home);
     let checkout = match &installed {
@@ -236,6 +255,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
         checkout,
         registry,
         starts_programs: true,
+        codex_home,
     }
 }
 
@@ -254,6 +274,7 @@ pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Conte
         not_installed: false,
         registry: RegistryState::of(source),
         starts_programs: false,
+        codex_home: None,
     }
 }
 
@@ -535,6 +556,153 @@ fn hooks(context: &Context) -> Vec<Problem> {
             }
         })
         .collect()
+}
+
+/// The user-level settings hold Babylon's statusline as install writes it.
+/// A statusline that is not Babylon's, which install keeps unless the
+/// owner passes `--replace-statusline`, is the owner's decision and
+/// passes. Settings that cannot be read as JSON are the hooks check's to
+/// report. Not installed, nothing is missing.
+fn claude_statusline(context: &Context) -> Vec<Problem> {
+    if context.not_installed {
+        return Vec::new();
+    }
+    let user = settings::user_settings(&context.home);
+    let user = user.display();
+    let text = match settings::statusline_on_install(&context.home) {
+        Ok(None | Some(OnInstall::Leave | OnInstall::Keep)) => return Vec::new(),
+        Ok(Some(OnInstall::Take { .. })) => {
+            format!("{user} has no `statusLine`, so Claude Code does not show Babylon's statusline")
+        }
+        Ok(Some(OnInstall::Rewrite)) => format!(
+            "the `statusLine` in {user} runs Babylon's statusline but is not what install writes"
+        ),
+        Err(text) => {
+            return vec![problem(
+                format!("Babylon's statusline cannot be registered in {user}: {text}"),
+                format!(
+                    "repair {user} as the problem says, then {}",
+                    install_fix(context)
+                ),
+            )];
+        }
+    };
+    vec![problem(text, install_fix(context))]
+}
+
+/// Where Codex is installed, its configuration holds Babylon's server
+/// entry and selection, as install writes them. A selection that is not
+/// Babylon's, which install keeps unless the owner passes
+/// `--replace-statusline`, is the owner's decision and passes, unless
+/// Babylon's server entry was left beside it. Not installed, nothing is
+/// missing.
+///
+/// When they are there, and `CODEX_HOME` names a folder, the
+/// configuration Codex reads from that folder must hold them too. Orca
+/// copies them in when it opens a Codex session; Babylon never writes
+/// there.
+fn codex_statusline(context: &Context) -> Vec<Problem> {
+    if context.not_installed || !codex::is_present(&context.home) {
+        return Vec::new();
+    }
+    let config = codex::config_file(&context.home);
+    let shown = config.display();
+    let found = match codex::found(&config, &context.home) {
+        Ok(Some(found)) => found,
+        Ok(None) => {
+            return vec![problem(
+                format!("there is no {shown}, so Codex does not show Babylon's statusline"),
+                install_fix(context),
+            )];
+        }
+        Err(text) => {
+            return vec![problem(
+                format!("Babylon's statusline cannot be registered in {shown}: {text}"),
+                format!(
+                    "repair {shown} as the problem says, then {}",
+                    install_fix(context)
+                ),
+            )];
+        }
+    };
+    // Install takes this entry out: Codex starts every server entry in
+    // every session, and this one would run for a statusline not shown.
+    if found.selection == OnInstall::Keep && found.entry {
+        return vec![problem(
+            format!(
+                "{shown} holds Babylon's server entry `[mcp_servers.babylon-statusline]`, which \
+                 Codex starts in every session though the selection is the owner's"
+            ),
+            format!("{}, which takes the entry out", install_fix(context)),
+        )];
+    }
+    let selection = match found.selection {
+        OnInstall::Leave | OnInstall::Keep => None,
+        OnInstall::Take { .. } => Some("Babylon's selection `tui.status_line_provider`"),
+        OnInstall::Rewrite => {
+            Some("Babylon's selection `tui.status_line_provider` as install writes it")
+        }
+    };
+    let entry = (!found.entry && found.selection != OnInstall::Keep)
+        .then_some("Babylon's server entry `[mcp_servers.babylon-statusline]`");
+    let lacks: Vec<&str> = entry.into_iter().chain(selection).collect();
+    if lacks.is_empty() {
+        let registered = found.entry && found.selection == OnInstall::Leave;
+        return match &context.codex_home {
+            // `CODEX_HOME` naming `~/.codex` itself finds the same file.
+            Some(folder) if registered => codex_home_copy(context, folder),
+            _ => Vec::new(),
+        };
+    }
+    vec![problem(
+        format!(
+            "{shown} lacks {}, so Codex does not show Babylon's statusline",
+            lacks.join(" and ")
+        ),
+        install_fix(context),
+    )]
+}
+
+/// Where Orca keeps a Codex home folder for each account, inside the home
+/// directory. Orca copies `~/.codex/config.toml` into it each time it
+/// opens a Codex session (`docs/statusline.md`).
+const ORCA_CODEX_ACCOUNTS: &str = "Library/Application Support/orca/codex-accounts";
+
+/// The configuration in `folder`, which `CODEX_HOME` names, holds the
+/// Babylon entries `~/.codex/config.toml` holds.
+fn codex_home_copy(context: &Context, folder: &Path) -> Vec<Problem> {
+    let copied = codex::found(&codex::config_in(folder), &context.home).is_ok_and(|found| {
+        found.is_some_and(|found| found.entry && found.selection == OnInstall::Leave)
+    });
+    if copied {
+        return Vec::new();
+    }
+    let config = codex::config_file(&context.home);
+    let fix = if folder.starts_with(context.home.join(ORCA_CODEX_ACCOUNTS)) {
+        format!(
+            "only the owner can act: open a new Codex session in Orca, which copies them in \
+             from {}; Babylon does not edit {}",
+            config.display(),
+            folder.display()
+        )
+    } else {
+        format!(
+            "only the owner can act: Babylon registers only in {}, so copy its entries into {} \
+             or start Codex without `CODEX_HOME`",
+            config.display(),
+            codex::config_in(folder).display()
+        )
+    };
+    vec![problem(
+        format!(
+            "`CODEX_HOME` is {}, and {} does not hold the Babylon entries {} holds, so Codex \
+             started with it does not show Babylon's statusline",
+            folder.display(),
+            codex::config_in(folder).display(),
+            config.display()
+        ),
+        fix,
+    )]
 }
 
 /// A handler that runs `babylon hook` under another spelling: no managed
