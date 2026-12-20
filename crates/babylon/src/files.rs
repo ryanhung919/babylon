@@ -193,12 +193,24 @@ fn temporary_name(name: &str, pid: u32) -> String {
     format!(".{name}.babylon-{pid}.tmp")
 }
 
-/// Deletes every temporary file a killed run left in `folder` for the file
-/// `name`. The caller holds Babylon's lock, so no live run owns one. Every
-/// function that may write `name` calls this first, even when it then
-/// finds nothing to write. Best effort: one that cannot be deleted is left.
-fn clear_leftovers(folder: &Path, name: &str) {
-    sweep(folder, &format!(".{name}.babylon-"));
+/// Deletes every temporary file a killed run left beside the file
+/// `target`: a half-written one, or the file a check of its folder made
+/// ([`check_folder_writable`]). The caller holds Babylon's lock, so no
+/// live run owns one that it still needs.
+///
+/// Every function that may write `target` calls this first, even when it
+/// then finds nothing to write. So does a caller outside this module that
+/// may leave or remove the file without writing it: a leftover beside a
+/// file that is never written again would otherwise stay for good. Best
+/// effort: one that cannot be deleted is left. The error is for a path
+/// with no usable file name.
+pub fn clear_leftovers(target: &Path) -> Result<(), String> {
+    let name = file_name(target)?;
+    sweep(
+        target.parent().unwrap_or(Path::new("/")),
+        &format!(".{name}.babylon-"),
+    );
+    Ok(())
 }
 
 /// Deletes each file in `folder` named `prefix`, then a process ID, then
@@ -271,7 +283,7 @@ fn write_temporary(target: &Path, contents: &[u8], mode: u32) -> Result<PathBuf,
 /// `mode`, atomically. Returns whether anything was written: a file that
 /// already holds exactly that is left untouched.
 pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
-    clear_leftovers(path.parent().unwrap_or(Path::new("/")), &file_name(path)?);
+    clear_leftovers(path)?;
     if let Ok(metadata) = fs::symlink_metadata(path)
         && metadata.is_file()
         && metadata.permissions().mode() & 0o7777 == mode
@@ -297,10 +309,7 @@ pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
 /// `target` must have its symlinks followed already, and the caller must
 /// hold Babylon's lock on its folder.
 pub fn replace(target: &Path, expected: &[u8], contents: &[u8]) -> Result<bool, String> {
-    clear_leftovers(
-        target.parent().unwrap_or(Path::new("/")),
-        &file_name(target)?,
-    );
+    clear_leftovers(target)?;
     let mode = fs::metadata(target)
         .map_err(|error| format!("cannot read {}: {error}", target.display()))?
         .permissions()
@@ -343,7 +352,7 @@ fn swap_in(
 pub fn point_symlink(link: &Path, target: &Path) -> Result<bool, String> {
     let name = file_name(link)?;
     let folder = link.parent().unwrap_or(Path::new("/"));
-    clear_leftovers(folder, &name);
+    clear_leftovers(link)?;
     if fs::read_link(link).is_ok_and(|existing| existing == target) {
         return Ok(false);
     }
@@ -416,7 +425,8 @@ pub fn check_writable(path: &Path) -> Result<Option<u32>, String> {
 ///
 /// The file made is the temporary file a write of `target` by this
 /// process would make. Should the process be killed between making and
-/// removing it, the next write of `target` clears it away as a leftover.
+/// removing it, it is cleared away as a leftover ([`clear_leftovers`]) by
+/// the next run that may write `target`, whether or not it does.
 pub fn check_folder_writable(target: &Path) -> Result<(), String> {
     let folder = target.parent().unwrap_or(Path::new("/"));
     match fs::metadata(folder) {
@@ -506,10 +516,7 @@ fn update_with(
 ) -> Result<Updated, String> {
     for attempt in 0..ATTEMPTS {
         let target = follow_symlinks(path)?;
-        clear_leftovers(
-            target.parent().unwrap_or(Path::new("/")),
-            &file_name(&target)?,
-        );
+        clear_leftovers(&target)?;
         let seen = read(&target)?;
         let Some(new) = edit(seen.as_deref())? else {
             return Ok(Updated::Unchanged);

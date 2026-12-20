@@ -138,9 +138,8 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     removed(&layout.share, fs::remove_dir_all(&layout.share))?;
     // What an install killed during its self-test left.
     self_test::clear(&layout.self_test)?;
-    removed(&record, fs::remove_file(&record))?;
-    let snapshot = projects::snapshot_path(home);
-    removed(&snapshot, fs::remove_file(&snapshot))?;
+    remove_with_leftovers(&record)?;
+    remove_with_leftovers(&projects::snapshot_path(home))?;
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
     for handler in settings::other_forms(home, &search.folders) {
@@ -297,6 +296,15 @@ impl Search {
         }
         search
     }
+}
+
+/// Removes the file at `path`, which install writes in Babylon's state
+/// folder, and what a killed run left beside it: a half-written file, or
+/// the file an install's check of the folder made. Nothing writes `path`
+/// again after an uninstall, which is what would clear those otherwise.
+fn remove_with_leftovers(path: &Path) -> Result<(), String> {
+    files::clear_leftovers(path)?;
+    removed(path, fs::remove_file(path))
 }
 
 /// Turns the result of removing `path` into this module's error. Already

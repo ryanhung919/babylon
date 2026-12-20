@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::codex::PLAIN;
 use super::{
     COMMAND, DEADLINE, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, assert_unchanged, failed,
     ok,
@@ -38,6 +39,43 @@ fn temporary_files_left_by_a_killed_run_are_cleared() {
         .filter(|path| path.to_string_lossy().ends_with(".tmp"))
         .collect();
     assert_eq!(left, [Path::new(".claude/.settings.json.12345.tmp")]);
+}
+
+/// Before its first change, an install tries the state folder by making a
+/// file beside each saved original, and beside the install record, and
+/// removing it again. A run killed in
+/// between leaves that file, and the saved original itself may never be
+/// written again: an install that finds the slot empty saves nothing, and
+/// one that finds Babylon's statusline in place leaves it alone. Every
+/// install and uninstall clears the file all the same.
+#[test]
+fn a_file_a_killed_check_left_beside_a_saved_original_is_cleared() {
+    const LEFT: [&str; 3] = [
+        ".local/state/babylon/.claude-statusline.original.json.babylon-99999.tmp",
+        ".local/state/babylon/.codex-statusline.original.toml.babylon-99999.tmp",
+        // The same check's file beside the install record, which
+        // uninstall removes without writing it.
+        ".local/state/babylon/.install.toml.babylon-99999.tmp",
+    ];
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    let leave = || LEFT.map(|path| home.write(path, ""));
+    let left = || LEFT.into_iter().filter(|path| home.join(path).exists());
+
+    // Each slot is empty: nothing is saved.
+    leave();
+    ok(machine.install());
+    assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
+
+    // Babylon's statusline is in each slot already: nothing is replaced.
+    leave();
+    ok(machine.install());
+    assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
+
+    // Nothing was saved, so uninstall has nothing to put back or forget.
+    leave();
+    ok(machine.uninstall());
+    assert_eq!(left().collect::<Vec<_>>(), [""; 0]);
 }
 
 #[test]
