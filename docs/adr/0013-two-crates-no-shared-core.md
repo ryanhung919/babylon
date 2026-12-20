@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0020
 ---
 # One Cargo workspace with two crates and no shared core
 
@@ -10,3 +10,7 @@ The workspace has two members: `crates/babylon`, which builds the `babylon` bina
 - Neither crate depends on the other, so a broken harness build cannot break the statusline.
 - A core crate is extracted when a second crate actually needs the same code, not before.
 - Shared dependency versions and lint settings live in the workspace manifest.
+
+## Amended by ADR 0020
+
+The Codex statusline adapter needs the repository and worktree of its working directory, which `babylon`'s resolver already reads: the second user this ADR waited for. A third crate, `babylon-core`, holds code both binaries use. `statusline` still does not depend on `babylon`.

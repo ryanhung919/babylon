@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0020
 ---
 # The core is agent-agnostic through three seams; only the Claude adapter is built
 
@@ -17,3 +17,7 @@ Nothing else is generalised ahead of a second provider: no trait hierarchies, no
 - `babylon install` modifies Claude configuration only (ADR 0008). Existing Codex files and wiring are neither changed nor depended on.
 - Acquisition by command stays deferred until a provider needs it (ADR 0004).
 - A second adapter is added when Codex use becomes regular, and it must satisfy the delivery invariant of ADR 0002 before it is trusted.
+
+## Amended by ADR 0020
+
+The statusline has a Codex adapter and a Codex install path. Hooks are unchanged: only the Claude adapter is built for them.
