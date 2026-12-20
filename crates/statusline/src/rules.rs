@@ -56,12 +56,27 @@ pub struct Lines {
     pub second: Vec<Group>,
 }
 
+/// How much a value should draw the eye. An emitter decides what each tone
+/// looks like in its medium.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// Nothing needs attention, or the value is unknown.
+    #[default]
+    Default,
+    /// Running low.
+    Warning,
+    /// Nearly out, or already gone.
+    Critical,
+}
+
 /// One group of line 2, such as `5h 85% · Sun 16:30`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Group {
     pub label: &'static str,
     /// The value token, or [`ABSENT`].
     pub value: String,
+    /// The value token's tone. The label and reset time are never toned.
+    pub tone: Tone,
     /// The reset time shown after `·`, if there is one.
     pub reset_time: Option<String>,
 }
@@ -96,23 +111,20 @@ fn first_line(readout: &Readout) -> Vec<String> {
 
 fn second_line(readout: &Readout, now: i64, timezone: &TimeZone) -> Vec<Group> {
     let mut groups = vec![
-        Group {
-            label: "ctx",
-            value: percent(readout.context_remaining),
-            reset_time: None,
-        },
+        percent_group("ctx", readout.context_remaining, None),
         quota_group("5h", readout.five_hour, now, timezone),
         quota_group("7d", readout.seven_day, now, timezone),
     ];
     let cache = match readout.cache {
         Cache::NotReported => None,
-        Cache::Unknown => Some(ABSENT.to_owned()),
+        Cache::Unknown => Some((ABSENT.to_owned(), Tone::Default)),
         Cache::ExpiresAt(at) => Some(cache_minutes(at, now)),
     };
-    if let Some(value) = cache {
+    if let Some((value, tone)) = cache {
         groups.push(Group {
             label: "cache",
             value,
+            tone,
             reset_time: None,
         });
     }
@@ -134,28 +146,48 @@ fn quota_group(label: &'static str, quota: Quota, now: i64, timezone: &TimeZone)
         Some(_) => quota.resets_at.and_then(|at| reset_time(at, timezone)),
         None => None,
     };
-    Group {
-        label,
-        value: percent(remaining),
-        reset_time,
-    }
+    percent_group(label, remaining, reset_time)
 }
 
-/// A remaining percentage, rounded down and never below 0: `89%`.
-fn percent(remaining: Option<f64>) -> String {
-    match remaining {
-        // `as u64` turns the whole-number float into an integer.
-        Some(remaining) => format!("{}%", remaining.floor().max(0.0) as u64),
-        None => ABSENT.to_owned(),
+/// Remaining capacity at or below this percentage is a warning.
+const PERCENT_WARNING: u64 = 25;
+/// Remaining capacity at or below this percentage is critical.
+const PERCENT_CRITICAL: u64 = 10;
+
+/// A group showing a remaining percentage, rounded down and never below 0
+/// (`89%`). The tone follows the percentage shown, so `25.9` remaining is
+/// shown as `25%` and toned as 25.
+fn percent_group(label: &'static str, remaining: Option<f64>, reset_time: Option<String>) -> Group {
+    let (value, tone) = match remaining {
+        Some(remaining) => {
+            // `as u64` turns the whole-number float into an integer.
+            let shown = remaining.floor().max(0.0) as u64;
+            let tone = if shown <= PERCENT_CRITICAL {
+                Tone::Critical
+            } else if shown <= PERCENT_WARNING {
+                Tone::Warning
+            } else {
+                Tone::Default
+            };
+            (format!("{shown}%"), tone)
+        }
+        None => (ABSENT.to_owned(), Tone::Default),
+    };
+    Group {
+        label,
+        value,
+        tone,
+        reset_time,
     }
 }
 
 /// Minutes until the cache goes cold, rounded up, two digits: `42m`, `01m`,
 /// and `00m` once it has expired.
-fn cache_minutes(expires_at: i64, now: i64) -> String {
+fn cache_minutes(expires_at: i64, now: i64) -> (String, Tone) {
     // A negative number of seconds left (already expired) becomes 0.
     let seconds = u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0);
-    format!("{:02}m", seconds.div_ceil(60))
+    let minutes = seconds.div_ceil(60);
+    (format!("{minutes:02}m"), Tone::Default)
 }
 
 /// A reset time in local time, as an English three-letter weekday and

@@ -209,7 +209,7 @@ fn percentages_are_remaining_rounded_down_and_never_below_zero() {
     }"#;
     assert_eq!(
         render(payload, NOW, SINGAPORE, None),
-        "—\nctx 73% │ 5h 62% │ 7d 0% │ cache —\n"
+        "—\nctx 73% │ 5h 62% │ 7d \u{1b}[31m0%\u{1b}[39m │ cache —\n"
     );
 }
 
@@ -282,5 +282,97 @@ fn a_quota_whose_reset_time_has_passed_is_stale() {
     assert_eq!(
         render(&payload, NOW, SINGAPORE, None),
         "—\nctx — │ 5h — │ 7d 57% · Sun 14:27 │ cache —\n"
+    );
+}
+
+/// ANSI yellow (warning), ANSI red (critical), and back to the terminal's
+/// default foreground after the coloured value.
+const YELLOW: &str = "\u{1b}[33m";
+const RED: &str = "\u{1b}[31m";
+const DEFAULT: &str = "\u{1b}[39m";
+
+#[test]
+fn remaining_context_is_a_warning_at_25_percent_and_critical_at_10() {
+    let ctx = |remaining: &str| {
+        let payload = format!(r#"{{"context_window": {{"remaining_percentage": {remaining}}}}}"#);
+        render(&payload, NOW, SINGAPORE, None)
+    };
+    assert_eq!(ctx("26"), "—\nctx 26% │ 5h — │ 7d — │ cache —\n");
+    assert_eq!(
+        ctx("25"),
+        format!("—\nctx {YELLOW}25%{DEFAULT} │ 5h — │ 7d — │ cache —\n")
+    );
+    assert_eq!(
+        ctx("11"),
+        format!("—\nctx {YELLOW}11%{DEFAULT} │ 5h — │ 7d — │ cache —\n")
+    );
+    assert_eq!(
+        ctx("10"),
+        format!("—\nctx {RED}10%{DEFAULT} │ 5h — │ 7d — │ cache —\n")
+    );
+}
+
+#[test]
+fn the_tone_follows_the_percentage_shown() {
+    // 25.9% is shown as 25%, so it is a warning like any other 25%.
+    let ctx = |remaining: &str| {
+        let payload = format!(r#"{{"context_window": {{"remaining_percentage": {remaining}}}}}"#);
+        render(&payload, NOW, SINGAPORE, None)
+    };
+    assert_eq!(
+        ctx("25.9"),
+        format!("—\nctx {YELLOW}25%{DEFAULT} │ 5h — │ 7d — │ cache —\n")
+    );
+    assert_eq!(
+        ctx("10.9"),
+        format!("—\nctx {RED}10%{DEFAULT} │ 5h — │ 7d — │ cache —\n")
+    );
+}
+
+#[test]
+fn a_quota_is_a_warning_at_25_percent_remaining_and_critical_at_10() {
+    // Both quotas used by the same amount; the five-hour one with its
+    // reset time a minute away, Sun 14:27 in Singapore, left uncoloured.
+    let quotas = |used: &str| {
+        let payload = format!(
+            r#"{{"rate_limits": {{
+                "five_hour": {{"used_percentage": {used}, "resets_at": {}}},
+                "seven_day": {{"used_percentage": {used}}}
+            }}}}"#,
+            NOW + 60
+        );
+        render(&payload, NOW, SINGAPORE, None)
+    };
+    assert_eq!(
+        quotas("74"),
+        "—\nctx — │ 5h 26% · Sun 14:27 │ 7d 26% │ cache —\n"
+    );
+    assert_eq!(
+        quotas("75"),
+        format!(
+            "—\nctx — │ 5h {YELLOW}25%{DEFAULT} · Sun 14:27 │ 7d {YELLOW}25%{DEFAULT} │ cache —\n"
+        )
+    );
+    assert_eq!(
+        quotas("89"),
+        format!(
+            "—\nctx — │ 5h {YELLOW}11%{DEFAULT} · Sun 14:27 │ 7d {YELLOW}11%{DEFAULT} │ cache —\n"
+        )
+    );
+    assert_eq!(
+        quotas("90"),
+        format!("—\nctx — │ 5h {RED}10%{DEFAULT} · Sun 14:27 │ 7d {RED}10%{DEFAULT} │ cache —\n")
+    );
+}
+
+#[test]
+fn a_quota_more_than_100_percent_used_is_critical_at_0() {
+    let payload = format!(
+        r#"{{"rate_limits": {{"five_hour": {{"used_percentage": 104.5, "resets_at": {}}}}}}}"#,
+        NOW + 60
+    );
+    assert_eq!(
+        render(&payload, NOW, SINGAPORE, None),
+        format!("—\nctx — │ 5h {RED}0%{DEFAULT} · Sun 14:27 │ 7d — │ cache —\n")
     );
 }
