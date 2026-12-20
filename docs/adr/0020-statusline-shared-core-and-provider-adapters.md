@@ -31,5 +31,5 @@ The shared core changes only when a provider reports a value no other does.
 - ADR 0011 is amended for the statusline only: Codex gets an adapter and an install path here. Hooks stay Claude-only until a separate decision for epics 3 to 5.
 - ADR 0013 is amended: a third crate, `babylon-core`, holds what both binaries share. `statusline` still does not depend on `babylon`, so a broken harness build cannot break the statusline.
 - ADR 0008 is amended: install writes `~/.codex/config.toml`, for the statusline only, with the same text-preserving, race-checked edit it uses for Claude's settings.
-- ADR 0017's gate applies to a Claude render and to a Codex read, with the same 10 MB peak-memory cap.
+- ADR 0017's gate applies to a Claude render and to a Codex read on instructions and peak memory, with the same 10 MB peak-memory cap; their wall-clock time is reported with the load average, not gated.
 - Babylon's tool appears in Codex's MCP inventory. Whether the model can see it, and what that costs in tokens, is verified before the Codex adapter is built.
