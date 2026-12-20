@@ -280,7 +280,7 @@ fn a_codex_home_elsewhere_without_babylons_entries_fails_until_a_new_session_in_
     let (home, _) = healthy();
     let registered = format!("{CODEX_OWN}\n{CODEX_SELECTION}\n{}", codex_entry(&home));
     home.write(CODEX_CONFIG, &registered);
-    let orca = home.folder("orca/codex-accounts/1/home");
+    let orca = home.folder("Library/Application Support/orca/codex-accounts/1/home");
     let orca_config = orca.join("config.toml");
     let stale = codex_failure(
         &format!(
@@ -306,22 +306,48 @@ fn a_codex_home_elsewhere_without_babylons_entries_fails_until_a_new_session_in_
     assert!(!orca_config.exists());
 
     // A copy from before install registered Babylon.
-    home.write("orca/codex-accounts/1/home/config.toml", CODEX_OWN);
+    home.write(
+        "Library/Application Support/orca/codex-accounts/1/home/config.toml",
+        CODEX_OWN,
+    );
     assert_eq!(
         section(&doctor_with_codex_home(&home, &orca), "codex-statusline"),
         stale
     );
 
     // Copied in, as a new session in Orca does.
-    home.write("orca/codex-accounts/1/home/config.toml", &registered);
+    home.write(
+        "Library/Application Support/orca/codex-accounts/1/home/config.toml",
+        &registered,
+    );
     let out = doctor_with_codex_home(&home, &orca);
     assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
+    // A folder that is not Orca's: no session copies anything into it.
+    let other = home.folder("codex-elsewhere");
+    assert_eq!(
+        section(&doctor_with_codex_home(&home, &other), "codex-statusline"),
+        codex_failure(
+            &format!(
+                "`CODEX_HOME` is {}, and {} does not hold the Babylon entries {} holds, so \
+                 Codex started with it does not show Babylon's statusline",
+                other.display(),
+                other.join("config.toml").display(),
+                home.join(CODEX_CONFIG).display()
+            ),
+            &format!(
+                "only the owner can act: Babylon registers only in {}, so copy its entries into \
+                 {} or start Codex without `CODEX_HOME`",
+                home.join(CODEX_CONFIG).display(),
+                other.join("config.toml").display()
+            )
+        )
+    );
 }
 
 #[test]
 fn a_codex_home_elsewhere_is_not_checked_while_codex_itself_lacks_babylons_entries() {
     let (home, checkout) = healthy();
-    let orca = home.folder("orca/codex-accounts/1/home");
+    let orca = home.folder("Library/Application Support/orca/codex-accounts/1/home");
 
     // ~/.codex lacks them: that is the one problem, and its fix comes first.
     home.write(CODEX_CONFIG, CODEX_OWN);

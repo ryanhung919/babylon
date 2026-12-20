@@ -663,6 +663,11 @@ fn codex_statusline(context: &Context) -> Vec<Problem> {
     )]
 }
 
+/// Where Orca keeps a Codex home folder for each account, inside the home
+/// directory. Orca copies `~/.codex/config.toml` into it each time it
+/// opens a Codex session (`docs/statusline.md`).
+const ORCA_CODEX_ACCOUNTS: &str = "Library/Application Support/orca/codex-accounts";
+
 /// The configuration in `folder`, which `CODEX_HOME` names, holds the
 /// Babylon entries `~/.codex/config.toml` holds.
 fn codex_home_copy(context: &Context, folder: &Path) -> Vec<Problem> {
@@ -673,6 +678,21 @@ fn codex_home_copy(context: &Context, folder: &Path) -> Vec<Problem> {
         return Vec::new();
     }
     let config = codex::config_file(&context.home);
+    let fix = if folder.starts_with(context.home.join(ORCA_CODEX_ACCOUNTS)) {
+        format!(
+            "only the owner can act: open a new Codex session in Orca, which copies them in \
+             from {}; Babylon does not edit {}",
+            config.display(),
+            folder.display()
+        )
+    } else {
+        format!(
+            "only the owner can act: Babylon registers only in {}, so copy its entries into {} \
+             or start Codex without `CODEX_HOME`",
+            config.display(),
+            codex::config_in(folder).display()
+        )
+    };
     vec![problem(
         format!(
             "`CODEX_HOME` is {}, and {} does not hold the Babylon entries {} holds, so Codex \
@@ -681,12 +701,7 @@ fn codex_home_copy(context: &Context, folder: &Path) -> Vec<Problem> {
             codex::config_in(folder).display(),
             config.display()
         ),
-        format!(
-            "only the owner can act: open a new Codex session in Orca, which copies them in \
-             from {}; Babylon does not edit {}",
-            config.display(),
-            folder.display()
-        ),
+        fix,
     )]
 }
 
