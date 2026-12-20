@@ -266,3 +266,21 @@ fn a_segment_made_only_of_control_characters_is_left_out() {
         "dragunov\nctx — │ 5h — │ 7d — │ cache —\n"
     );
 }
+
+#[test]
+fn a_quota_whose_reset_time_has_passed_is_stale() {
+    // The five-hour reset time passed a second ago; the seven-day one is
+    // still a minute away.
+    let payload = format!(
+        r#"{{"rate_limits": {{
+            "five_hour": {{"used_percentage": 15, "resets_at": {}}},
+            "seven_day": {{"used_percentage": 43, "resets_at": {}}}
+        }}}}"#,
+        NOW - 1,
+        NOW + 60
+    );
+    assert_eq!(
+        render(&payload, NOW, SINGAPORE, None),
+        "—\nctx — │ 5h — │ 7d 57% · Sun 14:27 │ cache —\n"
+    );
+}

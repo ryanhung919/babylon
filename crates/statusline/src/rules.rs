@@ -101,8 +101,8 @@ fn second_line(readout: &Readout, now: i64, timezone: &TimeZone) -> Vec<Group> {
             value: percent(readout.context_remaining),
             reset_time: None,
         },
-        quota_group("5h", readout.five_hour, timezone),
-        quota_group("7d", readout.seven_day, timezone),
+        quota_group("5h", readout.five_hour, now, timezone),
+        quota_group("7d", readout.seven_day, now, timezone),
     ];
     let cache = match readout.cache {
         Cache::NotReported => None,
@@ -120,9 +120,16 @@ fn second_line(readout: &Readout, now: i64, timezone: &TimeZone) -> Vec<Group> {
 }
 
 /// A quota shows its remaining capacity, `100 - used`. Its reset time is
-/// shown only alongside a known value.
-fn quota_group(label: &'static str, quota: Quota, timezone: &TimeZone) -> Group {
-    let remaining = quota.used_percent.map(|used| 100.0 - used);
+/// shown only alongside a known value. A quota whose reset time has come is
+/// stale: the allowance has started again since it was measured, so its
+/// value is unknown until new telemetry arrives.
+fn quota_group(label: &'static str, quota: Quota, now: i64, timezone: &TimeZone) -> Group {
+    let stale = quota.resets_at.is_some_and(|at| at <= now);
+    let remaining = if stale {
+        None
+    } else {
+        quota.used_percent.map(|used| 100.0 - used)
+    };
     let reset_time = match remaining {
         Some(_) => quota.resets_at.and_then(|at| reset_time(at, timezone)),
         None => None,
