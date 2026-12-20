@@ -5,17 +5,18 @@
 
 use std::path::Path;
 
+use jiff::tz::TimeZone;
 use serde_json::Value;
 
 use crate::rules::{self, Cache, Quota, Readout};
 use crate::text;
 
 /// Renders one payload as the two lines Claude Code shows. A pure function:
-/// `now` is in seconds since the Unix epoch, `offset_seconds` is the local
-/// timezone's offset from UTC and `width` the terminal's width in columns,
-/// if known. Malformed or empty input renders placeholders.
-pub fn render(payload: &str, now: i64, offset_seconds: i32, width: Option<usize>) -> String {
-    let lines = rules::lines(&readout(payload), now, offset_seconds);
+/// `now` is in seconds since the Unix epoch, `timezone` is the local
+/// timezone and `width` the terminal's width in columns, if known.
+/// Malformed or empty input renders placeholders.
+pub fn render(payload: &str, now: i64, timezone: &TimeZone, width: Option<usize>) -> String {
+    let lines = rules::lines(&readout(payload), now, timezone);
     text::emit(&lines, width)
 }
 
