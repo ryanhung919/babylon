@@ -78,6 +78,26 @@ glossary:
 test:
     cargo nextest run --workspace --locked
 
+# Run the tests whose names contain FILTER, e.g. `just test-one wide_characters`
+test-one filter:
+    cargo nextest run --workspace --locked -E 'test(/{{ filter }}/)'
+
+# Run the tests whose names contain FILTER in PROCS nextest processes at once, each RUNS times, to shake out races
+stress filter runs="30" procs="5":
+    #!/usr/bin/env bash
+    set -uo pipefail
+    cargo nextest run --workspace --locked --no-run
+    logs="$(mktemp -d)"
+    for i in $(seq {{ procs }}); do
+        cargo nextest run --workspace --locked --no-fail-fast -E 'test(/{{ filter }}/)' \
+            --stress-count {{ runs }} > "${logs}/${i}.log" 2>&1 &
+    done
+    failed=0
+    for job in $(jobs -p); do wait "${job}" || failed=1; done
+    grep -h -E '^\s+(FAIL|TIMEOUT|SIGSEGV|SIGABRT) ' "${logs}"/*.log | sort | uniq -c || true
+    echo "logs: ${logs}"
+    exit "${failed}"
+
 # Build optimised release binaries into target/release/
 build:
     cargo build --workspace --release --locked
