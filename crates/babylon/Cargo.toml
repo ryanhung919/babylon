@@ -6,14 +6,19 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+babylon-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
-# The performance gate (ADR 0017): a program with its own `main`, not the test
-# harness. `just bench` runs it; see benches/hook.rs.
+# The performance gate (ADR 0017): programs with their own `main`, not the test
+# harness. `just bench` runs them; see benches/hook.rs and benches/statusline.rs.
 [[bench]]
 name = "hook"
+harness = false
+
+[[bench]]
+name = "statusline"
 harness = false
 
 [lints]

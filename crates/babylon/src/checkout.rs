@@ -382,7 +382,7 @@ pub fn record_missing(home: &Path) -> bool {
         .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
-/// How many `ref:` lines [`head_commit`] follows before it gives up.
+/// How many `ref:` lines [`head_in`] follows before it gives up.
 const REF_HOPS: usize = 5;
 
 /// The commit `HEAD` names in the git worktree whose top folder is
@@ -392,20 +392,35 @@ const REF_HOPS: usize = 5;
 /// `None` when it cannot be told: no repository, a branch with no commit
 /// yet, or refs kept in a form other than files (git's `reftable`).
 pub fn head_commit(worktree: &Path) -> Option<String> {
+    // `babylon-core` reads the `.git` folder or file, and for a linked
+    // worktree the `commondir` that names the shared directory.
+    match babylon_core::worktree_at(worktree) {
+        Some(found) => head_in(&found.git_dir, &found.common_dir),
+        None => {
+            // A `commondir` that cannot be read or names nothing: the
+            // worktree's own git directory still holds its `HEAD`, and
+            // often the ref it names.
+            let git_dir = git_dir_named_at(worktree)?;
+            head_in(&git_dir, &git_dir)
+        }
+    }
+}
+
+/// The git directory the `.git` file at the top of `worktree` names,
+/// whether or not it is usable.
+fn git_dir_named_at(worktree: &Path) -> Option<PathBuf> {
     let dot_git = worktree.join(".git");
-    let (git_dir, common_dir) = if fs::metadata(&dot_git).ok()?.is_dir() {
-        (dot_git.clone(), dot_git)
-    } else {
-        // A linked worktree's `.git` file reads `gitdir: <path>`; its git
-        // directory's `commondir` names the shared one, relative to it.
-        let text = fs::read_to_string(&dot_git).ok()?;
-        let git_dir = worktree.join(text.strip_prefix("gitdir:")?.trim());
-        let common_dir = match fs::read_to_string(git_dir.join("commondir")) {
-            Ok(common) => git_dir.join(common.trim()),
-            Err(_) => git_dir.clone(),
-        };
-        (git_dir, common_dir)
-    };
+    // Only a regular file: reading a named pipe would wait for ever.
+    if !fs::metadata(&dot_git).ok()?.is_file() {
+        return None;
+    }
+    let text = fs::read_to_string(&dot_git).ok()?;
+    Some(worktree.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+/// The commit `HEAD` names, read from a worktree's own git directory and
+/// its repository's common one.
+fn head_in(git_dir: &Path, common_dir: &Path) -> Option<String> {
     let mut value = fs::read_to_string(git_dir.join("HEAD")).ok()?;
     for _ in 0..REF_HOPS {
         let text = value.trim();
@@ -421,7 +436,7 @@ pub fn head_commit(worktree: &Path) -> Option<String> {
             .or_else(|_| fs::read_to_string(git_dir.join(name)))
         {
             Ok(text) => text,
-            Err(_) => packed_ref(&common_dir, name)?,
+            Err(_) => packed_ref(common_dir, name)?,
         };
     }
     None
@@ -445,11 +460,11 @@ fn is_commit(text: &str) -> bool {
 }
 
 /// The commit `HEAD` names in the worktree holding `path`: the nearest
-/// folder at or above it with a `.git`.
+/// usable one at or above it. A `.git` that cannot be used is passed over,
+/// as install passes it over to find the checkout a build came from.
 pub fn head_commit_above(path: &Path) -> Option<String> {
-    path.ancestors()
-        .find(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-        .and_then(head_commit)
+    let found = babylon_core::worktrees_above(&babylon_core::real_path(path)).next()?;
+    head_in(&found.git_dir, &found.common_dir)
 }
 
 #[cfg(test)]
@@ -556,5 +571,39 @@ mod tests {
             head_commit_above(&temp.join("wt/target/release")).as_deref(),
             Some(B)
         );
+    }
+
+    #[test]
+    fn a_linked_worktree_whose_commondir_cannot_be_used_reads_its_own_git_directory() {
+        let temp = crate::testing::Temp::new();
+        temp.write("wt/.git", "gitdir: ../repo/.git/worktrees/wt\n");
+        temp.write("repo/.git/worktrees/wt/HEAD", "ref: refs/heads/topic\n");
+        temp.write("repo/.git/worktrees/wt/refs/heads/topic", &format!("{B}\n"));
+
+        // A `commondir` naming a folder that is not there.
+        temp.write("repo/.git/worktrees/wt/commondir", "../../gone\n");
+        assert_eq!(head_commit(&temp.join("wt")).as_deref(), Some(B));
+
+        // A `commondir` that cannot be read as text.
+        fs::remove_file(temp.join("repo/.git/worktrees/wt/commondir")).unwrap();
+        fs::create_dir(temp.join("repo/.git/worktrees/wt/commondir")).unwrap();
+        assert_eq!(head_commit(&temp.join("wt")).as_deref(), Some(B));
+    }
+
+    #[test]
+    fn a_broken_git_file_inside_a_checkout_is_passed_over_as_install_passes_it_over() {
+        // A build folder inside a nested folder whose `.git` names nothing,
+        // in a checkout whose `HEAD` names a commit.
+        let temp = crate::testing::Temp::new();
+        temp.write("repo/.git/HEAD", &format!("{A}\n"));
+        temp.write("repo/vendored/.git", "gitdir: ../nowhere\n");
+        temp.write("repo/vendored/target/release/babylon", "");
+        let build = temp.join("repo/vendored/target/release");
+
+        assert_eq!(
+            babylon_core::main_checkout_of(&build),
+            Some(babylon_core::real_path(&temp.join("repo")))
+        );
+        assert_eq!(head_commit_above(&build).as_deref(), Some(A));
     }
 }

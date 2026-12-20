@@ -7,6 +7,7 @@
 
 mod checkout;
 mod claude;
+mod codex;
 mod files;
 mod health;
 mod hook;
@@ -16,6 +17,7 @@ mod ls;
 mod projects;
 mod run_with_deadline;
 mod self_test;
+mod statusline_slot;
 #[cfg(test)]
 mod testing;
 mod toml_problem;
@@ -38,8 +40,11 @@ commands:
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
-  install [--launchd]                        install this build and register its hooks; with
-                                             --launchd, also load the upkeep job into launchd
+  install [--launchd] [--replace-statusline] install this build and register its hooks and its
+                                             statusline; with --launchd, also load the upkeep
+                                             job into launchd; with --replace-statusline, also
+                                             replace a statusline that is not Babylon's, which
+                                             uninstall puts back
   uninstall [--launchd]                      remove the managed hook entries, then the installed
                                              build; with --launchd, also unload the upkeep job
   rollback                                   make the previous release the active one again
@@ -71,7 +76,7 @@ enum Command {
         json: bool,
     },
     Install {
-        launchd: bool,
+        options: install::Options,
     },
     Uninstall {
         launchd: bool,
@@ -114,8 +119,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         Some("why") => parse_why(rest),
         Some("add") => parse_add(rest),
         Some("rm") => parse_rm(rest),
-        Some("install") => parse_only_flag("install", "--launchd", rest)
-            .map(|launchd| Command::Install { launchd }),
+        Some("install") => parse_install(rest),
         Some("uninstall") => parse_only_flag("uninstall", "--launchd", rest)
             .map(|launchd| Command::Uninstall { launchd }),
         Some("rollback") => no_more_arguments("rollback", rest).map(|()| Command::Rollback),
@@ -144,6 +148,24 @@ fn parse_only_flag(name: &str, flag: &str, rest: &[OsString]) -> Result<bool, St
         }
     }
     Ok(given)
+}
+
+/// `install` takes `--launchd` and `--replace-statusline`, each at most
+/// once, in either order.
+fn parse_install(rest: &[OsString]) -> Result<Command, String> {
+    let mut options = install::Options::default();
+    for arg in rest {
+        let given = match arg.to_str() {
+            Some("--launchd") => &mut options.launchd,
+            Some("--replace-statusline") => &mut options.replace_statusline,
+            _ => return Err(unexpected_argument("install", arg)),
+        };
+        if *given {
+            return Err(unexpected_argument("install", arg));
+        }
+        *given = true;
+    }
+    Ok(Command::Install { options })
 }
 
 /// The arguments of a command that takes none.
@@ -241,7 +263,7 @@ fn run(command: Command) -> ExitCode {
         // installed is found under the home directory alone.
         // Only `--launchd` makes either of the first two start `launchctl`
         // (ADR 0019).
-        Command::Install { launchd } => manage_installation(|home| install::install(home, launchd)),
+        Command::Install { options } => manage_installation(|home| install::install(home, options)),
         Command::Uninstall { launchd } => {
             manage_installation(|home| install::uninstall(home, launchd))
         }

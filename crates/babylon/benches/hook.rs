@@ -38,20 +38,17 @@
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+// Shared with `benches/statusline.rs`, which uses the parts for the statusline.
+#[allow(dead_code)]
 mod perf_gate;
 
+use perf_gate::deadline::{RUN_DEADLINE, output_within, status_within};
+use perf_gate::harness::{
+    self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
+};
 use perf_gate::{Baseline, Measured};
-
-/// How many runs the instruction and memory figures come from. The gated
-/// figure is the smallest of them: noise only ever adds instructions, and a
-/// median of 15 runs was seen jumping by about 6% on a busy machine, which
-/// the smallest did not.
-const WORK_RUNS: usize = 15;
-
-/// How long to wait before measuring the work again after a failure.
-const REMEASURE_WAIT_SECONDS: u64 = 10;
 
 /// Runs of the hook and of the empty program, each, taken alternately.
 const TIMED_PAIRS: usize = 300;
@@ -59,10 +56,6 @@ const TIMED_PAIRS: usize = 300;
 /// Pairs run first and thrown away, so the first timed run does not pay for
 /// the operating system reading the binaries in.
 const WARMUP_PAIRS: usize = 20;
-
-/// The quiet-machine targets, in milliseconds (ADR 0017). Shown, never gated.
-const P95_TARGET_MS: f64 = 10.0;
-const P99_TARGET_MS: f64 = 20.0;
 
 /// The project the payload's working directory is, and so the project the
 /// hook must find for the run to take the in-scope path.
@@ -88,67 +81,13 @@ const INSTALLATION_ID: &str = "0.1.0-00000000000be4c4.0123456789abcdef";
 /// The committed baseline file.
 const BASELINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/baseline.toml");
 
-enum Mode {
-    /// Everything, gated.
-    Full,
-    /// Instructions and memory only, gated.
-    Work,
-    /// Everything, then rewrite the baseline.
-    Record,
-}
-
 fn main() -> ExitCode {
-    let (mode, binary) = match parse_args() {
-        Ok(parsed) => parsed,
-        Err(usage) => {
-            eprintln!("bench: {usage}");
-            eprintln!("usage: hook <full|work|record> --binary <path to the release babylon>");
-            return ExitCode::from(2);
-        }
-    };
-    match run(&mode, &binary) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(error) => {
-            eprintln!("bench: error: {error}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn parse_args() -> Result<(Mode, PathBuf), String> {
-    let mut mode = None;
-    let mut binary = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            // `cargo bench` appends this to every benchmark program.
-            "--bench" => {}
-            "--binary" => binary = Some(args.next().ok_or("--binary needs a path")?),
-            "full" => mode = Some(Mode::Full),
-            "work" => mode = Some(Mode::Work),
-            "record" => mode = Some(Mode::Record),
-            other => return Err(format!("unknown argument `{other}`")),
-        }
-    }
-    let mode = mode.ok_or("say what to run: full, work or record")?;
-    let binary = PathBuf::from(binary.ok_or("--binary <path> is required")?);
-    Ok((mode, binary))
+    harness::main("hook", "babylon", run)
 }
 
 /// Takes the measurements and reports. `Ok(true)` means the gate passed.
 fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
-    if !binary.is_file() {
-        return Err(format!(
-            "{} does not exist; build it with `cargo build --release`",
-            binary.display()
-        ));
-    }
-    // Read the baseline first, so a missing one fails before any measuring.
-    let baseline = match mode {
-        Mode::Record => None,
-        Mode::Full | Mode::Work => Some(read_baseline()?),
-    };
+    let baseline = harness::start(mode, binary, BASELINE, Baseline::parse)?;
 
     let fixture = Fixture::new(binary)?;
     // What is measured from here on: the stable symlink, which leads to the
@@ -187,11 +126,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                 peak_memory: measured.peak_memory,
                 time_ratio: measured.time_ratio,
             };
-            fs::write(BASELINE, recorded.render())
-                .map_err(|error| format!("cannot write {BASELINE}: {error}"))?;
-            println!(
-                "\nBaseline written to {BASELINE}\nReview it and commit it: the baseline changes only by a deliberate commit."
-            );
+            harness::record(BASELINE, &recorded.render())?;
             Ok(true)
         }
         Some(baseline) => {
@@ -203,7 +138,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                     println!(
                         "\nFirst attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)"
                     );
-                    std::thread::sleep(Duration::from_secs(REMEASURE_WAIT_SECONDS));
+                    harness::wait_to_remeasure();
                     let again = measure_work(&fixture, &hook)?;
                     println!(
                         "  second attempt: instructions {} (median {}), peak memory {} bytes",
@@ -225,29 +160,10 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                 println!("  {label}  {:<13} {}", outcome.name, outcome.detail);
                 passed &= outcome.passed;
             }
-            if passed {
-                if verdict.remeasured {
-                    println!("\nPerformance gate passed, on the second attempt.");
-                } else {
-                    println!("\nPerformance gate passed.");
-                }
-            } else {
-                println!(
-                    "\nPerformance gate FAILED. Find the regression. If the change is deliberate, record a new\nbaseline with `just bench-baseline` and commit it."
-                );
-            }
+            harness::report_result(passed, verdict.remeasured);
             Ok(passed)
         }
     }
-}
-
-fn read_baseline() -> Result<Baseline, String> {
-    let text = fs::read_to_string(BASELINE).map_err(|error| {
-        format!(
-            "cannot read the baseline {BASELINE}: {error}; record one with `just bench-baseline`"
-        )
-    })?;
-    Baseline::parse(&text).map_err(|error| format!("{BASELINE} is not a valid baseline: {error}"))
 }
 
 // The temporary home.
@@ -345,14 +261,15 @@ impl Fixture {
     /// would make the performance gate measure the wrong path.
     fn check_in_scope(&self, binary: &Path) -> Result<(), String> {
         let folder = self.home.join("Projects").join(PROJECT);
-        let output = Command::new(binary)
-            .env_clear()
-            .env("HOME", &self.home)
-            .current_dir(&self.home)
-            .arg("why")
-            .arg(&folder)
-            .output()
-            .map_err(|error| format!("cannot run {} why: {error}", binary.display()))?;
+        let output = output_within(
+            Command::new(binary)
+                .env_clear()
+                .env("HOME", &self.home)
+                .current_dir(&self.home)
+                .arg("why")
+                .arg(&folder),
+            RUN_DEADLINE,
+        )?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let expected = format!("project: {PROJECT}");
         if output.status.success() && stdout.lines().any(|line| line == expected) {
@@ -377,10 +294,7 @@ impl Fixture {
     /// the real one. With the snapshot in place, the runs measured compare
     /// it and write nothing.
     fn check_snapshot(&self, hook: &Path) -> Result<(), String> {
-        let output = self
-            .command(hook)?
-            .output()
-            .map_err(|error| format!("cannot run {} hook: {error}", hook.display()))?;
+        let output = output_within(&mut self.command(hook)?, RUN_DEADLINE)?;
         if !output.status.success() || !output.stdout.is_empty() {
             return Err(format!(
                 "the first hook run was not a silent success (exit {:?}):\nstdout: {}\nstderr: {}",
@@ -412,15 +326,15 @@ impl Fixture {
     }
 
     fn git_init(&self, folder: &Path) -> Result<(), String> {
-        let status = Command::new("git")
-            .env_clear()
+        let mut git = Command::new("git");
+        git.env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .current_dir(folder)
             .args(["init", "--quiet", "--initial-branch=main"])
-            .status()
-            .map_err(|error| format!("cannot run git: {error}"))?;
+            .stdin(Stdio::null());
+        let status = status_within(&mut git, RUN_DEADLINE)?;
         if status.success() {
             Ok(())
         } else {
@@ -436,25 +350,27 @@ impl Fixture {
         let program = self.home.join("empty");
         write(&source, "fn main() {}\n")?;
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-        let output = Command::new(rustc)
-            .args([
-                "--edition=2024",
-                "-C",
-                "opt-level=3",
-                "-C",
-                "lto=fat",
-                "-C",
-                "codegen-units=1",
-                "-C",
-                "panic=abort",
-                "-C",
-                "strip=symbols",
-                "-o",
-            ])
-            .arg(&program)
-            .arg(&source)
-            .output()
-            .map_err(|error| format!("cannot run rustc to build the empty reference: {error}"))?;
+        let output = output_within(
+            Command::new(rustc)
+                .args([
+                    "--edition=2024",
+                    "-C",
+                    "opt-level=3",
+                    "-C",
+                    "lto=fat",
+                    "-C",
+                    "codegen-units=1",
+                    "-C",
+                    "panic=abort",
+                    "-C",
+                    "strip=symbols",
+                    "-o",
+                ])
+                .arg(&program)
+                .arg(&source),
+            RUN_DEADLINE,
+        )
+        .map_err(|problem| format!("building the empty reference failed: {problem}"))?;
         if output.status.success() {
             Ok(program)
         } else {
@@ -487,31 +403,11 @@ impl Drop for Fixture {
     }
 }
 
-fn write(path: &Path, contents: &str) -> Result<(), String> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, contents).map_err(|error| format!("cannot write {}: {error}", path.display()))
-}
-
 // Work done.
-
-/// What [`WORK_RUNS`] runs of a program used.
-struct Work {
-    /// The smallest instruction count of the runs: the figure that is gated.
-    instructions: u64,
-    /// The median instruction count of the same runs, printed beside it to
-    /// show how much noise the smallest avoids. Never gated.
-    median_instructions: u64,
-    /// The smallest peak memory of the runs, in bytes.
-    peak_memory: u64,
-}
 
 /// Runs `program hook` [`WORK_RUNS`] times under `/usr/bin/time -l`.
 fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
-    let mut instructions = Vec::new();
-    let mut memory = Vec::new();
-    for _ in 0..WORK_RUNS {
+    Work::of_runs(|| {
         let mut command = Command::new("/usr/bin/time");
         command.arg("-l").arg(program).arg("hook");
         // `time` takes over the run; give it the same home, directory and
@@ -522,9 +418,7 @@ fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
             .env("HOME", &fixture.home)
             .current_dir(&fixture.home)
             .stdin(Stdio::from(payload));
-        let output = command
-            .output()
-            .map_err(|error| format!("cannot run /usr/bin/time: {error}"))?;
+        let output = output_within(&mut command, RUN_DEADLINE)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         // A no-op hook exits 0 and prints nothing. Anything else means the
         // run did not take the path being measured.
@@ -540,14 +434,7 @@ fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
                 String::from_utf8_lossy(&output.stdout)
             ));
         }
-        let usage = perf_gate::parse_time_output(&stderr)?;
-        instructions.push(usage.instructions);
-        memory.push(usage.peak_memory);
-    }
-    Ok(Work {
-        instructions: *instructions.iter().min().expect("at least one run"),
-        median_instructions: perf_gate::median_u64(&mut instructions),
-        peak_memory: *memory.iter().min().expect("at least one run"),
+        perf_gate::parse_time_output(&stderr)
     })
 }
 
@@ -595,7 +482,7 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
         let mut command = fixture.command(program)?;
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let start = Instant::now();
-        let status = command.status().map_err(|error| error.to_string())?;
+        let status = status_within(&mut command, RUN_DEADLINE)?;
         let elapsed = start.elapsed();
         if !status.success() {
             return Err(format!("{} hook exited with {status}", program.display()));
@@ -619,7 +506,7 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
             hook_ms.push(time_once(hook)?);
         }
     }
-    let load_average = load_average();
+    let load_average = perf_gate::load_average();
 
     let hook_median_ms = perf_gate::median_f64(&mut hook_ms.clone());
     let empty_median_ms = perf_gate::median_f64(&mut empty_ms.clone());
@@ -633,24 +520,6 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
         p99_ms: perf_gate::percentile(&hook_ms, 99.0),
         load_average,
     })
-}
-
-/// The load average (1, 5 and 15 minutes) as macOS reports it, or a note
-/// that it could not be read.
-fn load_average() -> String {
-    Command::new("sysctl")
-        .args(["-n", "vm.loadavg"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .trim_matches(['{', '}'])
-                .trim()
-                .to_string()
-        })
-        .unwrap_or_else(|| "unavailable".into())
 }
 
 fn report_time(timing: &Timing) {

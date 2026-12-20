@@ -13,8 +13,14 @@
 //! ~/.local/state/babylon/install.toml                     the install record
 //! ~/.local/state/babylon/registry-snapshot.toml           the last-known-good registry
 //! ~/.local/state/babylon/claude-settings.backup.json      the settings before the last change
+//! ~/.local/state/babylon/claude-statusline.original.json  the statusline Babylon replaced
+//! ~/.local/state/babylon/codex-config.backup.toml         Codex's configuration before the last change
+//! ~/.local/state/babylon/codex-statusline.original.toml   the Codex statusline selection Babylon replaced
 //! ~/.local/state/babylon/self-test/                       scratch, only while install runs
 //! ~/.claude/settings.json                                 gains the managed hook entries
+//!                                                         and Babylon's statusline
+//! ~/.codex/config.toml                                    gains Babylon's MCP server entry and
+//!                                                         statusline selection, where Codex is installed
 //! ~/Library/LaunchAgents/dev.babylon.upkeep<home>.plist   the upkeep job file (ADR 0019)
 //! ```
 //!
@@ -32,6 +38,12 @@
 //! is gone would block every tool call (ADR 0005). For the same reason it
 //! takes the managed hook entries out of the projects' own settings files
 //! too, and removes nothing when one of those files cannot be edited.
+//!
+//! The statusline is registered with the hooks, in the same rewrite of the
+//! settings, and taken out with them. A statusline that is not Babylon's
+//! is replaced only when install is given `--replace-statusline`; what was
+//! there is saved first, and uninstall puts it back unless the owner has
+//! set another one since (see `statusline_slot`).
 //!
 //! A broken `babylon` blocks every tool call too, so a new build becomes
 //! the active release only in a way that can be undone by one command:
@@ -75,6 +87,7 @@ mod uninstall;
 mod upkeep_job;
 
 pub use activation::install;
+pub use layout::statusline_symlink;
 pub use rollback::rollback;
 pub use status::{
     SymlinkFix, active_complete_release, active_release, project_folders, recovery_command,
@@ -82,15 +95,32 @@ pub use status::{
 };
 pub use uninstall::uninstall;
 
+/// The choices `babylon install` is given on its command line. Every one
+/// is off unless its flag is there (ADR 0016: no command asks a question).
+#[derive(Clone, Copy, Default)]
+pub struct Options {
+    /// `--launchd`: also make launchd run the upkeep job. Only then is
+    /// `launchctl` started (ADR 0019).
+    pub launchd: bool,
+    /// `--replace-statusline`: the owner's authorization to replace a
+    /// provider's statusline that is not Babylon's. It is one choice for
+    /// every provider install registers the statusline with.
+    pub replace_statusline: bool,
+}
+
+/// The two binaries of a release, by name.
+const BABYLON: &str = "babylon";
+const STATUSLINE: &str = "statusline";
+
 /// The binaries of a release, which are also the stable symlinks' names.
-const BINARIES: [&str; 2] = ["babylon", "statusline"];
+const BINARIES: [&str; 2] = [BABYLON, STATUSLINE];
 
 /// The stable symlink that keeps the previous release reachable: it names
 /// the `babylon` of the release that was active before the last install.
 const PREVIOUS: &str = "babylon-previous";
 
 /// Every stable symlink Babylon owns in `~/.local/bin`.
-const STABLE_SYMLINKS: [&str; 3] = [BINARIES[0], BINARIES[1], PREVIOUS];
+const STABLE_SYMLINKS: [&str; 3] = [BABYLON, STATUSLINE, PREVIOUS];
 
 /// A file in the install record's format kept inside each release folder,
 /// naming the checkout the release was installed from. Rollback reads the

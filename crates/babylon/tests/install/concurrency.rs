@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+use super::NO_CODEX;
 use super::job::{assert_job_file, job_file};
 use super::{
     DEADLINE, Machine, OWNER, OWNER_INSTALLED, PREVIOUS, RECORD, ROLL_BACK, SETTINGS, SNAPSHOT,
@@ -66,7 +67,10 @@ fn a_new_build_gets_its_own_release_and_the_settings_are_not_rewritten() {
     );
     assert_eq!(
         stdout,
-        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {second}\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     assert_eq!(
         target(&after, ".local/bin/statusline"),
@@ -325,7 +329,7 @@ fn a_run_killed_at_any_moment_leaves_whole_settings_and_no_hook_without_its_bina
 
 /// A started `babylon`. If the test fails before it has ended it is killed,
 /// so a stopped process is never left behind.
-struct Started(Child);
+pub(super) struct Started(pub(super) Child);
 
 impl Drop for Started {
     fn drop(&mut self) {
@@ -345,10 +349,10 @@ fn signal(name: &str, process: u32) -> bool {
 
 /// A process held still with `SIGSTOP`, and let go again (`SIGCONT`) when
 /// this value is dropped, however the code in between ends.
-struct Frozen(u32);
+pub(super) struct Frozen(u32);
 
 impl Frozen {
-    fn new(process: u32) -> Frozen {
+    pub(super) fn new(process: u32) -> Frozen {
         assert!(signal("-STOP", process), "cannot stop process {process}");
         Frozen(process)
     }
@@ -362,7 +366,7 @@ impl Drop for Frozen {
 
 /// Sets a flag when dropped, so a thread that waits for the flag is
 /// released even when the test fails.
-struct Finish<'a>(&'a AtomicBool);
+pub(super) struct Finish<'a>(pub(super) &'a AtomicBool);
 
 impl Drop for Finish<'_> {
     fn drop(&mut self) {
@@ -370,15 +374,14 @@ impl Drop for Finish<'_> {
     }
 }
 
-/// How many rounds of
-/// [`an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration`]
-/// may lose the other program's write, in all, before it fails.
-const RACE_LOSSES: u32 = 2;
+/// How many rounds of one test that races another program (see [`Race`])
+/// may lose that program's write, in all, before the test fails.
+pub(super) const RACE_LOSSES: u32 = 2;
 
 /// Replaces the file at `path` in one step, the way a careful program
 /// does: the text goes to a new file, which is renamed over the old one.
-fn replace(path: &Path, text: &str) {
-    let temporary = path.with_extension("json.other-program");
+pub(super) fn replace(path: &Path, text: &str) {
+    let temporary = path.with_extension("other-program");
     fs::write(&temporary, text).expect("write the new file");
     fs::rename(&temporary, path).expect("rename it over the old one");
 }
@@ -429,17 +432,30 @@ fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_regist
             }
         });
 
+        // The other program counts its writes in the settings.
+        let race = Race {
+            machine: &machine,
+            args: &["install"],
+            path: &path,
+            rewrite: &|text, writes| {
+                let mut settings: serde_json::Value =
+                    serde_json::from_str(text).expect("the settings are whole JSON");
+                settings["otherProgramWrites"] = writes.into();
+                serde_json::to_string_pretty(&settings).expect("JSON") + "\n"
+            },
+        };
         // A different pause between the other program's writes each round,
         // so they land at different points of the install.
         for pause in [4, 9, 15, 22, 30, 40, 12, 26] {
             loop {
+                replace(&path, OWNER);
                 let Round {
                     status,
                     stderr,
                     writes,
                     last,
                     unsure,
-                } = race_install(&machine, &path, pause);
+                } = race.run(pause);
                 let text = fs::read_to_string(&path).expect("read the settings");
                 let mut settings: serde_json::Value =
                     serde_json::from_str(&text).expect("the settings are whole JSON");
@@ -488,80 +504,93 @@ fn an_install_racing_a_program_that_replaces_the_settings_never_loses_the_regist
     assert_no_leftovers(&home.files());
 }
 
-/// What one install raced by the other program left behind.
-struct Round {
-    status: std::process::ExitStatus,
-    stderr: String,
-    /// How many times the other program wrote during the install.
-    writes: u64,
-    /// The text the other program wrote last.
-    last: String,
+/// What one run of `babylon` raced by the other program left behind.
+pub(super) struct Round {
+    pub(super) status: std::process::ExitStatus,
+    pub(super) stderr: String,
+    /// How many times the other program wrote during the run.
+    pub(super) writes: u64,
+    /// The text the other program wrote last, or the text the file held
+    /// at the start if it never wrote.
+    pub(super) last: String,
     /// Whether Babylon's rename may have landed between the other program's
     /// read and its write.
-    unsure: bool,
+    pub(super) unsure: bool,
 }
 
-/// Runs `babylon install` on settings at `path` that start as the owner's,
-/// while the other program, `babylon` frozen each time, rewrites them
-/// every `pause` milliseconds until the install ends.
-fn race_install(machine: &Machine, path: &Path, pause: u64) -> Round {
-    let home = &machine.home;
-    replace(path, OWNER);
-    let mut last = OWNER.to_string();
-    let mut child = Started(
-        Command::new(&machine.babylon)
-            .env_clear()
-            .env("HOME", home.path())
-            .current_dir(home.path())
-            .arg("install")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("babylon starts"),
-    );
-    let process = child.0.id();
-    // The file Babylon writes its version to before renaming it over the
-    // settings.
-    let planned = home.join(&format!(".claude/.settings.json.babylon-{process}.tmp"));
-    let mut writes = 0u64;
-    // `kill` returns once the process is marked stopped, but a step the
-    // process had already handed to the operating system may still finish.
-    // Only its rename matters, and that makes `planned` disappear: if it
-    // does so while the other program is at work, the rename may have
-    // landed between that program's read and its write, and this round
-    // cannot say which.
-    let mut unsure = false;
-    let started = Instant::now();
-    let status = loop {
-        // Once this returns the exit status, the process id is no longer
-        // ours, and no more signals are sent.
-        if let Some(status) = child.0.try_wait().expect("check on babylon") {
-            break status;
+/// One `babylon` command and another program, both rewriting one file.
+pub(super) struct Race<'a> {
+    pub(super) machine: &'a Machine,
+    /// The `babylon` command to run.
+    pub(super) args: &'a [&'a str],
+    /// The file both rewrite. It is not a symlink.
+    pub(super) path: &'a Path,
+    /// The other program's edit: the text it read and the number of this
+    /// write, into the text it writes.
+    pub(super) rewrite: &'a dyn Fn(&str, u64) -> String,
+}
+
+impl Race<'_> {
+    /// Runs the command while the other program, `babylon` frozen each
+    /// time, reads the file, edits it and replaces it, every `pause`
+    /// milliseconds until the command ends.
+    pub(super) fn run(&self, pause: u64) -> Round {
+        let home = &self.machine.home;
+        let path = self.path;
+        let mut last = fs::read_to_string(path).expect("read the file");
+        let mut child = Started(
+            Command::new(&self.machine.babylon)
+                .env_clear()
+                .env("HOME", home.path())
+                .current_dir(home.path())
+                .args(self.args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("babylon starts"),
+        );
+        let process = child.0.id();
+        // The file Babylon writes its version to before renaming it over
+        // the real one.
+        let name = path.file_name().expect("a file name").to_string_lossy();
+        let planned = path.with_file_name(format!(".{name}.babylon-{process}.tmp"));
+        let mut writes = 0u64;
+        // `kill` returns once the process is marked stopped, but a step the
+        // process had already handed to the operating system may still
+        // finish. Only its rename matters, and that makes `planned`
+        // disappear: if it does so while the other program is at work, the
+        // rename may have landed between that program's read and its
+        // write, and this round cannot say which.
+        let mut unsure = false;
+        let started = Instant::now();
+        let status = loop {
+            // Once this returns the exit status, the process id is no
+            // longer ours, and no more signals are sent.
+            if let Some(status) = child.0.try_wait().expect("check on babylon") {
+                break status;
+            }
+            assert!(started.elapsed() < DEADLINE, "babylon did not finish");
+            {
+                let _frozen = Frozen::new(process);
+                let was_planned = planned.exists();
+                let read = fs::read_to_string(path).expect("read the file");
+                writes += 1;
+                last = (self.rewrite)(&read, writes);
+                replace(path, &last);
+                unsure |= was_planned && !planned.exists();
+            }
+            std::thread::sleep(Duration::from_millis(pause));
+        };
+        let mut stderr = String::new();
+        let mut pipe = child.0.stderr.take().expect("standard error is piped");
+        pipe.read_to_string(&mut stderr).expect("read it");
+        Round {
+            status,
+            stderr,
+            writes,
+            last,
+            unsure,
         }
-        assert!(started.elapsed() < DEADLINE, "babylon did not finish");
-        {
-            let _frozen = Frozen::new(process);
-            let was_planned = planned.exists();
-            let mut settings: serde_json::Value =
-                serde_json::from_slice(&fs::read(path).expect("read the settings"))
-                    .expect("the settings are whole JSON");
-            writes += 1;
-            settings["otherProgramWrites"] = writes.into();
-            last = serde_json::to_string_pretty(&settings).expect("JSON") + "\n";
-            replace(path, &last);
-            unsure |= was_planned && !planned.exists();
-        }
-        std::thread::sleep(Duration::from_millis(pause));
-    };
-    let mut stderr = String::new();
-    let mut pipe = child.0.stderr.take().expect("standard error is piped");
-    pipe.read_to_string(&mut stderr).expect("read it");
-    Round {
-        status,
-        stderr,
-        writes,
-        last,
-        unsure,
     }
 }

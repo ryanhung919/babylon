@@ -13,15 +13,21 @@
 mod support;
 
 mod basics;
+mod codex;
+mod codex_concurrency;
+mod codex_failures;
 mod concurrency;
 mod damage;
 mod identity;
 mod job;
 mod job_failures;
+mod locked;
 mod project_settings;
 mod refusals;
 mod rollback;
+mod self_test;
 mod settings;
+mod statusline;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,6 +50,9 @@ const RECORD: &str = ".local/state/babylon/install.toml";
 const BACKUP: &str = ".local/state/babylon/claude-settings.backup.json";
 const PREVIOUS: &str = ".local/bin/babylon-previous";
 const SNAPSHOT: &str = ".local/state/babylon/registry-snapshot.toml";
+/// What tells the first build's stand-in `statusline` apart from later
+/// ones (see `support::statusline_stand_in`).
+const FIRST_STATUSLINE: &str = "statusline one";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// What install prints after its result, written by hand: the one command
@@ -55,6 +64,10 @@ const NO_PREVIOUS: &str = "there is no previous release to go back to; if this r
 agent's tools, remove Babylon's managed hook entries with:\n  ~/.local/bin/babylon uninstall\nthat works only \
 while ~/.local/bin/babylon can start; if it cannot, see \"Recovering from a broken Babylon\" in \
 the README\n";
+
+/// What install prints on a machine without Codex, written by hand.
+const NO_CODEX: &str =
+    "Codex is not installed (there is no ~/.codex), so its statusline was not registered\n";
 
 /// What rollback prints after its result, written by hand.
 const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its managed hook entries with:\n  \
@@ -74,7 +87,7 @@ impl Machine {
         let home = Home::new();
         let checkout = home.git_repo("Projects/babylon");
         home.registry(&checkout, "projects_root = \"~/Projects\"\n");
-        let babylon = home.release_build(&checkout, "#!/bin/sh\necho statusline one\n");
+        let babylon = home.release_build(&checkout, FIRST_STATUSLINE);
         Machine {
             home,
             checkout,
@@ -99,6 +112,18 @@ impl Machine {
         self.home
             .run(&self.babylon, ["uninstall"])
             .run_within(DEADLINE)
+    }
+
+    /// The line install prints, after its result, when it found a
+    /// statusline that is not Babylon's and was not told to replace it, as
+    /// on a machine with the owner-shaped settings. Written by hand.
+    fn left_statusline(&self) -> String {
+        format!(
+            "left the statusline in {} as it is, because it is not Babylon's; `babylon install \
+             --replace-statusline` replaces it and keeps a copy for `babylon uninstall` to put \
+             back\n",
+            self.home.join(SETTINGS).display()
+        )
     }
 
     /// The line install prints when it wrote the upkeep job file, written
@@ -226,6 +251,18 @@ fn failed(outcome: Outcome) -> String {
     assert!(outcome.stderr.starts_with("babylon: "), "{outcome:?}");
     assert!(!outcome.stderr.contains("panicked"), "{outcome:?}");
     outcome.stderr
+}
+
+/// Asserts that nothing under `home` was created, removed, changed or
+/// rewritten since `before`. A folder's modification time may have moved:
+/// install and uninstall try each folder they would write in, by making a
+/// file there and removing it again.
+#[track_caller]
+fn assert_unchanged(before: &BTreeMap<PathBuf, Entry>, home: &Home) {
+    assert_eq!(
+        support::changes(before, &home.files()),
+        Vec::<String>::new()
+    );
 }
 
 fn contents(snapshot: &BTreeMap<PathBuf, Entry>, path: &str) -> (String, u32) {

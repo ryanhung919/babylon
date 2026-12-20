@@ -2,6 +2,7 @@
 
 use std::fs;
 
+use super::NO_CODEX;
 use super::{
     BACKUP, DEADLINE, Machine, NO_PREVIOUS, OWNER, PREVIOUS, RECORD, ROLL_BACK, SNAPSHOT,
     STILL_BLOCKED, assert_no_objection, break_registry, failed, ok, printed_command,
@@ -268,7 +269,10 @@ fn a_release_left_active_under_another_releases_record_trusts_no_tagged_state() 
     home.registry(&machine.checkout, "projects_root = \"~/Projects\"\n");
     assert_eq!(
         ok(machine.install()),
-        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {second}\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     assert_eq!(without_nonce(&home.read(RECORD)), machine.record(&second));
     assert_ne!(nonce_of(&home.read(RECORD)), nonce_of(&first_record));
@@ -291,7 +295,10 @@ fn a_release_folder_left_by_a_killed_install_is_removed_by_the_next_install() {
 
     assert_eq!(
         ok(machine.install()),
-        format!("installed babylon 0.1.0 as release {release}\n{NO_PREVIOUS}")
+        format!(
+            "installed babylon 0.1.0 as release {release}\n{}{NO_CODEX}{NO_PREVIOUS}",
+            machine.left_statusline()
+        )
     );
 
     assert_eq!(machine.releases(), [release]);
@@ -329,7 +336,10 @@ fn a_current_release_that_does_not_start_never_becomes_the_previous_release() {
     let fixed = machine.release_at(".local/bin/babylon");
     assert_eq!(
         outcome.stdout,
-        format!("installed babylon 0.1.0 as release {fixed}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {fixed}\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     assert_eq!(machine.release_at(PREVIOUS), good);
     let mut all = vec![good.clone(), broken, fixed.clone()];
@@ -338,7 +348,10 @@ fn a_current_release_that_does_not_start_never_becomes_the_previous_release() {
     // The next install has nothing else to do, and removes the broken one.
     assert_eq!(
         ok(machine.install()),
-        format!("installed babylon 0.1.0 as release {fixed}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {fixed}\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     let mut kept = vec![good.clone(), fixed];
     kept.sort();

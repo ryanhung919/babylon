@@ -25,4 +25,5 @@ plugin names and the other tool's hook script.
 hand: Babylon's group is added at the end of `PreToolUse` and of
 `SessionStart`, and nothing else differs. The command in it is the
 managed command string, `~/.local/bin/babylon hook`, which is the same on
-every machine.
+every machine. The `statusLine` is not Babylon's, and install was not given
+`--replace-statusline`, so it stays.

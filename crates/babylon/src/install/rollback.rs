@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::layout::{Layout, Standing};
-use super::{BINARIES, PREVIOUS, RECOVER_BY_UNINSTALL, RELEASE_RECORD};
+use super::{BABYLON, BINARIES, PREVIOUS, RECOVER_BY_UNINSTALL, RELEASE_RECORD};
 use crate::checkout::{self, InstallationId};
 use crate::files::{self, Lock};
 use crate::projects::{self, FirstSnapshot, Roots};
@@ -76,7 +76,7 @@ pub fn rollback(home: &Path) -> Result<String, String> {
 /// not to be installed again as it is. A rollback that moves nothing keeps
 /// what is there.
 fn rollback_provenance(home: &Path, layout: &Layout, release: &str) -> checkout::Provenance {
-    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    let active = layout.release_at(BABYLON).ok().flatten();
     let folder = layout.releases.join(release);
     checkout::Provenance {
         commit: checkout::recorded_provenance_in(&folder.join(RELEASE_RECORD)).commit,

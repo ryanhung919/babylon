@@ -8,7 +8,7 @@ The workspace has two members: `crates/babylon`, which builds the `babylon` bina
 ## Consequences
 
 - Neither crate depends on the other, so a broken harness build cannot break the statusline.
-- A core crate is extracted when a second crate actually needs the same code, not before.
+- A core crate is extracted when a second crate actually needs the same code, not before. That happened with ADR 0020: `crates/core` builds the library `babylon-core`, which both binaries use and which depends on neither, nor on anything outside the standard library.
 - Shared dependency versions and lint settings live in the workspace manifest.
 
 ## Amended by ADR 0020

@@ -7,12 +7,14 @@
 //! repository that is neither directly under the root nor listed (to find
 //! symlinks leading to it). It reads no manifest for a description and never
 //! runs git. Worktree membership comes from the git common directory, read
-//! from the `.git` folder or file on disk (ADR 0010).
+//! from the `.git` folder or file on disk by `babylon-core` (ADR 0010).
 
 use std::cell::OnceCell;
 use std::fs;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+
+use babylon_core::{Worktree, real_path, worktree_at, worktrees_above};
+pub use babylon_core::{WorktreeKind, main_checkout_of};
 
 use super::snapshot::{self, Source, Use};
 use super::{Roots, manifest};
@@ -76,25 +78,6 @@ pub struct Membership {
     pub kind: WorktreeKind,
 }
 
-#[derive(Clone, Copy)]
-pub enum WorktreeKind {
-    /// The repository's own folder, holding the `.git` folder.
-    Main,
-    /// A worktree made with `git worktree add`, holding a `.git` file that
-    /// points back at the repository.
-    Linked,
-}
-
-/// A git worktree found on disk.
-struct Worktree {
-    root: PathBuf,
-    /// The repository's common directory, with symlinks resolved. Every
-    /// worktree of one repository has the same one, so it identifies the
-    /// repository.
-    common_dir: PathBuf,
-    kind: WorktreeKind,
-}
-
 impl Resolver {
     /// Reads the registry from the Babylon checkout. `snapshot` says
     /// whether a compatible snapshot may stand in for a live registry that
@@ -140,10 +123,7 @@ impl Resolver {
         let path = &resolution.path;
         path.starts_with(&self.checkout)
             || self.checkout_common_dir.as_ref().is_some_and(|common_dir| {
-                path.ancestors()
-                    .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-                    .filter_map(worktree_at)
-                    .any(|worktree| &worktree.common_dir == common_dir)
+                worktrees_above(path).any(|worktree| &worktree.common_dir == common_dir)
             })
     }
 
@@ -151,16 +131,11 @@ impl Resolver {
     /// from this process's working directory. The path need not exist.
     pub fn resolve(&self, path: &Path) -> Resolution {
         let path = real_path(path);
-        // `ancestors` yields the path itself, then its parent, and so on up
-        // to `/`. The nearest worktree that belongs to a project answers. A
-        // nearer repository that is no project (a submodule, a nested
-        // `git init`, a broken `.git`) is passed over, so a path inside a
-        // project is never left out of it (ADR 0010: over-approximate).
-        let project = path
-            .ancestors()
-            .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-            .filter_map(worktree_at)
-            .find_map(|worktree| self.project_of(worktree));
+        // The nearest worktree that belongs to a project answers. A nearer
+        // repository that is no project (a submodule, a nested `git init`,
+        // a broken `.git`) is passed over, so a path inside a project is
+        // never left out of it (ADR 0010: over-approximate).
+        let project = worktrees_above(&path).find_map(|worktree| self.project_of(worktree));
         let greenfield = self.greenfield_of(&path);
         Resolution {
             path,
@@ -271,111 +246,6 @@ impl Resolver {
         }
         Some(child)
     }
-}
-
-/// The main checkout of the git repository `path` is in: the folder that
-/// holds the repository's own `.git` folder, even when `path` is inside a
-/// linked worktree somewhere else. `None` when `path` is in no repository,
-/// or in one with no main checkout to name (a bare repository).
-pub fn main_checkout_of(path: &Path) -> Option<PathBuf> {
-    let worktree = real_path(path)
-        .ancestors()
-        .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-        .find_map(worktree_at)?;
-    match worktree.kind {
-        WorktreeKind::Main => Some(worktree.root),
-        // A linked worktree's common directory is the main checkout's
-        // `.git` folder.
-        WorktreeKind::Linked => (worktree.common_dir.file_name()? == ".git")
-            .then(|| worktree.common_dir.parent().map(Path::to_path_buf))
-            .flatten(),
-    }
-}
-
-/// The worktree whose top folder is `folder`, if `folder` holds a usable
-/// `.git` folder or file.
-fn worktree_at(folder: &Path) -> Option<Worktree> {
-    let dot_git = folder.join(".git");
-    let metadata = fs::metadata(&dot_git).ok()?;
-    if metadata.is_dir() {
-        return Some(Worktree {
-            root: folder.to_path_buf(),
-            common_dir: fs::canonicalize(&dot_git).ok()?,
-            kind: WorktreeKind::Main,
-        });
-    }
-    // A `.git` file reads `gitdir: <path>`, the path relative to the folder
-    // holding the file when it is not absolute.
-    let text = read_short_file(&dot_git)?;
-    let git_dir = folder.join(text.strip_prefix("gitdir:")?.trim());
-    // A linked worktree's git directory has a `commondir` file naming the
-    // repository's shared one, relative to the git directory. Without it
-    // (a submodule, or `git init --separate-git-dir`) the git directory is
-    // the repository's own and this folder is its main checkout.
-    let commondir = git_dir.join("commondir");
-    if fs::symlink_metadata(&commondir).is_err() {
-        return Some(Worktree {
-            root: folder.to_path_buf(),
-            common_dir: fs::canonicalize(&git_dir).ok()?,
-            kind: WorktreeKind::Main,
-        });
-    }
-    let common = read_short_file(&commondir)?;
-    Some(Worktree {
-        root: folder.to_path_buf(),
-        common_dir: fs::canonicalize(git_dir.join(common.trim())).ok()?,
-        kind: WorktreeKind::Linked,
-    })
-}
-
-/// The longest `.git` or `commondir` file read: each holds one path on one
-/// line, and paths are far shorter than this.
-const SHORT_FILE_LIMIT: u64 = 16 * 1024;
-
-/// Reads a file holding one short line of text. `None` when it is not a
-/// regular file (a named pipe would wait for a writer for ever, and a
-/// device such as `/dev/zero` never ends), is longer than
-/// [`SHORT_FILE_LIMIT`], or is not UTF-8.
-fn read_short_file(path: &Path) -> Option<String> {
-    // `fs::metadata` follows symlinks, so this checks what the file really
-    // is, not the link to it.
-    if !fs::metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    // `take` stops reading after the limit; one byte more than the limit
-    // tells a file that is too long from one that fits exactly.
-    fs::File::open(path)
-        .ok()?
-        .take(SHORT_FILE_LIMIT + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= SHORT_FILE_LIMIT).then_some(text)
-}
-
-/// `path` with symlinks resolved, even when its last parts do not exist
-/// yet: the longest part that exists is resolved, and the rest is added
-/// back with `.` dropped and `..` taking off the part before it. Two
-/// spellings of one place (through a symlink, relative, or in another case
-/// on a volume that ignores case) come out the same.
-fn real_path(path: &Path) -> PathBuf {
-    let parts: Vec<Component> = path.components().collect();
-    for split in (1..=parts.len()).rev() {
-        let head: PathBuf = parts[..split].iter().collect();
-        if let Ok(mut real) = fs::canonicalize(&head) {
-            for part in &parts[split..] {
-                match part {
-                    Component::ParentDir => {
-                        real.pop();
-                    }
-                    Component::Normal(name) => real.push(name),
-                    Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-                }
-            }
-            return real;
-        }
-    }
-    path.to_path_buf()
 }
 
 #[cfg(test)]

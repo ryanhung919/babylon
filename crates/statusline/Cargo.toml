@@ -1,9 +1,18 @@
 [package]
 name = "statusline"
-description = "Babylon's statusline binary for Claude Code."
+description = "Babylon's statusline binary for Claude Code and Codex."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+# Reads the git layout of Codex's working directory, from which the
+# statusline names its repository and linked worktree, and holds the names
+# Codex finds the statusline by (ADR 0020).
+babylon-core.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
 
 [lints]
 workspace = true

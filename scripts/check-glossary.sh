@@ -30,8 +30,10 @@ exempt() {
 # The reason is the third argument: it is documentation, not used.
 exempt 'Babylon hook' '`babylon hook[^`]*`|/babylon hook|^babylon hook:|"babylon hook[ :"]|babylon hook"' \
     'the `babylon hook` command as code: in backticks, at the end of a path, as the prefix of its messages on stderr, and at the start or end of a string literal (a command line, or a message about the command). Elsewhere the phrase is prose, in either case, and is caught'
-exempt 'Workspace' 'workspace = true' \
-    "Cargo's workspace inheritance in Cargo.toml"
+exempt 'Workspace' 'workspace = true|"workspace"|"Workspace"|":workspace"|workspace\.[a-z_]+|\.workspace' \
+    "Cargo's workspace inheritance in Cargo.toml, and the providers' own telemetry fields: Claude Code's and Codex's \`workspace\` objects and Codex's \"Workspace\" permission profile"
+exempt 'Reset' '[Rr]eset times?' \
+    "a quota's reset time in the statusline, the providers' \`resets_at\`"
 exempt 'home' '.*' 'the home directory and $HOME, which every path is built from'
 exempt 'read' '.*' 'reading files and standard input'
 exempt 'session' '.*' "a Claude Code session, the provider's own word, as in SessionStart"

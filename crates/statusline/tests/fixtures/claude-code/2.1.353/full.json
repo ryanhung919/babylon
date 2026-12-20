@@ -1,0 +1,82 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000000",
+  "transcript_path": "/Users/owner/.claude/projects/-private-tmp-claude-501-s-243905512522-scratchpad-cap-repos-capture-folder/00000000-0000-4000-8000-000000000000.jsonl",
+  "cwd": "/Users/owner/Projects/capture-folder",
+  "scratchpad_dir": "/private/tmp/claude-501/s/517916899725/scratchpad",
+  "prompt_id": "00000000-0000-4000-8000-000000000000",
+  "effort": {
+    "level": "medium"
+  },
+  "session_name": "capture",
+  "model": {
+    "id": "claude-opus-5-5",
+    "display_name": "Opus 5.5"
+  },
+  "workspace": {
+    "current_dir": "/Users/owner/Projects/capture-folder",
+    "project_dir": "/Users/owner/Projects/capture-folder",
+    "added_dirs": [
+      "/Users/owner/Obsidian/Grimoire"
+    ],
+    "repo": {
+      "host": "github.com",
+      "owner": "example",
+      "name": "capture-remote"
+    }
+  },
+  "version": "2.1.353",
+  "output_style": {
+    "name": "Concise"
+  },
+  "cost": {
+    "total_cost_usd": 0.34867879999999996,
+    "total_duration_ms": 51457,
+    "total_api_duration_ms": 2423,
+    "total_lines_added": 0,
+    "total_lines_removed": 0
+  },
+  "context_window": {
+    "total_input_tokens": 43544,
+    "total_output_tokens": 4,
+    "context_window_size": 1000000,
+    "current_usage": {
+      "input_tokens": 2,
+      "output_tokens": 4,
+      "cache_creation_input_tokens": 43542,
+      "cache_read_input_tokens": 0
+    },
+    "used_percentage": 11,
+    "remaining_percentage": 89
+  },
+  "exceeds_200k_tokens": false,
+  "prompt_cache": {
+    "warm": true,
+    "caching_observed": true,
+    "ttl": "1h",
+    "expires_at": 1797750255,
+    "requests": 1,
+    "misses": 0,
+    "expected_rebuilds": 0,
+    "hit_ratio": 0,
+    "cache_write_tokens": 43542,
+    "miss_recache_tokens": 0,
+    "last_miss_at": null,
+    "last_miss_cause": null,
+    "miss_causes": {},
+    "recache_tokens_if_cold": 43544
+  },
+  "fast_mode": false,
+  "thinking": {
+    "enabled": true
+  },
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 15,
+      "resets_at": 1797755400
+    },
+    "seven_day": {
+      "used_percentage": 43,
+      "resets_at": 1798156800
+    }
+  }
+}

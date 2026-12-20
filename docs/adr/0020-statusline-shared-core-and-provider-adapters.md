@@ -8,7 +8,7 @@ The statusline serves Claude Code and Codex, and later providers the owner adds.
 So what the statusline shows, and every rule for showing it, is written once and shared. What touches a provider is a thin adapter.
 
 - **One `statusline` binary, one subcommand per provider.** `statusline claude` renders once and exits. `statusline codex` serves Codex's reads until Codex closes its standard input. The provider is named on the command line, never guessed from the input.
-- **The shared core is in the `statusline` crate.** The *readout* holds the values one render shows, each of them possibly unknown. The presentation rules turn a readout, the time and the local timezone offset into two lines of tokens, each with its tone (default, warning, critical) and its place in the drop order: layout, thresholds, rounding, placeholders, stale quotas, reset times and the stripping of control characters. Every provider shows the same lines by the same rules.
+- **The shared core is in the `statusline` crate.** The *readout* holds the values one render shows, each of them possibly unknown. The presentation rules turn a readout, the time and the local timezone into two lines of tokens, each with its tone (default, warning, critical) and its place in the drop order: layout, thresholds, rounding, placeholders, stale quotas, reset times and the stripping of control characters. Every provider shows the same lines by the same rules.
 - **An adapter has three parts:** it reads the provider's native telemetry into a readout, carries the provider's transport, and hands the lines to an emitter.
 - **Emitters belong to an output medium, not to a provider.** The text emitter writes ANSI text fitted to a width; any provider that runs a command and shows its output uses it, so such a provider needs only a parser. The Codex emitter writes the UI tree.
 - **No trait.** The adapters are modules of the same shape. A trait waits until a third provider shows that the shapes agree (ADR 0011).
@@ -31,5 +31,5 @@ The shared core changes only when a provider reports a value no other does.
 - ADR 0011 is amended for the statusline only: Codex gets an adapter and an install path here. Hooks stay Claude-only until a separate decision for epics 3 to 5.
 - ADR 0013 is amended: a third crate, `babylon-core`, holds what both binaries share. `statusline` still does not depend on `babylon`, so a broken harness build cannot break the statusline.
 - ADR 0008 is amended: install writes `~/.codex/config.toml`, for the statusline only, with the same text-preserving, race-checked edit it uses for Claude's settings.
-- ADR 0017's gate applies to a Claude render and to a Codex read, with the same 10 MB peak-memory cap.
+- ADR 0017's gate applies to a Claude render and to a Codex read on instructions and peak memory, with the same 10 MB peak-memory cap; their wall-clock time is reported with the load average, not gated.
 - Babylon's tool appears in Codex's MCP inventory. Whether the model can see it, and what that costs in tokens, is verified before the Codex adapter is built.

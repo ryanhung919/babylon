@@ -96,6 +96,12 @@ case \"$line\" in
   *) echo 'cannot read the payload' >&2; exit 2 ;;
 esac";
 
+/// A stand-in `statusline` that answers the statusline self-test as the
+/// real one does, for both providers. Written by hand; the builds in
+/// `tests/` use the same file.
+pub const ANSWERS_AS_A_STATUSLINE_SHOULD: &str =
+    include_str!("../tests/fixtures/statusline-stand-in.sh");
+
 /// Writes `bytes` to `path` as an executable file.
 pub fn executable(path: &Path, bytes: &[u8]) {
     if let Some(parent) = path.parent() {

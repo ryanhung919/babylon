@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    BACKUP, COMMAND, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, break_registry, failed, ok,
+    BACKUP, COMMAND, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, assert_unchanged,
+    break_registry, failed, ok,
 };
 use crate::support::Home;
 
@@ -142,7 +143,7 @@ fn uninstall_refuses_with_nothing_changed_when_a_projects_settings_cannot_be_edi
         "{stderr}"
     );
     assert!(stderr.ends_with(ending), "{stderr}");
-    assert_eq!(home.files(), before);
+    assert_unchanged(&before, home);
 
     // Read-only, with the entry in it.
     home.write(
@@ -159,7 +160,7 @@ fn uninstall_refuses_with_nothing_changed_when_a_projects_settings_cannot_be_edi
             path = damaged.display()
         )
     );
-    assert_eq!(home.files(), before);
+    assert_unchanged(&before, home);
 
     // Put right, both files are edited and uninstall goes through.
     home.set_mode("Projects/zeta/.claude/settings.local.json", 0o644);

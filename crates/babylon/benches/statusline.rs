@@ -1,0 +1,566 @@
+//! The performance gate for the statusline (ADR 0017, ADR 0020), run by
+//! `just bench` and, for the work-done half, by `just install`.
+//!
+//! A Cargo *benchmark* with its own `main` (`harness = false` in
+//! `Cargo.toml`), like `benches/hook.rs`. It runs the release `statusline`
+//! binary it is given in a temporary home, the way each provider starts it:
+//! an empty environment but for `HOME`, and no `TZ`, so the local time zone
+//! is looked up as on the owner's machine (`/etc/localtime`).
+//!
+//! Two cases are measured:
+//!
+//! - **A Claude Code render:** one `statusline claude` process with Claude
+//!   Code's recorded full payload on standard input and `COLUMNS=120`. Its
+//!   output must name the payload's model.
+//! - **A Codex read:** one `resources/read` of the footer. A
+//!   `statusline codex` process lives as long as the Codex session and
+//!   serves a read about once a second, so its start is not what a read
+//!   costs. Two processes are measured: one given the handshake and the tool
+//!   listing alone, and one given the same and then [`READS`] reads of
+//!   Codex's recorded full snapshot. A read costs the difference in
+//!   instructions, shared out among the reads. Its peak memory is that of
+//!   the process after the reads. The snapshot's working directory is a
+//!   checkout in the temporary home, so each read looks at git's files as in
+//!   a real thread.
+//!
+//! Before the Codex runs are measured, one server is talked to as Codex
+//! talks to it, over pipes, each request's reply waited for before the
+//! next is sent: the measured runs read their requests from a file, which
+//! a server that answers only once its input has ended would also pass.
+//! Every run has a deadline, so a statusline that hangs fails the
+//! benchmark instead of stopping it.
+//!
+//! Each case is gated on work done alone, instructions executed and peak
+//! memory, against `benches/statusline-baseline.toml`: the smallest of
+//! several runs under `/usr/bin/time -l` may grow by 10%, and peak memory
+//! never past 10 MB. Wall-clock time is measured and printed with the load
+//! average, never gated.
+//!
+//! Usage (the `justfile` supplies this):
+//!
+//! ```text
+//! cargo bench -p babylon --bench statusline -- <full|work|record> --binary <path>
+//! ```
+//!
+//! `full` gates the work and prints the times, `work` gates the work only,
+//! and `record` measures everything and rewrites the baseline file.
+
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Output, Stdio};
+use std::time::{Duration, Instant};
+
+// Shared with `benches/hook.rs`, which uses the parts for the hook.
+#[allow(dead_code)]
+mod perf_gate;
+
+use babylon_core::codex::STATUSLINE_RESOURCE as FOOTER;
+use perf_gate::deadline::{RUN_DEADLINE, Server, output_within, status_within};
+use perf_gate::harness::{
+    self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
+};
+use perf_gate::{StatuslineBaseline, Usage, WorkBaseline};
+use serde_json::{Value, json};
+
+/// How many reads the Codex process serves in the run the cost of a read
+/// is taken from.
+const READS: u64 = 200;
+
+/// How long a Codex server has to answer a request: the deadline Codex
+/// gives a read, 5 seconds.
+const READ_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Claude Code renders, and Codex reads, timed.
+const TIMED_RUNS: usize = 300;
+
+/// Runs and reads made first and thrown away, so the first timed one does
+/// not pay for the operating system reading the binary in.
+const WARMUP_RUNS: usize = 20;
+
+/// The width of the terminal Claude Code reports to the statusline.
+const COLUMNS: &str = "120";
+
+/// The payload and snapshot recorded from each provider, the full ones,
+/// from the statusline's own fixtures.
+const CLAUDE_FULL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../statusline/tests/fixtures/claude-code/2.1.353/full.json"
+));
+const CODEX_FULL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../statusline/tests/fixtures/codex/0.179.0/full.json"
+));
+
+/// The requests Codex sends before reading that are answered: discovery,
+/// `initialize` and the tool listing. The `initialized` notification
+/// between them gets no reply.
+const HANDSHAKE_REPLIES: u64 = 3;
+
+/// The committed baseline file.
+const BASELINE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/benches/statusline-baseline.toml"
+);
+
+fn main() -> ExitCode {
+    harness::main("statusline", "statusline", run)
+}
+
+/// Takes the measurements and reports. `Ok(true)` means the gate passed.
+fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
+    let baseline = harness::start(mode, binary, BASELINE, StatuslineBaseline::parse)?;
+
+    let fixture = Fixture::new(binary)?;
+    println!("`statusline` performance, {}\n", binary.display());
+
+    let claude = fixture.measure_claude()?;
+    fixture.talk(1)?;
+    let codex = fixture.measure_codex()?;
+    report_work(&claude, &codex);
+
+    if matches!(mode, Mode::Full | Mode::Record) {
+        let claude_ms = fixture.time_claude()?;
+        let codex_ms = fixture.time_codex()?;
+        report_time(&claude_ms, &codex_ms, &perf_gate::load_average());
+    }
+
+    let Some(baseline) = baseline else {
+        let recorded = StatuslineBaseline {
+            claude: gated(claude.usage()),
+            codex: gated(codex.usage()),
+        };
+        harness::record(BASELINE, &recorded.render())?;
+        return Ok(true);
+    };
+
+    let remeasured = |case: &str| {
+        println!(
+            "\n{case}: the first attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)"
+        );
+        harness::wait_to_remeasure();
+    };
+    let claude_verdict =
+        perf_gate::judge_work_with_remeasure(&baseline.claude, &claude.usage(), || {
+            remeasured("Claude Code render");
+            Ok(fixture.measure_claude()?.usage())
+        })?;
+    let codex_verdict =
+        perf_gate::judge_work_with_remeasure(&baseline.codex, &codex.usage(), || {
+            remeasured("Codex read");
+            Ok(fixture.measure_codex()?.usage())
+        })?;
+
+    println!("\nPerformance gate against the committed baseline (a regression beyond 10% fails)");
+    let mut passed = true;
+    for (case, verdict) in [
+        ("Claude Code render", &claude_verdict),
+        ("Codex read", &codex_verdict),
+    ] {
+        let attempt = if verdict.remeasured {
+            ", on the second attempt"
+        } else {
+            ""
+        };
+        println!("  {case}{attempt}");
+        for outcome in &verdict.outcomes {
+            let label = if outcome.passed { "pass" } else { "FAIL" };
+            println!("    {label}  {:<13} {}", outcome.name, outcome.detail);
+            passed &= outcome.passed;
+        }
+    }
+    harness::report_result(passed, false);
+    Ok(passed)
+}
+
+// The temporary home.
+
+/// A temporary home directory, deleted when the run ends, holding a
+/// checkout for the Codex snapshot's working directory and the input each
+/// case is given.
+struct Fixture {
+    home: PathBuf,
+    /// The `statusline` binary measured.
+    binary: PathBuf,
+    /// Claude Code's full payload.
+    claude_payload: PathBuf,
+    /// What Codex sends before its first read.
+    codex_handshake: PathBuf,
+    /// The handshake, then [`READS`] reads of the footer.
+    codex_reads: PathBuf,
+    /// One read request, without its ID, for the timed reads.
+    read_params: Value,
+    /// The model each provider's fixture names, which a render must show.
+    claude_model: String,
+    codex_model: String,
+}
+
+impl Fixture {
+    fn new(binary: &Path) -> Result<Fixture, String> {
+        // A fixed place, not `std::env::temp_dir()`: the snapshot carries a
+        // path under it, so a longer or shorter home would shift the
+        // instruction count a little with the machine's `TMPDIR`.
+        let home =
+            Path::new("/tmp").join(format!("babylon-statusline-bench-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home)
+            .map_err(|error| format!("cannot create {}: {error}", home.display()))?;
+        // /tmp is a symlink on macOS (to /private/tmp); use the real path.
+        let home = home.canonicalize().map_err(|error| error.to_string())?;
+
+        // A checkout written by hand, as git leaves one, for the snapshot's
+        // working directory.
+        let checkout = home.join("Projects/Tower");
+        let mut snapshot: Value =
+            serde_json::from_str(CODEX_FULL).map_err(|error| error.to_string())?;
+        snapshot["thread"]["workspace"]["cwd"] = checkout.display().to_string().into();
+        let read_params = json!({
+            "uri": FOOTER,
+            "_meta": {"com.openai/codex-statusline-state": snapshot}
+        });
+
+        // From here the guard's `Drop` removes the folder, whatever fails.
+        let fixture = Fixture {
+            binary: binary.to_path_buf(),
+            claude_payload: home.join("claude-full.json"),
+            codex_handshake: home.join("codex-handshake.jsonl"),
+            codex_reads: home.join("codex-reads.jsonl"),
+            read_params,
+            claude_model: model_of(CLAUDE_FULL, &["model", "display_name"])?,
+            codex_model: model_of(CODEX_FULL, &["thread", "model", "display_name"])?,
+            home,
+        };
+        write(&checkout.join(".git/HEAD"), "ref: refs/heads/main\n")?;
+        write(&fixture.claude_payload, CLAUDE_FULL)?;
+        let handshake = handshake_lines();
+        write(&fixture.codex_handshake, &handshake)?;
+        let reads: String = (0..READS)
+            .map(|n| format!("{}\n", fixture.read_request(HANDSHAKE_REPLIES + n)))
+            .collect();
+        write(&fixture.codex_reads, &format!("{handshake}{reads}"))?;
+        Ok(fixture)
+    }
+
+    /// A read of the footer with the snapshot, as request `id`.
+    fn read_request(&self, id: u64) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "resources/read", "params": self.read_params})
+    }
+
+    /// `statusline <provider>` as the provider starts it: an empty
+    /// environment but for `HOME` (and, for Claude Code, the width), run
+    /// under `/usr/bin/time -l` when `under_time` is set.
+    fn command(&self, provider: &str, under_time: bool) -> Command {
+        let mut command = if under_time {
+            let mut time = Command::new("/usr/bin/time");
+            time.arg("-l").arg(&self.binary);
+            time
+        } else {
+            Command::new(&self.binary)
+        };
+        command
+            .arg(provider)
+            .env_clear()
+            .env("HOME", &self.home)
+            .current_dir(&self.home);
+        if provider == "claude" {
+            command.env("COLUMNS", COLUMNS);
+        }
+        command
+    }
+
+    /// [`WORK_RUNS`] renders of the full payload.
+    fn measure_claude(&self) -> Result<Work, String> {
+        self.measure_work(|| {
+            let output = self.run_on("claude", &self.claude_payload)?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            if !stdout.contains(&self.claude_model) {
+                return Err(format!(
+                    "statusline claude printed `{stdout}`, which does not name the payload's \
+                     model `{}`, so it did not render the path being measured",
+                    self.claude_model
+                ));
+            }
+            Ok(output)
+        })
+    }
+
+    /// [`WORK_RUNS`] runs each of a Codex server given the handshake alone
+    /// and one given the handshake and [`READS`] reads.
+    fn measure_codex(&self) -> Result<CodexWork, String> {
+        let handshake = self.measure_work(|| self.serve(&self.codex_handshake, 0))?;
+        let reads = self.measure_work(|| self.serve(&self.codex_reads, READS))?;
+        Ok(CodexWork { handshake, reads })
+    }
+
+    /// One `statusline codex` server given `input`, checked to have
+    /// answered the handshake and `reads` reads, each naming the model.
+    fn serve(&self, input: &Path, reads: u64) -> Result<Output, String> {
+        let output = self.run_on("codex", input)?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let replies: Vec<&str> = stdout.lines().collect();
+        let expected = HANDSHAKE_REPLIES + reads;
+        if replies.len() as u64 != expected {
+            return Err(format!(
+                "statusline codex gave {} replies to {expected} requests:\n{stdout}",
+                replies.len()
+            ));
+        }
+        for reply in &replies[HANDSHAKE_REPLIES as usize..] {
+            check_read(reply, &self.codex_model)?;
+        }
+        Ok(output)
+    }
+
+    /// One run of `statusline <provider>` under `/usr/bin/time -l` with
+    /// `input` on standard input, which must exit with status 0 within
+    /// [`RUN_DEADLINE`].
+    fn run_on(&self, provider: &str, input: &Path) -> Result<Output, String> {
+        let input = File::open(input).map_err(|error| error.to_string())?;
+        let output = output_within(
+            self.command(provider, true).stdin(Stdio::from(input)),
+            RUN_DEADLINE,
+        )?;
+        if !output.status.success() {
+            return Err(format!(
+                "statusline {provider} exited with {}:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Ok(output)
+    }
+
+    /// Runs `once` [`WORK_RUNS`] times and reads each run's counters.
+    fn measure_work(&self, once: impl Fn() -> Result<Output, String>) -> Result<Work, String> {
+        Work::of_runs(|| {
+            let output = once()?;
+            perf_gate::parse_time_output(&String::from_utf8_lossy(&output.stderr))
+        })
+    }
+
+    /// The wall-clock time of [`TIMED_RUNS`] Claude Code renders, each its
+    /// own process, sorted, in milliseconds.
+    fn time_claude(&self) -> Result<Vec<f64>, String> {
+        let once = || -> Result<f64, String> {
+            let payload = File::open(&self.claude_payload).map_err(|error| error.to_string())?;
+            let mut command = self.command("claude", false);
+            command
+                .stdin(Stdio::from(payload))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let start = Instant::now();
+            let status = status_within(&mut command, RUN_DEADLINE)?;
+            let elapsed = start.elapsed();
+            if !status.success() {
+                return Err(format!("statusline claude exited with {status}"));
+            }
+            Ok(elapsed.as_secs_f64() * 1000.0)
+        };
+        for _ in 0..WARMUP_RUNS {
+            once()?;
+        }
+        let mut times = (0..TIMED_RUNS)
+            .map(|_| once())
+            .collect::<Result<Vec<_>, _>>()?;
+        times.sort_unstable_by(f64::total_cmp);
+        Ok(times)
+    }
+
+    /// The wall-clock time of [`TIMED_RUNS`] reads served by one
+    /// `statusline codex` process, after [`WARMUP_RUNS`] thrown away.
+    /// Sorted, in milliseconds.
+    fn time_codex(&self) -> Result<Vec<f64>, String> {
+        let mut times = self.talk(WARMUP_RUNS + TIMED_RUNS)?.split_off(WARMUP_RUNS);
+        times.sort_unstable_by(f64::total_cmp);
+        Ok(times)
+    }
+
+    /// Talks to one `statusline codex` server over pipes, as Codex does:
+    /// the handshake, then `reads` reads of the footer, each request's
+    /// reply waited for at most [`READ_DEADLINE`] before the next is sent,
+    /// then the end of its input, after which it must exit with status 0.
+    /// Each read's time, from writing the request to reading the whole
+    /// reply, in milliseconds, in order.
+    fn talk(&self, reads: usize) -> Result<Vec<f64>, String> {
+        let mut server = Server::start(&mut self.command("codex", false))
+            .map_err(|error| format!("statusline codex: {error}"))?;
+        let ask = |server: &mut Server, method: &str, request: &str| {
+            server
+                .ask(request, READ_DEADLINE)
+                .map_err(|error| format!("statusline codex, sent `{method}`: {error}"))
+        };
+        for message in handshake() {
+            let method = message["method"].as_str().unwrap_or_default();
+            if message.get("id").is_some() {
+                ask(&mut server, method, &message.to_string())?;
+            } else {
+                server
+                    .tell(&message.to_string())
+                    .map_err(|error| format!("statusline codex, sent `{method}`: {error}"))?;
+            }
+        }
+        let mut times = Vec::with_capacity(reads);
+        for n in 0..reads {
+            let request = self.read_request(HANDSHAKE_REPLIES + n as u64).to_string();
+            let start = Instant::now();
+            let reply = ask(&mut server, "resources/read", &request)?;
+            let elapsed = start.elapsed();
+            check_read(&reply, &self.codex_model)?;
+            times.push(elapsed.as_secs_f64() * 1000.0);
+        }
+        let status = server
+            .finish(READ_DEADLINE)
+            .map_err(|error| format!("statusline codex: {error}"))?;
+        if !status.success() {
+            return Err(format!("statusline codex exited with {status}"));
+        }
+        Ok(times)
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.home);
+    }
+}
+
+/// What Codex sends a statusline server before its first read:
+/// discovery, the handshake and the tool listing.
+fn handshake() -> [Value; 4] {
+    [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "codex-mcp-client", "version": "0.179.0"}
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    ]
+}
+
+/// [`handshake`], one JSON-RPC message per line.
+fn handshake_lines() -> String {
+    handshake()
+        .iter()
+        .map(|message| format!("{message}\n"))
+        .collect()
+}
+
+/// Fails unless `reply` is a read's result naming `model`: a reply that
+/// does not is an error or a placeholder, not the path being measured.
+fn check_read(reply: &str, model: &str) -> Result<(), String> {
+    let parsed: Option<Value> = serde_json::from_str(reply).ok();
+    let text = parsed
+        .as_ref()
+        .and_then(|reply| reply["result"]["contents"][0]["text"].as_str());
+    match text {
+        Some(text) if text.contains(model) => Ok(()),
+        _ => Err(format!(
+            "statusline codex answered a read with `{}`, which is not a tree naming the \
+             snapshot's model `{model}`, so it did not render the path being measured",
+            reply.trim_end()
+        )),
+    }
+}
+
+/// The model's display name at `path` in a recorded fixture.
+fn model_of(fixture: &str, path: &[&str]) -> Result<String, String> {
+    let value: Value = serde_json::from_str(fixture).map_err(|error| error.to_string())?;
+    path.iter()
+        .fold(&value, |value, key| &value[key])
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("the fixture names no model at {}", path.join(".")))
+}
+
+// Work done.
+
+/// A case's work as a baseline records it.
+fn gated(usage: Usage) -> WorkBaseline {
+    WorkBaseline {
+        instructions: usage.instructions,
+        peak_memory: usage.peak_memory,
+    }
+}
+
+/// The two Codex servers measured: one that served the handshake alone and
+/// one that also served [`READS`] reads.
+struct CodexWork {
+    handshake: Work,
+    reads: Work,
+}
+
+impl CodexWork {
+    /// What is gated: the instructions of one read, and the peak memory of
+    /// the process after many.
+    fn usage(&self) -> Usage {
+        Usage {
+            instructions: perf_gate::per_read(
+                self.reads.instructions,
+                self.handshake.instructions,
+                READS,
+            ),
+            peak_memory: self.reads.peak_memory,
+        }
+    }
+}
+
+fn report_work(claude: &Work, codex: &CodexWork) {
+    println!(
+        "Work done (gated). The smallest of {WORK_RUNS} runs: other programs can add instructions to a run, never remove them"
+    );
+    println!("  Claude Code render, one process on the full payload");
+    println!(
+        "    instructions   {:>12}   (gated); median of the runs {}",
+        claude.instructions, claude.median_instructions
+    );
+    report_memory(claude.peak_memory);
+    let read = codex.usage();
+    println!("  Codex read, the full snapshot");
+    println!(
+        "    instructions   {:>12}   one read (gated): the difference between the two below, / {READS}",
+        read.instructions
+    );
+    println!(
+        "                   {:>12}   a server given the handshake and {READS} reads; median {}",
+        codex.reads.instructions, codex.reads.median_instructions
+    );
+    println!(
+        "                   {:>12}   a server given the handshake alone; median {}",
+        codex.handshake.instructions, codex.handshake.median_instructions
+    );
+    report_memory(read.peak_memory);
+}
+
+fn report_memory(bytes: u64) {
+    println!(
+        "    peak memory    {:>12}   bytes ({:.2} MiB), cap {} bytes (gated)",
+        bytes,
+        bytes as f64 / (1024.0 * 1024.0),
+        perf_gate::MEMORY_CAP
+    );
+}
+
+// Time.
+
+fn report_time(claude_ms: &[f64], codex_ms: &[f64], load_average: &str) {
+    println!(
+        "\nTime, never gated. Quiet-machine targets: p95 {P95_TARGET_MS} ms, p99 {P99_TARGET_MS} ms"
+    );
+    for (case, sorted) in [
+        (
+            format!("Claude Code render, {TIMED_RUNS} processes"),
+            claude_ms,
+        ),
+        (
+            format!("Codex read, {TIMED_RUNS} reads served by one process"),
+            codex_ms,
+        ),
+    ] {
+        println!("  {case}");
+        for p in [50.0, 95.0, 99.0] {
+            println!("    p{p:<3} {:>8.2} ms", perf_gate::percentile(sorted, p));
+        }
+    }
+    println!("  load average (1, 5, 15 minutes) when timing ended: {load_average}");
+}

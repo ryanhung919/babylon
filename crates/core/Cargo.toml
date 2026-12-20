@@ -1,0 +1,13 @@
+[package]
+name = "babylon-core"
+description = "What Babylon's two binaries share: reading a worktree's git layout, and the names Codex finds the statusline by (ADR 0020)."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# Nothing outside the standard library: both binaries link this, and the
+# statusline must not inherit a dependency it does not need (ADR 0020).
+[dependencies]
+
+[lints]
+workspace = true

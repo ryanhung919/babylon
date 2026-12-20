@@ -5,12 +5,13 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use super::NO_CODEX;
 use super::job::job_file;
 use super::{
-    BACKUP, DEADLINE, Machine, NO_PREVIOUS, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, SNAPSHOT,
-    assert_no_leftovers, assert_no_scratch, contents, ok, target,
+    BACKUP, DEADLINE, FIRST_STATUSLINE, Machine, NO_PREVIOUS, OWNER, OWNER_INSTALLED, RECORD,
+    SETTINGS, SNAPSHOT, assert_no_leftovers, assert_no_scratch, contents, ok, target,
 };
-use crate::support::{Entry, changes, nonce_of, without_nonce};
+use crate::support::{Entry, changes, nonce_of, statusline_stand_in as stand_in, without_nonce};
 
 #[test]
 fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the_hooks() {
@@ -32,7 +33,8 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
     );
     let wrote = machine.wrote_job();
     let installed = format!("installed babylon 0.1.0 as release {release}\n");
-    assert_eq!(stdout, format!("{installed}{wrote}{NO_PREVIOUS}"));
+    let left = machine.left_statusline();
+    assert_eq!(stdout, installed + &left + &wrote + NO_CODEX + NO_PREVIOUS);
     assert_no_scratch(home);
 
     let after = home.files();
@@ -78,7 +80,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
     }
     assert_eq!(
         contents(&after, &format!("{folder}/statusline")),
-        ("#!/bin/sh\necho statusline one\n".to_string(), 0o755)
+        (stand_in(FIRST_STATUSLINE), 0o755)
     );
     // The stable symlinks lead into it, by absolute path.
     assert_eq!(
@@ -143,7 +145,8 @@ fn a_second_install_writes_nothing() {
         stdout,
         format!(
             "babylon 0.1.0 is already installed as release {release}: nothing changed\n\
-             {NO_PREVIOUS}"
+             {}{NO_CODEX}{NO_PREVIOUS}",
+            machine.left_statusline()
         )
     );
     // Equal stamps too: no file, symlink or folder was written again.

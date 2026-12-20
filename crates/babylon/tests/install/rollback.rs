@@ -4,6 +4,7 @@ use std::fs;
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
+use super::NO_CODEX;
 use super::{
     Machine, OWNER, OWNER_INSTALLED, PREVIOUS, RECORD, ROLL_BACK, SETTINGS, STILL_BLOCKED,
     assert_no_leftovers, assert_no_objection, assert_no_scratch, failed, ok, printed_command,
@@ -39,7 +40,10 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_
     // The next install has nothing else to do, and removes it.
     assert_eq!(
         ok(machine.install()),
-        format!("installed babylon 0.1.0 as release {third}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {third}\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
 
     let mut kept = vec![second.clone(), third.clone()];
@@ -51,7 +55,8 @@ fn releases_older_than_the_current_and_the_previous_one_are_removed_by_the_next_
     assert_eq!(
         ok(machine.install()),
         format!(
-            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{ROLL_BACK}"
+            "babylon 0.1.0 is already installed as release {third}: nothing changed\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
         )
     );
     assert_eq!(machine.releases(), kept);
@@ -142,7 +147,10 @@ fn after_a_rollback_the_newer_build_can_be_installed_again() {
 
     assert_eq!(
         stdout,
-        format!("installed babylon 0.1.0 as release {second}\n{ROLL_BACK}")
+        format!(
+            "installed babylon 0.1.0 as release {second}\n{}{NO_CODEX}{ROLL_BACK}",
+            machine.left_statusline()
+        )
     );
     assert_eq!(machine.release_at(".local/bin/babylon"), second);
     assert_eq!(machine.release_at(PREVIOUS), first);
@@ -323,13 +331,17 @@ fn uninstall_removes_the_previous_release_and_what_a_killed_self_test_left() {
 
 /// A self-test that fails leaves the current release active and install
 /// exits 1. Seen from outside, the candidate is always a copy of a working
-/// binary, so two things around it are broken instead: the scratch folder
-/// cannot be made, and the candidate's file may not be executed. What
-/// install does with a candidate that answers wrongly is in the unit tests
-/// of `src/install/activation.rs` and `src/self_test.rs`.
+/// binary, so something around it is broken instead: the candidate's file
+/// may not be executed. What install does with a candidate that answers
+/// wrongly is in the unit tests of `src/install/activation.rs` and
+/// `src/self_test.rs`.
+///
+/// A state folder that takes no new file would fail the self-test too,
+/// which could not make its scratch folder. Install finds that earlier,
+/// before the candidate is written.
 #[test]
 fn a_failed_self_test_leaves_the_current_release_active_and_exits_1() {
-    // The state folder is read-only, so the self-test cannot be set up.
+    // The state folder is read-only.
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
     ok(machine.install());
@@ -341,15 +353,15 @@ fn a_failed_self_test_leaves_the_current_release_active_and_exits_1() {
     let stderr = failed(machine.install());
 
     home.set_mode(".local/state/babylon", 0o700);
-    assert!(
-        stderr.contains("failed its self-test because it could not be set up: ")
-            && stderr.ends_with(
-                "; it was not activated, and the release that was active before, if any, \
-                 still is\n"
-            ),
-        "{stderr}"
+    assert_eq!(
+        stderr,
+        format!(
+            "babylon: cannot record which release is active: nothing can be written in the \
+             folder {}: Permission denied (os error 13); nothing was installed\n",
+            home.join(".local/state/babylon").display()
+        )
     );
-    // Nothing differs: the candidate's folder is gone again.
+    // Nothing differs: the candidate was never written.
     assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
     assert_eq!(machine.releases(), std::slice::from_ref(&first));
     assert_no_objection(&machine.hook());

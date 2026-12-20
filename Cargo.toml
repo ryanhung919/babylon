@@ -1,7 +1,8 @@
-# The Cargo workspace: one build covering both crates (ADR 0013).
-# Each crate builds one binary named after it. There is no shared core crate.
+# The Cargo workspace: one build covering every crate (ADR 0013).
+# `babylon` and `statusline` each build one binary named after the crate.
+# `babylon-core` is the library both use (ADR 0020).
 [workspace]
-members = ["crates/babylon", "crates/statusline"]
+members = ["crates/babylon", "crates/core", "crates/statusline"]
 resolver = "3"
 
 # Package fields every crate inherits with `field.workspace = true`.
@@ -13,6 +14,8 @@ publish = false
 # The version of every dependency any crate uses is set here, once.
 # A crate opts in with `name.workspace = true` in its own Cargo.toml.
 [workspace.dependencies]
+# What both binaries share (ADR 0020).
+babylon-core = { path = "crates/core" }
 # serde turns Rust structs into and out of data formats; `derive` writes that
 # code for each struct marked `#[derive(Serialize, Deserialize)]`.
 serde = { version = "1.0.230", features = ["derive"] }
@@ -23,6 +26,16 @@ serde_json = { version = "1.0.157", features = ["raw_value"] }
 # TOML: the registry, the install record and Cargo/Python manifests. Only
 # reading is needed, so the TOML writer (`display`) is left out.
 toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"] }
+# Dates and time zones: the statusline's local timezone offset, read from
+# `TZ` or the system setting (`/etc/localtime`) without unsafe code. Only
+# the system time zone and the system's zoneinfo files are needed, so the
+# bundled database and the larger lookup tables (`tz-fat`) are left out.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# The columns a string takes on screen (Unicode Standard Annex #11), so a
+# statusline line holding wide characters such as CJK or emoji is measured
+# as the terminal shows it. No dependencies of its own; the East Asian
+# context's wider measure (`cjk`) is left out.
+unicode-width = { version = "0.2.3", default-features = false }
 
 # Lints every crate inherits through `[lints] workspace = true`.
 [workspace.lints.rust]

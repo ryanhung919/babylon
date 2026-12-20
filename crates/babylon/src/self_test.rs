@@ -24,13 +24,14 @@
 //! Nothing here uses a pipe. The candidate's standard input, output and
 //! error are plain files in the scratch folder, so a candidate that writes
 //! without end, or leaves a child holding its output open, cannot make
-//! install wait for ever.
+//! install wait for ever. (The statusline's Codex case must talk over
+//! pipes; `self_test/statusline.rs` says how it keeps its deadline.)
 
 use std::fs;
 use std::io::{self, Read};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,6 +39,10 @@ use crate::checkout::{self, InstallationId};
 use crate::claude::{self, Parsed};
 use crate::files;
 use crate::hook::HookKind;
+
+mod statusline;
+
+pub use statusline::run as run_statusline;
 
 /// Builds the table of recorded payloads. `include_str!` copies a file's
 /// text into the program when it is compiled; this macro (a piece of code
@@ -74,6 +79,9 @@ const MALFORMED: &str = "{bad";
 /// How long a candidate has to answer when the hook table sets no timeout.
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Whose time a hook's deadline is, for the message when it runs out.
+const HOOK_TIME: &str = "the time Claude Code gives a hook";
+
 /// How long the self-test sleeps between two looks at a running candidate.
 const POLL: Duration = Duration::from_millis(1);
 
@@ -106,7 +114,14 @@ pub fn starts(program: &Path, scratch: &Path) -> Result<(), String> {
     let result = (|| {
         clear(scratch)?;
         files::create_folder(scratch, 0o700)?;
-        let ended = answer(program, "--version", scratch, scratch, b"", deadline())?;
+        let ended = answer(
+            program,
+            "--version",
+            scratch,
+            scratch,
+            b"",
+            (deadline(), HOOK_TIME),
+        )?;
         match ended.status.code() {
             Some(0) => Ok(()),
             _ => Err(format!("asked for its version, {}", describe(ended.status))),
@@ -222,7 +237,7 @@ fn exercise(
             scratch,
             &home,
             payload.as_bytes(),
-            deadline,
+            (deadline, HOOK_TIME),
         )
         .map_err(|problem| format!("{case}: {problem}"))?;
         // Which rule applies is read from the payload by this program's
@@ -240,7 +255,7 @@ fn exercise(
         scratch,
         &home,
         MALFORMED.as_bytes(),
-        deadline,
+        (deadline, HOOK_TIME),
     )
     .map_err(|problem| format!("{case}: {problem}"))?;
     blocked(&ended).map_err(|problem| format!("{case}: {problem}"))
@@ -281,14 +296,15 @@ struct Ended {
 }
 
 /// Runs `candidate <command>` once with `payload` on standard input and
-/// waits for it, at most `deadline`.
+/// waits for it, at most `deadline`, which is `whose` time (for a hook,
+/// "the time Claude Code gives a hook").
 fn answer(
     candidate: &Path,
     command: &str,
     scratch: &Path,
     home: &Path,
     payload: &[u8],
-    deadline: Duration,
+    (deadline, whose): (Duration, &str),
 ) -> Result<Ended, String> {
     let (stdin, stdout, stderr) = (
         scratch.join("stdin"),
@@ -307,31 +323,50 @@ fn answer(
     let (input, output, error) =
         opened.map_err(|error| format!("cannot write under {}: {error}", scratch.display()))?;
 
-    let mut child = Command::new(candidate)
-        .arg(command)
-        // Nothing of the machine reaches the candidate but the scratch
-        // home: no real HOME, no CLAUDE_CONFIG_DIR, no BABYLON_ROOT.
-        .env_clear()
-        .env("HOME", home)
-        .current_dir(home)
+    let mut child = candidate_command(candidate, command, home)
         .stdin(input)
         .stdout(output)
         .stderr(error)
         .spawn()
         .map_err(|error| format!("it could not be run: {error}"))?;
     let started = Instant::now();
-    let status = loop {
+    let Some(status) = wait_until(&mut child, started + deadline)? else {
+        return Err(format!(
+            "it did not answer within {}, {whose}",
+            seconds(deadline)
+        ));
+    };
+    Ok(Ended {
+        status,
+        stdout: read_start(&stdout),
+        stderr: read_start(&stderr),
+    })
+}
+
+/// `candidate <command>` as the self-test runs it. Nothing of the machine
+/// reaches the candidate but the scratch home: no real HOME, no
+/// CLAUDE_CONFIG_DIR, no BABYLON_ROOT.
+fn candidate_command(candidate: &Path, command: &str, home: &Path) -> Command {
+    let mut run = Command::new(candidate);
+    run.arg(command)
+        .env_clear()
+        .env("HOME", home)
+        .current_dir(home);
+    run
+}
+
+/// Waits for `child` to end, until `deadline`. `None` means it was still
+/// running then, and has been stopped.
+fn wait_until(child: &mut Child, deadline: Instant) -> Result<Option<ExitStatus>, String> {
+    loop {
         // `try_wait` returns at once: `Some` when the candidate has ended.
         match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < deadline => thread::sleep(POLL),
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) if Instant::now() < deadline => thread::sleep(POLL),
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!(
-                    "it did not answer within {}, the time Claude Code gives a hook",
-                    seconds(deadline)
-                ));
+                return Ok(None);
             }
             Err(error) => {
                 let _ = child.kill();
@@ -339,12 +374,7 @@ fn answer(
                 return Err(format!("it could not be waited for: {error}"));
             }
         }
-    };
-    Ok(Ended {
-        status,
-        stdout: read_start(&stdout),
-        stderr: read_start(&stderr),
-    })
+    }
 }
 
 /// A duration as text, such as `5 seconds` or `0.3 seconds`.
