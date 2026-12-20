@@ -1,7 +1,9 @@
 //! Codex configurations Babylon cannot read, parse or write. Install finds
 //! out before its first change and changes nothing. Uninstall is how a
-//! broken Babylon is taken off the machine, so a Codex file it cannot edit
-//! never keeps the rest of Babylon installed.
+//! broken Babylon is taken off the machine, so a Codex file it cannot read
+//! or parse never keeps the rest of Babylon installed. (One it can read,
+//! that holds Babylon's entries and cannot be written, stops uninstall
+//! before its first change: see `locked`.)
 //!
 //! Every expected message here is written by hand.
 
@@ -11,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::codex::{BABYLONS, CONFIG, ORIGINAL, OWNERS, PLAIN, assert_refused, plain_selecting};
+use super::locked::CODEX_BY_HAND;
 use super::{Machine, NO_CODEX, ok};
 use crate::support::Outcome;
 
@@ -66,6 +69,9 @@ fn uninstall_passes_over_a_damaged_configuration_that_holds_nothing_of_babylons(
         b"[tui\nbroken\n".as_slice(),
         b"model = ".as_slice(),
         &[0xff, 0xfe, b'\n'],
+        // Empty for good, which is also what Babylon's own uninstall
+        // leaves of a configuration that held nothing else.
+        b"",
     ] {
         let machine = Machine::new();
         let home = &machine.home;
@@ -149,6 +155,38 @@ fn uninstall_leaves_a_damaged_configuration_that_names_babylons_server_and_warns
     assert_eq!(home.read(ORIGINAL), OWNERS);
 }
 
+/// A file that is whole, holds Babylon's entries and spells them in a way
+/// Babylon does not edit cannot be searched either, and this one stops
+/// uninstall: before its first change, with what to do.
+#[test]
+fn uninstall_refuses_before_its_first_change_a_configuration_it_does_not_edit() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.write(CONFIG, PLAIN);
+    ok(machine.install());
+    // Babylon's server entry, exactly, written with dotted keys.
+    let dotted = format!(
+        "{}\n[mcp_servers]\nbabylon-statusline.command = \"{}/.local/bin/statusline\"\n\
+         babylon-statusline.args = [\"codex\"]\n",
+        plain_selecting(BABYLONS),
+        home.path().display()
+    );
+    home.write(CONFIG, &dotted);
+
+    assert_refused(
+        &machine,
+        || machine.uninstall(),
+        &format!(
+            "babylon: cannot change the Codex configuration {}: Babylon's edit of its entries \
+             did not pass its own check, so the file was not changed; it may spell `tui` or \
+             `mcp_servers` as an inline table or with dotted keys, which Babylon does not \
+             edit: write them as `[tui]` and `[mcp_servers.<name>]` tables and run the command \
+             again{CODEX_BY_HAND}",
+            home.join(CONFIG).display()
+        ),
+    );
+}
+
 /// The same file, caught while another program writes it in place: the
 /// text lands a moment later, and uninstall waits for it.
 #[test]
@@ -172,6 +210,40 @@ fn uninstall_waits_for_a_configuration_caught_half_written() {
     assert_eq!(stderr, "");
     assert_eq!(home.read(CONFIG), plain_selecting(OWNERS));
     assert!(!home.join(ORIGINAL).exists());
+}
+
+/// Caught earlier in that write, the file does not name Babylon's server
+/// yet, or is still empty, as a program that writes in place leaves it
+/// first. It is not taken for a file with nothing of Babylon's in it:
+/// that would forget the saved original a moment before Babylon's
+/// selection lands.
+#[test]
+fn uninstall_waits_for_a_configuration_cut_off_before_babylons_name() {
+    for cut in ["on-request", "", "\n \n"] {
+        let machine = Machine::with_codex(&plain_selecting(OWNERS));
+        let home = &machine.home;
+        ok(machine.install_replacing());
+        let whole = home.read(CONFIG);
+        let half = match cut {
+            // Cut off in the middle of a string, three lines in.
+            "on-request" => &whole[..whole.find(cut).expect("the policy")],
+            blank => blank,
+        };
+        assert!(!half.contains("babylon-statusline"), "{half}");
+        let path = home.write(CONFIG, half);
+
+        let stderr = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(150));
+                fs::write(&path, &whole).expect("the other program writes the rest");
+            });
+            uninstalled(&machine, machine.uninstall())
+        });
+
+        assert_eq!(stderr, "", "{half:?}");
+        assert_eq!(home.read(CONFIG), plain_selecting(OWNERS), "{half:?}");
+        assert!(!home.join(ORIGINAL).exists(), "{half:?}");
+    }
 }
 
 #[test]

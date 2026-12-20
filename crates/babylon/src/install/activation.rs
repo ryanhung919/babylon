@@ -328,6 +328,7 @@ fn check_install(
     if codex::is_present(home) {
         codex::check_registrable(home, &layout.codex_slot(options))?;
     }
+    check_recordable(home, layout, &release)?;
     // A successful install records no rollback, which clears one.
     let provenance = checkout::Provenance {
         commit: build.commit.clone(),
@@ -348,6 +349,44 @@ fn check_install(
         snapshot,
         provenance,
         release_record,
+    })
+}
+
+/// Checks, without changing anything, that [`record_activation`] will be
+/// able to write the registry snapshot and the install record. It runs
+/// right after the stable symlinks have moved, so a failure there leaves
+/// a release active that nothing recorded.
+///
+/// Both files are in Babylon's state folder and are replaced by a new
+/// file renamed into place, so the folder must take a new file and each
+/// file that is there must be replaceable. Trying is the only way to
+/// know ([`files::check_folder_writable`]). A state folder that is not
+/// there yet is made before anything else, and that fails with nothing
+/// changed.
+///
+/// Nothing is tried when `release` is the active one already: no stable
+/// symlink moves then, and an install that finds nothing to do must
+/// leave the folder untouched.
+fn check_recordable(home: &Path, layout: &Layout, release: &str) -> Result<(), String> {
+    if already_active(layout, release) || !layout.state.is_dir() {
+        return Ok(());
+    }
+    let record = checkout::record_path(home);
+    let checked = [&record, &projects::snapshot_path(home)]
+        .into_iter()
+        .filter(|file| file.is_file())
+        .try_for_each(|file| files::check_writable(file).map(drop))
+        .and_then(|()| files::check_folder_writable(&record));
+    checked.map_err(|problem| {
+        format!("cannot record which release is active: {problem}; nothing was installed")
+    })
+}
+
+/// Whether the stable symlink of every binary names `release` already.
+fn already_active(layout: &Layout, release: &str) -> bool {
+    let folder = layout.releases.join(release);
+    BINARIES.iter().all(|name| {
+        fs::read_link(layout.bin.join(name)).is_ok_and(|target| target == folder.join(name))
     })
 }
 
@@ -397,10 +436,7 @@ fn self_test_candidate(
     named_before: &[OsString],
 ) -> Result<(), String> {
     let folder = layout.releases.join(&checked.release);
-    let already_active = BINARIES.iter().all(|name| {
-        fs::read_link(layout.bin.join(name)).is_ok_and(|target| target == folder.join(name))
-    });
-    if (candidate_written || !already_active)
+    if (candidate_written || !already_active(layout, &checked.release))
         && let Err(problem) = self_test::run(
             &folder.join(BABYLON),
             &layout.self_test,

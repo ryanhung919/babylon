@@ -67,9 +67,18 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     // handler whose command is exactly the managed one is Babylon's
     // wherever it stands (ADR 0008), so uninstall takes it out of those
     // files too. First it checks that every file can be edited: one that
-    // cannot stops uninstall here, before anything is changed.
+    // cannot stops uninstall here, before anything is changed. So does
+    // Codex's configuration, where it holds Babylon's entries.
     let search = Search::run(home, &layout);
     settings::check_unregistrable(home, &layout.claude_statusline)?;
+    codex::check_unregistrable(home, &layout.codex_statusline).map_err(|problem| {
+        format!(
+            "{problem}; nothing was uninstalled. Put that right, or take Babylon's entries out \
+             of that file by hand (its `[mcp_servers.{server}]` table and a \
+             `status_line_provider` that names `{server}`), then run `babylon uninstall` again",
+            server = codex::SERVER
+        )
+    })?;
     let elsewhere = settings::removable_elsewhere(home, &search.folders).map_err(|problem| {
         format!(
             "{problem}; nothing was uninstalled. That file may hold a managed hook entry, and \
@@ -151,12 +160,13 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
 /// owner needs to know to `report`. A configuration that cannot be read or
 /// parsed is left with a warning, and uninstall goes on. An error, which
 /// stops uninstall with the executables still in place, is for one that
-/// holds Babylon's entries and could not be rewritten.
+/// holds Babylon's entries and could not be rewritten, although
+/// [`codex::check_unregistrable`] found that it could.
 fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
     // Codex's configuration next, while the `statusline` it runs is still
-    // there. It comes after Claude Code's on purpose: a Codex file that
-    // cannot be edited must not keep a hook entry in, since uninstall is
-    // how a Babylon that blocks every tool call is taken off.
+    // there. The check before the first change found that it can be
+    // rewritten, so an error here is rare: the file changed in between.
+    // The hook entries are out by then, and stay out.
     let config = codex::config_file(home);
     let codex = codex::unregister(home, &layout.codex_backup, &layout.codex_statusline).map_err(
         |problem| {

@@ -134,6 +134,40 @@ fn an_entry_that_says_what_babylons_says_is_taken_out_however_it_is_written() {
     }
 }
 
+/// Beside a selection of the owner's that stays, install takes Babylon's
+/// entry out however it is written, and plans nothing more for what that
+/// leaves. With the flag the entry stays where it is.
+#[test]
+fn an_install_that_keeps_the_owners_selection_plans_the_file_without_babylons_entry() {
+    let selecting = format!("[tui]\nstatus_line_provider = {OWNERS}\n");
+    for (entry, rest) in [
+        (format!("\n{ENTRY}"), String::new()),
+        // Not last, and not as install writes it.
+        (
+            format!(
+                "\n[mcp_servers.babylon-statusline] # ours\nargs = ['codex']\ncommand = '{PROGRAM}'\n"
+            ),
+            "\n[mcp_servers.other]\ncommand = \"x\"\n".to_string(),
+        ),
+    ] {
+        let original = format!("{selecting}{entry}{rest}");
+        let kept = format!("{selecting}{rest}");
+
+        let planned = plan_install(&original, &wanted(), false).expect("plans");
+        assert_eq!(planned.step, OnInstall::Keep);
+        assert_eq!(planned.text, kept);
+        assert!(!is_registered(&planned.text, &wanted()));
+        assert_eq!(installed(&kept), kept);
+
+        let planned = plan_install(&original, &wanted(), true).expect("plans");
+        assert_eq!(
+            planned.text,
+            format!("[tui]\n{LINE}{entry}{rest}"),
+            "{original:?}"
+        );
+    }
+}
+
 #[test]
 fn an_entry_with_anything_more_or_less_is_not_babylons() {
     for theirs in [
@@ -164,19 +198,33 @@ fn an_entry_with_anything_more_or_less_is_not_babylons() {
 }
 
 /// A selection that names Babylon's server where no such entry is left,
-/// as after `codex mcp remove`. Install adds the entry, so the selection
-/// names Babylon's again. Uninstall finds nothing of Babylon's.
+/// as after `codex mcp remove`, is Babylon's. Install adds the entry, so
+/// the selection selects something again. Uninstall takes the selection
+/// out, or puts the saved original in its place.
 #[test]
-fn a_selection_naming_a_server_that_has_no_entry_is_babylons_once_install_adds_the_entry() {
+fn a_selection_naming_a_server_that_has_no_entry_is_babylons() {
     let original = format!("[tui]\n{LINE}");
     let planned = plan_install(&original, &wanted(), false).expect("plans");
     assert_eq!(planned.text, format!("{original}\n{ENTRY}"));
     assert_eq!(planned.step, OnInstall::Leave);
 
+    assert!(is_registered(&original, &wanted()));
+    let planned = plan_uninstall(&original, &wanted(), None).expect("plans");
+    assert_eq!(planned.planned.text, "[tui]\n");
+    assert_eq!(planned.planned.step, OnUninstall::Remove);
+    assert!(!planned.foreign_entry);
+
     let planned = plan_uninstall(&original, &wanted(), Some(OWNERS)).expect("plans");
-    assert_eq!(planned.planned.text, original);
-    assert_eq!(planned.planned.step, OnUninstall::Leave);
-    assert!(!is_registered(&original, &wanted()));
+    assert_eq!(
+        planned.planned.text,
+        "[tui]\nstatus_line_provider = { server = \"work\", tool = \"usage\" }\n"
+    );
+    assert_eq!(
+        planned.planned.step,
+        OnUninstall::Restore(OWNERS.to_string())
+    );
+    // A table of its own is all Babylon's, and goes whole.
+    assert_eq!(uninstalled(&format!("x = 1\n\n{BLOCK}")), "x = 1\n");
 }
 
 #[test]
@@ -352,13 +400,26 @@ fn no_cut_of_a_configuration_crashes_a_planner() {
     let whole = format!(
         "# Codex \u{1f600}\nmodel = \"gpt\"\n\n[tui]\n{LINE}theme = \"nord\"\n\n[mcp_servers.context7]\ncommand = \"npx\"\n\n{ENTRY}\n{BLOCK}"
     );
-    let cuts = (0..=whole.len()).filter(|at| whole.is_char_boundary(*at));
+    // The same with a selection of the owner's beside Babylon's entry,
+    // which install takes out when it keeps that selection.
+    let kept = whole.replace(LINE, &format!("status_line_provider = {OWNERS}\n"));
+    assert_ne!(kept, whole);
+    let cuts = |text: &str| -> Vec<usize> {
+        (0..=text.len())
+            .filter(|at| text.is_char_boundary(*at))
+            .collect()
+    };
+    let texts = [&whole, &kept]
+        .into_iter()
+        .flat_map(|whole| cuts(whole).into_iter().map(move |cut| whole.split_at(cut)));
     let mut planned = 0;
-    for cut in cuts {
-        for text in [&whole[..cut], &whole[cut..]] {
+    for (before, after) in texts {
+        for text in [before, after] {
             for replace in [false, true] {
                 if let Ok(plan) = plan_install(text, &wanted(), replace) {
                     assert!(parse(&plan.text).is_ok(), "{text:?}");
+                    let registered = is_registered(&plan.text, &wanted());
+                    assert_eq!(registered, plan.step != OnInstall::Keep, "{text:?}");
                     planned += 1;
                 }
             }
