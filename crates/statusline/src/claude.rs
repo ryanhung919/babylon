@@ -34,11 +34,15 @@ pub fn readout(payload: &str) -> Readout {
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
-    let repository = text(&["workspace", "repo", "name"]).or_else(|| {
-        let project_dir = field(&payload, &["workspace", "project_dir"])?.as_str()?;
-        let folder = Path::new(project_dir).file_name()?;
-        Some(folder.to_string_lossy().into_owned())
-    });
+    // A repository name that shows nothing, empty or made only of control
+    // characters, is as good as absent: the folder names the repository.
+    let repository = text(&["workspace", "repo", "name"])
+        .filter(|name| !rules::strip_controls(name).is_empty())
+        .or_else(|| {
+            let project_dir = field(&payload, &["workspace", "project_dir"])?.as_str()?;
+            let folder = Path::new(project_dir).file_name()?;
+            Some(folder.to_string_lossy().into_owned())
+        });
     Readout {
         model: text(&["model", "display_name"]),
         effort: text(&["effort", "level"]),

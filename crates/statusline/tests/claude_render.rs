@@ -145,6 +145,25 @@ fn repository_name_from_the_payload_wins_over_the_project_directory() {
 }
 
 #[test]
+fn an_empty_or_control_only_repository_name_falls_back_to_the_project_directory() {
+    for name in ["", "\\u001b[2J\\u0007"] {
+        let payload = format!(
+            r#"{{
+                "workspace": {{
+                    "project_dir": "/Users/owner/Projects/folder-name",
+                    "repo": {{"name": "{name}"}}
+                }}
+            }}"#
+        );
+        assert_eq!(
+            render(&payload, NOW, SINGAPORE, None),
+            "folder-name\nctx — │ — │ — │ cache —\n",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_main_checkout_shows_no_worktree_segment() {
     // The full fixture was captured in a main checkout.
     let first_line = render(FULL, NOW, SINGAPORE, None);
