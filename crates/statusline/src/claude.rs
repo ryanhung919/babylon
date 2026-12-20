@@ -8,6 +8,7 @@ use std::path::Path;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
+use crate::json::field;
 use crate::rules::{self, Cache, Quota, Readout};
 use crate::text;
 
@@ -52,11 +53,6 @@ pub fn readout(payload: &str) -> Readout {
             None => Cache::Unknown,
         },
     }
-}
-
-/// Follows a path of object keys into the payload.
-fn field<'a>(payload: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter().try_fold(payload, |value, key| value.get(key))
 }
 
 /// `rate_limits.five_hour` or `rate_limits.seven_day`.
