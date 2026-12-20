@@ -459,7 +459,7 @@ fn a_saved_original_that_cannot_be_written_stops_install_before_its_first_change
     assert_refused(
         &machine,
         || machine.install_replacing(),
-        "is not a regular file, so the statusline Babylon replaces could not be kept there",
+        "is not a regular file, so the statusline Babylon replaces could not be kept at ",
     );
 }
 

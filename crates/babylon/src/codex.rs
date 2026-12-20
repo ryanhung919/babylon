@@ -106,7 +106,7 @@ pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), Strin
             if original.is_some() {
                 files::check_writable(&target)?;
             }
-            files::check_folder_writable(target.parent().unwrap_or(Path::new("/")))?;
+            files::check_folder_writable(&target)?;
         }
         slot.saved.check_can_follow(&planned.step)
     })

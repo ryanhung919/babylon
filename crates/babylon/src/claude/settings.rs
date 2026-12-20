@@ -364,19 +364,31 @@ fn removable_at(path: &Path) -> Result<Vec<String>, String> {
 /// Checks, without changing anything, that the settings file at `path`
 /// could be edited into what `plan` makes of it, and returns its text as
 /// it is now (`{}` when there is no file). A file that is not whole JSON
-/// is waited for, as an edit would, and then refused; so is a read-only
-/// file that the plan would change.
+/// is waited for, as an edit would, and then refused; so is a file that
+/// the plan would change and that cannot be written, or whose folder
+/// takes no new file ([`files::check_folder_writable`]).
 fn editable(path: &Path, plan: impl Fn(&str) -> Result<String, String>) -> Result<String, String> {
     when_whole(|not_whole| {
         let target = files::follow_symlinks(path)?;
         let seen = files::read(&target)?;
         let original = whole(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
         let planned = plan(original)?;
-        if seen
-            .as_deref()
-            .is_some_and(|bytes| bytes != planned.as_bytes())
-        {
-            files::check_writable(&target)?;
+        let rewritten = match seen.as_deref() {
+            Some(bytes) => bytes != planned.as_bytes(),
+            // A missing file is not created just to hold `{}`.
+            None => planned != EMPTY,
+        };
+        if rewritten {
+            if seen.is_some() {
+                files::check_writable(&target)?;
+            }
+            // The one folder that need not be there yet is Claude Code's
+            // own, on a machine it has never run on: install makes it.
+            let made_by_install =
+                target == path && path.parent().is_some_and(|folder| !folder.exists());
+            if !made_by_install {
+                files::check_folder_writable(&target)?;
+            }
         }
         Ok(original.to_string())
     })

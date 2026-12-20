@@ -362,9 +362,16 @@ pub fn point_symlink(link: &Path, target: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The permission bits of the file at `path`, refusing a read-only one.
-/// Renaming a new file over a read-only file would work, and would quietly
-/// undo a protection someone set on purpose.
+/// The permission bits of the file at `path`, refusing one that cannot
+/// be written to.
+///
+/// A read-only file is refused by its permission bits: renaming a new
+/// file over it would work, and would quietly undo a protection someone
+/// set on purpose. The bits do not say everything, though. A file that is
+/// locked, owned by someone else, denied by an access list or on a
+/// read-only volume has the owner's write bit and still cannot be
+/// replaced. So the file is also opened for writing, which is the
+/// operating system's own answer, and closed again with nothing written.
 pub fn check_writable(path: &Path) -> Result<u32, String> {
     let mode = fs::metadata(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?
@@ -378,28 +385,65 @@ pub fn check_writable(path: &Path) -> Result<u32, String> {
             path.display()
         ));
     }
+    if let Err(error) = fs::OpenOptions::new().write(true).open(path) {
+        return Err(format!(
+            "{} cannot be written to ({error}), so it was not changed",
+            path.display()
+        ));
+    }
     Ok(mode)
 }
 
-/// Checks that a new file can be made in `folder`: it is there, and is
-/// not read-only. Every change in this module writes a new file beside
-/// the old one and renames it into place, so it is the folder that must
-/// take the write, also when the file itself is there and writable.
-pub fn check_folder_writable(folder: &Path) -> Result<(), String> {
+/// Checks that the file `target` can be written in its folder, by doing
+/// what every change in this module starts with: making a new file beside
+/// it. That file is removed again at once, so nothing is left but the
+/// folder's modification time.
+///
+/// It is the folder that must take the write, also when the file itself
+/// is there and writable, because a change is a new file renamed into
+/// place. Permission bits cannot answer this: a folder that is locked,
+/// owned by someone else, denied by an access list or on a read-only
+/// volume has the owner's write bit and takes no file. Only trying does.
+///
+/// The file made is the temporary file a write of `target` by this
+/// process would make. Should the process be killed between making and
+/// removing it, the next write of `target` clears it away as a leftover.
+pub fn check_folder_writable(target: &Path) -> Result<(), String> {
+    let folder = target.parent().unwrap_or(Path::new("/"));
     match fs::metadata(folder) {
-        Ok(metadata) if !metadata.is_dir() => Err(format!("{} is not a folder", folder.display())),
-        // 0o200 is the owner's write bit.
-        Ok(metadata) if metadata.permissions().mode() & 0o200 == 0 => Err(format!(
-            "the folder {} is read-only, so nothing can be written in it",
-            folder.display()
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Err(format!(
-            "there is no folder {} to write it in",
-            folder.display()
-        )),
-        Err(error) => Err(format!("cannot read {}: {error}", folder.display())),
+        Ok(metadata) if !metadata.is_dir() => {
+            return Err(format!("{} is not a folder", folder.display()));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(format!(
+                "there is no folder {} to write it in",
+                folder.display()
+            ));
+        }
+        Err(error) => return Err(format!("cannot read {}: {error}", folder.display())),
     }
+    let probe = folder.join(temporary_name(&file_name(target)?, std::process::id()));
+    // One left by a killed process that had this process's ID.
+    let _ = fs::remove_file(&probe);
+    let tried = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&probe)
+        .and_then(|_| match fs::remove_file(&probe) {
+            // This check runs without Babylon's lock. Another Babylon
+            // that holds it clears away temporary files it takes for
+            // leftovers, and may have taken this one: gone is gone.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            removed => removed,
+        });
+    tried.map_err(|error| {
+        format!(
+            "nothing can be written in the folder {}: {error}",
+            folder.display()
+        )
+    })
 }
 
 /// What [`update`] did.

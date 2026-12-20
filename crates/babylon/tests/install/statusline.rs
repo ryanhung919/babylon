@@ -7,7 +7,9 @@ use std::fs;
 
 use super::NO_CODEX;
 use super::codex::assert_refused;
-use super::{DEADLINE, Machine, OWNER, OWNER_INSTALLED, ROLL_BACK, SETTINGS, failed, ok};
+use super::{
+    DEADLINE, Machine, OWNER, OWNER_INSTALLED, ROLL_BACK, SETTINGS, assert_unchanged, failed, ok,
+};
 use crate::support::Outcome;
 
 /// Where the statusline Babylon replaced is kept.
@@ -482,7 +484,7 @@ fn a_statusline_that_cannot_be_saved_stops_install_before_its_first_change() {
     assert_refused(
         &machine,
         || machine.install_replacing_statusline(),
-        "is not a regular file, so the statusline Babylon replaces could not be kept there",
+        "is not a regular file, so the statusline Babylon replaces could not be kept at ",
     );
     assert_eq!(machine.home.read(SETTINGS), OWNER);
 }
@@ -504,7 +506,7 @@ fn read_only_settings_are_refused_when_only_the_statusline_would_change() {
         stderr.contains("is read-only, so it was not changed"),
         "{stderr}"
     );
-    assert_eq!(home.files(), before);
+    assert_unchanged(&before, home);
 }
 
 /// Several agents installing at once: the original is saved once, and

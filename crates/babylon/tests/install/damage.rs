@@ -5,7 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use super::{COMMAND, DEADLINE, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, failed, ok};
+use super::{
+    COMMAND, DEADLINE, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, assert_unchanged, failed,
+    ok,
+};
 use crate::support::{self, nonce_of, without_nonce};
 
 #[test]
@@ -58,7 +61,7 @@ fn an_install_gives_up_when_another_holds_the_lock_and_changes_nothing() {
             state.display()
         )
     );
-    assert_eq!(home.files(), before);
+    assert_unchanged(&before, home);
 
     // Released in time, the lock only delays.
     std::thread::scope(|scope| {

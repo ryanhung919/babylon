@@ -288,32 +288,36 @@ impl SavedOriginal {
         }
     }
 
-    /// Checks, without changing anything, that [`SavedOriginal::set`] can
-    /// work: nothing but a regular file stands at the path, and its folder,
-    /// if it exists, can be written to.
+    /// Checks, leaving nothing behind, that [`SavedOriginal::set`] can
+    /// work: nothing but a regular file stands at the path, and it and its
+    /// folder, where they exist, can be written to. The answer comes from
+    /// trying ([`files::check_folder_writable`]), as for a provider's own
+    /// file: permission bits do not say whether a write will work.
     fn check_settable(&self) -> Result<(), String> {
-        let unusable = |problem: &str| {
+        let unusable = |problem: String| {
             format!(
-                "{} {problem}, so the statusline Babylon replaces could not be kept there; \
-                 nothing was changed",
+                "{problem}, so the statusline Babylon replaces could not be kept at {}; nothing \
+                 was changed",
                 self.path.display()
             )
         };
         match fs::symlink_metadata(&self.path) {
-            Ok(metadata) if !metadata.is_file() => return Err(unusable("is not a regular file")),
-            _ => {}
+            Ok(metadata) if !metadata.is_file() => {
+                return Err(unusable(format!(
+                    "{} is not a regular file",
+                    self.path.display()
+                )));
+            }
+            Ok(_) => files::check_writable(&self.path)
+                .map(drop)
+                .map_err(unusable)?,
+            Err(_) => {}
         }
-        let Some(Ok(folder)) = self.path.parent().map(fs::metadata) else {
+        if self.path.parent().is_some_and(|folder| !folder.exists()) {
             // No folder yet: install creates it before anything else.
             return Ok(());
-        };
-        // 0o200 is the owner's write bit.
-        if !folder.is_dir()
-            || std::os::unix::fs::PermissionsExt::mode(&folder.permissions()) & 0o200 == 0
-        {
-            return Err(unusable("is in a folder that cannot be written to"));
         }
-        Ok(())
+        files::check_folder_writable(&self.path).map_err(unusable)
     }
 
     /// Removes the saved original. Already gone is fine.

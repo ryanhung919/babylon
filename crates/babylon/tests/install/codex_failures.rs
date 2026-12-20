@@ -234,8 +234,8 @@ fn a_codex_folder_that_cannot_be_written_to_stops_install_before_its_first_chang
             &machine,
             || machine.install(),
             &format!(
-                "babylon: cannot change the Codex configuration {}: the folder {} is read-only, \
-                 so nothing can be written in it\n",
+                "babylon: cannot change the Codex configuration {}: nothing can be written in \
+                 the folder {}: Permission denied (os error 13)\n",
                 machine.home.join(CONFIG).display(),
                 folder.display()
             ),
@@ -249,7 +249,7 @@ fn a_codex_folder_that_cannot_be_written_to_stops_install_before_its_first_chang
     assert_refused(
         &machine,
         || machine.install(),
-        "is read-only, so nothing can be written in it\n",
+        ": Permission denied (os error 13)\n",
     );
 }
 
