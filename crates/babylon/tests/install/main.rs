@@ -21,6 +21,7 @@ mod job_failures;
 mod project_settings;
 mod refusals;
 mod rollback;
+mod self_test;
 mod settings;
 mod statusline;
 
@@ -45,6 +46,9 @@ const RECORD: &str = ".local/state/babylon/install.toml";
 const BACKUP: &str = ".local/state/babylon/claude-settings.backup.json";
 const PREVIOUS: &str = ".local/bin/babylon-previous";
 const SNAPSHOT: &str = ".local/state/babylon/registry-snapshot.toml";
+/// What tells the first build's stand-in `statusline` apart from later
+/// ones (see `support::statusline_stand_in`).
+const FIRST_STATUSLINE: &str = "statusline one";
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// What install prints after its result, written by hand: the one command
@@ -75,7 +79,7 @@ impl Machine {
         let home = Home::new();
         let checkout = home.git_repo("Projects/babylon");
         home.registry(&checkout, "projects_root = \"~/Projects\"\n");
-        let babylon = home.release_build(&checkout, "#!/bin/sh\necho statusline one\n");
+        let babylon = home.release_build(&checkout, FIRST_STATUSLINE);
         Machine {
             home,
             checkout,
