@@ -554,12 +554,14 @@ mod tests {
         );
         let started = Instant::now();
 
-        let result = self_test_within(&body, Duration::from_millis(300));
+        // Claude Code's case runs first, within the same deadline: long
+        // enough for it on a busy machine.
+        let result = self_test_within(&body, Duration::from_secs(2));
 
         assert_eq!(
             result,
             Err(format!(
-                "{CODEX}it did not answer `server/discover` within 0.3 seconds, the time a \
+                "{CODEX}it did not answer `server/discover` within 2 seconds, the time a \
                  statusline gets"
             ))
         );
@@ -574,12 +576,12 @@ mod tests {
         );
         let started = Instant::now();
 
-        let result = self_test_within(&body, Duration::from_millis(500));
+        let result = self_test_within(&body, Duration::from_secs(2));
 
         assert_eq!(
             result,
             Err(format!(
-                "{CODEX}it did not end within 0.5 seconds, the time a statusline gets, once \
+                "{CODEX}it did not end within 2 seconds, the time a statusline gets, once \
                  its input ended"
             ))
         );

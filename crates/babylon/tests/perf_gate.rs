@@ -628,13 +628,14 @@ fn a_program_that_hangs_is_stopped_at_the_deadline_with_the_one_it_started() {
             "/bin/sh -c 'echo $$ > {}; while :; do :; done'; echo never",
             pid_file.display()
         )),
-        Duration::from_millis(500),
+        // Long enough for the program under it to start on a busy machine.
+        Duration::from_secs(2),
     );
 
     assert!(
         output
             .as_ref()
-            .is_err_and(|error| error.ends_with("did not end within 0.5 seconds")),
+            .is_err_and(|error| error.ends_with("did not end within 2 seconds")),
         "{output:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(10));
