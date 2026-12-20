@@ -11,6 +11,12 @@
 //! replaces the first, an install or rollback the second. Counting from the
 //! Claude Code symlink alone would report every fresh install as unverified
 //! while its suite is still running.
+//!
+//! A pair whose suite could not reach Claude (signed out, at a usage limit,
+//! offline) tested nothing, and upkeep runs it again by itself, so it is
+//! given a day, counted the same way. Not from the result's `finished_at`:
+//! each retry renews that, and a pair that can never be verified must still
+//! be reported. A failed pair is reported at once.
 
 use std::fs;
 use std::path::Path;
@@ -28,12 +34,17 @@ const VERSION_DEADLINE: Duration = Duration::from_secs(10);
 /// for upkeep to run the suite after Claude Code changed.
 const GRACE: Duration = Duration::from_secs(60 * 60);
 
+/// How long a pair whose suite could not reach Claude stays quiet: time
+/// for upkeep's own retries, and for the owner to sign in again.
+const UNREACHABLE_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// The command that runs the suite again at once, through the stable
 /// symlink, which needs nothing on `PATH`.
 pub const UPKEEP_NOW: &str = "~/.local/bin/babylon upkeep --now";
 
 /// The installed Claude Code and the installed release have passed the
-/// live suite, or Claude Code changed less than an hour ago.
+/// live suite, or the pair changed less than an hour ago, or less than a
+/// day ago when its suite could not reach Claude.
 pub(super) fn claude_code_version(context: &Context) -> Vec<Problem> {
     // With no usable install record the install-record check has failed,
     // and there is no installed release to name.
@@ -61,9 +72,35 @@ pub(super) fn claude_code_version(context: &Context) -> Vec<Problem> {
         release,
         claude_code: version,
     };
+    // A modification time in the future counts as just now.
+    let changed_within = |grace: Duration| {
+        changed.is_some_and(|changed| {
+            SystemTime::now()
+                .duration_since(changed)
+                .map_or(true, |age| age < grace)
+        })
+    };
     let record = record::read(&context.home);
     match record.result_for(&pair) {
         Some(suite) if suite.result == Verdict::Passed => Vec::new(),
+        Some(suite)
+            if suite.result == Verdict::Unreachable && changed_within(UNREACHABLE_GRACE) =>
+        {
+            Vec::new()
+        }
+        Some(suite) if suite.result == Verdict::Unreachable => vec![problem(
+            format!(
+                "the live suite could not reach Claude on Claude Code {} with release {}: {}",
+                pair.claude_code,
+                pair.release,
+                suite.summary.as_deref().unwrap_or("no reason was recorded")
+            ),
+            format!(
+                "upkeep tries again by itself; if Claude Code is signed out, sign in; \
+                 `{UPKEEP_NOW}` runs it at once"
+            ),
+        )],
+        // Failed: reported at once.
         Some(suite) => vec![problem(
             format!(
                 "the live suite failed on Claude Code {} with release {}: {}",
@@ -82,15 +119,7 @@ pub(super) fn claude_code_version(context: &Context) -> Vec<Problem> {
                 )
             ),
         )],
-        // A modification time in the future counts as just now.
-        None if changed.is_some_and(|changed| {
-            SystemTime::now()
-                .duration_since(changed)
-                .map_or(true, |age| age < GRACE)
-        }) =>
-        {
-            Vec::new()
-        }
+        None if changed_within(GRACE) => Vec::new(),
         None => vec![problem(
             format!(
                 "Babylon has not been verified against Claude Code {} with release {}",
