@@ -5,22 +5,37 @@
 //! - **Claude Code:** `statusline claude` with Claude Code's recorded full
 //!   payload on standard input must exit with status 0 and print the
 //!   payload's model.
-//! - **Codex:** `statusline codex` is given what Codex sends a statusline
-//!   server, a discovery request, the handshake, the tool listing and one
-//!   read of the footer carrying Codex's recorded full snapshot, then the
-//!   end of its standard input. It must answer each request, advertise the
-//!   footer resource, return one JSON tree naming the snapshot's model, and
-//!   exit with status 0 when its input ends.
+//! - **Codex:** `statusline codex` is sent what Codex sends a statusline
+//!   server, as Codex sends it: a discovery request, the handshake, the
+//!   tool listing and one read of the footer carrying Codex's recorded full
+//!   snapshot, each request waiting for its reply before the next, then the
+//!   end of its standard input. It must answer each request as it comes,
+//!   advertise the footer resource, return one JSON tree naming the
+//!   snapshot's model, and exit with status 0 when its input ends.
 //!
 //! Like the hook half, it runs in the scratch home with an empty
-//! environment, through plain files and no pipe, within a deadline.
+//! environment, within a deadline. Claude Code's case goes through plain
+//! files. Codex's must go through pipes, or a server that answers only
+//! once its input has ended would pass, and Codex never ends it to get an
+//! answer. So that the deadline still holds, the requests are written and
+//! the replies read on threads of their own, the main thread waits for
+//! each reply only until the deadline, and no more than [`OUTPUT_LIMIT`]
+//! bytes of output are read.
 
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::time::Duration;
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Ended, answer, clear, describe, quote};
+use super::{
+    Ended, OUTPUT_LIMIT, answer, candidate_command, clear, describe, quote, read_start, seconds,
+    wait_until,
+};
 use crate::files;
 
 /// The payload and snapshot recorded from each provider, the full ones,
@@ -110,8 +125,8 @@ fn claude(candidate: &Path, scratch: &Path, home: &Path, deadline: Duration) -> 
     ))
 }
 
-/// A Codex statusline server's session: what Codex sends, then the end of
-/// its input.
+/// A Codex statusline server's session: what Codex sends, one request at
+/// a time, then the end of its input.
 fn codex(
     candidate: &Path,
     scratch: &Path,
@@ -138,18 +153,7 @@ fn codex(
             "_meta": {"com.openai/codex-statusline-state": snapshot}
         }}),
     ];
-    let input: String = requests
-        .iter()
-        .map(|request| format!("{request}\n"))
-        .collect();
-    let ended = answer(
-        candidate,
-        "codex",
-        scratch,
-        home,
-        input.as_bytes(),
-        (deadline, STATUSLINE_TIME),
-    )?;
+    let ended = talk(candidate, scratch, home, &requests, deadline)?;
     exited_with_0(&ended)?;
 
     let stdout = String::from_utf8_lossy(&ended.stdout);
@@ -250,6 +254,123 @@ fn texts_of<'a>(node: &'a Value, texts: &mut Vec<&'a str>) {
             }
         }
     }
+}
+
+/// Runs `candidate codex` and talks to it as Codex does: each request
+/// written to its standard input, and each but a notification waited for
+/// until its reply comes on its standard output, then its input ended and
+/// its end waited for. All of it within `deadline`. What it wrote is in
+/// the [`Ended`], replies and any line after them.
+fn talk(
+    candidate: &Path,
+    scratch: &Path,
+    home: &Path,
+    requests: &[Value],
+    deadline: Duration,
+) -> Result<Ended, String> {
+    let stderr = scratch.join("stderr");
+    let error = fs::File::create(&stderr)
+        .map_err(|error| format!("cannot write under {}: {error}", scratch.display()))?;
+    let mut child = candidate_command(candidate, "codex", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(error)
+        .spawn()
+        .map_err(|error| format!("it could not be run: {error}"))?;
+    let until = Instant::now() + deadline;
+    let left = || until.saturating_duration_since(Instant::now());
+    let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        unreachable!("both streams were asked for as pipes");
+    };
+    let mut server = Server(child);
+    let lines = lines_of(output);
+    let send = writer_to(input);
+
+    let mut stdout = Vec::new();
+    for request in requests {
+        let _ = send.send(format!("{request}\n"));
+        if request.get("id").is_none() {
+            continue;
+        }
+        match lines.recv_timeout(left()) {
+            Ok(line) => stdout.extend(line),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(format!(
+                    "it did not answer `{}` within {}, {STATUSLINE_TIME}",
+                    request["method"].as_str().unwrap_or_default(),
+                    seconds(deadline)
+                ));
+            }
+            // Its output has ended: its exit status and the count of
+            // replies, below, say how.
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    drop(send);
+    let Some(status) = wait_until(&mut server.0, until)? else {
+        return Err(format!(
+            "it did not end within {}, {STATUSLINE_TIME}, once its input ended",
+            seconds(deadline)
+        ));
+    };
+    while let Ok(line) = lines.recv_timeout(left()) {
+        stdout.extend(line);
+    }
+    Ok(Ended {
+        status,
+        stdout,
+        stderr: read_start(&stderr),
+    })
+}
+
+/// A running candidate, stopped if it is still running when this is
+/// dropped: on every early return from [`talk`].
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        // Neither does anything to a child already waited for.
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The lines `output` gives, each with its newline, read on a thread of
+/// their own: the first [`OUTPUT_LIMIT`] bytes, the last line cut there.
+/// The channel closes when the output ends.
+fn lines_of(output: ChildStdout) -> Receiver<Vec<u8>> {
+    let (sender, lines) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = BufReader::new(output).take(OUTPUT_LIMIT);
+        loop {
+            let mut line = Vec::new();
+            match output.read_until(b'\n', &mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) if sender.send(line).is_ok() => {}
+                Ok(_) => break,
+            }
+        }
+    });
+    lines
+}
+
+/// Writes what is sent to `input`, on a thread of its own, so a candidate
+/// that does not read cannot stop the caller. Dropping the sender ends
+/// the input.
+fn writer_to(mut input: ChildStdin) -> Sender<String> {
+    let (sender, requests) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        for request in requests {
+            if input
+                .write_all(request.as_bytes())
+                .and_then(|()| input.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    sender
 }
 
 /// The statusline must end with status 0: Claude Code after each render,
@@ -386,46 +507,111 @@ mod tests {
         );
     }
 
+    /// The stand-in, with `old` in its text replaced by `new`.
+    fn stand_in_but(old: &str, new: &str) -> String {
+        let stand_in = ANSWERS_AS_A_STATUSLINE_SHOULD;
+        assert_eq!(stand_in.matches(old).count(), 1, "{old}");
+        stand_in.replacen(old, new, 1)
+    }
+
+    /// Where the stand-in starts its answer to a Codex request.
+    fn answer_to(method: &str) -> String {
+        format!("*'\"method\":\"{method}\"'*)")
+    }
+
     #[test]
-    fn a_codex_server_that_misses_a_reply_fails() {
-        let three = but(
-            "codex",
-            "while read -r _; do :; done\necho '{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32601}}'\necho '{}'\necho '{}'\nexit 0",
-        );
-        assert_eq!(
-            self_test(&three),
-            Err(format!(
-                "{CODEX}it gave 3 replies to 4 requests: `{{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{{\"code\":-32601}}}}\n{{}}\n{{}}`"
-            ))
+    fn a_codex_server_that_ends_before_its_last_reply_fails() {
+        let read = answer_to("resources/read");
+        let body = stand_in_but(&read, &format!("{read} exit 0 ;;\n        x)"));
+        let problem = self_test(&body).expect_err("three replies do not pass");
+        assert!(
+            problem.starts_with(&format!(
+                "{CODEX}it gave 3 replies to 4 requests: `{{\"jsonrpc\":\"2.0\",\"id\":0,"
+            )),
+            "{problem}"
         );
     }
 
-    /// The stand-in's four replies, with reply `which` (0 to 3) replaced.
-    fn replies_but(which: usize, replacement: &str) -> String {
-        let stand_in = ANSWERS_AS_A_STATUSLINE_SHOULD;
-        let codex = stand_in
-            .split("  codex)\n")
-            .nth(1)
-            .expect("the stand-in answers codex");
-        let mut lines: Vec<String> = codex
+    /// A server that buffers its replies and writes them when its input
+    /// ends answers nothing while Codex waits, and Codex never ends its
+    /// input to get them.
+    #[test]
+    fn a_codex_server_that_answers_only_when_its_input_ends_fails() {
+        let replies: Vec<&str> = ANSWERS_AS_A_STATUSLINE_SHOULD
             .lines()
-            .filter(|line| line.trim_start().starts_with("echo '{"))
-            .map(str::to_owned)
+            .filter(|line| line.contains("'\"method\":"))
+            .filter_map(|line| line.split_once(") echo '").map(|(_, reply)| reply))
+            .map(|reply| reply.trim_end_matches("' ;;"))
             .collect();
-        assert_eq!(lines.len(), 4);
-        lines[which] = format!("echo '{replacement}'");
-        but(
+        assert_eq!(replies.len(), 4);
+        let at_the_end: String = replies
+            .iter()
+            .map(|reply| format!("echo '{reply}'\n"))
+            .collect();
+        let body = but(
             "codex",
-            &format!("while read -r _; do :; done\n{}\nexit 0", lines.join("\n")),
-        )
+            &format!("while read -r _; do :; done\n{at_the_end}exit 0"),
+        );
+        let started = Instant::now();
+
+        let result = self_test_within(&body, Duration::from_millis(300));
+
+        assert_eq!(
+            result,
+            Err(format!(
+                "{CODEX}it did not answer `server/discover` within 0.3 seconds, the time a \
+                 statusline gets"
+            ))
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_codex_server_that_does_not_end_when_its_input_ends_fails() {
+        let body = stand_in_but(
+            "    done\n    ;;",
+            "    done\n    while :; do :; done\n    ;;",
+        );
+        let started = Instant::now();
+
+        let result = self_test_within(&body, Duration::from_millis(500));
+
+        assert_eq!(
+            result,
+            Err(format!(
+                "{CODEX}it did not end within 0.5 seconds, the time a statusline gets, once \
+                 its input ended"
+            ))
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The stand-in, with its reply to request `which` (0 to 3) replaced.
+    fn replies_but(which: usize, replacement: &str) -> String {
+        let methods = [
+            "server/discover",
+            "initialize",
+            "tools/list",
+            "resources/read",
+        ];
+        let start = answer_to(methods[which]);
+        let line = ANSWERS_AS_A_STATUSLINE_SHOULD
+            .lines()
+            .find(|line| line.trim_start().starts_with(&start))
+            .expect("the stand-in answers the request");
+        stand_in_but(line, &format!("        {start} echo '{replacement}' ;;"))
     }
 
     /// A reply to the `initialized` notification is one reply too many.
     #[test]
     fn a_codex_server_that_answers_the_notification_fails() {
-        let body = replies_but(
-            3,
-            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":null}",
+        let listing = answer_to("tools/list");
+        let body = stand_in_but(
+            &listing,
+            &format!(
+                "{} echo '{{\"jsonrpc\":\"2.0\",\"id\":null}}' ;;\n        {listing}",
+                answer_to("notifications/initialized")
+            ),
         );
         let problem = self_test(&body).expect_err("five replies do not pass");
         assert!(
@@ -571,10 +757,13 @@ mod tests {
         let temp = Temp::new();
         let candidate = temp.join("release/statusline");
         let seen = temp.join("seen");
+        let read = answer_to("resources/read");
+        let logged = stand_in_but(
+            &read,
+            &format!("{read} echo \"$request\" >> '{}';", seen.display()),
+        );
         let body = format!(
-            "export -p >> '{seen}'\necho \"$1 cwd=$PWD\" >> '{seen}'\n\
-             if [ \"$1\" = codex ]; then\n  while read -r line; do\n    \
-             case \"$line\" in *resources/read*) echo \"$line\" >> '{seen}' ;; esac\n  done\nfi\n{ANSWERS_AS_A_STATUSLINE_SHOULD}",
+            "export -p >> '{seen}'\necho \"$1 cwd=$PWD\" >> '{seen}'\n{logged}",
             seen = seen.display()
         );
         executable(&candidate, &script(&body));
