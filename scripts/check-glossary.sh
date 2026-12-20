@@ -112,7 +112,9 @@ done <<< "${table}"
 # git grep exits 1 when nothing matches, and 128 or more when it fails:
 # only the first means the files are clean.
 status=0
-hits="$(git grep -n -I -i -w -F "${patterns[@]}" -- crates/)" || status=$?
+# Recorded telemetry spells the providers' own field names, which are not
+# Babylon's words.
+hits="$(git grep -n -I -i -w -F "${patterns[@]}" -- crates/ ':!crates/*/tests/fixtures/**')" || status=$?
 if (( status > 1 )); then
     echo "error: git grep failed (exit ${status})" >&2
     exit 1
