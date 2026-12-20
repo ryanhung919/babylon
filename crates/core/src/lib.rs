@@ -18,4 +18,4 @@ pub use layout::{
     Worktree, WorktreeKind, main_checkout_of, main_checkout_of_worktree, worktree_at,
     worktrees_above,
 };
-pub use paths::{read_small_file, real_path};
+pub use paths::real_path;

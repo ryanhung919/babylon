@@ -140,3 +140,28 @@ fn each_line_is_fitted_on_its_own() {
         )
     );
 }
+
+/// Line 1 of a payload whose repository and worktree names hold wide
+/// characters, at `width` columns.
+fn wide_line_1(width: usize) -> String {
+    let payload = r#"{
+        "model": {"display_name": "Opus 5.5"},
+        "effort": {"level": "medium"},
+        "workspace": {"repo": {"name": "東京"}, "git_worktree": "🚀"}
+    }"#;
+    let lines = render(payload, NOW, SINGAPORE, Some(width));
+    lines.lines().next().expect("two lines").to_owned()
+}
+
+#[test]
+fn wide_characters_take_two_columns() {
+    // `東`, `京` and `🚀` each take two columns on screen, so the line in
+    // full is 8 + 3 + 6 + 3 + 4 + 3 + 2 = 29 columns, though it holds 25
+    // characters.
+    assert_eq!(wide_line_1(29), "Opus 5.5 │ Medium │ 東京 │ 🚀");
+    // 20 columns without the effort.
+    assert_eq!(wide_line_1(28), "Opus 5.5 │ 東京 │ 🚀");
+    assert_eq!(wide_line_1(20), "Opus 5.5 │ 東京 │ 🚀");
+    // 9 columns without the model.
+    assert_eq!(wide_line_1(19), "東京 │ 🚀");
+}

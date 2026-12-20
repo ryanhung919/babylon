@@ -145,6 +145,25 @@ fn repository_name_from_the_payload_wins_over_the_project_directory() {
 }
 
 #[test]
+fn an_empty_or_control_only_repository_name_falls_back_to_the_project_directory() {
+    for name in ["", "\\u001b[2J\\u0007"] {
+        let payload = format!(
+            r#"{{
+                "workspace": {{
+                    "project_dir": "/Users/owner/Projects/folder-name",
+                    "repo": {{"name": "{name}"}}
+                }}
+            }}"#
+        );
+        assert_eq!(
+            render(&payload, NOW, SINGAPORE, None),
+            "folder-name\nctx — │ — │ — │ cache —\n",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_main_checkout_shows_no_worktree_segment() {
     // The full fixture was captured in a main checkout.
     let first_line = render(FULL, NOW, SINGAPORE, None);
@@ -232,6 +251,20 @@ fn a_segment_made_only_of_control_characters_is_left_out() {
     assert_eq!(
         render(payload, NOW, SINGAPORE, None),
         "dragunov\nctx — │ — │ — │ cache —\n"
+    );
+}
+
+#[test]
+fn reset_and_expiry_times_in_fractional_epoch_seconds_are_read() {
+    // The full fixture's five-hour reset time and cache expiry, each with
+    // a fraction of a second, which is dropped.
+    let payload = r#"{
+        "prompt_cache": {"expires_at": 1797750255.5},
+        "rate_limits": {"five_hour": {"used_percentage": 15, "resets_at": 1797755400.9}}
+    }"#;
+    assert_eq!(
+        render(payload, NOW, SINGAPORE, None),
+        "—\nctx — │ 85% 2h 3m · Sun 16:30 │ — │ cache 38m\n"
     );
 }
 

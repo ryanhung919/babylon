@@ -34,7 +34,7 @@ pub fn real_path(path: &Path) -> PathBuf {
 /// wait for a writer for ever, and a device such as `/dev/zero` never
 /// ends), is longer than `limit` bytes, or is not UTF-8. No more than one
 /// byte past `limit` is ever read.
-pub fn read_small_file(path: &Path, limit: u64) -> Option<String> {
+pub(crate) fn read_small_file(path: &Path, limit: u64) -> Option<String> {
     // `fs::metadata` follows symlinks, so this checks what the file really
     // is, not the link to it.
     if !fs::metadata(path).ok()?.is_file() {
