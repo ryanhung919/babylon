@@ -70,10 +70,28 @@ fn origin_url(config: &str) -> Option<String> {
             continue;
         };
         if key.trim().eq_ignore_ascii_case("url") {
-            return Some(value.trim().to_string());
+            return Some(config_value(value));
         }
     }
     None
+}
+
+/// A value from a git config file as git reads it: a `#` or `;` outside
+/// double quotes starts a comment, the quotes themselves are dropped, a
+/// backslash keeps the character after it, and spaces around the value go.
+fn config_value(raw: &str) -> String {
+    let mut value = String::new();
+    let mut quoted = false;
+    let mut chars = raw.chars();
+    while let Some(char) = chars.next() {
+        match char {
+            '"' => quoted = !quoted,
+            '#' | ';' if !quoted => break,
+            '\\' => value.extend(chars.next()),
+            _ => value.push(char),
+        }
+    }
+    value.trim().to_string()
 }
 
 /// Whether a section header, between its brackets, is `remote "origin"`.
