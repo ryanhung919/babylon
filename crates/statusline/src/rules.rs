@@ -2,6 +2,9 @@
 //! lines (ADR 0020). Nothing here knows which provider filled the readout:
 //! every provider shows the same lines by these rules.
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
+
 /// What the statusline shows in place of a value it does not know.
 pub const ABSENT: &str = "—";
 
@@ -48,126 +51,261 @@ pub enum Cache {
 pub struct Lines {
     /// Line 1: model, effort, repository and worktree, absent ones left
     /// out. Never empty: with nothing known it holds [`ABSENT`] alone.
-    pub first: Vec<String>,
-    /// Line 2: the `ctx`, `5h`, `7d` and `cache` groups, in that order.
+    pub first: Vec<Part>,
+    /// Line 2: the `ctx` group, the five-hour and seven-day quota groups and
+    /// the `cache` group, in that order.
     pub second: Vec<Group>,
 }
 
-/// One group of line 2, such as `5h 85% · Sun 16:30`.
+/// A piece of a line that a narrow terminal may drop: a segment of line 1,
+/// or a quota's time left or reset time.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Group {
-    pub label: &'static str,
-    /// The value token, or [`ABSENT`].
-    pub value: String,
-    /// The reset time shown after `·`, if there is one.
-    pub reset_time: Option<String>,
+pub struct Part {
+    pub text: String,
+    /// When this part is dropped from a line that does not fit: every part
+    /// of rank 1 goes first, then rank 2, and so on. `None`: never dropped.
+    pub drop_rank: Option<u8>,
 }
 
-/// Turns a readout into the two lines. `now` is in seconds since the Unix
-/// epoch; `offset_seconds` is the local timezone's offset from UTC, which
-/// reset times are shown in.
-pub fn lines(readout: &Readout, now: i64, offset_seconds: i32) -> Lines {
-    Lines {
-        first: first_line(readout),
-        second: second_line(readout, now, offset_seconds),
+/// How much a value should draw the eye. An emitter decides what each tone
+/// looks like in its medium.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// Nothing needs attention, or the value is unknown.
+    #[default]
+    Default,
+    /// Running low.
+    Warning,
+    /// Nearly out, or already gone.
+    Critical,
+}
+
+/// One group of line 2, such as `ctx 89%` or `85% 2h 3m · Sun 16:30`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Group {
+    /// The label before the value, such as `ctx`. Quotas have none: their
+    /// place on the line says which one they are.
+    pub label: Option<&'static str>,
+    /// The value token, or [`ABSENT`].
+    pub value: String,
+    /// The value token's tone. Nothing else in a group is ever toned.
+    pub tone: Tone,
+    /// The time left until a quota's reset time, after the value: `2h 3m`.
+    pub time_left: Option<Part>,
+    /// A quota's reset time, shown after `·`: `Sun 16:30`.
+    pub reset_time: Option<Part>,
+    /// When the whole group is dropped, as for [`Part::drop_rank`].
+    pub drop_rank: Option<u8>,
+}
+
+impl Group {
+    fn new(label: Option<&'static str>, (value, tone): (String, Tone)) -> Self {
+        Group {
+            label,
+            value,
+            tone,
+            time_left: None,
+            reset_time: None,
+            drop_rank: None,
+        }
     }
 }
 
-fn first_line(readout: &Readout) -> Vec<String> {
+/// The drop order of line 1: effort, then model.
+const EFFORT_DROP_RANK: u8 = 1;
+const MODEL_DROP_RANK: u8 = 2;
+
+/// The drop order of line 2: the seven-day reset time, the five-hour
+/// reset time, the seven-day time left, the five-hour time left, then the cache
+/// group. The `ctx` group and the quota values are never dropped.
+const SEVEN_DAY_RESET_TIME_DROP_RANK: u8 = 1;
+const FIVE_HOUR_RESET_TIME_DROP_RANK: u8 = 2;
+const SEVEN_DAY_TIME_LEFT_DROP_RANK: u8 = 3;
+const FIVE_HOUR_TIME_LEFT_DROP_RANK: u8 = 4;
+const CACHE_DROP_RANK: u8 = 5;
+
+/// Turns a readout into the two lines. `now` is in seconds since the Unix
+/// epoch; `timezone` is the local timezone, which reset times are shown in.
+pub fn lines(readout: &Readout, now: i64, timezone: &TimeZone) -> Lines {
+    Lines {
+        first: first_line(readout),
+        second: second_line(readout, now, timezone),
+    }
+}
+
+fn first_line(readout: &Readout) -> Vec<Part> {
     let clean = |value: &Option<String>| value.as_deref().map(strip_controls);
-    let segments: Vec<String> = [
-        clean(&readout.model),
-        clean(&readout.effort).map(|effort| capitalise_first(&effort)),
-        clean(&readout.repository),
-        clean(&readout.worktree),
+    let segments: Vec<Part> = [
+        (clean(&readout.model), Some(MODEL_DROP_RANK)),
+        (
+            clean(&readout.effort).map(|effort| capitalise_first(&effort)),
+            Some(EFFORT_DROP_RANK),
+        ),
+        (clean(&readout.repository), None),
+        (clean(&readout.worktree), None),
     ]
     .into_iter()
-    .flatten()
-    .filter(|segment| !segment.is_empty())
+    .filter_map(|(text, drop_rank)| {
+        Some(Part {
+            text: text?,
+            drop_rank,
+        })
+    })
+    .filter(|segment| !segment.text.is_empty())
     .collect();
     if segments.is_empty() {
-        vec![ABSENT.to_owned()]
+        vec![Part {
+            text: ABSENT.to_owned(),
+            drop_rank: None,
+        }]
     } else {
         segments
     }
 }
 
-fn second_line(readout: &Readout, now: i64, offset_seconds: i32) -> Vec<Group> {
+fn second_line(readout: &Readout, now: i64, timezone: &TimeZone) -> Vec<Group> {
     let mut groups = vec![
-        Group {
-            label: "ctx",
-            value: percent(readout.context_remaining),
-            reset_time: None,
-        },
-        quota_group("5h", readout.five_hour, offset_seconds),
-        quota_group("7d", readout.seven_day, offset_seconds),
+        Group::new(Some("ctx"), percent(readout.context_remaining)),
+        quota_group(
+            readout.five_hour,
+            now,
+            timezone,
+            FIVE_HOUR_TIME_LEFT_DROP_RANK,
+            FIVE_HOUR_RESET_TIME_DROP_RANK,
+        ),
+        quota_group(
+            readout.seven_day,
+            now,
+            timezone,
+            SEVEN_DAY_TIME_LEFT_DROP_RANK,
+            SEVEN_DAY_RESET_TIME_DROP_RANK,
+        ),
     ];
     let cache = match readout.cache {
         Cache::NotReported => None,
-        Cache::Unknown => Some(ABSENT.to_owned()),
+        Cache::Unknown => Some((ABSENT.to_owned(), Tone::Default)),
         Cache::ExpiresAt(at) => Some(cache_minutes(at, now)),
     };
-    if let Some(value) = cache {
+    if let Some(cache) = cache {
         groups.push(Group {
-            label: "cache",
-            value,
-            reset_time: None,
+            drop_rank: Some(CACHE_DROP_RANK),
+            ..Group::new(Some("cache"), cache)
         });
     }
     groups
 }
 
-/// A quota shows its remaining capacity, `100 - used`. Its reset time is
-/// shown only alongside a known value.
-fn quota_group(label: &'static str, quota: Quota, offset_seconds: i32) -> Group {
-    let remaining = quota.used_percent.map(|used| 100.0 - used);
-    let reset_time = match remaining {
-        Some(_) => quota
-            .resets_at
-            .and_then(|at| reset_time(at, offset_seconds)),
-        None => None,
+/// A quota shows its remaining capacity, `100 - used`, then the time left
+/// until its reset time and the reset time itself, both only alongside a
+/// known value
+/// and a known reset time. A quota whose reset time has come is stale: the
+/// allowance has started again since it was measured, so its value is
+/// unknown until new telemetry arrives. The drop ranks are those of its
+/// time left and its reset time.
+fn quota_group(
+    quota: Quota,
+    now: i64,
+    timezone: &TimeZone,
+    time_left_drop_rank: u8,
+    reset_time_drop_rank: u8,
+) -> Group {
+    let unknown = Group::new(None, percent(None));
+    if quota.resets_at.is_some_and(|at| at <= now) {
+        return unknown;
+    }
+    // `let ... else` runs the `else` block, which must leave the function,
+    // when the pattern does not match.
+    let Some(used) = quota.used_percent else {
+        return unknown;
     };
-    Group {
-        label,
-        value: percent(remaining),
-        reset_time,
+    let mut group = Group::new(None, percent(Some(100.0 - used)));
+    let Some(at) = quota.resets_at else {
+        return group;
+    };
+    let Some(shown) = reset_time(at, timezone) else {
+        return group;
+    };
+    group.time_left = Some(Part {
+        text: time_left(at - now),
+        drop_rank: Some(time_left_drop_rank),
+    });
+    group.reset_time = Some(Part {
+        text: shown,
+        drop_rank: Some(reset_time_drop_rank),
+    });
+    group
+}
+
+/// Remaining capacity at or below this percentage is a warning.
+const PERCENT_WARNING: u64 = 25;
+/// Remaining capacity at or below this percentage is critical.
+const PERCENT_CRITICAL: u64 = 10;
+
+/// A remaining percentage, rounded down and never below 0 (`89%`), and its
+/// tone. The tone follows the percentage shown, so `25.9` remaining is shown
+/// as `25%` and toned as 25.
+fn percent(remaining: Option<f64>) -> (String, Tone) {
+    match remaining {
+        Some(remaining) => {
+            // `as u64` turns the whole-number float into an integer.
+            let shown = remaining.floor().max(0.0) as u64;
+            let tone = if shown <= PERCENT_CRITICAL {
+                Tone::Critical
+            } else if shown <= PERCENT_WARNING {
+                Tone::Warning
+            } else {
+                Tone::Default
+            };
+            (format!("{shown}%"), tone)
+        }
+        None => (ABSENT.to_owned(), Tone::Default),
     }
 }
 
-/// A remaining percentage, rounded down and never below 0: `89%`.
-fn percent(remaining: Option<f64>) -> String {
-    match remaining {
-        // `as u64` turns the whole-number float into an integer.
-        Some(remaining) => format!("{}%", remaining.floor().max(0.0) as u64),
-        None => ABSENT.to_owned(),
-    }
-}
+/// A cache with this many minutes left, or fewer, is a warning.
+const CACHE_WARNING_MINUTES: u64 = 10;
 
 /// Minutes until the cache goes cold, rounded up, two digits: `42m`, `01m`,
-/// and `00m` once it has expired.
-fn cache_minutes(expires_at: i64, now: i64) -> String {
+/// and `00m` once it has expired. Expired is critical.
+fn cache_minutes(expires_at: i64, now: i64) -> (String, Tone) {
     // A negative number of seconds left (already expired) becomes 0.
     let seconds = u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0);
-    format!("{:02}m", seconds.div_ceil(60))
+    let minutes = seconds.div_ceil(60);
+    let tone = match minutes {
+        0 => Tone::Critical,
+        1..=CACHE_WARNING_MINUTES => Tone::Warning,
+        _ => Tone::Default,
+    };
+    (format!("{minutes:02}m"), tone)
 }
 
-/// The weekdays, starting from the Unix epoch's own: 1970-01-01 was a
-/// Thursday.
-const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
+const SECONDS_PER_MINUTE: i64 = 60;
+const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
+const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
+
+/// The time left until a reset time, rounded down, in its two largest units
+/// without padding: `3d 4h`, `2h 2m`, `42m`, and `0m` under a minute.
+fn time_left(seconds: i64) -> String {
+    let days = seconds / SECONDS_PER_DAY;
+    let hours = seconds % SECONDS_PER_DAY / SECONDS_PER_HOUR;
+    let minutes = seconds % SECONDS_PER_HOUR / SECONDS_PER_MINUTE;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else {
+        format!("{minutes}m")
+    }
+}
 
 /// A reset time in local time, as an English three-letter weekday and
-/// 24-hour time: `Tue 03:00`. `None` for a time too far out to represent.
-fn reset_time(at: i64, offset_seconds: i32) -> Option<String> {
-    let local = at.checked_add(i64::from(offset_seconds))?;
-    // `div_euclid` and `rem_euclid` round towards minus infinity, so times
-    // before 1970 still land on the right day and a positive time of day.
-    let day = local.div_euclid(SECONDS_PER_DAY);
-    let second_of_day = local.rem_euclid(SECONDS_PER_DAY);
-    let weekday = WEEKDAYS[day.rem_euclid(7) as usize];
-    let hour = second_of_day / 3600;
-    let minute = second_of_day % 3600 / 60;
-    Some(format!("{weekday} {hour:02}:{minute:02}"))
+/// 24-hour time: `Tue 03:00`. The timezone's offset is the one in force at
+/// that moment, so a reset time after a daylight-saving change shows its own
+/// local time. `None` for a time too far out to represent.
+fn reset_time(at: i64, timezone: &TimeZone) -> Option<String> {
+    let at = Timestamp::from_second(at).ok()?;
+    // `%a` is always the English weekday abbreviation, whatever the locale.
+    Some(timezone.to_datetime(at).strftime("%a %H:%M").to_string())
 }
 
 /// `medium` becomes `Medium`. The rest of the word is left as it is.

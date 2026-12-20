@@ -45,11 +45,11 @@ fn claude() {
     let now = Timestamp::now();
     // The system timezone: `TZ` if set, else `/etc/localtime`. If neither
     // can be read, jiff falls back to UTC.
-    let offset = TimeZone::system().to_offset(now).seconds();
+    let timezone = TimeZone::system();
     let width = std::env::var("COLUMNS")
         .ok()
         .and_then(|columns| columns.trim().parse().ok());
-    let lines = statusline::claude::render(&payload, now.as_second(), offset, width);
+    let lines = statusline::claude::render(&payload, now.as_second(), &timezone, width);
     // Claude Code shows nothing if this write fails; there is no one to tell.
     let _ = io::stdout().write_all(lines.as_bytes());
 }

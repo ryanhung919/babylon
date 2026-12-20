@@ -6,10 +6,21 @@ use std::process::{Command, Output, Stdio};
 
 const FULL: &str = include_str!("fixtures/claude-code/2.1.353/full.json");
 
-/// Runs `statusline claude` with `input` on standard input and `tz` as the
-/// `TZ` environment variable.
+/// Runs `statusline claude` with `input` on standard input, `tz` as the
+/// `TZ` environment variable and no `COLUMNS`.
 fn statusline_claude(input: &str, tz: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_statusline"))
+    statusline_claude_with(input, tz, None)
+}
+
+/// As [`statusline_claude`], with `COLUMNS` set to `columns` if given.
+fn statusline_claude_with(input: &str, tz: &str, columns: Option<&str>) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_statusline"));
+    // The terminal running the tests may have exported its own width.
+    command.env_remove("COLUMNS");
+    if let Some(columns) = columns {
+        command.env("COLUMNS", columns);
+    }
+    let mut child = command
         .arg("claude")
         .env("TZ", tz)
         .stdin(Stdio::piped())
@@ -35,9 +46,8 @@ fn a_fixture_prints_two_lines_and_exits_0() {
     let lines: Vec<&str> = stdout.lines().collect();
     assert_eq!(lines.len(), 2, "{stdout}");
     assert_eq!(lines[0], "Opus 5.5 │ Medium │ capture-remote");
-    // The fixture's reset times and cache expiry are in the past by the
-    // time this runs, so only the start of line 2 is fixed.
-    assert!(lines[1].starts_with("ctx 89% │ 5h "), "{stdout}");
+    // The rest of line 2 depends on the time this runs.
+    assert!(lines[1].starts_with("ctx 89% │ "), "{stdout}");
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }
 
@@ -48,7 +58,7 @@ fn garbage_prints_placeholders_and_exits_0() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "—\nctx — │ 5h — │ 7d — │ cache —\n"
+        "—\nctx — │ — │ — │ cache —\n"
     );
 }
 
@@ -59,7 +69,7 @@ fn empty_input_prints_placeholders_and_exits_0() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "—\nctx — │ 5h — │ 7d — │ cache —\n"
+        "—\nctx — │ — │ — │ cache —\n"
     );
 }
 
@@ -73,17 +83,35 @@ fn reset_times_follow_the_tz_environment_variable() {
     let tokyo = statusline_claude(payload, "Asia/Tokyo");
     let new_york = statusline_claude(payload, "America/New_York");
 
+    // The time left depends on the time this runs; the reset time does not.
+    let line_2_ending = |output: &Output| {
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let (_, ending) = stdout.split_once(" · ").expect("a reset time");
+        ending.to_owned()
+    };
+    assert_eq!(line_2_ending(&utc), "Fri 00:00 │ — │ cache —\n");
+    assert_eq!(line_2_ending(&tokyo), "Fri 09:00 │ — │ cache —\n");
+    assert_eq!(line_2_ending(&new_york), "Thu 19:00 │ — │ cache —\n");
+}
+
+#[test]
+fn width_comes_from_the_columns_environment_variable() {
+    let payload = r#"{
+        "model": {"display_name": "Opus 5.5"},
+        "effort": {"level": "medium"},
+        "workspace": {"repo": {"name": "capture-remote"}}
+    }"#;
+
+    let full = statusline_claude_with(payload, "UTC", None);
+    let narrow = statusline_claude_with(payload, "UTC", Some("25"));
+
     assert_eq!(
-        String::from_utf8_lossy(&utc.stdout),
-        "—\nctx — │ 5h 85% · Fri 00:00 │ 7d — │ cache —\n"
+        String::from_utf8_lossy(&full.stdout),
+        "Opus 5.5 │ Medium │ capture-remote\nctx — │ — │ — │ cache —\n"
     );
     assert_eq!(
-        String::from_utf8_lossy(&tokyo.stdout),
-        "—\nctx — │ 5h 85% · Fri 09:00 │ 7d — │ cache —\n"
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&new_york.stdout),
-        "—\nctx — │ 5h 85% · Thu 19:00 │ 7d — │ cache —\n"
+        String::from_utf8_lossy(&narrow.stdout),
+        "Opus 5.5 │ capture-remote\nctx — │ — │ — │ cache —\n"
     );
 }
 
