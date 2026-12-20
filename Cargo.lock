@@ -6,10 +6,15 @@ version = 4
 name = "babylon"
 version = "0.1.0"
 dependencies = [
+ "babylon-core",
  "serde",
  "serde_json",
  "toml",
 ]
+
+[[package]]
+name = "babylon-core"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"
