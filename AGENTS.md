@@ -1,6 +1,6 @@
 # Babylon
 
-Shared skills live in `.agents/skills/`. 
+ 
 
 ## Agent skills
 
