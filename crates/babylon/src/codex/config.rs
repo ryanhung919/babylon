@@ -551,3 +551,6 @@ pub(super) fn plan_uninstall(
         foreign_entry: entry.is_some(),
     })
 }
+
+#[cfg(test)]
+mod tests;
