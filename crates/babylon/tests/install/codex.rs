@@ -236,16 +236,67 @@ fn a_selection_the_owner_made_later_survives_uninstall_and_the_saved_one_is_forg
 
     let later = plain_selecting("\"default\"") + &machine.server_entry();
     home.write(CONFIG, &later);
-    // Another install leaves the owner's selection, and says so.
-    let stdout = ok(machine.install());
-    assert!(
-        stdout.contains(&machine.left_codex_statusline()),
-        "{stdout}"
-    );
-    assert_eq!(home.read(CONFIG), later);
     ok(machine.uninstall());
 
     assert_eq!(home.read(CONFIG), plain_selecting("\"default\""));
+    assert!(!home.join(ORIGINAL).exists());
+}
+
+/// Codex starts every server entry in every session. Once the owner has
+/// selected a statusline of their own, Babylon's entry from an earlier
+/// install would run for a statusline that is not shown, so the next
+/// install takes it out, and leaves the owner's selection.
+#[test]
+fn an_install_that_keeps_the_owners_selection_takes_out_the_entry_an_earlier_one_added() {
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    ok(machine.install());
+    let later = plain_selecting(OWNERS);
+    home.write(CONFIG, &(later.clone() + &machine.server_entry()));
+
+    let stdout = ok(machine.install());
+
+    assert_eq!(home.read(CONFIG), later);
+    assert_eq!(
+        stdout.matches(&machine.left_codex_statusline()).count(),
+        1,
+        "{stdout}"
+    );
+    assert!(!stdout.contains("nothing changed"), "{stdout}");
+    // The file as it was is kept, as for every change to it.
+    assert_eq!(
+        home.read(CONFIG_BACKUP),
+        later.clone() + &machine.server_entry()
+    );
+
+    // Then there is nothing more to do, and uninstall leaves the file.
+    let stdout = ok(machine.install());
+    assert!(stdout.contains("nothing changed"), "{stdout}");
+    assert_eq!(home.read(CONFIG), later);
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), later);
+
+    // With the flag the entry stays, and the selection becomes Babylon's.
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    ok(machine.install());
+    home.write(CONFIG, &(later.clone() + &machine.server_entry()));
+    ok(machine.install_replacing());
+    assert_eq!(
+        home.read(CONFIG),
+        plain_selecting(BABYLONS) + &machine.server_entry()
+    );
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+
+    // An original saved before the owner chose again is uninstall's to
+    // forget: the install that keeps their selection leaves it.
+    let chosen = plain_selecting("\"default\"");
+    home.write(CONFIG, &(chosen.clone() + &machine.server_entry()));
+    ok(machine.install());
+    assert_eq!(home.read(CONFIG), chosen);
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+    ok(machine.uninstall());
+    assert_eq!(home.read(CONFIG), chosen);
     assert!(!home.join(ORIGINAL).exists());
 }
 

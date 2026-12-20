@@ -337,6 +337,13 @@ fn without(text: &str, spelled: Spelled) -> Result<String, String> {
     }
 }
 
+/// `text` without the server entry named `babylon-statusline`, which the
+/// caller found to be Babylon's.
+fn without_server_entry(text: &str) -> Result<String, String> {
+    let spelled = Located::read(text)?.spelled(MCP_SERVERS, SERVER);
+    without(text, spelled.ok_or(UNSAFE)?)
+}
+
 /// `text` with the selection `value`, which is the text of one TOML value,
 /// where there is no selection yet. `block` is used instead when the file
 /// has no `[tui]` header.
@@ -480,8 +487,9 @@ pub(super) fn names_server(bytes: &[u8]) -> bool {
 /// Plans the configuration after install: the server entry added and
 /// Babylon's selection in the slot. Where the slot holds a selection that
 /// is not Babylon's and `replace` does not allow replacing it, nothing is
-/// added at all: Codex starts every server entry in every session, and
-/// this one would run for a statusline that is not shown.
+/// added at all, and a server entry an earlier install added is taken
+/// out: Codex starts every server entry in every session, and this one
+/// would run for a statusline that is not shown.
 pub(super) fn plan_install(
     original: &str,
     wanted: &Wanted,
@@ -510,7 +518,13 @@ pub(super) fn plan_install(
         Some(_) => original.to_string(),
     };
     let (text, entry, selection) = match &step {
-        OnInstall::Keep => (original.to_string(), found.cloned(), selected.cloned()),
+        OnInstall::Keep => {
+            let text = match found {
+                Some(_) => without_server_entry(original)?,
+                None => original.to_string(),
+            };
+            (text, None, selected.cloned())
+        }
         OnInstall::Leave => (with_entry(), Some(entry), selected.cloned()),
         OnInstall::Rewrite | OnInstall::Take { .. } => (
             with_babylons_selection(&with_entry())?,
@@ -552,8 +566,7 @@ pub(super) fn plan_uninstall(
         }
     };
     if ours {
-        let spelled = Located::read(&text)?.spelled(MCP_SERVERS, SERVER);
-        text = without(&text, spelled.ok_or(UNSAFE)?)?;
+        text = without_server_entry(&text)?;
     }
     let entry = found.filter(|_| !ours);
     check(original, &text, entry, selection.as_ref())?;

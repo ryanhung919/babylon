@@ -134,6 +134,40 @@ fn an_entry_that_says_what_babylons_says_is_taken_out_however_it_is_written() {
     }
 }
 
+/// Beside a selection of the owner's that stays, install takes Babylon's
+/// entry out however it is written, and plans nothing more for what that
+/// leaves. With the flag the entry stays where it is.
+#[test]
+fn an_install_that_keeps_the_owners_selection_plans_the_file_without_babylons_entry() {
+    let selecting = format!("[tui]\nstatus_line_provider = {OWNERS}\n");
+    for (entry, rest) in [
+        (format!("\n{ENTRY}"), String::new()),
+        // Not last, and not as install writes it.
+        (
+            format!(
+                "\n[mcp_servers.babylon-statusline] # ours\nargs = ['codex']\ncommand = '{PROGRAM}'\n"
+            ),
+            "\n[mcp_servers.other]\ncommand = \"x\"\n".to_string(),
+        ),
+    ] {
+        let original = format!("{selecting}{entry}{rest}");
+        let kept = format!("{selecting}{rest}");
+
+        let planned = plan_install(&original, &wanted(), false).expect("plans");
+        assert_eq!(planned.step, OnInstall::Keep);
+        assert_eq!(planned.text, kept);
+        assert!(!is_registered(&planned.text, &wanted()));
+        assert_eq!(installed(&kept), kept);
+
+        let planned = plan_install(&original, &wanted(), true).expect("plans");
+        assert_eq!(
+            planned.text,
+            format!("[tui]\n{LINE}{entry}{rest}"),
+            "{original:?}"
+        );
+    }
+}
+
 #[test]
 fn an_entry_with_anything_more_or_less_is_not_babylons() {
     for theirs in [

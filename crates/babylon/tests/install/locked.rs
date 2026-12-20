@@ -94,6 +94,27 @@ fn a_locked_codex_configuration_stops_install_before_its_first_change() {
     );
 }
 
+/// Taking out the server entry an earlier install added, beside a
+/// selection the owner made since, is a change like any other.
+#[test]
+fn a_locked_codex_configuration_stops_an_install_that_would_take_its_entry_out() {
+    let machine = Machine::with_codex(PLAIN);
+    ok(machine.install());
+    let kept = plain_selecting(OWNERS) + &machine.server_entry();
+    let config = machine.home.write(CONFIG, &kept);
+    let _locked = Locked::lock(&config);
+
+    assert_refused(
+        &machine,
+        || machine.install(),
+        &format!(
+            "babylon: cannot change the Codex configuration {config}: {config} cannot be \
+             written to ({LOCKED}), so it was not changed\n",
+            config = config.display()
+        ),
+    );
+}
+
 #[test]
 fn a_locked_claude_folder_stops_install_before_its_first_change() {
     let machine = Machine::with_owner_settings();
