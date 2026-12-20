@@ -59,6 +59,25 @@ fn a_claude_statusline_missing_or_not_as_install_writes_it_fails_and_one_kept_by
         )
     );
 
+    // Settings that are JSON but no object, which install cannot edit.
+    home.claude_settings("[]\n");
+    assert_fails(
+        &doctor(&home, &[]),
+        "claude-statusline",
+        &[
+            &format!(
+                "problem: Babylon's statusline cannot be registered in {}: it does not hold a \
+                 JSON object",
+                settings.display()
+            ),
+            &format!(
+                "fix: repair {} as the problem says, then run `cd {} && just install`",
+                settings.display(),
+                checkout.display()
+            ),
+        ],
+    );
+
     // Someone else's, which install keeps without --replace-statusline:
     // the owner's decision, so it passes and says nothing.
     let theirs = settings_with_statusline(r#"{"type": "command", "command": "~/bin/mine"}"#);

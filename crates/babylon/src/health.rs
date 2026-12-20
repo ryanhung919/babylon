@@ -577,7 +577,15 @@ fn claude_statusline(context: &Context) -> Vec<Problem> {
         Ok(Some(OnInstall::Rewrite)) => format!(
             "the `statusLine` in {user} runs Babylon's statusline but is not what install writes"
         ),
-        Err(text) => format!("Babylon's statusline cannot be registered in {user}: {text}"),
+        Err(text) => {
+            return vec![problem(
+                format!("Babylon's statusline cannot be registered in {user}: {text}"),
+                format!(
+                    "repair {user} as the problem says, then {}",
+                    install_fix(context)
+                ),
+            )];
+        }
     };
     vec![problem(text, install_fix(context))]
 }
