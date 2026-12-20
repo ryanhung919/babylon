@@ -21,11 +21,11 @@ pub fn render(payload: &str, now: i64, offset_seconds: i32, width: Option<usize>
 
 /// Reads a payload into a readout. A field that is missing, null or of the
 /// wrong type is unknown; fields the statusline does not show are ignored.
-/// A payload that is not a JSON object leaves everything unknown.
 pub fn readout(payload: &str) -> Readout {
-    let payload: Value = match serde_json::from_str(payload) {
-        Ok(value @ Value::Object(_)) => value,
-        _ => return Readout::default(),
+    // Anything but JSON leaves everything unknown. JSON that is not an
+    // object has no fields, so it does too.
+    let Ok(payload) = serde_json::from_str::<Value>(payload) else {
+        return Readout::default();
     };
     let text = |path: &[&str]| {
         field(&payload, path)
@@ -46,7 +46,7 @@ pub fn readout(payload: &str) -> Readout {
             .and_then(Value::as_f64),
         five_hour: quota(field(&payload, &["rate_limits", "five_hour"])),
         seven_day: quota(field(&payload, &["rate_limits", "seven_day"])),
-        cache: match field(&payload, &["prompt_cache", "expires_at"]).and_then(epoch_seconds) {
+        cache: match field(&payload, &["prompt_cache", "expires_at"]).and_then(Value::as_i64) {
             Some(at) => Cache::ExpiresAt(at),
             None => Cache::Unknown,
         },
@@ -66,15 +66,6 @@ fn quota(window: Option<&Value>) -> Quota {
             .and_then(Value::as_f64),
         resets_at: window
             .and_then(|window| window.get("resets_at"))
-            .and_then(epoch_seconds),
+            .and_then(Value::as_i64),
     }
-}
-
-/// A time in whole seconds since the Unix epoch, written as an integer or,
-/// with its fraction dropped, as a float.
-fn epoch_seconds(value: &Value) -> Option<i64> {
-    // `as i64` drops the fraction, and saturates a float too big to fit.
-    value
-        .as_i64()
-        .or_else(|| value.as_f64().map(|seconds| seconds as i64))
 }
