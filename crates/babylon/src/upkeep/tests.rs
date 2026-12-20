@@ -293,7 +293,14 @@ fn claude_code(home: &Path, version: &str) {
 /// stand-in checkout's commit, and Claude Code 2.1.353; the stand-in suite
 /// sleeps nothing and fails its first `fails` runs.
 fn installed(temp: &Temp, fails: usize) -> PathBuf {
-    let (checkout, commit) = checkout(temp, &counting(&temp.join("runs"), fails, "0"));
+    installed_with(temp, &counting(&temp.join("runs"), fails, "0"))
+}
+
+/// A scratch home with release 0.1.0-00000000000000ab installed from a
+/// stand-in checkout whose `justfile` is `justfile`, and Claude Code
+/// 2.1.353.
+fn installed_with(temp: &Temp, justfile: &str) -> PathBuf {
+    let (checkout, commit) = checkout(temp, justfile);
     temp.write(
         "home/.local/state/babylon/install.toml",
         &format!(
@@ -388,6 +395,265 @@ fn upkeep_keeps_a_pass_on_the_second_attempt_with_the_first_failure_and_a_log_th
     assert_eq!(fs::read_to_string(&kept).expect("the kept log"), first);
     let logged = fs::read_to_string(home.join(".local/state/babylon/upkeep/live.log"));
     assert!(logged.expect("the log").contains("run 3 passed"));
+}
+
+/// The end of a `just live` run in which the `lifecycle` and `notice-unhealthy`
+/// cases got no answer from Claude and one case passed, as `cargo nextest`
+/// prints it, written by hand.
+const SIGNED_OUT: &[&str] = &[
+    "        FAIL [   0.412s] (1/3) babylon::live a_failing_lifecycle_hook_does_not_block_the_session",
+    "  stderr ───",
+    "    thread 'a_failing_lifecycle_hook_does_not_block_the_session' panicked at \
+     crates/babylon/tests/live.rs:660:13:",
+    "    UNREACHABLE lifecycle: Claude Code is not signed in",
+    "    Claude gave no answer, so this case tested nothing; the session's output is in /tmp/x",
+    "    FAIL lifecycle: scratch folder kept at /tmp/x",
+    "        PASS [   9.120s] (2/3) babylon::live claude_code_expands_a_leading_tilde_in_a_hook_command",
+    "        FAIL [   0.398s] (3/3) babylon::live the_health_notice_reaches_the_model_when_a_check_fails",
+    "  stderr ───",
+    "    UNREACHABLE notice-unhealthy: Claude Code is not signed in",
+    "────────────",
+    "     Summary [  10.001s] 3 tests run: 1 passed, 2 failed, 0 skipped",
+    "        FAIL [   0.412s] (1/3) babylon::live a_failing_lifecycle_hook_does_not_block_the_session",
+    "        FAIL [   0.398s] (3/3) babylon::live the_health_notice_reaches_the_model_when_a_check_fails",
+    "error: test run failed",
+];
+
+/// A stand-in `live` recipe that adds a line to `runs` each time it runs,
+/// prints `output`, and fails.
+fn printing(runs: &Path, output: &[&str]) -> String {
+    // Each line in single quotes for `sh`, a quote in it written `'\''`.
+    let lines: Vec<String> = output
+        .iter()
+        .map(|line| format!("'{}'", line.replace('\'', "'\\''")))
+        .collect();
+    format!(
+        "live:\n    @echo ran >> '{}'\n    @printf '%s\\n' {}\n    @exit 1\n",
+        runs.display(),
+        lines.join(" ")
+    )
+}
+
+/// Runs the stand-in suite that prints `output` and fails.
+fn run_printing(output: &[&str]) -> (Temp, Layout, Ran) {
+    let temp = Temp::new();
+    let (checkout, commit) = checkout(&temp, &printing(&temp.join("runs"), output));
+    let (layout, folders, observed) = upkeep_in(&temp, checkout, commit);
+    let ran = run_suite(
+        &layout,
+        &folders,
+        &observed,
+        times(Duration::from_millis(100)),
+    )
+    .expect("the export");
+    (temp, layout, ran)
+}
+
+#[test]
+fn a_suite_whose_failed_cases_all_got_no_answer_is_unreachable_and_not_run_again() {
+    let (temp, layout, ran) = run_printing(SIGNED_OUT);
+
+    assert_eq!(ran.suite.result, Verdict::Unreachable);
+    assert_eq!(
+        ran.suite.summary.as_deref(),
+        Some("Claude Code is not signed in")
+    );
+    assert_eq!(ran.suite.log.as_deref(), Some(layout.log.as_path()));
+    assert_eq!((ran.attempts, times_run(&temp)), (1, 1));
+}
+
+#[test]
+fn a_suite_with_one_case_failed_for_another_reason_is_failed_and_run_twice() {
+    let mut output = SIGNED_OUT.to_vec();
+    // The passing case fails on its own account instead.
+    output[6] = "        FAIL [   9.120s] (2/3) babylon::live \
+                 claude_code_expands_a_leading_tilde_in_a_hook_command";
+    output[11] = "     Summary [  10.001s] 3 tests run: 0 passed, 3 failed, 0 skipped";
+
+    let (temp, _layout, ran) = run_printing(&output);
+
+    assert_eq!(ran.suite.result, Verdict::Failed);
+    assert_eq!((ran.attempts, times_run(&temp)), (2, 2));
+}
+
+#[test]
+fn a_run_with_no_count_of_its_cases_is_failed_whatever_its_cases_said() {
+    // As when the build fails, or `cargo nextest` stops before its summary.
+    let output: Vec<&str> = SIGNED_OUT
+        .iter()
+        .copied()
+        .filter(|line| !line.contains("Summary ["))
+        .collect();
+
+    let (_temp, _layout, ran) = run_printing(&output);
+
+    assert_eq!(ran.suite.result, Verdict::Failed);
+}
+
+#[test]
+fn which_cases_did_not_pass_is_counted_from_nextest_s_summary() {
+    let temp = Temp::new();
+    let log = temp.write("live.log", "");
+    let said = |lines: &[&str]| {
+        fs::write(&log, lines.join("\n")).expect("write the log");
+        unreachable(&log, 0)
+    };
+    let not_signed_in = Some("Claude Code is not signed in".to_string());
+
+    assert_eq!(said(SIGNED_OUT), not_signed_in);
+    // One case said so twice: still one case, and another failed.
+    assert_eq!(
+        said(&[
+            "UNREACHABLE lifecycle: Claude Code is not signed in",
+            "UNREACHABLE lifecycle: Claude Code is not signed in",
+            "Summary [   1.0s] 2 tests run: 0 passed, 2 failed, 0 skipped",
+        ]),
+        None
+    );
+    // A case that timed out said nothing.
+    assert_eq!(
+        said(&[
+            "UNREACHABLE lifecycle: Claude Code is not signed in",
+            "Summary [   1.0s] 2 tests run: 0 passed, 1 failed, 1 timed out, 0 skipped",
+        ]),
+        None
+    );
+    assert_eq!(
+        said(&[
+            "UNREACHABLE lifecycle: Claude Code is not signed in",
+            "Summary [   1.0s] 1 test run: 0 passed, 1 failed, 10 skipped",
+        ]),
+        not_signed_in
+    );
+    // Nothing did not pass, or no case said so.
+    assert_eq!(
+        said(&["Summary [   1.0s] 11 tests run: 11 passed, 0 skipped"]),
+        None
+    );
+    assert_eq!(
+        said(&["Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped"]),
+        None
+    );
+    // Only the run that starts at `from` counts: a first attempt's lines
+    // are not the second's.
+    fs::write(
+        &log,
+        "UNREACHABLE lifecycle: Claude Code is not signed in\n\
+         Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped\n",
+    )
+    .expect("write the log");
+    let first = fs::metadata(&log).expect("the log").len();
+    fs::write(
+        &log,
+        format!(
+            "{}Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped\n",
+            fs::read_to_string(&log).expect("the log")
+        ),
+    )
+    .expect("write the log");
+    assert_eq!(unreachable(&log, first), None);
+}
+
+/// Writes an upkeep record by hand: the result `result` for the pair the
+/// scratch home has installed, finished `ago`.
+fn recorded(home: &Path, result: Verdict, ago: Duration) {
+    record::write(
+        home,
+        &Record {
+            suite: Some(Suite {
+                release: "0.1.0-00000000000000ab".to_string(),
+                claude_code: "2.1.353".to_string(),
+                result,
+                finished_at: seconds_now() - ago.as_secs(),
+                summary: Some("a summary written by hand".to_string()),
+                log: None,
+                first_failure: None,
+                retried_log: None,
+            }),
+            build: None,
+        },
+    )
+    .expect("write the record");
+}
+
+/// A scratch home whose stand-in suite gets no answer from Claude.
+fn signed_out(temp: &Temp) -> PathBuf {
+    installed_with(temp, &printing(&temp.join("runs"), SIGNED_OUT))
+}
+
+#[test]
+fn upkeep_records_a_suite_that_got_no_answer_as_unreachable_and_says_it_tries_again() {
+    let temp = Temp::new();
+    let home = signed_out(&temp);
+
+    let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
+
+    let log = home.join(".local/state/babylon/upkeep/live.log");
+    assert_eq!(
+        said,
+        format!(
+            "upkeep: the live suite could not run on Claude Code 2.1.353 with release \
+             0.1.0-00000000000000ab: Claude Code is not signed in; upkeep tries again by itself; \
+             log in {}\n",
+            log.display()
+        )
+    );
+    let text = record_text(&home);
+    for line in [
+        "result = \"unreachable\"".to_string(),
+        "summary = \"Claude Code is not signed in\"".to_string(),
+        format!("log = \"{}\"", log.display()),
+    ] {
+        assert!(text.contains(&line), "{line:?} not in {text}");
+    }
+    assert_eq!(times_run(&temp), 1);
+}
+
+#[test]
+fn an_unreachable_pair_is_run_again_after_an_hour_or_with_now() {
+    let temp = Temp::new();
+    let home = signed_out(&temp);
+    let upkeep =
+        |now: bool| upkeep_within(&home, now, times(Duration::from_millis(100))).expect("upkeep");
+
+    // Within the hour, no run.
+    recorded(&home, Verdict::Unreachable, Duration::from_secs(59 * 60));
+    assert_eq!(
+        upkeep(false),
+        "upkeep: the live suite could not reach Claude on Claude Code 2.1.353 with release \
+         0.1.0-00000000000000ab less than an hour ago, so it was not run again; `babylon upkeep \
+         --now` runs it\n"
+    );
+    assert_eq!(times_run(&temp), 0);
+
+    // `--now` runs it.
+    assert!(upkeep(true).contains("could not run"));
+    assert_eq!(times_run(&temp), 1);
+
+    // After an hour it runs without being asked.
+    recorded(&home, Verdict::Unreachable, Duration::from_secs(61 * 60));
+    assert!(upkeep(false).contains("could not run"));
+    assert_eq!(times_run(&temp), 2);
+
+    // A failure still waits six hours.
+    recorded(&home, Verdict::Failed, Duration::from_secs(5 * 60 * 60));
+    assert!(upkeep(false).contains("less than six hours ago"));
+    assert_eq!(times_run(&temp), 2);
+}
+
+#[test]
+fn a_passed_pair_is_never_run_again_so_never_recorded_unreachable() {
+    let temp = Temp::new();
+    let home = signed_out(&temp);
+    recorded(&home, Verdict::Passed, Duration::from_secs(7 * 60 * 60));
+
+    for now in [false, true] {
+        let said = upkeep_within(&home, now, times(Duration::from_millis(100))).expect("upkeep");
+        assert!(said.contains("already passed"), "{said}");
+    }
+
+    assert_eq!(times_run(&temp), 0);
+    assert!(record_text(&home).contains("result = \"passed\""));
 }
 
 /// A program run by `sh`, in a folder that exists.

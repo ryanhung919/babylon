@@ -24,6 +24,9 @@
 //!
 //! Sessions run the cheapest model with a one-line system prompt and only
 //! the Bash tool. A test that fails keeps its scratch folder and names it.
+//! A case whose session got no answer from Claude (signed out, at a usage
+//! limit, offline) still fails, but says so in one line that starts
+//! `UNREACHABLE`, which upkeep reads (see `live/unreachable.rs`).
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -34,6 +37,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+
+// A module of this test binary, kept in a folder of its own beside it.
+#[path = "live/unreachable.rs"]
+mod unreachable;
+
+use unreachable::{UNREACHABLE, no_answer};
 
 /// The cheapest model.
 const MODEL: &str = "haiku";
@@ -670,6 +679,16 @@ impl Case {
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
+        // Read before the exit status, which is not zero then: the result
+        // says why. Such a case still fails, as it showed nothing.
+        if let Some(reason) = no_answer(&events) {
+            panic!(
+                "{UNREACHABLE} {}: {reason}\nClaude gave no answer, so this case tested nothing; \
+                 the session's output is in {}",
+                self.name,
+                stdout.display()
+            );
+        }
         assert!(
             status.success(),
             "claude exited with {status}; stderr: {}; log: {}",
