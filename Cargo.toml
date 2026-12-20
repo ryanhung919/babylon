@@ -31,6 +31,11 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "serde"
 # the system time zone and the system's zoneinfo files are needed, so the
 # bundled database and the larger lookup tables (`tz-fat`) are left out.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+# The columns a string takes on screen (Unicode Standard Annex #11), so a
+# statusline line holding wide characters such as CJK or emoji is measured
+# as the terminal shows it. No dependencies of its own; the East Asian
+# context's wider measure (`cjk`) is left out.
+unicode-width = { version = "0.2.3", default-features = false }
 
 # Lints every crate inherits through `[lints] workspace = true`.
 [workspace.lints.rust]

@@ -193,17 +193,81 @@ fn a_path_in_no_repository_has_no_names() {
     assert_eq!(names_of(&temp.join("broken")), names(None, None));
 }
 
-/// Reading is bounded: a `config` longer than 64 KiB is not read at all, so
-/// the repository is named after its folder, and a `.git` file longer than
-/// 16 KiB names no git directory.
+/// Git also reads a value on the header's own line, and the older dotted
+/// header, whose remote's name ignores case. Each was checked with
+/// `git config -f <file> remote.origin.url`.
 #[test]
-fn files_past_a_small_fixed_size_are_not_read() {
+fn the_origin_url_is_found_in_each_header_form_git_reads() {
+    let cases = [
+        "[remote \"origin\"] url = https://host/owner/Tower.git\n",
+        "[remote.origin]\n\turl = https://host/owner/Tower.git\n",
+        "[remote.Origin]\n\turl = https://host/owner/Tower.git\n",
+        "[remote.origin] url = https://host/owner/Tower.git\n",
+        "[remote.upstream]\n\turl = https://host/Wrong.git\n\
+         [remote \"origin\"]\n\turl = https://host/owner/Tower.git\n",
+    ];
+    for config in cases {
+        let temp = Temp::new();
+        temp.write("babel/.git/config", config);
+        assert_eq!(
+            names_of(&temp.join("babel")),
+            names(Some("Tower"), None),
+            "{config}"
+        );
+    }
+}
+
+/// Reading is bounded: only the first 64 KiB of a `config` is read, so an
+/// `origin` near the top of a longer one still names the repository and
+/// one past it does not.
+#[test]
+fn only_the_start_of_a_long_config_is_read() {
     let temp = Temp::new();
     let padding = format!("# {}\n", "x".repeat(1024)).repeat(64);
     temp.write(
-        "babel/.git/config",
+        "top/.git/config",
         &(config_with_origin("git@github.com:owner/Tower.git") + &padding),
     );
+    temp.write(
+        "bottom/.git/config",
+        &(padding.clone() + &config_with_origin("git@github.com:owner/Tower.git")),
+    );
+
+    assert_eq!(names_of(&temp.join("top")), names(Some("Tower"), None));
+    assert_eq!(names_of(&temp.join("bottom")), names(Some("bottom"), None));
+}
+
+/// A line the 64 KiB cut falls inside is not read: a URL cut short would
+/// give the wrong name.
+#[test]
+fn a_config_line_cut_by_the_limit_is_not_read() {
+    let temp = Temp::new();
+    let header = "[remote \"origin\"]\n\turl = https://host/owner/";
+    // The cut falls inside `Tower`, after `To`.
+    let filler = format!("# {}\n", "x".repeat(64 * 1024 - header.len() - 2 - 3));
+    temp.write("babel/.git/config", &format!("{filler}{header}Tower.git\n"));
+    assert_eq!(filler.len() + header.len() + 2, 64 * 1024);
+
+    assert_eq!(names_of(&temp.join("babel")), names(Some("babel"), None));
+}
+
+/// A `config` holding bytes that are not UTF-8, such as a comment in
+/// another encoding, is still read.
+#[test]
+fn a_config_with_bytes_that_are_not_utf8_is_still_read() {
+    let temp = Temp::new();
+    let mut config = b"# caf\xe9 in Latin-1\n".to_vec();
+    config.extend(config_with_origin("git@github.com:owner/Tower.git").as_bytes());
+    temp.mkdir("babel/.git");
+    fs::write(temp.join("babel/.git/config"), config).expect("write the config");
+
+    assert_eq!(names_of(&temp.join("babel")), names(Some("Tower"), None));
+}
+
+/// A `.git` file longer than 16 KiB names no git directory.
+#[test]
+fn a_git_file_past_a_small_fixed_size_is_not_read() {
+    let temp = Temp::new();
     temp.write(
         "store/.git/config",
         &config_with_origin("git@github.com:owner/Store.git"),
@@ -211,7 +275,6 @@ fn files_past_a_small_fixed_size_are_not_read() {
     let far = format!("gitdir: {}", temp.join("store/.git").display());
     temp.write("long/.git", &format!("{far}{}\n", " ".repeat(16 * 1024)));
 
-    assert_eq!(names_of(&temp.join("babel")), names(Some("babel"), None));
     assert_eq!(names_of(&temp.join("long")), names(None, None));
     // The same `.git` file, short enough, is read.
     temp.write("short/.git", &format!("{far}\n"));

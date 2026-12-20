@@ -8,6 +8,7 @@ use std::path::Path;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
+use crate::json::field;
 use crate::rules::{self, Cache, Quota, Readout};
 use crate::text;
 
@@ -33,11 +34,15 @@ pub fn readout(payload: &str) -> Readout {
             .and_then(Value::as_str)
             .map(str::to_owned)
     };
-    let repository = text(&["workspace", "repo", "name"]).or_else(|| {
-        let project_dir = field(&payload, &["workspace", "project_dir"])?.as_str()?;
-        let folder = Path::new(project_dir).file_name()?;
-        Some(folder.to_string_lossy().into_owned())
-    });
+    // A repository name that shows nothing, empty or made only of control
+    // characters, is as good as absent: the folder names the repository.
+    let repository = text(&["workspace", "repo", "name"])
+        .filter(|name| !rules::strip_controls(name).is_empty())
+        .or_else(|| {
+            let project_dir = field(&payload, &["workspace", "project_dir"])?.as_str()?;
+            let folder = Path::new(project_dir).file_name()?;
+            Some(folder.to_string_lossy().into_owned())
+        });
     Readout {
         model: text(&["model", "display_name"]),
         effort: text(&["effort", "level"]),
@@ -47,16 +52,11 @@ pub fn readout(payload: &str) -> Readout {
             .and_then(Value::as_f64),
         five_hour: quota(field(&payload, &["rate_limits", "five_hour"])),
         seven_day: quota(field(&payload, &["rate_limits", "seven_day"])),
-        cache: match field(&payload, &["prompt_cache", "expires_at"]).and_then(Value::as_i64) {
+        cache: match field(&payload, &["prompt_cache", "expires_at"]).and_then(epoch_seconds) {
             Some(at) => Cache::ExpiresAt(at),
             None => Cache::Unknown,
         },
     }
-}
-
-/// Follows a path of object keys into the payload.
-fn field<'a>(payload: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter().try_fold(payload, |value, key| value.get(key))
 }
 
 /// `rate_limits.five_hour` or `rate_limits.seven_day`.
@@ -67,6 +67,17 @@ fn quota(window: Option<&Value>) -> Quota {
             .and_then(Value::as_f64),
         resets_at: window
             .and_then(|window| window.get("resets_at"))
-            .and_then(Value::as_i64),
+            .and_then(epoch_seconds),
     }
+}
+
+/// A time in seconds since the Unix epoch, whole or with a fraction, which
+/// is dropped.
+fn epoch_seconds(value: &Value) -> Option<i64> {
+    // `floor` drops the fraction. `as` turns the float into an integer,
+    // stopping a time too far out for an `i64` at its largest or smallest
+    // value, which the rules treat like any other far-off or past time.
+    value
+        .as_i64()
+        .or_else(|| value.as_f64().map(|seconds| seconds.floor() as i64))
 }

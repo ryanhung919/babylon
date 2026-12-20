@@ -11,6 +11,7 @@ use std::path::Path;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
+use crate::json::field;
 use crate::names::Names;
 use crate::rules::{self, Cache, Quota, Readout};
 use crate::tree;
@@ -105,11 +106,6 @@ pub fn readout(snapshot: &Value, names_of: impl Fn(&Path) -> Names) -> Readout {
         seven_day: quota(codex_limit, SEVEN_DAY_MINUTES),
         cache: Cache::NotReported,
     }
-}
-
-/// Follows a path of object keys into the snapshot.
-fn field<'a>(snapshot: &'a Value, path: &[&str]) -> Option<&'a Value> {
-    path.iter().try_fold(snapshot, |value, key| value.get(key))
 }
 
 /// The window of the `codex` rate limit entry that is `minutes` long,

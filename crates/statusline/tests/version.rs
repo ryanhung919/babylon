@@ -62,5 +62,8 @@ fn statusline_does_not_depend_on_the_babylon_crate() {
         .filter_map(|line| line.split(['.', '=', ' ']).next())
         .filter(|name| !name.is_empty() && !name.starts_with('#'))
         .collect();
-    assert_eq!(names, ["babylon-core", "jiff", "serde_json"]);
+    assert_eq!(
+        names,
+        ["babylon-core", "jiff", "serde_json", "unicode-width"]
+    );
 }
