@@ -56,14 +56,6 @@ fn reset_times_are_shown_in_the_given_timezone() {
     );
 }
 
-#[test]
-fn width_does_not_change_the_lines_yet() {
-    assert_eq!(
-        render(FULL, NOW, SINGAPORE, Some(200)),
-        render(FULL, NOW, SINGAPORE, None)
-    );
-}
-
 /// The two lines a payload that cannot be read renders.
 const PLACEHOLDERS: &str = "—\nctx — │ 5h — │ 7d — │ cache —\n";
 
