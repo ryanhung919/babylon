@@ -550,3 +550,36 @@ fn a_run_killed_at_any_moment_never_loses_the_owners_statusline() {
     ok(machine.uninstall());
     assert_eq!(home.read(SETTINGS), OWNER);
 }
+
+/// Babylon's statusline alone is enough for uninstall to have work to do:
+/// left behind, Claude Code would go on running a program that is gone.
+#[test]
+fn uninstall_takes_out_babylons_statusline_even_when_nothing_else_is_installed() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.claude_settings(&only(BABYLONS));
+
+    // It warns that it found no checkout to search for project settings.
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n");
+    assert_eq!(home.read(SETTINGS), "{}\n");
+}
+
+/// A key written twice: the last one counts, for Claude Code and for
+/// Babylon. Taking out only that one would bring the earlier one back to
+/// life, so uninstall takes out both, and is never left unable to finish.
+#[test]
+fn uninstall_takes_out_every_copy_of_a_statusline_key_written_twice() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.claude_settings(&format!(
+        "{{\n  \"statusLine\": \"dead\",\n  \"theme\": \"dark\",\n  \"statusLine\": {BABYLONS}\n}}\n"
+    ));
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(home.read(SETTINGS), PLAIN);
+}
