@@ -40,6 +40,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+// Shared with `benches/statusline.rs`, which uses the parts for the statusline.
+#[allow(dead_code)]
 mod perf_gate;
 
 use perf_gate::{Baseline, Measured};
@@ -619,7 +621,7 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
             hook_ms.push(time_once(hook)?);
         }
     }
-    let load_average = load_average();
+    let load_average = perf_gate::load_average();
 
     let hook_median_ms = perf_gate::median_f64(&mut hook_ms.clone());
     let empty_median_ms = perf_gate::median_f64(&mut empty_ms.clone());
@@ -633,24 +635,6 @@ fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, 
         p99_ms: perf_gate::percentile(&hook_ms, 99.0),
         load_average,
     })
-}
-
-/// The load average (1, 5 and 15 minutes) as macOS reports it, or a note
-/// that it could not be read.
-fn load_average() -> String {
-    Command::new("sysctl")
-        .args(["-n", "vm.loadavg"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| {
-            String::from_utf8_lossy(&output.stdout)
-                .trim()
-                .trim_matches(['{', '}'])
-                .trim()
-                .to_string()
-        })
-        .unwrap_or_else(|| "unavailable".into())
 }
 
 fn report_time(timing: &Timing) {

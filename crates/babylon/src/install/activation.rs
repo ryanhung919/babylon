@@ -385,8 +385,8 @@ fn write_candidate(
     })
 }
 
-/// The self-test: the candidate must answer as a hook should before
-/// anything runs it. Only a release that is already active, with not one
+/// The self-test: the candidate must answer as a hook should, and its
+/// statusline render for each provider, before anything runs it. Only a release that is already active, with not one
 /// byte of it written by this run (`candidate_written`), is taken as
 /// tested. A candidate that fails has its folder pruned.
 fn self_test_candidate(
@@ -406,6 +406,7 @@ fn self_test_candidate(
             &checked.release,
             checked.snapshot.registry_text(),
         )
+        .and_then(|()| self_test::run_statusline(&folder.join(BINARIES[1]), &layout.self_test))
     {
         // The candidate's folder goes, unless a stable symlink names it.
         layout.prune_and_warn(named_before);
@@ -569,7 +570,7 @@ mod tests {
     //! temporary home, and the real self-test runs it.
 
     use super::*;
-    use crate::testing::{ANSWERS_AS_A_HOOK_SHOULD, Temp, script};
+    use crate::testing::{ANSWERS_AS_A_HOOK_SHOULD, ANSWERS_AS_A_STATUSLINE_SHOULD, Temp, script};
 
     const RELEASES: &str = ".local/share/babylon/releases";
 
@@ -584,12 +585,19 @@ mod tests {
         (home, checkout)
     }
 
-    /// A build whose `babylon` is a shell script running `body`.
+    /// A build whose `babylon` is a shell script running `body`, with a
+    /// statusline that answers as it should.
     fn build(checkout: &Path, body: &str) -> Build {
+        with_statusline(checkout, body, ANSWERS_AS_A_STATUSLINE_SHOULD)
+    }
+
+    /// A build whose `babylon` runs `body` and whose `statusline` runs
+    /// `statusline`.
+    fn with_statusline(checkout: &Path, body: &str, statusline: &str) -> Build {
         Build {
             binaries: vec![
                 ("babylon", script(body)),
-                ("statusline", b"statusline\n".to_vec()),
+                ("statusline", script(statusline)),
             ],
             checkout: checkout.to_path_buf(),
             commit: None,
@@ -680,6 +688,69 @@ mod tests {
                 fs::read_link(home.join(".local/bin/babylon-previous")).expect("a symlink"),
                 active.join("babylon"),
                 "{case}"
+            );
+        }
+    }
+
+    /// A candidate whose `babylon` answers as a hook should but whose
+    /// `statusline` fails for one provider is not activated either, on a
+    /// first install or over a release that works.
+    #[test]
+    fn a_candidate_whose_statusline_fails_its_self_test_is_not_activated() {
+        let bad = [
+            (
+                "Claude Code",
+                format!("[ \"$1\" = claude ] && exit 1\n{ANSWERS_AS_A_STATUSLINE_SHOULD}"),
+            ),
+            (
+                "Codex",
+                format!("[ \"$1\" = codex ] && exit 1\n{ANSWERS_AS_A_STATUSLINE_SHOULD}"),
+            ),
+        ];
+        for (provider, statusline) in bad {
+            // A first install.
+            let (home, checkout) = home();
+            let candidate = with_statusline(&checkout, ANSWERS_AS_A_HOOK_SHOULD, &statusline);
+
+            let result = install_build(home.path(), &candidate, Options::default());
+
+            let file = home.join(&format!("{RELEASES}/{}/statusline", candidate.release()));
+            let problem = result.expect_err(provider);
+            assert!(
+                problem.starts_with(&format!(
+                    "the candidate {} failed its self-test as {provider}'s statusline",
+                    file.display()
+                )) && problem.ends_with(
+                    "; it was not activated, and the release that was active before, if \
+                     any, still is"
+                ),
+                "{provider}: {problem}"
+            );
+            assert_eq!(home.names(RELEASES), Vec::<String>::new(), "{provider}");
+            assert_eq!(home.names(".local/bin"), Vec::<String>::new(), "{provider}");
+            assert!(!home.join(".claude").exists(), "{provider}");
+
+            // An upgrade over a release that works.
+            let good = build(&checkout, ANSWERS_AS_A_HOOK_SHOULD);
+            install_build(home.path(), &good, Options::default()).expect("the good build installs");
+            let settings = fs::read(home.join(".claude/settings.json")).expect("read");
+
+            let result = install_build(home.path(), &candidate, Options::default());
+
+            assert!(result.is_err(), "{provider}");
+            let active = home.join(&format!("{RELEASES}/{}", good.release()));
+            for name in BINARIES {
+                assert_eq!(
+                    fs::read_link(home.join(".local/bin").join(name)).expect("a symlink"),
+                    active.join(name),
+                    "{provider}"
+                );
+            }
+            assert_eq!(home.names(RELEASES), [good.release()], "{provider}");
+            assert_eq!(
+                fs::read(home.join(".claude/settings.json")).expect("read"),
+                settings,
+                "{provider}"
             );
         }
     }

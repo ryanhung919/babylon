@@ -82,18 +82,21 @@ test:
 build:
     cargo build --workspace --release --locked
 
-# Run the performance gate on the no-op hook against the committed baseline; absolute times are only printed
+# Run the performance gate on the no-op hook and the statusline against the committed baselines; absolute times are only printed
 bench: build
     cargo bench -p babylon --locked --bench hook -- full --binary "{{ justfile_directory() }}/target/release/babylon"
+    cargo bench -p babylon --locked --bench statusline -- full --binary "{{ justfile_directory() }}/target/release/statusline"
 
 # Record the current measurements as the new baseline, then commit the file
 bench-baseline: build
     cargo bench -p babylon --locked --bench hook -- record --binary "{{ justfile_directory() }}/target/release/babylon"
+    cargo bench -p babylon --locked --bench statusline -- record --binary "{{ justfile_directory() }}/target/release/statusline"
 
 # The part of the performance gate `install` runs: instructions and peak memory only, never time
 [private]
 bench-work: build
     cargo bench -p babylon --locked --bench hook -- work --binary "{{ justfile_directory() }}/target/release/babylon"
+    cargo bench -p babylon --locked --bench statusline -- work --binary "{{ justfile_directory() }}/target/release/statusline"
 
 # Run the live suite: headless Claude Code sessions that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
 live: build

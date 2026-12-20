@@ -1,0 +1,520 @@
+//! The statusline half of the self-test (ADR 0008, 0020): before install
+//! activates a candidate release, its `statusline` must render for each
+//! provider.
+//!
+//! - **Claude Code:** `statusline claude` with Claude Code's recorded full
+//!   payload on standard input must exit with status 0 and print the
+//!   payload's model.
+//! - **Codex:** `statusline codex` is given what Codex sends a statusline
+//!   server, a discovery request, the handshake, the tool listing and one
+//!   read of the footer carrying Codex's recorded full snapshot, then the
+//!   end of its standard input. It must answer each request, advertise the
+//!   footer resource, return one JSON tree naming the snapshot's model, and
+//!   exit with status 0 when its input ends.
+//!
+//! Like the hook half, it runs in the scratch home with an empty
+//! environment, through plain files and no pipe, within a deadline.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{Ended, answer, clear, describe, quote};
+use crate::files;
+
+/// The payload and snapshot recorded from each provider, the full ones,
+/// from the statusline's own fixtures.
+const CLAUDE_FULL: &str =
+    include_str!("../../../statusline/tests/fixtures/claude-code/2.1.353/full.json");
+const CODEX_FULL: &str = include_str!("../../../statusline/tests/fixtures/codex/0.179.0/full.json");
+
+/// The resource Codex reads for the footer (`docs/statusline.md`).
+const FOOTER: &str = "ui://babylon-statusline/footer";
+
+/// How long each run has: the deadline Codex gives a read, 5 seconds.
+/// Claude Code documents no timeout for its statusline command, and gets
+/// the same.
+const DEADLINE: Duration = Duration::from_secs(5);
+
+/// Whose time [`DEADLINE`] is, for the message when it runs out.
+const STATUSLINE_TIME: &str = "the time a statusline gets";
+
+/// Runs the statusline self-test on the `statusline` binary at
+/// `candidate`. `scratch` is used as in [`super::run`] and removed again
+/// before this returns. The error continues the sentence "install did not
+/// activate the candidate because".
+pub fn run(candidate: &Path, scratch: &Path) -> Result<(), String> {
+    run_within(candidate, scratch, DEADLINE)
+}
+
+/// [`run`], with the time allowed per run given. Tests shorten it.
+fn run_within(candidate: &Path, scratch: &Path, deadline: Duration) -> Result<(), String> {
+    let result = exercise(candidate, scratch, deadline);
+    let _ = clear(scratch);
+    result.map_err(|problem| {
+        format!(
+            "the candidate {} failed its self-test {problem}",
+            candidate.display()
+        )
+    })
+}
+
+/// Builds the scratch home and runs both providers' cases. An error
+/// continues the sentence "the candidate failed its self-test".
+fn exercise(candidate: &Path, scratch: &Path, deadline: Duration) -> Result<(), String> {
+    let setup = |problem: String| format!("because it could not be set up: {problem}");
+    clear(scratch).map_err(setup)?;
+    files::create_folder(scratch, 0o700).map_err(setup)?;
+    let home = scratch.join("home");
+    // A checkout in the scratch home as the Codex thread's working
+    // directory, so the adapter reads git files as it does in a real
+    // thread.
+    let checkout = home.join("Projects/Tower");
+    let written = (|| {
+        std::fs::create_dir_all(checkout.join(".git"))?;
+        std::fs::write(checkout.join(".git/HEAD"), "ref: refs/heads/main\n")
+    })();
+    written.map_err(|error| setup(format!("cannot write under {}: {error}", scratch.display())))?;
+
+    let case = "as Claude Code's statusline, on the recorded payload `full`";
+    claude(candidate, scratch, &home, deadline).map_err(|problem| format!("{case}: {problem}"))?;
+    let case = "as Codex's statusline server, through a handshake and one read of the recorded \
+                snapshot `full`";
+    codex(candidate, scratch, &home, &checkout, deadline)
+        .map_err(|problem| format!("{case}: {problem}"))
+}
+
+/// One Claude Code render of the recorded full payload.
+fn claude(candidate: &Path, scratch: &Path, home: &Path, deadline: Duration) -> Result<(), String> {
+    let ended = answer(
+        candidate,
+        "claude",
+        scratch,
+        home,
+        CLAUDE_FULL.as_bytes(),
+        (deadline, STATUSLINE_TIME),
+    )?;
+    exited_with_0(&ended)?;
+    let model = model_of(CLAUDE_FULL, &["model", "display_name"]);
+    if String::from_utf8_lossy(&ended.stdout).contains(&model) {
+        return Ok(());
+    }
+    Err(format!(
+        "it printed {}, which does not name the payload's model `{model}`",
+        quote(&ended.stdout)
+    ))
+}
+
+/// A Codex statusline server's session: what Codex sends, then the end of
+/// its input.
+fn codex(
+    candidate: &Path,
+    scratch: &Path,
+    home: &Path,
+    checkout: &Path,
+    deadline: Duration,
+) -> Result<(), String> {
+    let mut snapshot: Value =
+        serde_json::from_str(CODEX_FULL).expect("the recorded snapshot is JSON");
+    snapshot["thread"]["workspace"]["cwd"] = checkout.display().to_string().into();
+    // Codex's first request, before `initialize`; then the handshake, the
+    // tool listing that finds the footer, and one read of it.
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "codex-mcp-client", "version": "0.179.0"}
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {
+            "uri": FOOTER,
+            "_meta": {"com.openai/codex-statusline-state": snapshot}
+        }}),
+    ];
+    let input: String = requests
+        .iter()
+        .map(|request| format!("{request}\n"))
+        .collect();
+    let ended = answer(
+        candidate,
+        "codex",
+        scratch,
+        home,
+        input.as_bytes(),
+        (deadline, STATUSLINE_TIME),
+    )?;
+    exited_with_0(&ended)?;
+
+    let stdout = String::from_utf8_lossy(&ended.stdout);
+    let replies: Vec<&str> = stdout.lines().collect();
+    if replies.len() != 4 {
+        return Err(format!(
+            "it gave {} replies to 4 requests: {}",
+            replies.len(),
+            quote(&ended.stdout)
+        ));
+    }
+    let reply = |id: u64| -> Result<Value, String> {
+        let line = replies[id as usize];
+        match serde_json::from_str::<Value>(line) {
+            Ok(reply) if reply["jsonrpc"] == "2.0" && reply["id"] == id => Ok(reply),
+            _ => Err(format!(
+                "its reply {} is not a JSON-RPC reply to request {id}",
+                quote(line.as_bytes())
+            )),
+        }
+    };
+    let discover = reply(0)?;
+    if discover["error"]["code"] != -32601 {
+        return Err(format!(
+            "it answered `server/discover` with {}, where Codex needs \"method not found\"",
+            quote(discover.to_string().as_bytes())
+        ));
+    }
+    let initialize = reply(1)?;
+    if !initialize["result"].is_object() {
+        return Err(format!(
+            "it answered `initialize` with {}",
+            quote(initialize.to_string().as_bytes())
+        ));
+    }
+    let listing = reply(2)?;
+    let advertised = listing["result"]["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool["_meta"]["openai/ui"]["entrypoints"].as_array())
+        .flatten()
+        .any(|entry| entry["type"] == "statusline" && entry["resourceUri"] == FOOTER);
+    if !advertised {
+        return Err(format!(
+            "its tool listing advertises no statusline at `{FOOTER}`: {}",
+            quote(listing.to_string().as_bytes())
+        ));
+    }
+    let read = reply(3)?;
+    let tree = match read["result"]["contents"].as_array().map(Vec::as_slice) {
+        Some([content])
+            if content["uri"] == FOOTER && content["mimeType"] == "application/json" =>
+        {
+            content["text"]
+                .as_str()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        }
+        _ => None,
+    };
+    let model = model_of(CODEX_FULL, &["thread", "model", "display_name"]);
+    match tree {
+        Some(tree) if tree.to_string().contains(&model) => Ok(()),
+        _ => Err(format!(
+            "its read of the footer is not one JSON tree naming the snapshot's model `{model}`: \
+             {}",
+            quote(read.to_string().as_bytes())
+        )),
+    }
+}
+
+/// The statusline must end with status 0: Claude Code after each render,
+/// Codex's server when its input ends.
+fn exited_with_0(ended: &Ended) -> Result<(), String> {
+    if ended.status.code() == Some(0) {
+        return Ok(());
+    }
+    let mut problem = format!(
+        "{}, where a statusline exits with status 0",
+        describe(ended.status)
+    );
+    if !ended.stderr.is_empty() {
+        problem.push_str(&format!(
+            "; it wrote {} to standard error",
+            quote(&ended.stderr)
+        ));
+    }
+    Err(problem)
+}
+
+/// The model's display name at `path` in a recorded fixture.
+fn model_of(fixture: &str, path: &[&str]) -> String {
+    let value: Value = serde_json::from_str(fixture).expect("the fixture is JSON");
+    path.iter()
+        .fold(&value, |value, key| &value[key])
+        .as_str()
+        .expect("the fixture names its model")
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::testing::{ANSWERS_AS_A_STATUSLINE_SHOULD, Temp, executable, script};
+
+    /// Runs the statusline self-test on a stand-in candidate whose script is
+    /// `body`, with the candidate's path taken out of the message.
+    fn self_test(body: &str) -> Result<(), String> {
+        self_test_within(body, Duration::from_secs(20))
+    }
+
+    fn self_test_within(body: &str, deadline: Duration) -> Result<(), String> {
+        let temp = Temp::new();
+        let candidate = temp.join("release/statusline");
+        executable(&candidate, &script(body));
+        let scratch = temp.join("state/self-test");
+        fs::create_dir_all(temp.join("state")).expect("create the state folder");
+        let result = run_within(&candidate, &scratch, deadline);
+        assert!(!scratch.exists(), "the scratch folder was left behind");
+        result.map_err(|problem| problem.replace(&candidate.display().to_string(), "CANDIDATE"))
+    }
+
+    /// The stand-in, with `claude` or `codex` answered by `body` instead.
+    fn but(provider: &str, body: &str) -> String {
+        format!("if [ \"$1\" = {provider} ]; then\n{body}\nfi\n{ANSWERS_AS_A_STATUSLINE_SHOULD}")
+    }
+
+    const CLAUDE: &str = "the candidate CANDIDATE failed its self-test as Claude Code's \
+                          statusline, on the recorded payload `full`: ";
+    const CODEX: &str = "the candidate CANDIDATE failed its self-test as Codex's statusline \
+                         server, through a handshake and one read of the recorded snapshot \
+                         `full`: ";
+
+    #[test]
+    fn a_statusline_that_answers_both_providers_as_it_should_passes() {
+        assert_eq!(self_test(ANSWERS_AS_A_STATUSLINE_SHOULD), Ok(()));
+    }
+
+    #[test]
+    fn a_claude_code_render_that_fails_or_crashes_fails() {
+        let failing = but("claude", "echo broken >&2; exit 1");
+        assert_eq!(
+            self_test(&failing),
+            Err(format!(
+                "{CLAUDE}it exited with status 1, where a statusline exits with status 0; it \
+                 wrote `broken` to standard error"
+            ))
+        );
+        let crashing = but("claude", "kill -SEGV $$");
+        assert_eq!(
+            self_test(&crashing),
+            Err(format!(
+                "{CLAUDE}it was killed by signal 11, where a statusline exits with status 0"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_claude_code_render_that_does_not_name_the_model_fails() {
+        let placeholders = but("claude", "echo '—'; echo 'ctx — │ — │ — │ cache —'; exit 0");
+        assert_eq!(
+            self_test(&placeholders),
+            Err(format!(
+                "{CLAUDE}it printed `—\nctx — │ — │ — │ cache —`, which does not name the \
+                 payload's model `Opus 5.5`"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_codex_server_that_exits_with_a_failure_fails() {
+        assert_eq!(
+            self_test(&but("codex", "exit 1")),
+            Err(format!(
+                "{CODEX}it exited with status 1, where a statusline exits with status 0"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_codex_server_that_misses_a_reply_fails() {
+        let three = but(
+            "codex",
+            "while read -r _; do :; done\necho '{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{\"code\":-32601}}'\necho '{}'\necho '{}'\nexit 0",
+        );
+        assert_eq!(
+            self_test(&three),
+            Err(format!(
+                "{CODEX}it gave 3 replies to 4 requests: `{{\"jsonrpc\":\"2.0\",\"id\":0,\"error\":{{\"code\":-32601}}}}\n{{}}\n{{}}`"
+            ))
+        );
+    }
+
+    /// The stand-in's four replies, with reply `which` (0 to 3) replaced.
+    fn replies_but(which: usize, replacement: &str) -> String {
+        let stand_in = ANSWERS_AS_A_STATUSLINE_SHOULD;
+        let codex = stand_in
+            .split("  codex)\n")
+            .nth(1)
+            .expect("the stand-in answers codex");
+        let mut lines: Vec<String> = codex
+            .lines()
+            .filter(|line| line.trim_start().starts_with("echo '{"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(lines.len(), 4);
+        lines[which] = format!("echo '{replacement}'");
+        but(
+            "codex",
+            &format!("while read -r _; do :; done\n{}\nexit 0", lines.join("\n")),
+        )
+    }
+
+    /// A reply to the `initialized` notification is one reply too many.
+    #[test]
+    fn a_codex_server_that_answers_the_notification_fails() {
+        let body = replies_but(
+            3,
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{}}'\necho '{\"jsonrpc\":\"2.0\",\"id\":null}",
+        );
+        let problem = self_test(&body).expect_err("five replies do not pass");
+        assert!(
+            problem.starts_with(&format!("{CODEX}it gave 5 replies to 4 requests: ")),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_codex_server_that_answers_discovery_with_a_result_fails() {
+        let body = replies_but(0, r#"{"jsonrpc":"2.0","id":0,"result":{}}"#);
+        assert_eq!(
+            self_test(&body),
+            Err(format!(
+                "{CODEX}it answered `server/discover` with \
+                 `{{\"id\":0,\"jsonrpc\":\"2.0\",\"result\":{{}}}}`, where Codex needs \"method \
+                 not found\""
+            ))
+        );
+    }
+
+    #[test]
+    fn a_codex_server_whose_reply_is_out_of_order_fails() {
+        let body = replies_but(1, r#"{"jsonrpc":"2.0","id":2,"result":{}}"#);
+        assert_eq!(
+            self_test(&body),
+            Err(format!(
+                "{CODEX}its reply `{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{}}}}` is not a \
+                 JSON-RPC reply to request 1"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_codex_server_that_advertises_no_footer_fails() {
+        let body = replies_but(
+            2,
+            r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"statusline"}]}}"#,
+        );
+        assert_eq!(
+            self_test(&body),
+            Err(format!(
+                "{CODEX}its tool listing advertises no statusline at \
+                 `ui://babylon-statusline/footer`: \
+                 `{{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{{\"tools\":[{{\"name\":\"statusline\"}}]}}}}`"
+            ))
+        );
+    }
+
+    #[test]
+    fn a_codex_read_that_is_not_a_tree_naming_the_model_fails() {
+        let bad_reads = [
+            // An error instead of the footer.
+            r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32002}}"#,
+            // Text that is not JSON.
+            r#"{"jsonrpc":"2.0","id":3,"result":{"contents":[{"uri":"ui://babylon-statusline/footer","mimeType":"application/json","text":"{bad"}]}}"#,
+            // A tree of placeholders.
+            r#"{"jsonrpc":"2.0","id":3,"result":{"contents":[{"uri":"ui://babylon-statusline/footer","mimeType":"application/json","text":"null"}]}}"#,
+            // The wrong kind of resource.
+            r#"{"jsonrpc":"2.0","id":3,"result":{"contents":[{"uri":"ui://babylon-statusline/footer","mimeType":"text/plain","text":"\"GPT-6.3-Astra\""}]}}"#,
+        ];
+        for read in bad_reads {
+            let problem = self_test(&replies_but(3, read)).expect_err(read);
+            assert!(
+                problem.starts_with(&format!(
+                    "{CODEX}its read of the footer is not one JSON tree naming the snapshot's \
+                     model `GPT-6.3-Astra`: "
+                )),
+                "{problem}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_statusline_that_hangs_is_stopped_at_the_deadline_and_fails() {
+        let started = Instant::now();
+
+        let result = self_test_within(
+            &but("claude", "while :; do :; done"),
+            Duration::from_millis(300),
+        );
+
+        assert_eq!(
+            result,
+            Err(format!(
+                "{CLAUDE}it did not answer within 0.3 seconds, the time a statusline gets"
+            ))
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_statusline_that_cannot_be_run_fails() {
+        let temp = Temp::new();
+        let candidate = temp.join("statusline");
+        executable(&candidate, b"\x00\x01garbage");
+        let problem = run(&candidate, &temp.join("self-test")).expect_err("garbage does not pass");
+        assert!(
+            problem.starts_with(&format!(
+                "the candidate {} failed its self-test as Claude Code's statusline",
+                candidate.display()
+            )),
+            "{problem}"
+        );
+    }
+
+    /// What the statusline is given: an empty environment but for the
+    /// scratch home, its working directory there, and for Codex a thread
+    /// whose working directory is a checkout in that home.
+    #[test]
+    fn the_statusline_runs_with_an_empty_environment_in_a_scratch_home() {
+        let temp = Temp::new();
+        let candidate = temp.join("release/statusline");
+        let seen = temp.join("seen");
+        let body = format!(
+            "export -p >> '{seen}'\necho \"$1 cwd=$PWD\" >> '{seen}'\n\
+             if [ \"$1\" = codex ]; then\n  while read -r line; do\n    \
+             case \"$line\" in *resources/read*) echo \"$line\" >> '{seen}' ;; esac\n  done\nfi\n{ANSWERS_AS_A_STATUSLINE_SHOULD}",
+            seen = seen.display()
+        );
+        executable(&candidate, &script(&body));
+        let scratch = temp.join("state/self-test");
+        fs::create_dir_all(temp.join("state")).expect("create the state folder");
+
+        assert_eq!(run(&candidate, &scratch), Ok(()));
+
+        let home = scratch.join("home");
+        let seen = fs::read_to_string(seen).expect("the candidate ran");
+        let mut lines: Vec<&str> = seen.lines().collect();
+        let read = lines.pop().expect("the read was seen");
+        let read: Value = serde_json::from_str(read).expect("the read is JSON");
+        assert_eq!(
+            read["params"]["_meta"]["com.openai/codex-statusline-state"]["thread"]["workspace"]["cwd"],
+            home.join("Projects/Tower").display().to_string()
+        );
+        // The shell itself sets OLDPWD, PWD and SHLVL; only HOME was given.
+        let environment = [
+            format!("export HOME=\"{}\"", home.display()),
+            "export OLDPWD".to_string(),
+            format!("export PWD=\"{}\"", home.display()),
+            "export SHLVL=\"1\"".to_string(),
+        ];
+        let mut expected: Vec<String> = Vec::new();
+        for provider in ["claude", "codex"] {
+            expected.extend(environment.iter().cloned());
+            expected.push(format!("{provider} cwd={}", home.display()));
+        }
+        assert_eq!(lines, expected);
+    }
+}
