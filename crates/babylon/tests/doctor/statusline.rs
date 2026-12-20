@@ -199,6 +199,12 @@ fn codex_without_babylons_server_entry_or_selection_fails_and_a_selection_kept_b
         &format!("{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}"),
     );
     assert_healthy(&home);
+
+    // Babylon not installed: nothing of it is missing from Codex either.
+    home.write(CODEX_CONFIG, CODEX_OWN);
+    fs::remove_file(home.join(support::INSTALL_RECORD)).expect("remove the record");
+    let out = doctor(&home, &[]);
+    assert_eq!(section(&out, "codex-statusline"), "ok    codex-statusline");
 }
 
 #[test]
