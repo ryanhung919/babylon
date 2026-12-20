@@ -12,7 +12,8 @@ use super::layout::Layout;
 use super::status::project_folders;
 use super::upkeep_job;
 use super::{
-    BINARIES, Options, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, VERSION, check_settings_location,
+    BABYLON, BINARIES, Options, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, STATUSLINE, VERSION,
+    check_settings_location,
 };
 use crate::checkout::{self, InstallationId};
 use crate::claude::settings;
@@ -146,7 +147,7 @@ impl Build {
                 program.display()
             )
         };
-        if program.file_name().is_none_or(|name| name != BINARIES[0]) {
+        if program.file_name().is_none_or(|name| name != BABYLON) {
             return Err(not_a_build());
         }
         let checkout = projects::main_checkout_of(folder).ok_or_else(not_a_build)?;
@@ -401,12 +402,12 @@ fn self_test_candidate(
     });
     if (candidate_written || !already_active)
         && let Err(problem) = self_test::run(
-            &folder.join(BINARIES[0]),
+            &folder.join(BABYLON),
             &layout.self_test,
             &checked.release,
             checked.snapshot.registry_text(),
         )
-        .and_then(|()| self_test::run_statusline(&folder.join(BINARIES[1]), &layout.self_test))
+        .and_then(|()| self_test::run_statusline(&folder.join(STATUSLINE), &layout.self_test))
     {
         // The candidate's folder goes, unless a stable symlink names it.
         layout.prune_and_warn(named_before);
@@ -426,13 +427,13 @@ fn self_test_candidate(
 /// the release before it, and the current one is pruned later. Says
 /// whether `babylon-previous` moved.
 fn keep_way_back(layout: &Layout, release: &str) -> Result<bool, String> {
-    let Some(current) = layout.release_at(BINARIES[0])? else {
+    let Some(current) = layout.release_at(BABYLON)? else {
         return Ok(false);
     };
     if current == release {
         return Ok(false);
     }
-    let previous = layout.releases.join(&current).join(BINARIES[0]);
+    let previous = layout.releases.join(&current).join(BABYLON);
     let starts = match layout.missing_from(&current) {
         Some(missing) => Err(format!("there is no {}", missing.display())),
         None => self_test::starts(&previous, &layout.self_test),

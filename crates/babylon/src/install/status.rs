@@ -5,13 +5,13 @@
 use std::path::{Path, PathBuf};
 
 use super::layout::{Layout, Standing};
-use super::{BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL};
+use super::{BABYLON, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STATUSLINE};
 use crate::projects::{Projects, Roots, SnapshotUse};
 
 /// The release `~/.local/bin/babylon` runs: the one the hooks run. `None`
 /// when that symlink is missing, is not Babylon's or names no release.
 pub fn active_release(home: &Path) -> Option<String> {
-    Layout::new(home).release_at(BINARIES[0]).ok().flatten()
+    Layout::new(home).release_at(BABYLON).ok().flatten()
 }
 
 /// [`active_release`], only when that release is complete: both binaries
@@ -20,7 +20,7 @@ pub fn active_release(home: &Path) -> Option<String> {
 pub fn active_complete_release(home: &Path) -> Option<String> {
     let layout = Layout::new(home);
     layout
-        .release_at(BINARIES[0])
+        .release_at(BABYLON)
         .ok()
         .flatten()
         .filter(|release| layout.missing_from(release).is_none())
@@ -33,7 +33,7 @@ pub fn active_complete_release(home: &Path) -> Option<String> {
 pub fn recovery_command(home: &Path) -> &'static str {
     let layout = Layout::new(home);
     let previous = layout.release_at(PREVIOUS).ok().flatten();
-    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    let active = layout.release_at(BABYLON).ok().flatten();
     match previous {
         Some(previous)
             if Some(&previous) != active.as_ref() && layout.missing_from(&previous).is_none() =>
@@ -91,37 +91,37 @@ pub fn symlink_problems(home: &Path) -> Vec<SymlinkProblem> {
             then_install,
         },
     };
-    let active = layout.release_at(BINARIES[0]).ok().flatten();
+    let active = layout.release_at(BABYLON).ok().flatten();
     match &active {
         Some(release) => {
             if let Some(missing) = layout.missing_from(release) {
                 problems.push(install(format!(
                     "{} leads to release {release}, which is incomplete: {} is missing",
-                    path(BINARIES[0]),
+                    path(BABYLON),
                     missing.display()
                 )));
             }
         }
-        None => problems.push(match layout.stable_symlink(BINARIES[0]) {
-            Ok(Standing::Nothing) => install(format!("{} does not exist", path(BINARIES[0]))),
-            Ok(Standing::Foreign) => foreign(BINARIES[0], true),
+        None => problems.push(match layout.stable_symlink(BABYLON) {
+            Ok(Standing::Nothing) => install(format!("{} does not exist", path(BABYLON))),
+            Ok(Standing::Foreign) => foreign(BABYLON, true),
             Ok(Standing::Ours) => install(format!(
                 "{} does not lead to the babylon of a release in {}",
-                path(BINARIES[0]),
+                path(BABYLON),
                 layout.releases.display()
             )),
             Err(problem) => install(problem),
         }),
     }
     if let Some(release) = &active {
-        let wanted = Path::new(release).join(BINARIES[1]);
-        if layout.stable_symlink(BINARIES[1]).ok() == Some(Standing::Foreign) {
-            problems.push(foreign(BINARIES[1], true));
-        } else if layout.leads_to(BINARIES[1]).ok().flatten().as_deref() != Some(wanted.as_path()) {
+        let wanted = Path::new(release).join(STATUSLINE);
+        if layout.stable_symlink(STATUSLINE).ok() == Some(Standing::Foreign) {
+            problems.push(foreign(STATUSLINE, true));
+        } else if layout.leads_to(STATUSLINE).ok().flatten().as_deref() != Some(wanted.as_path()) {
             problems.push(install(format!(
                 "{} does not lead to the statusline of release {release}, which {} runs",
-                path(BINARIES[1]),
-                path(BINARIES[0])
+                path(STATUSLINE),
+                path(BABYLON)
             )));
         }
     }

@@ -7,8 +7,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BINARIES, Options, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS,
-    STATUSLINE,
+    BABYLON, BINARIES, Options, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL,
+    STABLE_SYMLINKS, STATUSLINE,
 };
 use crate::files;
 use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
@@ -147,7 +147,7 @@ impl Layout {
         let (Some(release), Some(binary), None) = (parts.next(), parts.next(), parts.next()) else {
             return Ok(None);
         };
-        Ok((binary == BINARIES[0])
+        Ok((binary == BABYLON)
             .then(|| release.to_str().map(str::to_string))
             .flatten())
     }
