@@ -108,13 +108,16 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     ));
     if let Some(problem) = &unregistered.original_lost {
         eprintln!(
-            "babylon: warning: the statusline Babylon replaced could not be put back, because              {problem}; Babylon's statusline was taken out of {} with nothing in its place,              and that file was left as it is",
+            "babylon: warning: the statusline Babylon replaced could not be put back, because \
+             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
+             and that file was left as it is",
             settings::user_settings(home).display()
         );
     }
     if let Some(problem) = &unregistered.original_left {
         eprintln!(
-            "babylon: warning: the statusline Babylon replaced is back in {}, but its saved              copy is still there: {problem}",
+            "babylon: warning: the statusline Babylon replaced is back in {}, but its saved \
+             copy is still there: {problem}",
             settings::user_settings(home).display()
         );
     }

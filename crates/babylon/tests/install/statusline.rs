@@ -287,3 +287,266 @@ fn the_flag_combines_with_launchd_in_either_order_and_the_usage_names_it() {
     }
     assert_eq!(machine.home.read(SETTINGS), OWNER);
 }
+
+/// Settings holding only a statusline, spelled `value`.
+fn only(value: &str) -> String {
+    format!("{{\n  \"statusLine\": {value}\n}}\n")
+}
+
+/// Whether the settings hold Babylon's statusline.
+fn is_babylons(settings: &str) -> bool {
+    let parsed: serde_json::Value = serde_json::from_str(settings).expect("whole JSON");
+    parsed["statusLine"]["command"] == "~/.local/bin/statusline claude"
+}
+
+/// Whatever JSON stands in the setting, install does not crash on it: a
+/// value that is not exactly Babylon's is the owner's, kept without the
+/// flag and, with it, saved and put back byte for byte.
+#[test]
+fn a_statusline_of_any_shape_is_the_owners_unless_its_command_is_exactly_babylons() {
+    for value in [
+        "null",
+        "\"text\"",
+        "7",
+        "[1, {\"command\": \"~/.local/bin/statusline claude\"}]",
+        "{}",
+        "{ \"command\": 5 }",
+        "{ \"type\": \"command\", \"command\": \"~/.local/bin/statusline claude --wide\" }",
+        "{ \"type\": \"command\", \"command\": \"~/.local/bin/statusline\" }",
+        "{ \"type\": \"command\", \"command\": \"$HOME/.local/bin/statusline claude\" }",
+    ] {
+        let machine = Machine::new();
+        let home = &machine.home;
+        home.claude_settings(&only(value));
+
+        ok(machine.install());
+        let kept = format!("{{\n  \"statusLine\": {value},\n  \"hooks\": {{\n");
+        assert!(home.read(SETTINGS).starts_with(&kept), "{value}");
+        assert!(!home.join(ORIGINAL).exists(), "{value}");
+
+        ok(machine.install_replacing_statusline());
+        assert!(is_babylons(&home.read(SETTINGS)), "{value}");
+        assert_eq!(home.read(ORIGINAL), value);
+
+        ok(machine.uninstall());
+        assert_eq!(home.read(SETTINGS), only(value));
+    }
+}
+
+/// Babylon's statusline spelled another way, as after an edit by hand, is
+/// still Babylon's: install writes it as wanted without the flag and saves
+/// nothing, and uninstall takes it out.
+#[test]
+fn babylons_statusline_spelled_another_way_is_rewritten_and_never_saved_as_an_original() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.claude_settings(&only(
+        "{ \"command\": \"~/.local/bin/statusline claude\", \"refreshInterval\": 5, \"padding\": 2 }",
+    ));
+
+    ok(machine.install());
+
+    let rewritten = format!("{{\n  \"statusLine\": {BABYLONS},\n  \"hooks\": {{\n");
+    assert!(home.read(SETTINGS).starts_with(&rewritten));
+    assert!(!home.join(ORIGINAL).exists());
+    ok(machine.uninstall());
+    assert_eq!(home.read(SETTINGS), "{}\n");
+}
+
+/// An install killed after it saved the original and before it wrote the
+/// settings leaves a saved original for a statusline it never replaced.
+/// The next install saves what it replaces then.
+#[test]
+fn a_saved_original_left_by_a_killed_install_is_not_trusted_by_the_next() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.write(ORIGINAL, "\"left by a run that was killed\"");
+
+    ok(machine.install_replacing_statusline());
+
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+    ok(machine.uninstall());
+    assert_eq!(home.read(SETTINGS), OWNER);
+}
+
+/// An uninstall killed after it put the original back and before it forgot
+/// the saved copy leaves that copy. If the owner then removes the
+/// statusline, a later install and uninstall must not bring it back.
+#[test]
+fn a_saved_original_left_by_a_killed_uninstall_is_never_put_back_into_an_empty_slot() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.claude_settings(PLAIN);
+    home.write(ORIGINAL, OWNERS);
+
+    ok(machine.install());
+    assert!(!home.join(ORIGINAL).exists());
+    ok(machine.uninstall());
+
+    assert_eq!(home.read(SETTINGS), PLAIN);
+}
+
+/// Uninstall is how a broken Babylon is taken off a machine, so a saved
+/// original that cannot be read never stops it. Babylon's statusline goes
+/// with the program it runs, the file is left for the owner, and a
+/// warning says so.
+#[test]
+fn a_saved_original_that_cannot_be_read_does_not_stop_uninstall() {
+    /// Damages the saved original of a machine.
+    type Damage = fn(&Machine);
+    let damage: [(&str, Damage); 4] = [
+        ("is empty", |machine| {
+            machine.home.write(ORIGINAL, " \n");
+        }),
+        ("is not valid JSON", |machine| {
+            machine.home.write(ORIGINAL, "{ \"type\": \"comm");
+        }),
+        ("is not UTF-8 text", |machine| {
+            fs::write(machine.home.join(ORIGINAL), [0xff, 0xfe]).expect("write bytes");
+        }),
+        ("is not a regular file", |machine| {
+            fs::remove_file(machine.home.join(ORIGINAL)).expect("remove the file");
+            fs::create_dir(machine.home.join(ORIGINAL)).expect("a folder in its place");
+        }),
+    ];
+    for (problem, damage) in damage {
+        let machine = Machine::with_owner_settings();
+        let home = &machine.home;
+        ok(machine.install_replacing_statusline());
+        damage(&machine);
+
+        let outcome = machine.uninstall();
+
+        assert_eq!(outcome.code, Some(0), "{problem}: {outcome:?}");
+        assert_eq!(outcome.stdout, machine.uninstalled(), "{problem}");
+        assert_eq!(
+            outcome.stderr,
+            format!(
+                "babylon: warning: the statusline Babylon replaced could not be put back, \
+                 because {original} {problem}{detail}; Babylon's statusline was taken out of \
+                 {settings} with nothing in its place, and that file was left as it is\n",
+                original = home.join(ORIGINAL).display(),
+                detail = if problem == "is not valid JSON" {
+                    " (EOF while parsing a string at line 1 column 15)"
+                } else {
+                    ""
+                },
+                settings = home.join(SETTINGS).display()
+            ),
+            "{problem}"
+        );
+        // No hook, no statusline, and the rest as the owner had it.
+        let expected = with_statusline(OWNER, "null").replace("  \"statusLine\": null,\n", "");
+        assert_eq!(home.read(SETTINGS), expected, "{problem}");
+        assert!(
+            fs::symlink_metadata(home.join(ORIGINAL)).is_ok(),
+            "{problem}"
+        );
+        assert!(!home.join(".local/bin/babylon").exists(), "{problem}");
+    }
+}
+
+/// The original is saved before the settings are written. When it cannot
+/// be saved, the owner's statusline is not replaced.
+#[test]
+fn a_statusline_that_cannot_be_saved_is_not_replaced() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.folder(ORIGINAL);
+
+    let stderr = failed(machine.install_replacing_statusline());
+
+    assert!(stderr.contains("cannot write"), "{stderr}");
+    assert_eq!(home.read(SETTINGS), OWNER);
+}
+
+/// A read-only settings file is refused before anything is installed, also
+/// when the statusline is all that would change in it.
+#[test]
+fn read_only_settings_are_refused_when_only_the_statusline_would_change() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    home.set_mode(SETTINGS, 0o444);
+    let before = home.files();
+
+    ok(machine.install());
+    let stderr = failed(machine.install_replacing_statusline());
+
+    assert!(
+        stderr.contains("is read-only, so it was not changed"),
+        "{stderr}"
+    );
+    assert_eq!(home.files(), before);
+}
+
+/// Several agents installing at once: the original is saved once, and
+/// never replaced by Babylon's own statusline.
+#[test]
+fn installs_racing_to_replace_the_statusline_save_the_original_once() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+
+    std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| machine.install_replacing_statusline()))
+            .collect();
+        for run in runs {
+            let outcome = run.join().expect("ran");
+            assert_eq!(outcome.code, Some(0), "{outcome:?}");
+        }
+    });
+
+    assert_eq!(
+        home.read(SETTINGS),
+        with_statusline(OWNER_INSTALLED, BABYLONS)
+    );
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+}
+
+/// Killed at any moment, an install or uninstall leaves the settings whole
+/// and the owner's statusline in the settings or in the saved original,
+/// and Babylon's statusline never without the program it runs.
+#[test]
+fn a_run_killed_at_any_moment_never_loses_the_owners_statusline() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    let started = std::time::Instant::now();
+    ok(machine.install_replacing_statusline());
+    let whole = started.elapsed();
+    ok(machine.uninstall());
+    for round in 0..24u32 {
+        let args: &[&str] = if round % 2 == 0 {
+            &["install", "--replace-statusline"]
+        } else {
+            &["uninstall"]
+        };
+        let mut child = std::process::Command::new(&machine.babylon)
+            .env_clear()
+            .env("HOME", home.path())
+            .current_dir(home.path())
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("babylon starts");
+        std::thread::sleep(whole * round / 20);
+        let _ = child.kill();
+        child.wait().expect("babylon ended");
+
+        let settings = home.read(SETTINGS);
+        if is_babylons(&settings) {
+            assert_eq!(home.read(ORIGINAL), OWNERS, "round {round}");
+            assert!(
+                home.join(".local/bin/statusline").is_file(),
+                "round {round}: Babylon's statusline without its program"
+            );
+        } else {
+            assert_eq!(settings.matches(OWNERS).count(), 1, "round {round}");
+        }
+    }
+    ok(machine.install_replacing_statusline());
+    ok(machine.uninstall());
+    assert_eq!(home.read(SETTINGS), OWNER);
+}
