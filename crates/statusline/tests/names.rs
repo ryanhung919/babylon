@@ -193,6 +193,30 @@ fn a_path_in_no_repository_has_no_names() {
     assert_eq!(names_of(&temp.join("broken")), names(None, None));
 }
 
+/// Git also reads a value on the header's own line, and the older dotted
+/// header, whose remote's name ignores case. Each was checked with
+/// `git config -f <file> remote.origin.url`.
+#[test]
+fn the_origin_url_is_found_in_each_header_form_git_reads() {
+    let cases = [
+        "[remote \"origin\"] url = https://host/owner/Tower.git\n",
+        "[remote.origin]\n\turl = https://host/owner/Tower.git\n",
+        "[remote.Origin]\n\turl = https://host/owner/Tower.git\n",
+        "[remote.origin] url = https://host/owner/Tower.git\n",
+        "[remote.upstream]\n\turl = https://host/Wrong.git\n\
+         [remote \"origin\"]\n\turl = https://host/owner/Tower.git\n",
+    ];
+    for config in cases {
+        let temp = Temp::new();
+        temp.write("babel/.git/config", config);
+        assert_eq!(
+            names_of(&temp.join("babel")),
+            names(Some("Tower"), None),
+            "{config}"
+        );
+    }
+}
+
 /// Reading is bounded: only the first 64 KiB of a `config` is read, so an
 /// `origin` near the top of a longer one still names the repository and
 /// one past it does not.

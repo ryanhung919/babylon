@@ -87,10 +87,13 @@ fn read_start(path: &Path, limit: u64) -> Option<String> {
 fn origin_url(config: &str) -> Option<String> {
     let mut in_origin = false;
     for line in config.lines() {
-        let line = line.trim();
+        let mut line = line.trim();
+        // A header can carry a value after it on the same line:
+        // `[remote "origin"] url = …`.
         if let Some(header) = line.strip_prefix('[') {
-            in_origin = header.split(']').next().is_some_and(is_origin_header);
-            continue;
+            let (header, rest) = header.split_once(']').unwrap_or((header, ""));
+            in_origin = is_origin_header(header);
+            line = rest.trim();
         }
         if !in_origin {
             continue;
@@ -123,13 +126,17 @@ fn config_value(raw: &str) -> String {
     value.trim().to_string()
 }
 
-/// Whether a section header, between its brackets, is `remote "origin"`.
-/// The section's name ignores case; the subsection's does not.
+/// Whether a section header, between its brackets, is `remote "origin"`
+/// or the older `remote.origin`. The section's name ignores case; the
+/// subsection's does only in the dotted form, which git reads lowercased.
 fn is_origin_header(header: &str) -> bool {
-    let Some((section, subsection)) = header.trim().split_once(char::is_whitespace) else {
-        return false;
-    };
-    section.eq_ignore_ascii_case("remote") && subsection.trim() == "\"origin\""
+    let header = header.trim();
+    if let Some((section, subsection)) = header.split_once(char::is_whitespace) {
+        return section.eq_ignore_ascii_case("remote") && subsection.trim() == "\"origin\"";
+    }
+    header.split_once('.').is_some_and(|(section, subsection)| {
+        section.eq_ignore_ascii_case("remote") && subsection.eq_ignore_ascii_case("origin")
+    })
 }
 
 /// The last part of a remote's URL, without a `.git` suffix:
