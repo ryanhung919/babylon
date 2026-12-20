@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::codex::{BABYLONS, CONFIG, ORIGINAL, OWNERS, PLAIN, assert_refused, plain_selecting};
+use super::locked::CODEX_BY_HAND;
 use super::{Machine, NO_CODEX, ok};
 use crate::support::Outcome;
 
@@ -152,6 +153,38 @@ fn uninstall_leaves_a_damaged_configuration_that_names_babylons_server_and_warns
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
     assert_eq!(home.read(CONFIG), damaged);
     assert_eq!(home.read(ORIGINAL), OWNERS);
+}
+
+/// A file that is whole, holds Babylon's entries and spells them in a way
+/// Babylon does not edit cannot be searched either, and this one stops
+/// uninstall: before its first change, with what to do.
+#[test]
+fn uninstall_refuses_before_its_first_change_a_configuration_it_does_not_edit() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    home.write(CONFIG, PLAIN);
+    ok(machine.install());
+    // Babylon's server entry, exactly, written with dotted keys.
+    let dotted = format!(
+        "{}\n[mcp_servers]\nbabylon-statusline.command = \"{}/.local/bin/statusline\"\n\
+         babylon-statusline.args = [\"codex\"]\n",
+        plain_selecting(BABYLONS),
+        home.path().display()
+    );
+    home.write(CONFIG, &dotted);
+
+    assert_refused(
+        &machine,
+        || machine.uninstall(),
+        &format!(
+            "babylon: cannot change the Codex configuration {}: Babylon's edit of its entries \
+             did not pass its own check, so the file was not changed; it may spell `tui` or \
+             `mcp_servers` as an inline table or with dotted keys, which Babylon does not \
+             edit: write them as `[tui]` and `[mcp_servers.<name>]` tables and run the command \
+             again{CODEX_BY_HAND}",
+            home.join(CONFIG).display()
+        ),
+    );
 }
 
 /// The same file, caught while another program writes it in place: the

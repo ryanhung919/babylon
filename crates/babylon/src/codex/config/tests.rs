@@ -400,13 +400,26 @@ fn no_cut_of_a_configuration_crashes_a_planner() {
     let whole = format!(
         "# Codex \u{1f600}\nmodel = \"gpt\"\n\n[tui]\n{LINE}theme = \"nord\"\n\n[mcp_servers.context7]\ncommand = \"npx\"\n\n{ENTRY}\n{BLOCK}"
     );
-    let cuts = (0..=whole.len()).filter(|at| whole.is_char_boundary(*at));
+    // The same with a selection of the owner's beside Babylon's entry,
+    // which install takes out when it keeps that selection.
+    let kept = whole.replace(LINE, &format!("status_line_provider = {OWNERS}\n"));
+    assert_ne!(kept, whole);
+    let cuts = |text: &str| -> Vec<usize> {
+        (0..=text.len())
+            .filter(|at| text.is_char_boundary(*at))
+            .collect()
+    };
+    let texts = [&whole, &kept]
+        .into_iter()
+        .flat_map(|whole| cuts(whole).into_iter().map(move |cut| whole.split_at(cut)));
     let mut planned = 0;
-    for cut in cuts {
-        for text in [&whole[..cut], &whole[cut..]] {
+    for (before, after) in texts {
+        for text in [before, after] {
             for replace in [false, true] {
                 if let Ok(plan) = plan_install(text, &wanted(), replace) {
                     assert!(parse(&plan.text).is_ok(), "{text:?}");
+                    let registered = is_registered(&plan.text, &wanted());
+                    assert_eq!(registered, plan.step != OnInstall::Keep, "{text:?}");
                     planned += 1;
                 }
             }

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::codex::{CONFIG, ORIGINAL, OWNERS, PLAIN, assert_refused, plain_selecting};
-use super::{Machine, OWNER, SETTINGS, ok};
+use super::{Machine, OWNER, RECORD, SETTINGS, SNAPSHOT, ok};
 
 /// What the operating system answers for a write to something locked.
 const LOCKED: &str = "Operation not permitted (os error 1)";
@@ -236,8 +236,8 @@ fn uninstall_finds_a_locked_folder_before_its_first_change() {
 
 /// What uninstall adds when Codex's configuration stops it, written by
 /// hand.
-const CODEX_BY_HAND: &str = "; nothing was uninstalled. Make that file and its folder writable, \
-    or take Babylon's entries out of it by hand (its `[mcp_servers.babylon-statusline]` table \
+pub(super) const CODEX_BY_HAND: &str = "; nothing was uninstalled. Put that right, or take \
+    Babylon's entries out of that file by hand (its `[mcp_servers.babylon-statusline]` table \
     and a `status_line_provider` that names `babylon-statusline`), then run `babylon uninstall` \
     again\n";
 
@@ -305,4 +305,57 @@ fn a_locked_codex_configuration_without_babylons_entries_does_not_stop_uninstall
 
     assert!(stdout.ends_with("uninstalled babylon\n"), "{stdout}");
     assert_eq!(machine.home.read(CONFIG), owners);
+}
+
+/// An upgrade writes the install record after the stable symlinks have
+/// moved, into Babylon's own folder. One that takes no new file is found
+/// before the release is written or anything moves.
+#[test]
+fn a_locked_state_folder_stops_an_upgrade_before_its_first_change() {
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    let active = machine.release_at(".local/bin/babylon");
+    home.release_build(&machine.checkout, "#!/bin/sh\necho statusline two\n");
+    let state = home.join(".local/state/babylon");
+    let _locked = Locked::lock(&state);
+
+    assert_refused(
+        &machine,
+        || machine.install(),
+        &format!(
+            "babylon: cannot record which release is active: nothing can be written in the \
+             folder {}: {LOCKED}; nothing was installed\n",
+            state.display()
+        ),
+    );
+    assert_eq!(machine.release_at(".local/bin/babylon"), active);
+    assert_eq!(machine.releases(), [active]);
+}
+
+/// The same for the two files the activation is written down in, where
+/// the folder takes a new file and the file cannot be replaced.
+#[test]
+fn a_locked_install_record_or_snapshot_stops_an_upgrade_before_its_first_change() {
+    for file in [RECORD, SNAPSHOT] {
+        let machine = Machine::with_owner_settings();
+        let home = &machine.home;
+        ok(machine.install());
+        let active = machine.release_at(".local/bin/babylon");
+        home.release_build(&machine.checkout, "#!/bin/sh\necho statusline two\n");
+        let locked = home.join(file);
+        let _locked = Locked::lock(&locked);
+
+        assert_refused(
+            &machine,
+            || machine.install(),
+            &format!(
+                "babylon: cannot record which release is active: {} cannot be written to \
+                 ({LOCKED}), so it was not changed; nothing was installed\n",
+                locked.display()
+            ),
+        );
+        assert_eq!(machine.release_at(".local/bin/babylon"), active);
+        assert_eq!(machine.releases(), [active]);
+    }
 }

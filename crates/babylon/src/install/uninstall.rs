@@ -73,8 +73,8 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     settings::check_unregistrable(home, &layout.claude_statusline)?;
     codex::check_unregistrable(home, &layout.codex_statusline).map_err(|problem| {
         format!(
-            "{problem}; nothing was uninstalled. Make that file and its folder writable, or \
-             take Babylon's entries out of it by hand (its `[mcp_servers.{server}]` table and a \
+            "{problem}; nothing was uninstalled. Put that right, or take Babylon's entries out \
+             of that file by hand (its `[mcp_servers.{server}]` table and a \
              `status_line_provider` that names `{server}`), then run `babylon uninstall` again",
             server = codex::SERVER
         )
