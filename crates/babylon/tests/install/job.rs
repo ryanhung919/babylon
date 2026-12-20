@@ -151,8 +151,9 @@ fn install_writes_the_job_file_for_this_home_and_checkout_and_says_so() {
     assert_eq!(
         stdout,
         format!(
-            "installed babylon 0.1.0 as release {}\nwrote the upkeep job file {}\n{NO_PREVIOUS}",
+            "installed babylon 0.1.0 as release {}\n{}wrote the upkeep job file {}\n{NO_PREVIOUS}",
             machine.release(),
+            machine.left_statusline(),
             file.display()
         )
     );
@@ -193,7 +194,8 @@ fn install_writes_a_job_file_that_was_deleted_or_changed_again() {
     let release = machine.release();
     let file = machine.home.join(&job_file(&machine.home));
     let wrote = format!(
-        "installed babylon 0.1.0 as release {release}\nwrote the upkeep job file {}\n{NO_PREVIOUS}",
+        "installed babylon 0.1.0 as release {release}\n{}wrote the upkeep job file {}\n{NO_PREVIOUS}",
+        machine.left_statusline(),
         file.display()
     );
 
@@ -269,8 +271,9 @@ fn install_with_the_flag_loads_the_job_once_and_uninstall_with_it_unloads_it() {
     assert_eq!(
         stdout,
         format!(
-            "installed babylon 0.1.0 as release {release}\nwrote the upkeep job file {}\n\
+            "installed babylon 0.1.0 as release {release}\n{}wrote the upkeep job file {}\n\
              loaded the upkeep job {label}\n{NO_PREVIOUS}",
+            machine.left_statusline(),
             file.display()
         )
     );
@@ -289,8 +292,9 @@ fn install_with_the_flag_loads_the_job_once_and_uninstall_with_it_unloads_it() {
     assert_eq!(
         stdout,
         format!(
-            "babylon 0.1.0 is already installed as release {release}: nothing changed\n\
-             the upkeep job {label} is already loaded\n{NO_PREVIOUS}"
+            "babylon 0.1.0 is already installed as release {release}: nothing changed\n{}\
+             the upkeep job {label} is already loaded\n{NO_PREVIOUS}",
+            machine.left_statusline()
         )
     );
     assert_eq!(launchctl.calls()[2..], [print.as_str()]);
@@ -330,8 +334,9 @@ fn a_job_loaded_from_an_older_job_file_is_unloaded_and_loaded_again() {
     assert_eq!(
         stdout,
         format!(
-            "babylon 0.1.0 is already installed as release {release}: nothing changed\n\
-             loaded the upkeep job {label} again, from the job file as it is now\n{NO_PREVIOUS}"
+            "babylon 0.1.0 is already installed as release {release}: nothing changed\n{}\
+             loaded the upkeep job {label} again, from the job file as it is now\n{NO_PREVIOUS}",
+            machine.left_statusline()
         )
     );
     let print = format!("print {domain}/{label}");

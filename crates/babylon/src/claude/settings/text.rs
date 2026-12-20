@@ -50,7 +50,7 @@ pub(super) fn wanted_group<'a>(hook: &Hook, command: &'a str) -> Group<'a> {
 
 /// `value` as indented JSON, `unit` per level, with every line after the
 /// first starting with `indent`.
-fn render<T: Serialize>(value: &T, unit: &str, indent: &str) -> String {
+pub(super) fn render<T: Serialize>(value: &T, unit: &str, indent: &str) -> String {
     let mut out = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(unit.as_bytes());
     let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
@@ -128,7 +128,7 @@ struct Place {
 
 /// What the scanner says when it loses its way in text `serde_json`
 /// accepted. It should never happen.
-const LOST: &str = "Babylon could not follow its structure";
+pub(super) const LOST: &str = "Babylon could not follow its structure";
 
 impl<'a> Document<'a> {
     fn read(text: &'a str, command: &str) -> Result<Document<'a>, String> {

@@ -12,13 +12,14 @@ use super::layout::Layout;
 use super::status::project_folders;
 use super::upkeep_job;
 use super::{
-    BINARIES, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, VERSION, check_settings_location,
+    BINARIES, Options, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, VERSION, check_settings_location,
 };
 use crate::checkout::{self, InstallationId};
 use crate::claude::settings;
 use crate::files::{self, Lock};
 use crate::projects::{self, FirstSnapshot, Roots};
 use crate::self_test;
+use crate::statusline_slot;
 
 /// One activation: a release that the stable symlinks now lead to.
 pub(super) struct Activation<'a> {
@@ -187,13 +188,12 @@ impl Build {
     }
 }
 
-/// Runs `babylon install` and returns what to print. With `launchd`, which
-/// is the `--launchd` flag, it also makes launchd run the upkeep job; only
-/// then is `launchctl` started (ADR 0019).
-pub fn install(home: &Path, launchd: bool) -> Result<String, String> {
+/// Runs `babylon install` and returns what to print. `options` are the
+/// flags it was given.
+pub fn install(home: &Path, options: Options) -> Result<String, String> {
     // First, everything that can refuse, with nothing changed yet.
     check_settings_location(home)?;
-    install_build(home, &Build::locate()?, launchd)
+    install_build(home, &Build::locate()?, options)
 }
 
 /// Installs `build`. Apart from [`install`], only tests call this, to
@@ -205,10 +205,10 @@ pub fn install(home: &Path, launchd: bool) -> Result<String, String> {
 /// that change nothing, the candidate written into its release folder, its
 /// self-test, the way back, the activation, the upkeep job file, the
 /// pruning and the warnings. Last, with the lock released and only when
-/// `launchd` says so, launchd is told about the job.
-fn install_build(home: &Path, build: &Build, launchd: bool) -> Result<String, String> {
+/// `options.launchd` says so, launchd is told about the job.
+fn install_build(home: &Path, build: &Build, options: Options) -> Result<String, String> {
     let layout = Layout::new(home);
-    let checked = check_install(home, &layout, build)?;
+    let checked = check_install(home, &layout, build, options)?;
     let release = &checked.release;
 
     // Then the changes, one Babylon command at a time.
@@ -223,7 +223,7 @@ fn install_build(home: &Path, build: &Build, launchd: bool) -> Result<String, St
         layout.check_not_foreign(name, "it was not replaced and nothing was activated")?;
     }
     let kept_previous = keep_way_back(&layout, release)?;
-    let activated = activate_candidate(home, &layout, build, &checked, candidate.written)?;
+    let activated = activate_candidate(home, &layout, build, &checked, candidate.written, options)?;
     // The hooks are registered and what they run is in place: from here on
     // nothing fails the install. A job file that cannot be written is a
     // warning.
@@ -244,12 +244,17 @@ fn install_build(home: &Path, build: &Build, launchd: bool) -> Result<String, St
     // `drop` ends the lock's life here, which releases it. `launchctl` can
     // take many seconds, and other Babylon commands must not wait on it.
     drop(lock);
-    let loaded = if launchd {
+    let loaded = if options.launchd {
         job.load(home)
     } else {
         String::new()
     };
-    Ok(result + &job.report() + &loaded + &layout.recovery(release))
+    let statusline = statusline_slot::install_report(
+        &activated.registered.statusline,
+        &settings::user_settings(home),
+        &layout.claude_statusline,
+    );
+    Ok(result + &statusline + &job.report() + &loaded + &layout.recovery(release))
 }
 
 /// What the checks before an install found, for the steps after them.
@@ -266,7 +271,12 @@ struct CheckedInstall {
 }
 
 /// Everything that can refuse an install with nothing changed yet.
-fn check_install(home: &Path, layout: &Layout, build: &Build) -> Result<CheckedInstall, String> {
+fn check_install(
+    home: &Path,
+    layout: &Layout,
+    build: &Build,
+    options: Options,
+) -> Result<CheckedInstall, String> {
     let release = build.release();
     // An identity of the shape this install will record, to check with:
     // the one written is made at the activation point.
@@ -295,7 +305,7 @@ fn check_install(home: &Path, layout: &Layout, build: &Build) -> Result<CheckedI
             "nothing was installed; move it away and run the command again",
         )?;
     }
-    settings::check_registrable(home)?;
+    settings::check_registrable(home, options.replace_statusline)?;
     // A successful install records no rollback, which clears one.
     let provenance = checkout::Provenance {
         commit: build.commit.clone(),
@@ -422,13 +432,13 @@ struct Activated {
     /// Whether a stable symlink moved, or the activation's record or the
     /// hook entries were written.
     changed: bool,
-    /// What registering the hook entries did.
-    registered: settings::Outcome,
+    /// What registering the hook entries and the statusline did.
+    registered: settings::Registered,
 }
 
 /// Makes the candidate the active release: the stable symlinks move to it,
-/// the activation is written down, then the hook entries are registered,
-/// as what they run is now in place.
+/// the activation is written down, then the hook entries and the statusline
+/// are registered, as what they run is now in place.
 ///
 /// From the first step on the candidate is, or may be, the active release.
 /// A failure must not leave the owner without the way back, so the error
@@ -439,6 +449,7 @@ fn activate_candidate(
     build: &Build,
     checked: &CheckedInstall,
     candidate_written: bool,
+    options: Options,
 ) -> Result<Activated, String> {
     let release = &checked.release;
     let folder = layout.releases.join(release);
@@ -463,7 +474,14 @@ fn activate_candidate(
         if let Some(problem) = recorded.snapshot_problem {
             return Err(problem);
         }
-        let registered = settings::register(home, &layout.settings_backup)?;
+        let registered = settings::register(
+            home,
+            &layout.settings_backup,
+            &settings::StatuslineSlot {
+                replace: options.replace_statusline,
+                saved: &layout.claude_statusline,
+            },
+        )?;
         Ok(Activated {
             changed: moved || recorded.changed || registered.rewritten,
             registered,
@@ -481,7 +499,7 @@ fn activate_candidate(
 /// Warns about managed hook entries an install found more than once: the
 /// surplus copies it took out of the user-level settings, and entries a
 /// project's settings also hold, which it leaves for the owner to remove.
-fn warn_about_registrations(home: &Path, checkout: &Path, registered: &settings::Outcome) {
+fn warn_about_registrations(home: &Path, checkout: &Path, registered: &settings::Registered) {
     let user = settings::user_settings(home);
     if registered.duplicates > 0 {
         eprintln!(
@@ -547,7 +565,7 @@ mod tests {
         let (home, checkout) = home();
         let candidate = build(&checkout, "echo 'no registry' >&2; exit 2");
 
-        let result = install_build(home.path(), &candidate, false);
+        let result = install_build(home.path(), &candidate, Options::default());
 
         let file = home.join(&format!("{RELEASES}/{}/babylon", candidate.release()));
         assert_eq!(
@@ -583,14 +601,14 @@ mod tests {
         for (case, body) in bad {
             let (home, checkout) = home();
             let good = build(&checkout, ANSWERS_AS_A_HOOK_SHOULD);
-            let installed =
-                install_build(home.path(), &good, false).expect("the good build installs");
+            let installed = install_build(home.path(), &good, Options::default())
+                .expect("the good build installs");
             assert!(installed.starts_with("installed babylon "), "{installed}");
             let files = [".local/state/babylon/install.toml", ".claude/settings.json"];
             let before = files.map(|file| fs::read(home.join(file)).expect("read"));
             let candidate = build(&checkout, body);
 
-            let result = install_build(home.path(), &candidate, false);
+            let result = install_build(home.path(), &candidate, Options::default());
 
             let problem = result.expect_err(case);
             assert!(
@@ -620,7 +638,8 @@ mod tests {
 
             // A build that works installs over it afterwards.
             let fixed = build(&checkout, &format!("{ANSWERS_AS_A_HOOK_SHOULD}\n# fixed"));
-            install_build(home.path(), &fixed, false).expect("the fixed build installs");
+            install_build(home.path(), &fixed, Options::default())
+                .expect("the fixed build installs");
             assert_eq!(
                 fs::read_link(home.join(".local/bin/babylon-previous")).expect("a symlink"),
                 active.join("babylon"),

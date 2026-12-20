@@ -1,5 +1,5 @@
-//! `babylon uninstall`: the managed hook entries out first, then the upkeep
-//! job, then everything installed.
+//! `babylon uninstall`: the managed hook entries and the statusline out
+//! first, then the upkeep job, then everything installed.
 
 use std::fs;
 use std::io;
@@ -12,11 +12,15 @@ use crate::claude::settings;
 use crate::files::{self, Lock};
 use crate::projects::{self, Projects, Roots, SnapshotUse};
 use crate::self_test;
+use crate::statusline_slot;
 use crate::upkeep::job;
 
 /// Whether anything is left under `home` that uninstall removes.
 fn anything_installed(home: &Path, layout: &Layout) -> Result<bool, String> {
     let mut installed = !settings::registered_events(&settings::user_settings(home)).is_empty()
+        // Babylon's statusline alone counts: left behind, Claude Code would
+        // go on running a `statusline` that is gone.
+        || settings::statusline_registered(home)
         || fs::symlink_metadata(&layout.share).is_ok()
         || fs::symlink_metadata(checkout::record_path(home)).is_ok()
         || fs::symlink_metadata(projects::snapshot_path(home)).is_ok()
@@ -62,7 +66,7 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     // files too. First it checks that every file can be edited: one that
     // cannot stops uninstall here, before anything is changed.
     let search = Search::run(home, &layout);
-    settings::check_unregistrable(home)?;
+    settings::check_unregistrable(home, &layout.claude_statusline)?;
     let elsewhere = settings::removable_elsewhere(home, &search.folders).map_err(|problem| {
         format!(
             "{problem}; nothing was uninstalled. That file may hold a managed hook entry, and \
@@ -93,8 +97,30 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
             ));
         }
     }
-    settings::unregister(home, &layout.settings_backup)
-        .map_err(|problem| stopped_after(problem, &report))?;
+    // The statusline goes in the same rewrite as the user-level hook
+    // entries, so it too is out before the program it runs.
+    let unregistered =
+        settings::unregister(home, &layout.settings_backup, &layout.claude_statusline)
+            .map_err(|problem| stopped_after(problem, &report))?;
+    report.push_str(&statusline_slot::uninstall_report(
+        &unregistered.statusline,
+        &settings::user_settings(home),
+    ));
+    if let Some(problem) = &unregistered.original_lost {
+        eprintln!(
+            "babylon: warning: the statusline Babylon replaced could not be put back, because \
+             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
+             and that file was left as it is",
+            settings::user_settings(home).display()
+        );
+    }
+    if let Some(problem) = &unregistered.original_left {
+        eprintln!(
+            "babylon: warning: the statusline Babylon replaced is back in {}, but its saved \
+             copy is still there: {problem}",
+            settings::user_settings(home).display()
+        );
+    }
     // The hook entries are out, so nothing below can leave a tool call
     // blocked. The upkeep job goes before the stable symlinks: it watches
     // their folder and would start a `babylon` that is on its way out.
