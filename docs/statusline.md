@@ -40,10 +40,10 @@ Reset times are absolute, in the system's local timezone, as an English three-le
 | Model | `model.display_name` | `thread.model.display_name` |
 | Effort | `effort.level` | `thread.model.reasoning_level` |
 | Repository | `workspace.repo.name`, else the last component of `workspace.project_dir` | Read from the git files of `thread.workspace.cwd`: the same name Claude Code shows for that checkout |
-| Worktree | `workspace.git_worktree` | Read from the git files of `thread.workspace.cwd`: the same name Claude Code shows for that worktree |
-| `ctx` | `context_window.remaining_percentage` | `100 - thread.usage.context.used_percentage` |
-| `5h` | `rate_limits.five_hour`: `used_percentage`, `resets_at` | The `account.rate_limits` window whose `window_minutes` is 300: `used_percent`, `resets_at` |
-| `7d` | `rate_limits.seven_day` | The window whose `window_minutes` is 10080 |
+| Worktree | `workspace.git_worktree` | Read from the git files of `thread.workspace.cwd`: the name of the worktree's folder under the repository's `worktrees/`, as Claude Code reports it |
+| `ctx` | `context_window.remaining_percentage` | `100 - thread.usage.context.used_percentage`; `usage.context` is `{}` before the first turn |
+| `5h` | `rate_limits.five_hour`: `used_percentage`, `resets_at` | In the `account.rate_limits` entry whose `limit_id` is `codex`, the window whose `window_minutes` is 300: `used_percent`, `resets_at` |
+| `7d` | `rate_limits.seven_day` | In the same entry, the window whose `window_minutes` is 10080 |
 | `cache` | `prompt_cache.expires_at` | Not reported: the group is not shown |
 
 ## Colour
@@ -73,7 +73,7 @@ A missing value is never shown as zero.
 ## Narrow terminals
 
 - **Claude Code:** width comes from the `COLUMNS` environment variable. When line 2 does not fit, parts are dropped in this order: the `7d` reset time, the `5h` reset time, then the `cache` group. When line 1 does not fit, the effort segment is dropped, then the model. Nothing wraps and no token is cut. If `COLUMNS` is absent, both lines render in full.
-- **Codex:** the snapshot carries no width, so nothing is dropped; Codex lays the tree out in its footer. Each group is one element, so Codex never breaks inside a group.
+- **Codex:** the snapshot carries no width, so nothing is dropped. Each line is a row that does not wrap; Codex cuts a row wider than its footer at the right end with an ellipsis, even inside a token, so the end of each line goes first.
 
 ## Refresh
 
@@ -115,26 +115,29 @@ In both, a statusline that is not Babylon's is replaced only with `--replace-sta
 - **Branch** in the main checkout.
 - **Providers other than Claude Code and Codex.** A later one is an adapter, a fixture set and a registration (ADR 0020).
 
-## Verified on Claude Code 2.1.332
+## Verified on Claude Code 2.1.353
 
-- Every Claude Code source field above was observed in a real payload. `rate_limits.*` carries `used_percentage` and `resets_at` in epoch seconds; `prompt_cache` carries `ttl` and `expires_at` in epoch seconds.
-- The first payload of a session has no `rate_limits` or `prompt_cache`, and `context_window.remaining_percentage` is null.
-- `workspace.git_worktree` is the worktree's name and is absent in the main checkout.
+Fixtures: `crates/statusline/tests/fixtures/claude-code/2.1.353/`.
+
+- Every Claude Code source field above was observed in a real payload. `rate_limits.*` carries `used_percentage` and `resets_at` in epoch seconds; `prompt_cache` carries `ttl` (a string such as `"1h"`) and `expires_at` in epoch seconds, among other fields.
+- The first payload of a session has no `rate_limits` or `prompt_cache`, and `context_window.remaining_percentage` is null. `rate_limits` can arrive one payload before `prompt_cache` and the context figure.
+- `workspace.git_worktree` is git's name for the worktree, the folder under the repository's `.git/worktrees/`, which can differ from the worktree's own folder name. It is absent in the main checkout.
 - `workspace.repo.name` is taken from the remote, so it can differ from the directory name.
 - `COLUMNS` and `LINES` are set when the terminal has a size. Standard input and output are not a terminal.
 - The VS Code terminal palette maps ANSI yellow to `#e8c96b` and ANSI red to `#d47563`. Ghostty's `Claude Dark` palette has not been inspected.
 
-## Codex 0.179.0: read from the source, not yet observed
+## Observed on Codex 0.179.0
 
-Taken from the bundled `create-statusline` skill and the TUI source at tag `rust-v0.179.0`. The live verification ticket of epic 2 confirms or corrects each line before the Codex adapter is built.
+Fixtures: `crates/statusline/tests/fixtures/codex/0.179.0/`. Also read from the bundled `create-statusline` skill and the TUI source at tag `rust-v0.179.0`.
 
-- A provider is a stdio MCP server configured in the user's `config.toml`. One tool advertises `_meta["openai/ui"].entrypoints` with `{"type": "statusline", "resourceUri": …}`; Codex reads that URI with `resources/read` and expects exactly one `application/json` text resource holding the tree. A `null` tree clears the footer.
-- The snapshot is in `params._meta["com.openai/codex-statusline-state"]`. `account.rate_limits` is a list of limits, each with a primary and a secondary window carrying `used_percent` (which can exceed 100), `window_minutes` and `resets_at` in epoch seconds. Optional account and usage fields may be absent.
-- The selection is saved as `tui.status_line_provider = { server = …, tool = … }`, or `"default"` for Codex's own footer.
-- Codex reads on the displayed thread's MCP connection. Each read has a 5-second deadline; an invalid response or a transport failure stops reading until the provider is selected again.
-- Limits: 64 KiB of tree JSON, 16 KiB of text, 256 nodes, depth 16. `app.ui_extensions_version` is absent on clients before version 1.
-
-To verify live: which limit in `account.rate_limits` is the Codex allowance; how many provider processes Codex starts (per thread, per subagent) and when it ends them; whether the model sees the provider's tool, and whether hiding it from the model keeps the provider selectable; how Codex lays out a line wider than the footer; and whether a worktree name read from the git files matches `workspace.git_worktree` for the same worktree.
+- A provider is a stdio MCP server in the user's configuration. One tool advertises `_meta["openai/ui"].entrypoints` with `{"type": "statusline", "resourceUri": …}`; Codex reads that URI with `resources/read` and expects exactly one `application/json` text resource holding the tree. A `null` tree clears the footer.
+- Codex's first request to a server is `server/discover`, before `initialize`. Answering it with "method not found" works.
+- The snapshot is in `params._meta["com.openai/codex-statusline-state"]`. `account.rate_limits` held one entry, `limit_id` `codex`, whose primary window is 300 minutes and secondary 10080; `used_percent` is a float and reached `100.0` at the usage limit. `thread.usage.context` is `{}` until a turn completes. `app.ui_extensions_version` is 1.
+- `tui.status_line_provider = { server = …, tool = … }` selects the provider from configuration, without the picker.
+- One Codex TUI started two provider processes: one only listed tools, the other served the reads, about one a second. Both ended when Codex exited. Processes for subagent threads were not observed.
+- The model sees the server as one line in its deferred tool namespaces (`- mcp__<server>`), with the server's `instructions` if it gives any; the tool's schema loads only if the model searches for it. Hiding the tool with `disabled_tools` also makes the provider unavailable, so the tool stays visible and the server gives no instructions.
+- A `row` with `wrap: "nowrap"` wider than the footer is cut at the right with an ellipsis, inside a token.
+- Each read has a 5-second deadline; an invalid response or a transport failure stops reading until the provider is selected again. Limits: 64 KiB of tree JSON, 16 KiB of text, 256 nodes, depth 16.
 
 ## Acceptance tests
 
@@ -142,6 +145,7 @@ Golden-output tests over fixtures captured from each provider, with expected out
 
 - Claude Code: a full payload, a first-of-session payload, and a linked-worktree payload.
 - Codex: a full snapshot, a first-of-thread snapshot, and a linked-worktree snapshot.
+- Codex at the process level also answers `server/discover` with "method not found" and keeps serving.
 - Threshold edges: 26, 25, 11 and 10 percent remaining; cache at 601, 600, 1 and 0 seconds; a quota more than 100% used.
 - A quota whose reset time has passed.
 - Each narrow-width step for both lines, and `COLUMNS` absent (Claude Code).
