@@ -40,7 +40,7 @@ use babylon_core::codex::{STATUSLINE_SERVER, STATUSLINE_TOOL};
 use toml::de::{DeTable, DeValue};
 use toml::{Table, Value};
 
-use crate::statusline_slot::{OnInstall, OnUninstall, Slot, on_install, on_uninstall};
+use crate::statusline_slot::{OnInstall, OnUninstall, Planned, Slot, on_install, on_uninstall};
 
 /// The MCP server entry's name, which is also what the selection names.
 pub const SERVER: &str = STATUSLINE_SERVER;
@@ -93,10 +93,7 @@ impl Wanted {
     fn block(&self) -> String {
         format!(
             "[{MCP_SERVERS}.{SERVER}]\ncommand = {}\nargs = [\"codex\"]\n",
-            Value::String(self.program.clone())
-                .as_str()
-                .map(|program| serde_json::Value::from(program).to_string())
-                .unwrap_or_default()
+            serde_json::Value::from(self.program.as_str())
         )
     }
 }
@@ -429,13 +426,11 @@ fn check(
     }
 }
 
-/// A configuration text planned by install or uninstall, and what was
-/// decided about the selection to get there.
-pub(super) struct Planned<Step> {
-    pub(super) text: String,
-    pub(super) step: Step,
-    /// Uninstall only: a `babylon-statusline` entry that is not Babylon's
-    /// was left in place.
+/// What uninstall plans for a configuration.
+pub(super) struct PlannedUninstall {
+    pub(super) planned: Planned<OnUninstall>,
+    /// A `babylon-statusline` entry that is not Babylon's was left in
+    /// place.
     pub(super) foreign_entry: bool,
 }
 
@@ -515,11 +510,7 @@ pub(super) fn plan_install(
         ),
     };
     check(original, &text, entry.as_ref(), selection.as_ref())?;
-    Ok(Planned {
-        text,
-        step,
-        foreign_entry: false,
-    })
+    Ok(Planned { text, step })
 }
 
 /// Plans the configuration after uninstall. `saved` is the saved original,
@@ -531,7 +522,7 @@ pub(super) fn plan_uninstall(
     original: &str,
     wanted: &Wanted,
     saved: Option<&str>,
-) -> Result<Planned<OnUninstall>, String> {
+) -> Result<PlannedUninstall, String> {
     let doc = parse(original)?;
     let found = member(&doc, MCP_SERVERS, SERVER);
     let ours = found == Some(&wanted.entry());
@@ -555,9 +546,8 @@ pub(super) fn plan_uninstall(
     }
     let entry = found.filter(|_| !ours);
     check(original, &text, entry, selection.as_ref())?;
-    Ok(Planned {
-        text,
-        step,
+    Ok(PlannedUninstall {
+        planned: Planned { text, step },
         foreign_entry: entry.is_some(),
     })
 }

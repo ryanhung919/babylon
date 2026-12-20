@@ -26,7 +26,7 @@ use serde_json::Value;
 use super::STEP_LIMIT;
 use super::text::{LOST, as_value, render};
 use crate::json_edit::{self, Member, Span};
-use crate::statusline_slot::{OnInstall, OnUninstall, Slot, on_install, on_uninstall};
+use crate::statusline_slot::{OnInstall, OnUninstall, Planned, Slot, on_install, on_uninstall};
 
 /// The managed statusline command: what Claude Code runs for each render,
 /// through the stable symlink. Like the managed hook command it starts
@@ -181,13 +181,6 @@ fn check(original: &str, planned: &str, expected: Option<&Value>) -> Result<(), 
     } else {
         Err(UNSAFE.to_string())
     }
-}
-
-/// A settings text planned by install or uninstall, and what was decided
-/// about the statusline to get there.
-pub(super) struct Planned<Step> {
-    pub(super) text: String,
-    pub(super) step: Step,
 }
 
 /// Plans the settings text after install: Babylon's statusline in the

@@ -101,6 +101,13 @@ pub fn on_uninstall(slot: &Slot, saved: Option<&str>) -> OnUninstall {
     }
 }
 
+/// A provider's configuration text planned by install or uninstall, and
+/// what was decided about the statusline slot to get there.
+pub struct Planned<Step> {
+    pub text: String,
+    pub step: Step,
+}
+
 /// The line install prints about the statusline, or nothing when there is
 /// nothing the owner needs to know. `configuration` is the provider's file
 /// and `saved` where the original is kept.
@@ -133,6 +140,25 @@ pub fn uninstall_report(step: &OnUninstall, configuration: &Path) -> String {
         ),
         OnUninstall::Leave | OnUninstall::Remove => String::new(),
     }
+}
+
+/// The warnings uninstall gives about the saved original, one for each
+/// thing in `settled` the owner needs to know. `configuration` is the
+/// provider's file.
+pub fn uninstall_warnings(settled: &Settled, configuration: &Path) -> Vec<String> {
+    let lost = settled.lost.as_ref().map(|problem| {
+        format!(
+            "the statusline Babylon replaced could not be put back, because {problem}; \
+             Babylon's statusline was taken out of {} with nothing in its place, and that \
+             file was left as it is",
+            configuration.display()
+        )
+    });
+    let left = settled
+        .left
+        .as_ref()
+        .map(|problem| format!("a saved statusline that is no longer needed was left: {problem}"));
+    lost.into_iter().chain(left).collect()
 }
 
 /// How install treats one provider's statusline slot.

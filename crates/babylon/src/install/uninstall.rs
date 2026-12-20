@@ -109,19 +109,7 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
         &unregistered.statusline,
         &settings::user_settings(home),
     ));
-    if let Some(problem) = &unregistered.original.lost {
-        eprintln!(
-            "babylon: warning: the statusline Babylon replaced could not be put back, because \
-             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
-             and that file was left as it is",
-            settings::user_settings(home).display()
-        );
-    }
-    if let Some(problem) = &unregistered.original.left {
-        eprintln!(
-            "babylon: warning: a saved statusline that is no longer needed was left: {problem}"
-        );
-    }
+    warn_about_saved_original(&unregistered.original, &settings::user_settings(home));
     unregister_codex(home, &layout, &mut report)?;
     // The hook entries are out, so nothing below can leave a tool call
     // blocked. The upkeep job goes before the stable symlinks: it watches
@@ -192,19 +180,7 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
             server = codex::SERVER
         );
     }
-    if let Some(problem) = &codex.original.lost {
-        eprintln!(
-            "babylon: warning: the statusline Babylon replaced could not be put back, because \
-             {problem}; Babylon's statusline was taken out of {} with nothing in its place, \
-             and that file was left as it is",
-            config.display()
-        );
-    }
-    if let Some(problem) = &codex.original.left {
-        eprintln!(
-            "babylon: warning: a saved statusline that is no longer needed was left: {problem}"
-        );
-    }
+    warn_about_saved_original(&codex.original, &config);
     if codex.foreign_entry {
         eprintln!(
             "babylon: warning: {} has an MCP server named `{}` that is not the entry Babylon \
@@ -215,6 +191,15 @@ fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result
         );
     }
     Ok(())
+}
+
+/// Prints what the owner needs to know about a saved original that
+/// uninstall could not put back or could not remove. `configuration` is
+/// the provider's file.
+fn warn_about_saved_original(settled: &statusline_slot::Settled, configuration: &Path) {
+    for warning in statusline_slot::uninstall_warnings(settled, configuration) {
+        eprintln!("babylon: warning: {warning}");
+    }
 }
 
 /// The error of an uninstall that could not take the hook entries out of

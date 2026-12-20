@@ -30,6 +30,7 @@ fn installed(original: &str) -> String {
 fn uninstalled(original: &str) -> String {
     plan_uninstall(original, &wanted(), None)
         .expect("uninstall plans")
+        .planned
         .text
 }
 
@@ -126,7 +127,7 @@ fn an_entry_that_says_what_babylons_says_is_taken_out_however_it_is_written() {
         ),
     ] {
         let planned = plan_uninstall(&original, &wanted(), None).expect("plans");
-        assert_eq!(planned.text, expected);
+        assert_eq!(planned.planned.text, expected);
         assert!(!planned.foreign_entry);
         // And install finds it there: only the selection is added.
         assert_eq!(installed(&original), format!("{original}\n{BLOCK}"));
@@ -155,8 +156,8 @@ fn an_entry_with_anything_more_or_less_is_not_babylons() {
             );
         }
         let planned = plan_uninstall(&original, &wanted(), Some(OWNERS)).expect("plans");
-        assert_eq!(planned.text, original);
-        assert_eq!(planned.step, OnUninstall::Leave);
+        assert_eq!(planned.planned.text, original);
+        assert_eq!(planned.planned.step, OnUninstall::Leave);
         assert!(planned.foreign_entry);
         assert!(!is_registered(&original, &wanted()));
     }
@@ -173,8 +174,8 @@ fn a_selection_naming_a_server_that_has_no_entry_is_babylons_once_install_adds_t
     assert_eq!(planned.step, OnInstall::Leave);
 
     let planned = plan_uninstall(&original, &wanted(), Some(OWNERS)).expect("plans");
-    assert_eq!(planned.text, original);
-    assert_eq!(planned.step, OnUninstall::Leave);
+    assert_eq!(planned.planned.text, original);
+    assert_eq!(planned.planned.step, OnUninstall::Leave);
     assert!(!is_registered(&original, &wanted()));
 }
 
@@ -199,8 +200,11 @@ fn a_selection_of_the_owners_is_kept_and_nothing_is_added_unless_replacing() {
     );
     // And put back in place.
     let planned = plan_uninstall(&planned.text, &wanted(), Some(OWNERS)).expect("plans");
-    assert_eq!(planned.text, original);
-    assert_eq!(planned.step, OnUninstall::Restore(OWNERS.to_string()));
+    assert_eq!(planned.planned.text, original);
+    assert_eq!(
+        planned.planned.step,
+        OnUninstall::Restore(OWNERS.to_string())
+    );
 }
 
 #[test]
@@ -227,7 +231,10 @@ fn a_saved_original_goes_back_under_a_tui_header_made_for_it() {
     // a file without `[tui]`. What goes back is one value.
     let original = format!("{ENTRY}\n{BLOCK}");
     let planned = plan_uninstall(&original, &wanted(), Some("\"default\"")).expect("plans");
-    assert_eq!(planned.text, "[tui]\nstatus_line_provider = \"default\"\n");
+    assert_eq!(
+        planned.planned.text,
+        "[tui]\nstatus_line_provider = \"default\"\n"
+    );
 
     // A selection line with a comment after it is taken out whole.
     let original = format!("[tui]\n{} # babylon\ntheme = 1\n\n{ENTRY}", LINE.trim_end());
@@ -357,8 +364,8 @@ fn no_cut_of_a_configuration_crashes_a_planner() {
             }
             for saved in [None, Some(OWNERS)] {
                 if let Ok(plan) = plan_uninstall(text, &wanted(), saved) {
-                    assert!(parse(&plan.text).is_ok(), "{text:?}");
-                    assert!(!is_registered(&plan.text, &wanted()), "{text:?}");
+                    assert!(parse(&plan.planned.text).is_ok(), "{text:?}");
+                    assert!(!is_registered(&plan.planned.text, &wanted()), "{text:?}");
                     planned += 1;
                 }
             }

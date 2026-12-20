@@ -34,6 +34,14 @@ pub fn is_present(home: &Path) -> bool {
     home.join(FOLDER).is_dir()
 }
 
+/// The server entry for this home directory, to look for and never to
+/// write: a path that is not text was never written into the file, so
+/// its nearest text finds nothing.
+fn sought(home: &Path) -> Wanted {
+    let program = install::statusline_symlink(home);
+    Wanted::running(program.to_string_lossy().into_owned())
+}
+
 /// The server entry for this home directory. Its path must be text, to be
 /// written into TOML.
 fn wanted(home: &Path) -> Result<Wanted, String> {
@@ -190,12 +198,7 @@ pub fn unregister(
         return Ok(Unregistered::unsearched(problem));
     }
     let restorable = saved.to_restore(|text| config::saved_value(text).map(drop));
-    // A path that is not text was never written into the file.
-    let wanted = Wanted::running(
-        install::statusline_symlink(home)
-            .to_string_lossy()
-            .into_owned(),
-    );
+    let wanted = sought(home);
     let mut decided = OnUninstall::Leave;
     let mut foreign_entry = false;
     // Whether the last look at the file found it naming Babylon's server
@@ -214,9 +217,9 @@ pub fn unregister(
             }
         };
         let planned = config::plan_uninstall(text, &wanted, restorable.original())?;
-        decided = planned.step;
         foreign_entry = planned.foreign_entry;
-        Ok(Some(planned.text))
+        decided = planned.planned.step;
+        Ok(Some(planned.planned.text))
     });
     match edited {
         Err(problem) if damaged => return Ok(Unregistered::unsearched(problem)),
@@ -234,11 +237,7 @@ pub fn unregister(
 /// it perhaps Babylon's selection. A file that is missing or cannot be
 /// read holds neither.
 pub fn is_registered(home: &Path) -> bool {
-    let wanted = Wanted::running(
-        install::statusline_symlink(home)
-            .to_string_lossy()
-            .into_owned(),
-    );
+    let wanted = sought(home);
     files::read(&config_file(home))
         .ok()
         .flatten()
