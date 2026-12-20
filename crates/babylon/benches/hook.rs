@@ -40,6 +40,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
+// Shared with `benches/statusline.rs`, which uses the parts for the statusline.
+#[allow(dead_code)]
 mod perf_gate;
 
 use perf_gate::{Baseline, Measured};

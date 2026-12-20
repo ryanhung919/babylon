@@ -15,7 +15,10 @@ mod perf_gate;
 
 use std::cell::Cell;
 
-use perf_gate::{Baseline, MEMORY_CAP, Measured, Outcome, parse_time_output, percentile};
+use perf_gate::{
+    Baseline, MEMORY_CAP, Measured, Outcome, StatuslineBaseline, Usage, WorkBaseline,
+    parse_time_output, percentile,
+};
 
 /// What `/usr/bin/time -l` printed on this machine for a short command, with
 /// a line of the command's own output above it.
@@ -278,4 +281,131 @@ fn a_baseline_missing_a_field_or_with_an_unknown_one_is_an_error() {
             .is_err()
     );
     assert!(Baseline::parse("not toml at all").is_err());
+}
+
+// The statusline (ADR 0020): a Claude Code render and a Codex read, each
+// gated on work done alone.
+
+fn work(instructions: u64, peak_memory: u64) -> Usage {
+    Usage {
+        instructions,
+        peak_memory,
+    }
+}
+
+fn statusline_baseline() -> StatuslineBaseline {
+    StatuslineBaseline {
+        claude: WorkBaseline {
+            instructions: 30_000_000,
+            peak_memory: 2_000_000,
+        },
+        codex: WorkBaseline {
+            instructions: 400_000,
+            peak_memory: 3_000_000,
+        },
+    }
+}
+
+#[test]
+fn a_codex_read_costs_the_difference_between_many_reads_and_none_shared_out() {
+    // 200 reads cost 4,000,000 instructions over a process that served none.
+    assert_eq!(perf_gate::per_read(5_000_000, 1_000_000, 200), 20_000);
+    // A fraction of an instruction is dropped.
+    assert_eq!(perf_gate::per_read(1_000_301, 1_000_000, 100), 3);
+    // Noise can make the process with no reads the dearer one: no read is
+    // then charged anything, rather than wrapping round.
+    assert_eq!(perf_gate::per_read(1_000_000, 1_000_050, 100), 0);
+}
+
+#[test]
+fn a_statusline_case_may_grow_by_ten_percent_and_no_more() {
+    let baseline = &statusline_baseline().codex;
+    assert_eq!(
+        failed(&perf_gate::judge_work(baseline, &work(440_000, 3_300_000))),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        failed(&perf_gate::judge_work(baseline, &work(440_001, 3_300_000))),
+        vec!["instructions"]
+    );
+    assert_eq!(
+        failed(&perf_gate::judge_work(baseline, &work(440_000, 3_300_001))),
+        vec!["peak memory"]
+    );
+}
+
+#[test]
+fn a_statusline_case_has_the_same_memory_cap_of_ten_million_bytes() {
+    let baseline = WorkBaseline {
+        instructions: 1_000_000,
+        peak_memory: 9_500_000,
+    };
+    assert_eq!(
+        failed(&perf_gate::judge_work(
+            &baseline,
+            &work(1_000_000, MEMORY_CAP)
+        )),
+        Vec::<&str>::new()
+    );
+    assert_eq!(
+        failed(&perf_gate::judge_work(
+            &baseline,
+            &work(1_000_000, MEMORY_CAP + 1)
+        )),
+        vec!["peak memory"]
+    );
+}
+
+#[test]
+fn a_statusline_case_that_fails_once_is_measured_again_and_the_second_decides() {
+    let baseline = &statusline_baseline().claude;
+    let asked = Cell::new(0);
+    let verdict =
+        perf_gate::judge_work_with_remeasure(baseline, &work(40_000_000, 2_000_000), || {
+            asked.set(asked.get() + 1);
+            Ok(work(30_000_000, 2_000_000))
+        })
+        .expect("judged");
+    assert_eq!(asked.get(), 1);
+    assert!(verdict.remeasured);
+    assert_eq!(failed(&verdict.outcomes), Vec::<&str>::new());
+
+    let verdict =
+        perf_gate::judge_work_with_remeasure(baseline, &work(30_000_000, 2_000_000), || {
+            panic!("a passing case is not measured again")
+        })
+        .expect("judged");
+    assert!(!verdict.remeasured);
+}
+
+#[test]
+fn the_statusline_baseline_is_read_from_toml() {
+    let text = "[claude]\ninstructions = 30000000\npeak_memory = 2000000\n\n\
+                [codex]\ninstructions = 400000\npeak_memory = 3000000\n";
+    assert_eq!(
+        StatuslineBaseline::parse(text).expect("parses"),
+        statusline_baseline()
+    );
+}
+
+#[test]
+fn a_written_statusline_baseline_reads_back_the_same() {
+    let text = statusline_baseline().render();
+    assert!(text.starts_with('#'), "the file explains itself:\n{text}");
+    assert_eq!(
+        StatuslineBaseline::parse(&text).expect("parses"),
+        statusline_baseline()
+    );
+}
+
+#[test]
+fn a_statusline_baseline_missing_a_case_or_with_an_unknown_field_is_an_error() {
+    assert!(StatuslineBaseline::parse("[claude]\ninstructions = 1\npeak_memory = 2\n").is_err());
+    assert!(
+        StatuslineBaseline::parse(
+            "[claude]\ninstructions = 1\npeak_memory = 2\ntime_ratio = 1.0\n\
+             [codex]\ninstructions = 1\npeak_memory = 2\n"
+        )
+        .is_err()
+    );
 }
