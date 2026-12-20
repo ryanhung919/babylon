@@ -5,7 +5,9 @@
 //! It never installs and never touches Claude Code's settings. It may start
 //! programs: git, to clone the installed commit and to compare commits, and
 //! `just live` in that clone. A failed suite is a result it records, not an
-//! error of its own: the session-start check reports it.
+//! error of its own: the session-start check reports it. So is a suite that
+//! got no answer from Claude (signed out, at a usage limit, offline), which
+//! it records as unreachable rather than failed, and runs again sooner.
 
 pub mod job;
 pub mod launchd;
@@ -91,6 +93,16 @@ const VERSION_VARIABLE: &str = "BABYLON_LIVE_CLAUDE_VERSION";
 /// unless asked with `--now`.
 const RETRY_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// How long a pair the suite could not reach Claude on is left alone
+/// before upkeep runs it again, unless asked with `--now`: nothing was
+/// tested, and the owner may sign in, or a usage limit lift, at any time.
+const UNREACHABLE_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// How the live suite fails a case whose session got no answer from
+/// Claude: a line that starts with this, then `<case>: <reason>`
+/// (`UNREACHABLE` in `tests/live.rs`, which must write it alike).
+const UNREACHABLE: &str = "UNREACHABLE ";
+
 /// How many times one upkeep runs the suite at most, when the pair keeps
 /// changing while the suite runs.
 const ROUNDS: usize = 3;
@@ -164,11 +176,29 @@ fn upkeep_within(home: &Path, now: bool, times: Times) -> Result<String, String>
                 "Claude Code {} with release {} already passed the live suite; nothing run",
                 pair.claude_code, pair.release
             )),
-            Some(suite) if !now && age(suite.finished_at) < RETRY_AFTER => Some(format!(
-                "the live suite failed on Claude Code {} with release {} less than six hours ago, \
-                 so it was not run again; `babylon upkeep --now` runs it",
-                pair.claude_code, pair.release
-            )),
+            Some(suite)
+                if suite.result == Verdict::Unreachable
+                    && !now
+                    && age(suite.finished_at) < UNREACHABLE_RETRY_AFTER =>
+            {
+                Some(format!(
+                    "the live suite could not reach Claude on Claude Code {} with release {} \
+                     less than an hour ago, so it was not run again; `babylon upkeep --now` runs \
+                     it",
+                    pair.claude_code, pair.release
+                ))
+            }
+            Some(suite)
+                if suite.result == Verdict::Failed
+                    && !now
+                    && age(suite.finished_at) < RETRY_AFTER =>
+            {
+                Some(format!(
+                    "the live suite failed on Claude Code {} with release {} less than six hours \
+                     ago, so it was not run again; `babylon upkeep --now` runs it",
+                    pair.claude_code, pair.release
+                ))
+            }
             _ => None,
         };
         if let Some(skip) = skip {
@@ -209,9 +239,20 @@ fn outcome(pair: &Pair, ran: &Ran, layout: &Layout) -> String {
             log(&ran.suite.retried_log)
         ),
         Verdict::Passed => format!("the live suite passed {on}"),
+        Verdict::Failed if let Some(reason) = &ran.unreached => format!(
+            "the live suite failed {on}: {}; the second attempt could not reach Claude ({reason}); \
+             log in {}",
+            ran.suite.summary.as_deref().unwrap_or_default(),
+            log(&ran.suite.log)
+        ),
         Verdict::Failed => format!(
             "the live suite failed{} {on}: {}; log in {}",
             if ran.attempts > 1 { " twice" } else { "" },
+            ran.suite.summary.as_deref().unwrap_or_default(),
+            log(&ran.suite.log)
+        ),
+        Verdict::Unreachable => format!(
+            "the live suite could not run {on}: {}; upkeep tries again by itself; log in {}",
             ran.suite.summary.as_deref().unwrap_or_default(),
             log(&ran.suite.log)
         ),
@@ -321,12 +362,19 @@ struct Limit {
 struct Ran {
     suite: Suite,
     attempts: usize,
+    /// For a failure whose second attempt could not reach Claude: why. The
+    /// result is then the first attempt's failure.
+    unreached: Option<String>,
 }
 
 /// Exports the installed commit and runs `just live` in it, its output in
 /// the log, on the pair's Claude Code version, for at most `times.limit` a
 /// run. When it fails, waits `times.pause` and runs it once more in the
-/// same export; only a second failure is a failure. A pass on the second
+/// same export; only a second failure is a failure. A run in which every
+/// case that did not pass got no answer from Claude is unreachable, and is
+/// not run again: a minute's wait signs no one in. A second attempt that
+/// got no answer, after a first that failed for a reason of its own, is
+/// that first failure. A pass on the second
 /// attempt keeps the first's summary, and a copy of the log in
 /// [`Layout::retried_log`]. A run stopped at its limit, one that could not
 /// start, and one that ran longer than `times.retried_within` before it
@@ -359,10 +407,10 @@ fn run_suite(
         return Ok(Ran {
             suite: failed(summary),
             attempts: 0,
+            unreached: None,
         });
     };
-    let mut attempts = 0;
-    let mut first_failure = None;
+    let (mut attempts, mut first_failure, mut unreached) = (0, None, None);
     loop {
         attempts += 1;
         // Where this run's output starts in the log: its summary is read
@@ -374,16 +422,24 @@ fn run_suite(
                 result: Verdict::Passed,
                 summary: None,
                 log: None,
-                // Kept apart, as the next run starts the log anew: a pass
-                // on the second attempt may hide a fault that comes and goes.
-                retried_log: first_failure.as_ref().and_then(|_| {
-                    fs::copy(&layout.log, &layout.retried_log)
-                        .ok()
-                        .map(|_| layout.retried_log.clone())
-                }),
+                retried_log: first_failure
+                    .as_ref()
+                    .and_then(|_| keep_retried_log(layout)),
                 first_failure,
                 ..failed(String::new())
             },
+            Ok(Ended::Exited(_)) if let Some(reason) = unreachable(&layout.log, from) => {
+                if let Some(first) = first_failure {
+                    note_unreached(&layout.log, &reason);
+                    unreached = Some(reason);
+                    failed(first)
+                } else {
+                    Suite {
+                        result: Verdict::Unreachable,
+                        ..failed(reason)
+                    }
+                }
+            }
             Ok(Ended::Exited(status)) => {
                 let summary = summary(&layout.log, from).unwrap_or_else(|| {
                     format!("`just live` failed ({status}) and printed nothing")
@@ -424,8 +480,35 @@ fn run_suite(
                 layout.log.display()
             )),
         };
-        return Ok(Ran { suite, attempts });
+        return Ok(Ran {
+            suite,
+            attempts,
+            unreached,
+        });
     }
+}
+
+/// Copies the log to [`Layout::retried_log`] after a pass on the second
+/// attempt. It is kept apart, as the next run starts the log anew: such a
+/// pass may hide a fault that comes and goes.
+fn keep_retried_log(layout: &Layout) -> Option<PathBuf> {
+    fs::copy(&layout.log, &layout.retried_log)
+        .ok()
+        .map(|_| layout.retried_log.clone())
+}
+
+/// Notes in the log that the second attempt could not reach Claude, for
+/// `reason`, after a first that failed for a reason of its own. That first
+/// failure is a real fault, which a second attempt that tested nothing
+/// does not clear, so it is the result.
+fn note_unreached(log: &Path, reason: &str) {
+    let _ = append(
+        log,
+        &format!(
+            "\nupkeep: the second attempt could not reach Claude ({reason}), so the first \
+             attempt's failure is the result\n"
+        ),
+    );
 }
 
 /// Runs `just live` once in the export, its output added to the log.
@@ -648,6 +731,47 @@ fn summary(log: &Path, from: u64) -> Option<String> {
             && lower != "error: test run failed"
     })?;
     Some(line.chars().take(SUMMARY_LIMIT).collect())
+}
+
+/// Why the run whose output starts at byte `from` of the log got no answer
+/// from Claude: the reason the first case to say so gave. `None` unless
+/// some case did not pass and every one that did not said so, by
+/// [`UNREACHABLE`]. Which cases did not pass is counted from the line
+/// `cargo nextest` ends a run with,
+/// `Summary [   2.0s] 11 tests run: 9 passed, 2 failed, 0 skipped`: a log
+/// without one, as when the build failed, is a failure.
+fn unreachable(log: &Path, from: u64) -> Option<String> {
+    let bytes = fs::read(log).ok()?;
+    let text = String::from_utf8_lossy(bytes.get(usize::try_from(from).ok()?..)?);
+    // Each case that said so, once, with its reason.
+    let mut said: Vec<(&str, &str)> = Vec::new();
+    let mut not_passed = None;
+    for line in text.lines().map(str::trim) {
+        if let Some((case, reason)) = line
+            .strip_prefix(UNREACHABLE)
+            .and_then(|rest| rest.split_once(": "))
+        {
+            if !said.iter().any(|(named, _)| *named == case) {
+                said.push((case, reason));
+            }
+        } else if let Some(counts) = line.strip_prefix("Summary [") {
+            not_passed = not_passed_in(counts);
+        }
+    }
+    let not_passed = not_passed?;
+    let (_, reason) = said.first()?;
+    (said.len() == not_passed).then(|| reason.chars().take(SUMMARY_LIMIT).collect())
+}
+
+/// How many cases did not pass, from what follows `Summary [` in
+/// `cargo nextest`'s last line: `   2.0s] 11 tests run: 9 passed, …`.
+fn not_passed_in(counts: &str) -> Option<usize> {
+    let (_, counts) = counts.split_once("] ")?;
+    let (run, rest) = counts.split_once(' ')?;
+    let (_, rest) = rest.split_once(": ")?;
+    let (passed, _) = rest.split_once(" passed")?;
+    let run: usize = run.parse().ok()?;
+    run.checked_sub(passed.parse().ok()?)
 }
 
 fn seconds_now() -> u64 {

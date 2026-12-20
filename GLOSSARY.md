@@ -142,5 +142,5 @@ The work that keeps an installed Babylon verified without anyone running a comma
 _Avoid_: Maintenance, auto-update, self-update
 
 **Upkeep record**:
-The file under `~/.local/state/babylon/` where upkeep keeps what it found: the pair of installed release and Claude Code version the live suite last passed or failed on, and whether the checkout's commit builds the same as the installed one.
+The file under `~/.local/state/babylon/` where upkeep keeps what it found: the pair of installed release and Claude Code version the live suite last ran on with its result, and whether the checkout's commit builds the same as the installed one. The result is one of three: `passed`, every case passed; `failed`, a case failed for a reason of its own, which is a real fault and is run again after six hours; `unreachable`, every case that did not pass got no answer from Claude (Claude Code not signed in, at a usage limit, or offline), so nothing was tested, and it is run again after an hour.
 _Avoid_: Verified-version file

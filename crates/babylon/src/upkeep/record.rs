@@ -25,6 +25,10 @@
 //! builds_same = true
 //! ```
 //!
+//! A suite whose every case that did not pass got no answer from Claude
+//! (Claude Code was not signed in, at a usage limit or offline) is
+//! `result = "unreachable"`, with the reason as its `summary` and the `log`.
+//!
 //! A suite that passed only on its second attempt keeps what the first
 //! failed on, and where that run's output was copied to:
 //!
@@ -81,9 +85,10 @@ pub struct Suite {
     pub result: Verdict,
     /// When the run ended, in seconds since 1970 (UTC).
     pub finished_at: u64,
-    /// For a failure: one line saying what failed.
+    /// For a failure: one line saying what failed. For an unreachable
+    /// result: why Claude gave no answer.
     pub summary: Option<String>,
-    /// For a failure: the run's whole output.
+    /// For a failure or an unreachable result: the run's whole output.
     pub log: Option<PathBuf>,
     /// For a pass on the second attempt: one line saying what the first
     /// attempt failed on. A record written before this field existed has
@@ -95,11 +100,18 @@ pub struct Suite {
     pub retried_log: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+/// What the live suite came to on a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Verdict {
+    /// Every case passed.
     Passed,
+    /// A case failed for a reason of its own: what Babylon or Claude Code
+    /// did was not what the case expects.
     Failed,
+    /// Some case did not pass, and every one that did not got no answer
+    /// from Claude, so nothing was tested. Run again sooner than a failure.
+    Unreachable,
 }
 
 /// Whether the checkout's commit differs from the installed one in any
@@ -140,6 +152,7 @@ impl Record {
                 match suite.result {
                     Verdict::Passed => "passed",
                     Verdict::Failed => "failed",
+                    Verdict::Unreachable => "unreachable",
                 },
                 suite.finished_at
             ));
@@ -291,6 +304,32 @@ mod tests {
             Some(PathBuf::from("/tmp/a \\ retried log.txt"))
         );
         assert!(read.build.is_some_and(|build| build.builds_same));
+    }
+
+    #[test]
+    fn an_unreachable_result_is_written_as_unreachable_and_reads_back() {
+        let record = Record {
+            suite: Some(Suite {
+                release: "0.1.0-00000000000000ab".to_string(),
+                claude_code: "2.1.353".to_string(),
+                result: Verdict::Unreachable,
+                finished_at: 1_766_000_000,
+                summary: Some("Claude Code is not signed in".to_string()),
+                log: Some(PathBuf::from("/tmp/live.log")),
+                first_failure: None,
+                retried_log: None,
+            }),
+            build: None,
+        };
+
+        let text = record.text();
+
+        assert!(text.contains("result = \"unreachable\"\n"), "{text}");
+        let read: Record = toml::from_str(&text).expect("valid TOML");
+        assert_eq!(
+            read.suite.map(|suite| suite.result),
+            Some(Verdict::Unreachable)
+        );
     }
 
     #[test]
