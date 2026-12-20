@@ -16,11 +16,14 @@
 //! Babylon's only when it says exactly that and nothing more.
 //!
 //! The *selection*, `tui.status_line_provider`, is Codex's statusline
-//! slot. It is Babylon's when its `server` is `babylon-statusline` and the
-//! server entry of that name is Babylon's: an owner who keeps a server of
-//! their own under that name, and selects it, owns both. What install and
-//! uninstall may do with the slot is decided in [`crate::statusline_slot`],
-//! as for Claude Code.
+//! slot. It is Babylon's when its `server` is `babylon-statusline`, unless
+//! the server entry of that name is not Babylon's: an owner who keeps a
+//! server of their own under that name, and selects it, owns both. With no
+//! entry of that name, as after `codex mcp remove`, the selection selects
+//! nothing and is still Babylon's: install adds the entry back, and
+//! uninstall takes the selection out. What install and uninstall may do
+//! with the slot is decided in [`crate::statusline_slot`], as for Claude
+//! Code.
 //!
 //! The file is edited as text, one splice at a time, so every other byte
 //! stays as it was. The `toml` crate says where each key and value is;
@@ -434,15 +437,19 @@ pub(super) struct PlannedUninstall {
     pub(super) foreign_entry: bool,
 }
 
-/// What the slot holds. A selection is Babylon's only when it names
-/// Babylon's server and `entry_is_babylons`: the server entry of that name
-/// is Babylon's exactly (ADR 0020). The text of a selection that is not
-/// Babylon's is worked out only when it is to be replaced.
-fn slot(doc: &Table, entry_is_babylons: bool) -> Slot {
+/// What the slot holds. A selection is Babylon's when it names Babylon's
+/// server, unless the server entry of that name is someone else's: one
+/// that is not exactly the entry `wanted` (ADR 0020). The text of a
+/// selection that is not Babylon's is worked out only when it is to be
+/// replaced.
+fn slot(doc: &Table, wanted: &Wanted) -> Slot {
+    let entry_is_someone_elses =
+        member(doc, MCP_SERVERS, SERVER).is_some_and(|found| *found != wanted.entry());
     match member(doc, TUI, SELECTION) {
         None => Slot::Empty,
         Some(value)
-            if entry_is_babylons && value.get("server").and_then(Value::as_str) == Some(SERVER) =>
+            if !entry_is_someone_elses
+                && value.get("server").and_then(Value::as_str) == Some(SERVER) =>
         {
             Slot::Babylons {
                 as_wanted: *value == wanted_selection(),
@@ -452,11 +459,13 @@ fn slot(doc: &Table, entry_is_babylons: bool) -> Slot {
     }
 }
 
-/// Whether `text` holds Babylon's server entry. Babylon's selection is
-/// there only together with it.
+/// Whether `text` holds anything of Babylon's, which uninstall would take
+/// out: its server entry, or its selection.
 pub(super) fn is_registered(text: &str, wanted: &Wanted) -> bool {
-    text.parse::<Table>()
-        .is_ok_and(|doc| member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry()))
+    text.parse::<Table>().is_ok_and(|doc| {
+        member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry())
+            || matches!(slot(&doc, wanted), Slot::Babylons { .. })
+    })
 }
 
 /// Whether `bytes` have Babylon's server name anywhere in them. Asked of
@@ -490,7 +499,7 @@ pub(super) fn plan_install(
     }
     // The entry is Babylon's, or is about to be: a selection naming it is
     // Babylon's too.
-    let slot = match slot(&doc, true) {
+    let slot = match slot(&doc, wanted) {
         Slot::Other(_) if replace => Slot::Other(Located::read(original)?.selection_text()?),
         slot => slot,
     };
@@ -517,7 +526,9 @@ pub(super) fn plan_install(
 /// which [`saved_value`] has passed. Babylon's selection gives way to it,
 /// or is taken out when nothing is saved; one that is not Babylon's stays.
 /// Babylon's server entry is taken out. A server entry of that name that
-/// is not Babylon's stays, and so does a selection that names it.
+/// is not Babylon's stays, and so does a selection that names it. A
+/// selection that names Babylon's server where no entry of that name is
+/// left is Babylon's.
 pub(super) fn plan_uninstall(
     original: &str,
     wanted: &Wanted,
@@ -526,7 +537,7 @@ pub(super) fn plan_uninstall(
     let doc = parse(original)?;
     let found = member(&doc, MCP_SERVERS, SERVER);
     let ours = found == Some(&wanted.entry());
-    let step = on_uninstall(&slot(&doc, ours), saved);
+    let step = on_uninstall(&slot(&doc, wanted), saved);
     let mut text = original.to_string();
     let selection = match &step {
         OnUninstall::Leave => member(&doc, TUI, SELECTION).cloned(),

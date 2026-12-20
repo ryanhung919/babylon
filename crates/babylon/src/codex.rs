@@ -311,9 +311,9 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
     }
 }
 
-/// Whether Codex's configuration holds Babylon's server entry, and with
-/// it perhaps Babylon's selection. A file that is missing or cannot be
-/// read holds neither.
+/// Whether Codex's configuration holds Babylon's server entry or
+/// Babylon's selection. A file that is missing or cannot be read holds
+/// neither.
 pub fn is_registered(home: &Path) -> bool {
     let wanted = sought(home);
     files::read(&config_file(home))

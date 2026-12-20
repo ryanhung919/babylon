@@ -164,19 +164,33 @@ fn an_entry_with_anything_more_or_less_is_not_babylons() {
 }
 
 /// A selection that names Babylon's server where no such entry is left,
-/// as after `codex mcp remove`. Install adds the entry, so the selection
-/// names Babylon's again. Uninstall finds nothing of Babylon's.
+/// as after `codex mcp remove`, is Babylon's. Install adds the entry, so
+/// the selection selects something again. Uninstall takes the selection
+/// out, or puts the saved original in its place.
 #[test]
-fn a_selection_naming_a_server_that_has_no_entry_is_babylons_once_install_adds_the_entry() {
+fn a_selection_naming_a_server_that_has_no_entry_is_babylons() {
     let original = format!("[tui]\n{LINE}");
     let planned = plan_install(&original, &wanted(), false).expect("plans");
     assert_eq!(planned.text, format!("{original}\n{ENTRY}"));
     assert_eq!(planned.step, OnInstall::Leave);
 
+    assert!(is_registered(&original, &wanted()));
+    let planned = plan_uninstall(&original, &wanted(), None).expect("plans");
+    assert_eq!(planned.planned.text, "[tui]\n");
+    assert_eq!(planned.planned.step, OnUninstall::Remove);
+    assert!(!planned.foreign_entry);
+
     let planned = plan_uninstall(&original, &wanted(), Some(OWNERS)).expect("plans");
-    assert_eq!(planned.planned.text, original);
-    assert_eq!(planned.planned.step, OnUninstall::Leave);
-    assert!(!is_registered(&original, &wanted()));
+    assert_eq!(
+        planned.planned.text,
+        "[tui]\nstatus_line_provider = { server = \"work\", tool = \"usage\" }\n"
+    );
+    assert_eq!(
+        planned.planned.step,
+        OnUninstall::Restore(OWNERS.to_string())
+    );
+    // A table of its own is all Babylon's, and goes whole.
+    assert_eq!(uninstalled(&format!("x = 1\n\n{BLOCK}")), "x = 1\n");
 }
 
 #[test]

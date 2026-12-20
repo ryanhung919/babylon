@@ -398,6 +398,57 @@ fn a_selection_naming_a_server_entry_of_the_owners_is_the_owners() {
     );
 }
 
+/// `codex mcp remove babylon-statusline` takes Babylon's server entry out
+/// and leaves the selection that names it, which then selects nothing.
+/// Install takes that selection for Babylon's, and so does uninstall.
+#[test]
+fn a_selection_left_naming_babylons_server_without_its_entry_is_babylons_to_uninstall() {
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    ok(machine.install());
+    home.write(CONFIG, &plain_selecting(BABYLONS));
+
+    ok(machine.uninstall());
+
+    assert_eq!(home.read(CONFIG), PLAIN);
+
+    // With an original saved, that goes back in its place.
+    let machine = Machine::with_codex(&plain_selecting(OWNERS));
+    let home = &machine.home;
+    ok(machine.install_replacing());
+    home.write(CONFIG, &plain_selecting(BABYLONS));
+
+    let stdout = ok(machine.uninstall());
+
+    assert_eq!(home.read(CONFIG), plain_selecting(OWNERS));
+    assert!(!home.join(ORIGINAL).exists());
+    let put_back = format!(
+        "put back the statusline that was in {} before Babylon's\n",
+        home.join(CONFIG).display()
+    );
+    assert!(stdout.contains(&put_back), "{stdout}");
+}
+
+/// That selection is something of Babylon's on the machine, also when it
+/// is the last thing: an uninstall run again takes it out.
+#[test]
+fn a_selection_naming_babylons_server_is_enough_for_uninstall_to_have_work() {
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.write(CONFIG, &plain_selecting(BABYLONS));
+
+    // It warns that no install record says where the projects are.
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, "uninstalled babylon\n", "{outcome:?}");
+    assert_eq!(home.read(CONFIG), PLAIN);
+    assert_eq!(
+        ok(machine.uninstall()),
+        "babylon is not installed: nothing to remove\n"
+    );
+}
+
 /// Asserts that install refuses with `reason` and changes nothing at all.
 #[track_caller]
 pub(super) fn assert_refused(machine: &Machine, outcome: impl FnOnce() -> Outcome, reason: &str) {
