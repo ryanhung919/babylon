@@ -392,9 +392,9 @@ const REF_HOPS: usize = 5;
 /// `None` when it cannot be told: no repository, a branch with no commit
 /// yet, or refs kept in a form other than files (git's `reftable`).
 pub fn head_commit(worktree: &Path) -> Option<String> {
-    // `babylon-core` reads the `.git` folder or file, and for a linked
+    // `babylon-shared` reads the `.git` folder or file, and for a linked
     // worktree the `commondir` that names the shared directory.
-    match babylon_core::worktree_at(worktree) {
+    match babylon_shared::worktree_at(worktree) {
         Some(found) => head_in(&found.git_dir, &found.common_dir),
         None => {
             // A `commondir` that cannot be read or names nothing: the
@@ -463,7 +463,7 @@ fn is_commit(text: &str) -> bool {
 /// usable one at or above it. A `.git` that cannot be used is passed over,
 /// as install passes it over to find the checkout a build came from.
 pub fn head_commit_above(path: &Path) -> Option<String> {
-    let found = babylon_core::worktrees_above(&babylon_core::real_path(path)).next()?;
+    let found = babylon_shared::worktrees_above(&babylon_shared::real_path(path)).next()?;
     head_in(&found.git_dir, &found.common_dir)
 }
 
@@ -601,8 +601,8 @@ mod tests {
         let build = temp.join("repo/vendored/target/release");
 
         assert_eq!(
-            babylon_core::main_checkout_of(&build),
-            Some(babylon_core::real_path(&temp.join("repo")))
+            babylon_shared::main_checkout_of(&build),
+            Some(babylon_shared::real_path(&temp.join("repo")))
         );
         assert_eq!(head_commit_above(&build).as_deref(), Some(A));
     }

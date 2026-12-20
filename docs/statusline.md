@@ -1,6 +1,6 @@
 # Statusline specification
 
-`statusline` shows the same two lines in every supported provider, Claude Code and Codex, from the telemetry that provider supplies. It is a separate executable from `babylon` and does not depend on it; both use the small `babylon-core` library (ADR 0020). What is shown and every rule for showing it are shared; each provider has a thin adapter that reads its telemetry, speaks its transport and writes its output medium.
+`statusline` shows the same two lines in every supported provider, Claude Code and Codex, from the telemetry that provider supplies. It is a separate executable from `babylon` and does not depend on it; both use the small `babylon-shared` library (ADR 0020). What is shown and every rule for showing it are shared; each provider has a thin adapter that reads its telemetry, speaks its transport and writes its output medium.
 
 | Provider | Command | Transport | Output |
 |---|---|---|---|

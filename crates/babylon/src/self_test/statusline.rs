@@ -45,7 +45,7 @@ const CLAUDE_FULL: &str =
 const CODEX_FULL: &str = include_str!("../../../statusline/tests/fixtures/codex/0.179.0/full.json");
 
 /// The resource Codex reads for the footer (`docs/statusline.md`).
-const FOOTER: &str = babylon_core::codex::STATUSLINE_RESOURCE;
+const FOOTER: &str = babylon_shared::codex::STATUSLINE_RESOURCE;
 
 /// How long each run has: the deadline Codex gives a read, 5 seconds.
 /// Claude Code documents no timeout for its statusline command, and gets

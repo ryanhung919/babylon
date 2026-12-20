@@ -272,7 +272,7 @@ Cargo.lock            exact dependency versions, committed
 rust-toolchain.toml   the exact Rust version this repository builds with
 crates/babylon/       the babylon binary
 crates/statusline/    the statusline binary
-crates/core/          babylon-core, the library both binaries use: reading a worktree's git layout
+crates/shared/        babylon-shared, the library both binaries use: reading a worktree's git layout
 crates/babylon/benches/ the performance gate (hook.rs) and its committed baseline.toml
 config/projects.toml  the registry: projects outside ~/Projects, overrides, ignored folders
 justfile              setup, check, fmt, lint, test, build, bench, install and uninstall recipes
@@ -286,8 +286,8 @@ scripts/check-*.sh    the glossary and commit message checks
 - **Toolchain**: one Rust version's set of programs, mainly `rustc` (the compiler) and `cargo`, plus optional *components* such as `clippy` and `rustfmt`.
 - **`rustup`**: installs toolchains and picks the right one for each folder, using its `rust-toolchain.toml` when there is one. Its *minimal profile* installs only the compiler, `cargo` and the standard library, without offline documentation.
 - **Cargo**: Rust's build tool and package manager. `Cargo.toml` is a *manifest*, describing what to build.
-- **Crate**: one unit of compilation. A *binary crate* builds one program; a *library crate* builds code other crates use, and no program of its own. This repository has three: the binary crates `babylon` and `statusline`, and the library crate `babylon-core`.
-- **Workspace**: several crates built together, sharing one `Cargo.lock` and one set of settings in the top-level `Cargo.toml`. Both binaries use `babylon-core` for what they share, so far reading a worktree's git layout; `statusline` does not depend on `babylon`, so a broken harness build cannot break the statusline ([ADR 0013](docs/adr/0013-two-crates-no-shared-core.md), amended by [ADR 0020](docs/adr/0020-statusline-shared-core-and-provider-adapters.md)).
+- **Crate**: one unit of compilation. A *binary crate* builds one program; a *library crate* builds code other crates use, and no program of its own. This repository has three: the binary crates `babylon` and `statusline`, and the library crate `babylon-shared`.
+- **Workspace**: several crates built together, sharing one `Cargo.lock` and one set of settings in the top-level `Cargo.toml`. Both binaries use `babylon-shared` for what they share, so far reading a worktree's git layout; `statusline` does not depend on `babylon`, so a broken harness build cannot break the statusline ([ADR 0013](docs/adr/0013-two-crates-no-shared-core.md), amended by [ADR 0020](docs/adr/0020-statusline-shared-core-and-provider-adapters.md)).
 - **Dependency** and **lockfile**: a dependency is another crate this code uses. `Cargo.lock` records the exact version of each, so every build uses the same ones. It is committed to Git.
 - **Edition**: a set of Rust language rules chosen per crate. This repository uses the 2024 edition, the newest.
 - **Lint**: a warning about code that compiles but is likely wrong or unclear. `clippy` adds hundreds beyond the compiler's own.

@@ -9,7 +9,7 @@ publish.workspace = true
 # Reads the git layout of Codex's working directory, from which the
 # statusline names its repository and linked worktree, and holds the names
 # Codex finds the statusline by (ADR 0020).
-babylon-core.workspace = true
+babylon-shared.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
 unicode-width.workspace = true

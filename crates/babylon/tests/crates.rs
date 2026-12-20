@@ -1,7 +1,7 @@
 //! Which crate may depend on which (ADR 0013, amended by ADR 0020), read
 //! from each crate's `Cargo.toml`: `statusline` never depends on `babylon`,
 //! so a broken harness build cannot break the statusline, and
-//! `babylon-core` depends on neither binary, nor on anything outside the
+//! `babylon-shared` depends on neither binary, nor on anything outside the
 //! standard library.
 
 use std::path::Path;
@@ -22,8 +22,8 @@ fn dependencies(crate_folder: &str) -> Vec<String> {
 }
 
 #[test]
-fn babylon_core_depends_on_nothing_outside_the_standard_library() {
-    assert_eq!(dependencies("core"), Vec::<String>::new());
+fn babylon_shared_depends_on_nothing_outside_the_standard_library() {
+    assert_eq!(dependencies("shared"), Vec::<String>::new());
 }
 
 #[test]
@@ -36,10 +36,10 @@ fn statusline_does_not_depend_on_babylon() {
 }
 
 #[test]
-fn babylon_uses_babylon_core() {
+fn babylon_uses_babylon_shared() {
     assert!(
         dependencies("babylon")
             .iter()
-            .any(|name| name == "babylon-core")
+            .any(|name| name == "babylon-shared")
     );
 }
