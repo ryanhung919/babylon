@@ -409,3 +409,131 @@ fn a_statusline_baseline_missing_a_case_or_with_an_unknown_field_is_an_error() {
         .is_err()
     );
 }
+
+// What the two benchmark programs share around their measurements.
+
+fn args(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| word.to_string()).collect()
+}
+
+#[test]
+fn a_benchmark_program_is_told_what_to_run_and_which_binary_in_either_order() {
+    use perf_gate::harness::{Mode, parse_args};
+    use std::path::PathBuf;
+
+    assert_eq!(
+        parse_args(args(&["work", "--binary", "target/release/babylon"])),
+        Ok((Mode::Work, PathBuf::from("target/release/babylon")))
+    );
+    // `cargo bench` adds `--bench` of its own.
+    assert_eq!(
+        parse_args(args(&["--binary", "/b", "full", "--bench"])),
+        Ok((Mode::Full, PathBuf::from("/b")))
+    );
+    assert_eq!(
+        parse_args(args(&["record", "--binary", "/b"])),
+        Ok((Mode::Record, PathBuf::from("/b")))
+    );
+    assert_eq!(
+        parse_args(args(&["--binary", "/b"])),
+        Err("say what to run: full, work or record".to_string())
+    );
+    assert_eq!(
+        parse_args(args(&["full"])),
+        Err("--binary <path> is required".to_string())
+    );
+    assert_eq!(
+        parse_args(args(&["full", "--binary"])),
+        Err("--binary needs a path".to_string())
+    );
+    assert_eq!(
+        parse_args(args(&["full", "--fast"])),
+        Err("unknown argument `--fast`".to_string())
+    );
+}
+
+#[test]
+fn the_work_of_several_runs_is_the_smallest_of_each_figure_beside_the_median() {
+    use perf_gate::harness::{WORK_RUNS, Work};
+
+    // Run n of 15 uses 1000 + n instructions and 5000 - n bytes: the
+    // smallest are run 1's 1001 and run 15's 4985, the median run 8's 1008.
+    let mut run = 0;
+    let work = Work::of_runs(|| {
+        run += 1;
+        Ok(Usage {
+            instructions: 1000 + run,
+            peak_memory: 5000 - run,
+        })
+    });
+
+    assert_eq!(WORK_RUNS, 15);
+    assert_eq!(
+        work,
+        Ok(Work {
+            instructions: 1001,
+            median_instructions: 1008,
+            peak_memory: 4985,
+        })
+    );
+    // One run that cannot be measured fails the lot.
+    assert_eq!(
+        Work::of_runs(|| Err("no counters".to_string())),
+        Err("no counters".to_string())
+    );
+}
+
+#[test]
+fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
+    use perf_gate::harness::{Mode, start};
+    use std::path::Path;
+
+    // This test's own source stands in for the binary: a file that exists.
+    let binary = Path::new(file!());
+    let binary = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join(binary);
+    let committed = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/baseline.toml");
+
+    assert!(matches!(
+        start(&Mode::Work, &binary, committed, Baseline::parse),
+        Ok(Some(_))
+    ));
+    assert_eq!(
+        start(
+            &Mode::Record,
+            &binary,
+            "/nowhere/baseline.toml",
+            Baseline::parse
+        ),
+        Ok(None)
+    );
+    let missing = start(
+        &Mode::Full,
+        &binary,
+        "/nowhere/baseline.toml",
+        Baseline::parse,
+    );
+    assert!(
+        missing.as_ref().is_err_and(|error| error
+            .starts_with("cannot read the baseline /nowhere/baseline.toml: ")
+            && error.ends_with("; record one with `just bench-baseline`")),
+        "{missing:?}"
+    );
+    assert_eq!(
+        start(&Mode::Full, &binary, committed, |_| Err::<Baseline, _>(
+            "bad".to_string()
+        )),
+        Err(format!("{committed} is not a valid baseline: bad"))
+    );
+    assert_eq!(
+        start(
+            &Mode::Record,
+            Path::new("/nowhere/babylon"),
+            committed,
+            Baseline::parse
+        ),
+        Err("/nowhere/babylon does not exist; build it with `cargo build --release`".to_string())
+    );
+}

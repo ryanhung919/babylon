@@ -42,25 +42,21 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, ChildStdout, Command, ExitCode, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 // Shared with `benches/hook.rs`, which uses the parts for the hook.
 #[allow(dead_code)]
 mod perf_gate;
 
+use perf_gate::harness::{
+    self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
+};
 use perf_gate::{StatuslineBaseline, Usage, WorkBaseline};
 use serde_json::{Value, json};
-
-/// How many runs each instruction and memory figure comes from. The gated
-/// figure is the smallest of them: noise only ever adds instructions.
-const WORK_RUNS: usize = 15;
 
 /// How many reads the Codex process serves in the run the cost of a read
 /// is taken from.
 const READS: u64 = 200;
-
-/// How long to wait before measuring the work again after a failure.
-const REMEASURE_WAIT_SECONDS: u64 = 10;
 
 /// Claude Code renders, and Codex reads, timed.
 const TIMED_RUNS: usize = 300;
@@ -68,11 +64,6 @@ const TIMED_RUNS: usize = 300;
 /// Runs and reads made first and thrown away, so the first timed one does
 /// not pay for the operating system reading the binary in.
 const WARMUP_RUNS: usize = 20;
-
-/// The quiet-machine targets, in milliseconds (`docs/statusline.md`, ADR
-/// 0017). Shown, never gated.
-const P95_TARGET_MS: f64 = 10.0;
-const P99_TARGET_MS: f64 = 20.0;
 
 /// The width of the terminal Claude Code reports to the statusline.
 const COLUMNS: &str = "120";
@@ -102,69 +93,13 @@ const BASELINE: &str = concat!(
     "/benches/statusline-baseline.toml"
 );
 
-enum Mode {
-    /// Work gated, times printed.
-    Full,
-    /// Work only, gated.
-    Work,
-    /// Everything, then rewrite the baseline.
-    Record,
-}
-
 fn main() -> ExitCode {
-    let (mode, binary) = match parse_args() {
-        Ok(parsed) => parsed,
-        Err(usage) => {
-            eprintln!("bench: {usage}");
-            eprintln!(
-                "usage: statusline <full|work|record> --binary <path to the release statusline>"
-            );
-            return ExitCode::from(2);
-        }
-    };
-    match run(&mode, &binary) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(error) => {
-            eprintln!("bench: error: {error}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-fn parse_args() -> Result<(Mode, PathBuf), String> {
-    let mut mode = None;
-    let mut binary = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            // `cargo bench` appends this to every benchmark program.
-            "--bench" => {}
-            "--binary" => binary = Some(args.next().ok_or("--binary needs a path")?),
-            "full" => mode = Some(Mode::Full),
-            "work" => mode = Some(Mode::Work),
-            "record" => mode = Some(Mode::Record),
-            other => return Err(format!("unknown argument `{other}`")),
-        }
-    }
-    let mode = mode.ok_or("say what to run: full, work or record")?;
-    let binary = PathBuf::from(binary.ok_or("--binary <path> is required")?);
-    Ok((mode, binary))
+    harness::main("statusline", "statusline", run)
 }
 
 /// Takes the measurements and reports. `Ok(true)` means the gate passed.
 fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
-    if !binary.is_file() {
-        return Err(format!(
-            "{} does not exist; build it with `cargo build --release`",
-            binary.display()
-        ));
-    }
-    // Read the baseline first, so a missing one fails before any measuring.
-    let baseline = match mode {
-        Mode::Record => None,
-        Mode::Full | Mode::Work => Some(read_baseline()?),
-    };
+    let baseline = harness::start(mode, binary, BASELINE, StatuslineBaseline::parse)?;
 
     let fixture = Fixture::new(binary)?;
     println!("`statusline` performance, {}\n", binary.display());
@@ -181,14 +116,10 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
 
     let Some(baseline) = baseline else {
         let recorded = StatuslineBaseline {
-            claude: claude.gated(),
-            codex: codex.gated(),
+            claude: gated(claude.usage()),
+            codex: gated(codex.usage()),
         };
-        fs::write(BASELINE, recorded.render())
-            .map_err(|error| format!("cannot write {BASELINE}: {error}"))?;
-        println!(
-            "\nBaseline written to {BASELINE}\nReview it and commit it: the baseline changes only by a deliberate commit."
-        );
+        harness::record(BASELINE, &recorded.render())?;
         return Ok(true);
     };
 
@@ -196,7 +127,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
         println!(
             "\n{case}: the first attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)"
         );
-        std::thread::sleep(Duration::from_secs(REMEASURE_WAIT_SECONDS));
+        harness::wait_to_remeasure();
     };
     let claude_verdict =
         perf_gate::judge_work_with_remeasure(&baseline.claude, &claude.usage(), || {
@@ -227,24 +158,8 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
             passed &= outcome.passed;
         }
     }
-    if passed {
-        println!("\nPerformance gate passed.");
-    } else {
-        println!(
-            "\nPerformance gate FAILED. Find the regression. If the change is deliberate, record a new\nbaseline with `just bench-baseline` and commit it."
-        );
-    }
+    harness::report_result(passed, false);
     Ok(passed)
-}
-
-fn read_baseline() -> Result<StatuslineBaseline, String> {
-    let text = fs::read_to_string(BASELINE).map_err(|error| {
-        format!(
-            "cannot read the baseline {BASELINE}: {error}; record one with `just bench-baseline`"
-        )
-    })?;
-    StatuslineBaseline::parse(&text)
-        .map_err(|error| format!("{BASELINE} is not a valid baseline: {error}"))
 }
 
 // The temporary home.
@@ -406,18 +321,9 @@ impl Fixture {
 
     /// Runs `once` [`WORK_RUNS`] times and reads each run's counters.
     fn measure_work(&self, once: impl Fn() -> Result<Output, String>) -> Result<Work, String> {
-        let mut instructions = Vec::new();
-        let mut memory = Vec::new();
-        for _ in 0..WORK_RUNS {
+        Work::of_runs(|| {
             let output = once()?;
-            let usage = perf_gate::parse_time_output(&String::from_utf8_lossy(&output.stderr))?;
-            instructions.push(usage.instructions);
-            memory.push(usage.peak_memory);
-        }
-        Ok(Work {
-            instructions: *instructions.iter().min().expect("at least one run"),
-            median_instructions: perf_gate::median_u64(&mut instructions),
-            peak_memory: *memory.iter().min().expect("at least one run"),
+            perf_gate::parse_time_output(&String::from_utf8_lossy(&output.stderr))
         })
     }
 
@@ -577,39 +483,13 @@ fn model_of(fixture: &str, path: &[&str]) -> Result<String, String> {
         .ok_or_else(|| format!("the fixture names no model at {}", path.join(".")))
 }
 
-fn write(path: &Path, contents: &str) -> Result<(), String> {
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
-    }
-    fs::write(path, contents).map_err(|error| format!("cannot write {}: {error}", path.display()))
-}
-
 // Work done.
 
-/// What [`WORK_RUNS`] runs of a process used.
-struct Work {
-    /// The smallest instruction count of the runs.
-    instructions: u64,
-    /// The median of the same runs, printed beside it to show how much
-    /// noise the smallest avoids. Never gated.
-    median_instructions: u64,
-    /// The smallest peak memory of the runs, in bytes.
-    peak_memory: u64,
-}
-
-impl Work {
-    fn usage(&self) -> Usage {
-        Usage {
-            instructions: self.instructions,
-            peak_memory: self.peak_memory,
-        }
-    }
-
-    fn gated(&self) -> WorkBaseline {
-        WorkBaseline {
-            instructions: self.instructions,
-            peak_memory: self.peak_memory,
-        }
+/// A case's work as a baseline records it.
+fn gated(usage: Usage) -> WorkBaseline {
+    WorkBaseline {
+        instructions: usage.instructions,
+        peak_memory: usage.peak_memory,
     }
 }
 
@@ -631,14 +511,6 @@ impl CodexWork {
                 READS,
             ),
             peak_memory: self.reads.peak_memory,
-        }
-    }
-
-    fn gated(&self) -> WorkBaseline {
-        let usage = self.usage();
-        WorkBaseline {
-            instructions: usage.instructions,
-            peak_memory: usage.peak_memory,
         }
     }
 }
