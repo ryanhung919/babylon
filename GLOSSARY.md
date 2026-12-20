@@ -117,6 +117,10 @@ _Avoid_: Workspace, home
 A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling.
 _Avoid_: Empty project, new repo
 
+**Manifest**:
+A file by which a repository declares a package and what it depends on: `Cargo.toml`, `package.json` or `pyproject.toml`. A lockfile is not one. It is the repository's own file, never one of Babylon's: the registry, the chain header and the project index are not manifests.
+_Avoid_: Package file
+
 **Profile**:
 The stack a new project is provisioned for: Python, TypeScript or Rust, optionally with one framework.
 _Avoid_: Template, preset

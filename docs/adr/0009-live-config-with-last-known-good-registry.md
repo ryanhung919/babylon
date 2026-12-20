@@ -15,6 +15,7 @@ Installed binaries live outside any checkout (ADR 0008). Configuration and templ
 - Exactly one snapshot is kept, tagged with its configuration schema version and installation identity. Concurrent hooks cannot replace a newer validated snapshot with an older observation (compare-and-replace on a monotonic generation or hash).
 - If the live registry is invalid or inaccessible, hooks use a compatible snapshot. They return to the live registry automatically once it is repaired.
 - If neither is usable, or the snapshot's schema or installation identity is incompatible (after an upgrade, rollback or branch change), enforcement hooks fail closed under ADR 0005. An incompatible configuration or snapshot is never read as valid.
+- A rollback does not leave the hooks on the snapshot of the release it leaves. It writes the first snapshot of the release it returns to from the live registry. When the live registry is invalid, it carries the snapshot in place over under the new installation identity, provided that release accepts the registry the snapshot holds, and says the registry needs repair. Only when neither can be done do the hooks fail closed, and rollback says that too.
 
 ## Degraded operation
 
