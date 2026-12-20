@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::files::{self, NotWhole, Updated, when_whole};
 use crate::install;
-use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled};
+use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, StatuslineSlot};
 
 mod config;
 
@@ -83,14 +83,14 @@ fn edit(
 
 /// Checks, without changing anything, that [`register`] would be able to
 /// edit the configuration and to save the selection it replaces.
-pub fn check_registrable(home: &Path, replace: bool, saved: &SavedOriginal) -> Result<(), String> {
+pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), String> {
     let path = config_file(home);
     let wanted = wanted(home)?;
     when_whole(|not_whole| {
         let target = files::follow_symlinks(&path)?;
         let seen = files::read(&target)?;
         let original = as_text(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
-        let planned = config::plan_install(original.unwrap_or(""), &wanted, replace)?;
+        let planned = config::plan_install(original.unwrap_or(""), &wanted, slot.replace)?;
         if original != Some(planned.text.as_str()) {
             // The edit writes a new file beside the configuration and
             // renames it into place. A symlink that leads nowhere has no
@@ -100,7 +100,7 @@ pub fn check_registrable(home: &Path, replace: bool, saved: &SavedOriginal) -> R
             }
             files::check_folder_writable(target.parent().unwrap_or(Path::new("/")))?;
         }
-        saved.check_can_follow(&planned.step)
+        slot.saved.check_can_follow(&planned.step)
     })
     .map_err(|problem| about(&path, problem))
 }
@@ -115,20 +115,15 @@ pub struct Registered {
 
 /// Adds Babylon's server entry to Codex's configuration and selects it,
 /// in one rewrite. A selection that is replaced is saved first, in
-/// `saved`: if that fails, the configuration is not written. The caller
-/// holds Babylon's lock.
-pub fn register(
-    home: &Path,
-    backup: &Path,
-    replace: bool,
-    saved: &SavedOriginal,
-) -> Result<Registered, String> {
+/// `slot.saved`: if that fails, the configuration is not written. The
+/// caller holds Babylon's lock.
+pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Registered, String> {
     let wanted = wanted(home)?;
     let mut decided = OnInstall::Leave;
     let rewritten = edit(&config_file(home), backup, |bytes, not_whole| {
         let original = as_text(bytes).inspect_err(|_| not_whole.saw(bytes))?;
-        let planned = config::plan_install(original.unwrap_or(""), &wanted, replace)?;
-        saved.follow(&planned.step)?;
+        let planned = config::plan_install(original.unwrap_or(""), &wanted, slot.replace)?;
+        slot.saved.follow(&planned.step)?;
         decided = planned.step;
         Ok(Some(planned.text))
     })?;

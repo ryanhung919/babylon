@@ -135,6 +135,15 @@ pub fn uninstall_report(step: &OnUninstall, configuration: &Path) -> String {
     }
 }
 
+/// How install treats one provider's statusline slot.
+pub struct StatuslineSlot<'a> {
+    /// Whether the owner authorized replacing a statusline that is not
+    /// Babylon's (`--replace-statusline`).
+    pub replace: bool,
+    /// Where the statusline Babylon replaces is kept.
+    pub saved: &'a SavedOriginal,
+}
+
 /// The statusline a provider showed before Babylon's, kept in a file of
 /// its own under `~/.local/state/babylon/` so that uninstall can put it
 /// back. The file holds the value's text exactly as the provider's file

@@ -7,10 +7,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS, STATUSLINE,
+    BINARIES, Options, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS,
+    STATUSLINE,
 };
 use crate::files;
-use crate::statusline_slot::SavedOriginal;
+use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 
 /// The statusline's stable symlink under `home`, `~/.local/bin/statusline`
 /// with the home directory's own path: what a provider that starts a
@@ -58,6 +59,23 @@ impl Layout {
             codex_statusline: SavedOriginal::at(state.join("codex-statusline.original.toml")),
             self_test: state.join("self-test"),
             state,
+        }
+    }
+
+    /// How an install given `options` treats Claude Code's statusline
+    /// slot, and Codex's: the owner's one answer to "may it be replaced",
+    /// and where each provider's original is kept.
+    pub(super) fn claude_slot(&self, options: Options) -> StatuslineSlot<'_> {
+        StatuslineSlot {
+            replace: options.replace_statusline,
+            saved: &self.claude_statusline,
+        }
+    }
+
+    pub(super) fn codex_slot(&self, options: Options) -> StatuslineSlot<'_> {
+        StatuslineSlot {
+            replace: options.replace_statusline,
+            saved: &self.codex_statusline,
         }
     }
 

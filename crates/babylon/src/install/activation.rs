@@ -323,15 +323,9 @@ fn check_install(
             "nothing was installed; move it away and run the command again",
         )?;
     }
-    settings::check_registrable(
-        home,
-        &settings::StatuslineSlot {
-            replace: options.replace_statusline,
-            saved: &layout.claude_statusline,
-        },
-    )?;
+    settings::check_registrable(home, &layout.claude_slot(options))?;
     if codex::is_present(home) {
-        codex::check_registrable(home, options.replace_statusline, &layout.codex_statusline)?;
+        codex::check_registrable(home, &layout.codex_slot(options))?;
     }
     // A successful install records no rollback, which clears one.
     let provenance = checkout::Provenance {
@@ -505,21 +499,14 @@ fn activate_candidate(
         if let Some(problem) = recorded.snapshot_problem {
             return Err(problem);
         }
-        let registered = settings::register(
-            home,
-            &layout.settings_backup,
-            &settings::StatuslineSlot {
-                replace: options.replace_statusline,
-                saved: &layout.claude_statusline,
-            },
-        )?;
+        let registered =
+            settings::register(home, &layout.settings_backup, &layout.claude_slot(options))?;
         // Codex only where it is installed: nothing is created for it.
         let codex = match codex::is_present(home) {
             true => Some(codex::register(
                 home,
                 &layout.codex_backup,
-                options.replace_statusline,
-                &layout.codex_statusline,
+                &layout.codex_slot(options),
             )?),
             false => None,
         };

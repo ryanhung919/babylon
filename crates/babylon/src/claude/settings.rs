@@ -26,7 +26,7 @@ use serde_json::Value;
 
 use super::HOOKS;
 use crate::files::{self, Updated, when_whole};
-use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled};
+use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, StatuslineSlot};
 
 mod inspect;
 mod statusline;
@@ -222,15 +222,6 @@ pub struct Unregistered {
     pub statusline: OnUninstall,
     /// What became of the saved original.
     pub original: Settled,
-}
-
-/// How install treats the statusline slot of the user-level settings.
-pub struct StatuslineSlot<'a> {
-    /// Whether the owner authorized replacing a statusline that is not
-    /// Babylon's (`--replace-statusline`).
-    pub replace: bool,
-    /// Where the statusline Babylon replaces is kept.
-    pub saved: &'a SavedOriginal,
 }
 
 /// Says which file a problem is about.
