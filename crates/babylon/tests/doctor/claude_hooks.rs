@@ -185,3 +185,119 @@ fn a_project_holding_the_former_command_registers_the_hook_again() {
     let text = section(&out, "project-settings");
     assert_eq!(text.matches("problem: ").count(), 1, "{text}");
 }
+
+#[test]
+fn a_command_that_only_resembles_the_former_one_is_still_a_spelling_nothing_recognises() {
+    let (home, _) = healthy();
+    // Each begins with the former command or ends as it does, and is
+    // neither of the two owned strings (ADR 0008: an exact match, never a
+    // prefix). `hook codex` is Codex's command, which is not Claude Code's.
+    let theirs = [
+        "~/.local/bin/babylon hook ",
+        "~/.local/bin/babylon  hook",
+        "~/.local/bin/babylon hook --verbose",
+        "~/.local/bin/babylon hook claude-code",
+        "~/.local/bin/babylon hook codex",
+        "/opt/tools/bin/babylon hook",
+        "$HOME/.local/bin/babylon hook",
+        "bash -c \"~/.local/bin/babylon hook\"",
+    ];
+    let mut settings: Value = serde_json::from_str(support::MANAGED_HOOKS).expect("JSON");
+    let handlers: Vec<Value> = theirs
+        .iter()
+        .map(|command| serde_json::json!({"type": "command", "command": command}))
+        .collect();
+    settings["hooks"]["Notification"] = serde_json::json!([{ "hooks": handlers }]);
+    home.claude_settings(&settings.to_string());
+
+    let text = section(&doctor(&home, &[]), "claude-hooks");
+
+    for command in theirs {
+        assert!(
+            text.contains(&format!(
+                "runs `babylon hook` for `Notification` as `{command}`, a spelling no `babylon \
+                 install` or `uninstall` recognises"
+            )),
+            "{command}: {text}"
+        );
+    }
+    assert_eq!(text.matches("problem: ").count(), theirs.len(), "{text}");
+    // The fix names both strings that are Babylon's, so the owner can tell
+    // why this one is not.
+    assert!(
+        text.contains(
+            "Babylon only ever changes a handler whose command is exactly \
+             `~/.local/bin/babylon hook claude`, or `~/.local/bin/babylon hook` as an older \
+             release wrote it"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn session_start_and_doctor_never_crash_over_damaged_settings_that_hold_the_former_command() {
+    let (home, _) = healthy();
+    // Settings another program damaged or cut short, each holding the
+    // former command somewhere a handler's command is not expected. A
+    // failure at session start must never stop the session (ADR 0005).
+    let former = "~/.local/bin/babylon hook";
+    let damaged = [
+        // Cut short inside the entry.
+        format!(r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"command": "{former}""#),
+        // The command where a group, a handler or a list should be.
+        format!(r#"{{"hooks": "{former}"}}"#),
+        format!(r#"{{"hooks": {{"PreToolUse": "{former}", "SessionStart": ["{former}"]}}}}"#),
+        format!(
+            r#"{{"hooks": {{"PreToolUse": [{{"hooks": "{former}"}}, {{"hooks": ["{former}"]}}]}}}}"#
+        ),
+        // A command that is not a string, beside one that is.
+        format!(
+            r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"command": ["{former}"]}}, {{"command": 7}}, {{"command": "{former}"}}]}}]}}}}"#
+        ),
+        // The former command as a key, and nested too deep to be a handler.
+        format!(
+            r#"{{"hooks": {{"{former}": [{{"hooks": [{{"hooks": [{{"command": "{former}"}}]}}]}}]}}}}"#
+        ),
+        // Not an object at all, a NUL inside a string, and nothing.
+        format!(r#"["{former}"]"#),
+        format!("{{\"hooks\": \"{former}\u{0}\"}}"),
+        String::new(),
+    ];
+    for settings in &damaged {
+        home.claude_settings(settings);
+
+        let start = session_start(&home, &home.join("Projects/dragunov"));
+        assert_eq!(start.code, Some(0), "{settings}: {start:?}");
+        assert_eq!(start.stderr, "", "{settings}");
+        // What it says is one whole JSON line.
+        serde_json::from_str::<Value>(&start.stdout)
+            .unwrap_or_else(|error| panic!("{settings}: {error}: {}", start.stdout));
+
+        let out = doctor(&home, &[]);
+        assert_eq!(out.code, Some(1), "{settings}: {out:?}");
+        assert!(!out.stderr.contains("panicked"), "{settings}: {out:?}");
+        assert!(
+            section(&out, "claude-hooks").starts_with("FAIL"),
+            "{settings}: {}",
+            out.stdout
+        );
+    }
+    // Bytes that are no text at all.
+    std::fs::write(
+        home.join(".claude/settings.json"),
+        [
+            b"{\"hooks\": \"".as_slice(),
+            &[0xff, 0xfe],
+            former.as_bytes(),
+        ]
+        .concat(),
+    )
+    .expect("write the settings");
+    let start = session_start(&home, &home.join("Projects/dragunov"));
+    assert_eq!(
+        (start.code, start.stderr.as_str()),
+        (Some(0), ""),
+        "{start:?}"
+    );
+    assert_eq!(doctor(&home, &[]).code, Some(1));
+}

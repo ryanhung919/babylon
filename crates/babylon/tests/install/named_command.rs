@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use super::concurrency::{Finish, RACE_LOSSES, Race, Round, replace};
 use super::{
     BACKUP, COMMAND, DEADLINE, FORMER_COMMAND, Machine, OWNER, OWNER_FORMER, OWNER_INSTALLED,
-    SETTINGS, assert_no_leftovers, assert_no_objection, ok,
+    SETTINGS, assert_no_leftovers, assert_no_objection, assert_unchanged, failed, ok,
 };
 use crate::support::{Outcome, changes};
 
@@ -424,6 +424,43 @@ fn a_command_that_only_resembles_either_form_is_not_babylons() {
 // Concurrency and failure during the upgrade.
 
 #[test]
+fn settings_cut_short_inside_a_former_entry_are_refused_and_left_as_they_are() {
+    // What a program that crashed while writing the file leaves: the text
+    // ends inside the `SessionStart` entry, after the former command.
+    let (cut, _) = OWNER_FORMER
+        .rsplit_once("\"timeout\": 5")
+        .expect("the SessionStart entry's timeout");
+    assert!(cut.ends_with("\"command\": \"~/.local/bin/babylon hook\",\n            "));
+
+    // The upgrade: nothing is installed and the file is not touched.
+    let machine = Machine::new();
+    let home = &machine.home;
+    home.claude_settings(cut);
+    let before = home.files();
+    let stderr = failed(machine.install());
+    assert!(
+        stderr.contains(&home.join(SETTINGS).display().to_string()),
+        "{stderr}"
+    );
+    assert_unchanged(&before, home);
+
+    // Uninstall: the entries cannot be taken out, so the program they name
+    // stays.
+    let machine = Machine::new();
+    let home = &machine.home;
+    ok(machine.install());
+    home.claude_settings(cut);
+    let before = home.files();
+    let stderr = failed(machine.uninstall());
+    assert!(
+        stderr.contains(&home.join(SETTINGS).display().to_string()),
+        "{stderr}"
+    );
+    assert_unchanged(&before, home);
+    assert_no_objection(&hook_as(&machine, FORMER_COMMAND));
+}
+
+#[test]
 fn several_upgrades_at_once_all_succeed_and_leave_one_named_registration() {
     let machine = Machine::new();
     let home = &machine.home;
@@ -577,7 +614,9 @@ fn an_upgrade_killed_at_any_moment_leaves_the_settings_in_one_form_or_the_other(
     // the entries always have a program to run.
     let started = Instant::now();
     ok(machine.install());
-    let whole = started.elapsed();
+    // Capped, so a machine stalled during that install cannot stretch the
+    // rounds past the test runner's limit.
+    let whole = started.elapsed().min(Duration::from_secs(4));
 
     let mut upgraded = 0;
     for round in 0..24u32 {
