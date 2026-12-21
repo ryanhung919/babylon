@@ -751,27 +751,116 @@ fn hook_claude_answers_as_hook_alone_does() {
     );
 }
 
-/// No managed hook entry runs `babylon hook codex` yet; until one does, the
-/// command is refused like any wrong argument.
+/// Codex's recorded payloads, from `tests/fixtures/codex/`.
+const CODEX_FIXTURES: &[&str] = &[
+    "session-start",
+    "pre-tool-use-bash",
+    "pre-tool-use-bash-read",
+    "pre-tool-use-apply-patch",
+];
+
+/// Codex's recorded payload `name`, its working directory moved to `cwd`.
+fn codex_fixture(home: &Home, name: &str, cwd: &Path) -> String {
+    let path = format!(
+        "{}/tests/fixtures/codex/0.179.0/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = fs::read_to_string(path).expect("read fixture");
+    text.replace("{CWD}", cwd.to_str().expect("UTF-8 path"))
+        .replace("{HOME}", home.path().to_str().expect("UTF-8 path"))
+}
+
+/// Runs `babylon hook codex` with `payload` on standard input.
+fn hook_codex(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
+    home.babylon(["hook", "codex"])
+        .stdin(payload)
+        .run_within(DEADLINE)
+}
+
 #[test]
-fn hook_codex_is_a_usage_error_for_now() {
+fn hook_codex_answers_every_recorded_payload_in_and_outside_a_project_with_no_output() {
     let (home, _) = installed();
-    let cwd = home.join("Projects/dragunov");
-
-    for name in ["pre-tool-use-bash", "session-start"] {
-        let out = home
-            .babylon(["hook", "codex"])
-            .stdin(fixture(&home, name, &cwd))
-            .run_within(DEADLINE);
-
-        assert_eq!(out.stdout, "", "{name}");
-        assert!(
-            out.stderr.starts_with("babylon: ") && out.stderr.contains("usage"),
-            "{name}: {}",
-            out.stderr
-        );
-        assert_eq!(out.code, Some(2), "{name}");
+    for dir in [
+        "Projects/dragunov",
+        "SMU/x-men",
+        "Projects/scratch",
+        "Projects/babylon",
+        "Elsewhere/unrelated",
+    ] {
+        let cwd = home.join(dir);
+        for name in CODEX_FIXTURES {
+            let out = hook_codex(&home, codex_fixture(&home, name, &cwd));
+            assert_silent(&out, &format!("{name} in {dir}"));
+        }
     }
+}
+
+/// Without an install record a Codex tool call blocks, and a Codex session
+/// start gets the one-line notice as Codex reads it: the event's name and
+/// the context, and no other key.
+#[test]
+fn hook_codex_without_an_install_record_blocks_a_tool_and_gives_the_notice_codex_reads() {
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let h = home.path().display();
+    for name in ["pre-tool-use-bash", "pre-tool-use-apply-patch"] {
+        let out = hook_codex(&home, codex_fixture(&home, name, &cwd));
+        assert_blocks(&out, name);
+        assert_eq!(
+            out.stderr,
+            format!(
+                "babylon hook: Babylon blocked this operation because its hook failed: \
+                 cannot tell whether this operation is in a project: \
+                 Babylon is not installed: there is no install record at \
+                 {h}/.local/state/babylon/install.toml.\n"
+            )
+        );
+    }
+    let out = hook_codex(&home, codex_fixture(&home, "session-start", &cwd));
+    let notice = format!(
+        "Babylon is broken: Babylon is not installed: there is no install record at \
+         {h}/.local/state/babylon/install.toml. {}",
+        support::BROKEN_UNINSTALL
+    );
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    assert_eq!(
+        out.stdout,
+        format!(
+            "{{\"hookSpecificOutput\":{{\"hookEventName\":\"SessionStart\",\
+             \"additionalContext\":{}}}}}\n",
+            serde_json::to_string(&notice).expect("a JSON string")
+        )
+    );
+}
+
+/// A Codex payload that cannot be read blocks, unless it says it is a
+/// session start, which stays silent.
+#[test]
+fn hook_codex_blocks_what_it_cannot_read_but_a_session_start() {
+    let (home, _) = installed();
+    let cwd = home.join("Elsewhere/unrelated");
+    let patch =
+        serde_json::from_str::<Value>(&codex_fixture(&home, "pre-tool-use-apply-patch", &cwd))
+            .expect("JSON");
+    let start =
+        serde_json::from_str::<Value>(&codex_fixture(&home, "session-start", &cwd)).expect("JSON");
+    for (case, payload) in [
+        ("not JSON", "{bad".to_string()),
+        (
+            "no event",
+            without(&patch, &["hook_event_name"]).to_string(),
+        ),
+        (
+            "patch without text",
+            with(&patch, "tool_input", json!({})).to_string(),
+        ),
+    ] {
+        assert_blocks(&hook_codex(&home, payload), case);
+    }
+    assert_silent(
+        &hook_codex(&home, without(&start, &["cwd"]).to_string()),
+        "session start without cwd",
+    );
 }
 
 #[test]

@@ -386,8 +386,8 @@ fn a_failed_self_test_leaves_the_current_release_active_and_exits_1() {
 
     assert!(
         stderr.starts_with(&format!(
-            "babylon: the candidate {} failed its self-test on the recorded payload \
-             `pre-tool-use-bash`: it could not be run: ",
+            "babylon: the candidate {} failed its self-test as Claude Code's hook, on the \
+             recorded payload `pre-tool-use-bash`: it could not be run: ",
             candidate.display()
         )),
         "{stderr}"
