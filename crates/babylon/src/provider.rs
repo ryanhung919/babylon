@@ -139,7 +139,7 @@ impl Provider {
         match self {
             Provider::Claude => claude::dialect(
                 claude::settings::project_instructions(home),
-                claude::settings::md_excludes(home),
+                claude::settings::md_excludes(home, place.worktree),
             ),
             Provider::Codex => codex::dialect(codex::discovery_config::read(home, place)),
         }

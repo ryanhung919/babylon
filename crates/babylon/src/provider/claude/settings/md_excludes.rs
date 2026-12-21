@@ -8,27 +8,32 @@
 //! settings layer, and the arrays of every layer merge. It applies to the
 //! project's `CLAUDE.md` files and rules, never to managed ones.
 //!
-//! Read from the user settings and the managed settings (the file and its
-//! drop-ins), as #26 asks. Not read, so invisible to Babylon: a
-//! `--settings` file given at launch, managed settings an MDM profile or
-//! the server delivers, and a project's own `.claude/settings.json` and
-//! `.claude/settings.local.json`.
+//! Read from every settings file a hook can see, as ADR 0007 asks, so
+//! Babylon never loads what Claude Code excludes: the user settings, the
+//! project's `.claude/settings.json` and `.claude/settings.local.json` at
+//! the worktree's top folder, and the managed settings (the file and its
+//! drop-ins). Not read, so invisible to Babylon: a `--settings` file given
+//! at launch and managed settings an MDM profile or the server delivers.
 
 use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
 
+use super::PROJECT_SETTINGS;
 use super::project_instructions::{managed_files, managed_folder};
 
 /// The setting's name in a settings file.
 pub const SETTING: &str = "claudeMdExcludes";
 
-/// Every pattern the user and managed settings give, the user's first. A
-/// file that is missing or not JSON gives none, and so does a value that
-/// is not an array; an entry that is not a string is passed over.
-pub fn md_excludes(home: &Path) -> Vec<String> {
+/// Every pattern the settings layers give for a project whose worktree's
+/// top folder is `worktree`, lowest layer first: user, project, local,
+/// managed. The arrays merge, so every pattern counts whichever layer gives
+/// it. A file that is missing or not JSON gives none, and so does a value
+/// that is not an array; an entry that is not a string is passed over.
+pub fn md_excludes(home: &Path, worktree: &Path) -> Vec<String> {
     let mut files = vec![super::user_settings(home)];
+    files.extend(PROJECT_SETTINGS.iter().map(|name| worktree.join(name)));
     files.extend(managed_files(&managed_folder()));
     files.iter().flat_map(|file| in_file(file)).collect()
 }

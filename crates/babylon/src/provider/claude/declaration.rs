@@ -188,8 +188,8 @@ pub fn dialect(files: InstructionFiles, excludes: Vec<String>) -> Dialect {
             unscoped_at_top: !managed_only,
         }),
         // ADR 0007; the memory documentation, "Exclude specific CLAUDE.md
-        // files": `claudeMdExcludes`, read from the user and managed
-        // settings ([`super::settings::md_excludes`]).
+        // files": `claudeMdExcludes`, read from every settings layer a hook
+        // can see ([`super::settings::md_excludes`]).
         exclusions: vec![Exclusion::Patterns {
             setting: super::settings::MD_EXCLUDES_SETTING,
             patterns: excludes,

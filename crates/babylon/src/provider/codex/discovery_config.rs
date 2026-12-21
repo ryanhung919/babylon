@@ -5,13 +5,16 @@
 //!
 //! Facts A3, layer order, lowest first: the system `/etc/codex/config.toml`,
 //! the user's `config.toml` in Codex's home folder (`CODEX_HOME`, else
-//! `~/.codex`), then each project `.codex/config.toml` from the root down
-//! to the working directory. A later layer's value wins.
+//! `~/.codex`), the selected profile, then each project
+//! `.codex/config.toml` from the root down to the working directory. A
+//! later layer's value wins. The selected profile is the table
+//! `[profiles.<name>]` for the `profile = "<name>"` the system or user
+//! configuration sets; a project layer may set neither.
 //!
 //! Not read, so invisible to Babylon: a value given at launch with `-c`,
-//! a profile chosen with `--profile` or the `profile` key, the macOS
-//! managed preferences and the enterprise bundle. A hook cannot see how
-//! Codex was launched.
+//! a profile chosen at launch with `--profile`, the macOS managed
+//! preferences and the enterprise bundle. A hook cannot see how Codex was
+//! launched.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,10 +76,12 @@ pub fn read(home: &Path, place: &Place) -> DiscoveryConfig {
     let mut config = DiscoveryConfig::default();
     for layer in &layers {
         apply_shared(layer, &mut config);
-        // Facts A2: markers come from every layer but a project's, so a
-        // repository cannot move its own root.
-        if let Some(markers) = layer.get("project_root_markers") {
-            config.markers = strings(markers).unwrap_or_else(|| DiscoveryConfig::default().markers);
+        apply_markers(layer, &mut config);
+    }
+    if let Some(name) = selected_profile(&layers) {
+        for profile in layers.iter().filter_map(|layer| profile(layer, &name)) {
+            apply_shared(profile, &mut config);
+            apply_markers(profile, &mut config);
         }
     }
     let trust = trust(&layers, place);
@@ -91,6 +96,28 @@ pub fn read(home: &Path, place: &Place) -> DiscoveryConfig {
         }
     }
     config
+}
+
+/// Facts A2: markers come from every layer but a project's, so a
+/// repository cannot move its own root.
+fn apply_markers(layer: &Table, config: &mut DiscoveryConfig) {
+    if let Some(markers) = layer.get("project_root_markers") {
+        config.markers = strings(markers).unwrap_or_else(|| DiscoveryConfig::default().markers);
+    }
+}
+
+/// Facts A3: the profile `profile` names in the system or user
+/// configuration, the later layer's name winning.
+fn selected_profile(layers: &[Table]) -> Option<String> {
+    layers
+        .iter()
+        .rev()
+        .find_map(|layer| Some(layer.get("profile")?.as_str()?.to_string()))
+}
+
+/// The table `[profiles.<name>]` in `layer`, if it has one.
+fn profile<'a>(layer: &'a Table, name: &str) -> Option<&'a Table> {
+    layer.get("profiles")?.get(name)?.as_table()
 }
 
 /// Applies the values any layer may set.
