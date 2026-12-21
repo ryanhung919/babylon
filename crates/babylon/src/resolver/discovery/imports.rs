@@ -2,7 +2,8 @@
 //! ([`Imports::At`](crate::resolver::Imports::At)).
 //! Code spans and fenced code blocks follow CommonMark: a code span can run
 //! on to the next line of its paragraph, and a fence is opened by a line
-//! indented at most three spaces.
+//! indented at most three spaces past the content of the list item it is
+//! in, or past the line's start outside one.
 
 use std::borrow::Cow;
 
@@ -16,6 +17,9 @@ pub fn spelled(text: &str) -> Vec<Cow<'_, str>> {
     let mut found = Vec::new();
     // The fence that opened the code block the line is in.
     let mut fence: Option<Fence> = None;
+    // The content columns of the list items the line is in, outermost
+    // first.
+    let mut items: Vec<usize> = Vec::new();
     // The paragraph read so far, by byte offsets into `text`: a code span
     // can cross its lines, never its end.
     let mut paragraph: Option<(usize, usize)> = None;
@@ -24,28 +28,57 @@ pub fn spelled(text: &str) -> Vec<Cow<'_, str>> {
         let start = end;
         end += whole.len();
         let line = whole.trim_end_matches(['\n', '\r']);
+        let blank = line.trim().is_empty();
+        let (column, rest) = indentation(line);
         if let Some(open) = &fence {
-            if open.closed_by(line) {
-                fence = None;
+            // A line left of the content of the fence's list item ends the
+            // item, and the code block with it; a blank line ends neither.
+            if blank {
+                continue;
             }
+            if column >= open.base {
+                if open.closed_by(column, rest) {
+                    fence = None;
+                }
+                continue;
+            }
+            fence = None;
+        }
+        if blank {
+            flush(text, &mut paragraph, &mut found);
             continue;
         }
-        if let Some(open) = Fence::opened_by(line) {
+        // The list items the line is indented into.
+        let mut kept = items.len();
+        while kept > 0 && column < items[kept - 1] {
+            kept -= 1;
+        }
+        let base = kept.checked_sub(1).map_or(0, |inner| items[inner]);
+        let (opened, block) = if column - base <= 3 {
+            (Fence::opened_by(rest, base), block_start(rest, column))
+        } else {
+            (None, None)
+        };
+        // A paragraph's line can continue it left of its item's content.
+        let lazy = paragraph.is_some() && opened.is_none() && block.is_none();
+        if !lazy {
+            items.truncate(kept);
+        }
+        if let Some(open) = opened {
             flush(text, &mut paragraph, &mut found);
             fence = Some(open);
             continue;
         }
-        if line.trim().is_empty() {
-            flush(text, &mut paragraph, &mut found);
-            continue;
-        }
-        match block_start(line) {
+        match block {
             Some(Block::Heading) => {
                 flush(text, &mut paragraph, &mut found);
                 in_text(&text[start..end], &mut found);
                 continue;
             }
-            Some(Block::Item) => flush(text, &mut paragraph, &mut found),
+            Some(Block::Item { content }) => {
+                flush(text, &mut paragraph, &mut found);
+                items.extend(content);
+            }
             None => {}
         }
         paragraph = Some((paragraph.map_or(start, |(open, _)| open), end));
@@ -67,16 +100,19 @@ fn flush<'t>(text: &'t str, paragraph: &mut Option<(usize, usize)>, found: &mut 
 enum Block {
     /// A heading: one line, a paragraph of its own.
     Heading,
-    /// A list item or a quotation, whose next lines can continue it.
-    Item,
+    /// A list item or a quotation, whose next lines can continue it. A
+    /// list item's `content` is the column its content starts at; a
+    /// quotation has none.
+    Item { content: Option<usize> },
 }
 
-/// The block `line` starts, if any, by CommonMark: indented at most three
-/// spaces, a heading is one to six `#` then a space or the line's end; a
-/// list item is `-`, `*` or `+`, or digits then `.` or `)`, then a space; a
-/// quotation is `>`.
-fn block_start(line: &str) -> Option<Block> {
-    let rest = unindented(line)?;
+/// The block that `rest`, the line past its indentation of `column`
+/// columns, starts, if any, by CommonMark: a heading is one to six `#`
+/// then a space or the line's end; a list item is `-`, `*` or `+`, or
+/// digits then `.` or `)`, then a space; a quotation is `>`. The caller
+/// checks the line is indented at most three columns past its list item's
+/// content.
+fn block_start(rest: &str, column: usize) -> Option<Block> {
     let hashes = run(rest, b'#');
     if (1..=6).contains(&hashes)
         && rest[hashes..]
@@ -87,7 +123,7 @@ fn block_start(line: &str) -> Option<Block> {
         return Some(Block::Heading);
     }
     if rest.starts_with('>') {
-        return Some(Block::Item);
+        return Some(Block::Item { content: None });
     }
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
     let marker = match rest.as_bytes().first()? {
@@ -99,51 +135,76 @@ fn block_start(line: &str) -> Option<Block> {
         }
         _ => return None,
     };
-    rest[marker..]
-        .starts_with([' ', '\t'])
-        .then_some(Block::Item)
+    let after = &rest[marker..];
+    if !after.starts_with([' ', '\t']) {
+        return None;
+    }
+    // The content starts past one to four columns of spaces after the
+    // marker; past more, or with nothing after it, one column past it.
+    let marked = column + marker;
+    let (spaced, text) = spread(after, marked);
+    let content = if text.is_empty() || spaced - marked > 4 {
+        marked + 1
+    } else {
+        spaced
+    };
+    Some(Block::Item {
+        content: Some(content),
+    })
 }
 
-/// `line` past an indentation of at most three spaces; `None` when it is
-/// indented more, or by a tab, which counts as four.
-fn unindented(line: &str) -> Option<&str> {
-    let spaces = run(line, b' ');
-    (spaces <= 3 && !line[spaces..].starts_with('\t')).then(|| &line[spaces..])
+/// The column `line`'s text starts at, a tab moving to the next multiple
+/// of four, and the text.
+fn indentation(line: &str) -> (usize, &str) {
+    spread(line, 0)
+}
+
+/// The column the text after the spaces and tabs that start `text` begins
+/// at, `text` itself beginning at column `from`, and that text.
+fn spread(text: &str, from: usize) -> (usize, &str) {
+    let mut column = from;
+    for (at, byte) in text.bytes().enumerate() {
+        match byte {
+            b' ' => column += 1,
+            b'\t' => column += 4 - column % 4,
+            _ => return (column, &text[at..]),
+        }
+    }
+    (column, "")
 }
 
 /// The run of backticks or tildes that opened a fenced code block.
 struct Fence {
     mark: u8,
     length: usize,
+    /// The content column of the list item it opened in, 0 outside one.
+    base: usize,
 }
 
 impl Fence {
-    /// The fence `line` opens: indented at most three spaces, three or
-    /// more backticks or tildes, and for backticks no backtick after them,
-    /// which would make a code span.
-    fn opened_by(line: &str) -> Option<Fence> {
-        let trimmed = unindented(line)?;
-        let mark = *trimmed.as_bytes().first()?;
+    /// The fence `rest`, the text of a line indented at most three columns
+    /// past `base`, opens: three or more backticks or tildes, and for
+    /// backticks no backtick after them, which would make a code span.
+    fn opened_by(rest: &str, base: usize) -> Option<Fence> {
+        let mark = *rest.as_bytes().first()?;
         if mark != b'`' && mark != b'~' {
             return None;
         }
-        let length = run(trimmed, mark);
-        let after = &trimmed[length..];
+        let length = run(rest, mark);
+        let after = &rest[length..];
         if length < 3 || (mark == b'`' && after.contains('`')) {
             return None;
         }
-        Some(Fence { mark, length })
+        Some(Fence { mark, length, base })
     }
 
-    /// Whether `line` closes this fence: indented at most three spaces, a
-    /// run of its own mark at least as long as the one that opened it,
-    /// with nothing after it but spaces.
-    fn closed_by(&self, line: &str) -> bool {
-        let Some(trimmed) = unindented(line) else {
-            return false;
-        };
-        let length = run(trimmed, self.mark);
-        length >= self.length && trimmed[length..].trim().is_empty()
+    /// Whether a line indented `column` columns, at least the fence's
+    /// base, with `rest` after the indentation closes this fence: indented
+    /// at most three columns past the base, a run of its own mark at least
+    /// as long as the one that opened it, with nothing after it but spaces.
+    fn closed_by(&self, column: usize, rest: &str) -> bool {
+        let length = run(rest, self.mark);
+        column - self.base <= 3 && length >= self.length && rest[length..].trim().is_empty()
     }
 }
 
@@ -340,6 +401,36 @@ mod tests {
         assert_eq!(
             spelled("```\n    ```\n@inside.md\n```\n@out.md\n"),
             ["out.md"]
+        );
+    }
+
+    #[test]
+    fn a_fence_in_a_list_item_is_indented_from_the_items_content() {
+        let nested = "- Setup:\n\
+                      \x20 - Install the types:\n\
+                      \n\
+                      \x20   ```sh\n\
+                      \x20   pnpm add @types/node\n\
+                      \n\
+                      \x20   pnpm add @scope/pkg\n\
+                      \x20   ```\n";
+        assert_eq!(spelled(nested), [] as [&str; 0]);
+        // `10. ` puts the item's content four columns in.
+        assert_eq!(
+            spelled("10. Run:\n    ```\n    @in-fence.md\n    ```\n@after.md\n"),
+            ["after.md"]
+        );
+        // Four spaces past the item's content opens nothing.
+        assert_eq!(spelled("- a\n      ```\n  @taken.md\n"), ["taken.md"]);
+    }
+
+    #[test]
+    fn a_line_left_of_a_list_items_content_ends_the_item_and_its_fence() {
+        assert_eq!(spelled("- a\n  ```\n  @in.md\n@out.md\n"), ["out.md"]);
+        // A blank line inside the fence does not end it.
+        assert_eq!(
+            spelled("- a\n  ```\n\n  @in.md\n  ```\n  @item.md\n"),
+            ["item.md"]
         );
     }
 
