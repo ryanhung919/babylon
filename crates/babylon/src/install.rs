@@ -16,9 +16,13 @@
 //! ~/.local/state/babylon/claude-statusline.original.json  the statusline Babylon replaced
 //! ~/.local/state/babylon/codex-config.backup.toml         Codex's configuration before the last change
 //! ~/.local/state/babylon/codex-statusline.original.toml   the Codex statusline selection Babylon replaced
+//! ~/.local/state/babylon/codex-hooks.backup.json          Codex's hooks file before the last change
+//! ~/.local/state/babylon/codex-hooks.created              stands while the hooks file is one install created
 //! ~/.local/state/babylon/self-test/                       scratch, only while install runs
 //! ~/.claude/settings.json                                 gains the managed hook entries
 //!                                                         and Babylon's statusline
+//! ~/.codex/hooks.json                                     gains the managed hook entries, where
+//!                                                         Codex is installed
 //! ~/.codex/config.toml                                    gains Babylon's MCP server entry and
 //!                                                         statusline selection, where Codex is installed
 //! ~/Library/LaunchAgents/dev.babylon.upkeep<home>.plist   the upkeep job file (ADR 0019)

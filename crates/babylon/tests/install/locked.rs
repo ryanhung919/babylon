@@ -55,9 +55,9 @@ fn a_locked_codex_folder_stops_install_before_its_first_change() {
             &machine,
             || machine.install(),
             &format!(
-                "babylon: cannot change the Codex configuration {}: nothing can be written in \
+                "babylon: cannot change the Codex hooks file {}: nothing can be written in \
                  the folder {}: {LOCKED}\n",
-                machine.home.join(CONFIG).display(),
+                machine.home.join(".codex/hooks.json").display(),
                 folder.display()
             ),
         );
@@ -282,9 +282,9 @@ fn a_locked_codex_folder_stops_uninstall_before_its_first_change() {
         &machine,
         || machine.uninstall(),
         &format!(
-            "babylon: cannot change the Codex configuration {}: nothing can be written in the \
-             folder {}: {LOCKED}{CODEX_BY_HAND}",
-            machine.home.join(CONFIG).display(),
+            "babylon: cannot change the Codex hooks file {}: nothing can be written in the \
+             folder {}: {LOCKED}\n",
+            machine.home.join(".codex/hooks.json").display(),
             folder.display()
         ),
     );
@@ -297,6 +297,9 @@ fn a_locked_codex_configuration_without_babylons_entries_does_not_stop_uninstall
     let owners = plain_selecting(OWNERS);
     let machine = Machine::with_codex(&owners);
     ok(machine.install());
+    // Nor does the hooks file: the owner deleted the one install created,
+    // and Babylon's entries with it.
+    std::fs::remove_file(machine.home.join(".codex/hooks.json")).expect("remove the hooks file");
     let config = machine.home.join(CONFIG);
     let folder = machine.home.join(".codex");
     let _locked = (Locked::lock(&config), Locked::lock(&folder));

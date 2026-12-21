@@ -156,6 +156,14 @@ impl Provider {
         }
     }
 
+    /// The user-level file that holds the provider's managed hook entries.
+    pub fn hook_entries_file(self, home: &Path) -> PathBuf {
+        match self {
+            Provider::Claude => claude::settings::user_settings(home),
+            Provider::Codex => codex::hooks_file::hooks_file(home),
+        }
+    }
+
     /// The payloads recorded from the provider, one per event and kind of
     /// tool: each one's name and text. They are its contract fixtures.
     pub fn fixtures(self) -> &'static [(&'static str, &'static str)] {
@@ -177,10 +185,10 @@ impl Provider {
         }
     }
 
-    /// Registers Babylon in the provider's configuration, in one rewrite:
-    /// its managed hook entries, where the provider has a hook table, and
-    /// its statusline. `backup` receives the configuration as it was, if it
-    /// is rewritten. The caller holds Babylon's lock.
+    /// Registers Babylon in the provider's configuration, in one rewrite
+    /// of each file it keeps there: its managed hook entries and its
+    /// statusline. `backup` receives the configuration as it was, if it is
+    /// rewritten. The caller holds Babylon's lock.
     pub fn register(
         self,
         home: &Path,
@@ -214,7 +222,7 @@ impl Provider {
             Provider::Claude => {
                 self.hooks_registered(home) || claude::settings::statusline_registered(home)
             }
-            Provider::Codex => codex::is_registered(home),
+            Provider::Codex => self.hooks_registered(home) || codex::is_registered(home),
         }
     }
 
@@ -223,8 +231,7 @@ impl Provider {
     pub fn hooks_registered(self, home: &Path) -> bool {
         match self {
             Provider::Claude => claude::settings::hooks_registered(home),
-            // Babylon registers no Codex hook yet.
-            Provider::Codex => false,
+            Provider::Codex => codex::hooks_file::is_registered(home),
         }
     }
 

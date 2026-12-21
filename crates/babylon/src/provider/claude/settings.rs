@@ -134,6 +134,8 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
         rewritten: edited.is_change(),
         duplicates,
         statusline: decided,
+        // Claude Code runs an entry in its user-level settings as written.
+        approval: None,
     })
 }
 

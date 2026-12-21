@@ -372,13 +372,13 @@ pub(crate) fn install_fix(context: &Context) -> String {
     }
 }
 
-/// The configuration file of a provider that holds a managed hook entry,
+/// The file of a provider that holds a managed hook entry,
 /// if any does: only then does a broken registry block tool calls.
 fn hooks_registered_in(context: &Context) -> Option<PathBuf> {
     Provider::ALL
         .into_iter()
         .find(|provider| provider.hooks_registered(&context.home))
-        .map(|provider| provider.configuration_file(&context.home))
+        .map(|provider| provider.hook_entries_file(&context.home))
 }
 
 /// No project's own settings hold a managed hook entry as well. Reads the

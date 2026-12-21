@@ -1,13 +1,16 @@
-//! Codex, the second provider Babylon registers its statusline with (ADR
-//! 0020). Babylon touches one file of Codex's, `~/.codex/config.toml`, and
-//! in it only its own MCP server entry and the statusline selection (see
-//! `config`). A machine without a `~/.codex` folder has no Codex, and
+//! Codex: its hook adapter (ADR 0021) and its statusline (ADR 0020).
+//! Babylon touches two files of Codex's. In `~/.codex/hooks.json` it keeps
+//! its managed hook entries (see `hooks_file`). In `~/.codex/config.toml`
+//! it keeps only its own MCP server entry and the statusline selection
+//! (see `config`), and it reads, never writes, the trust records Codex
+//! keeps there. A machine without a `~/.codex` folder has no Codex, and
 //! nothing is created there.
 //!
-//! Codex rewrites that file itself, by writing a new one and renaming it
-//! over the old. So every edit here is the compare-and-replace edit used
-//! for Claude Code's settings ([`files::update`]): the file is read again
-//! just before the rename, and the edit is planned again if it changed.
+//! Codex rewrites its configuration itself, by writing a new one and
+//! renaming it over the old. So every edit here is the compare-and-replace
+//! edit used for Claude Code's settings ([`files::update`]): the file is
+//! read again just before the rename, and the edit is planned again if it
+//! changed.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +23,7 @@ mod config;
 mod fixtures;
 pub mod health;
 mod hooks;
+pub mod hooks_file;
 
 use config::{SERVER, Wanted};
 pub use fixtures::RECORDED;
@@ -110,8 +114,10 @@ fn edit(
 }
 
 /// Checks, without changing anything, that [`register`] would be able to
-/// edit the configuration and to save the selection it replaces.
+/// edit the hooks file and the configuration, and to save the selection it
+/// replaces.
 pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), String> {
+    hooks_file::check_registrable(home)?;
     let path = config_file(home);
     let wanted = wanted(home)?;
     when_whole(|not_whole| {
@@ -133,12 +139,17 @@ pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), Strin
     .map_err(|problem| about(&path, problem))
 }
 
-/// Adds Babylon's server entry to Codex's configuration and selects it,
-/// in one rewrite. A selection that is replaced is saved first, in
+/// Registers the managed hook entries in Codex's hooks file, then adds
+/// Babylon's server entry to Codex's configuration and selects it, in one
+/// rewrite of each file. A selection that is replaced is saved first, in
 /// `slot.saved`: if that fails, the configuration is not written. The
 /// caller holds Babylon's lock.
+///
+/// `backup` receives the configuration as it was. The hooks file keeps a
+/// copy of its own (see `hooks_file`).
 pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Registered, String> {
     let wanted = wanted(home)?;
+    let hooks = hooks_file::register(home)?;
     let mut decided = OnInstall::Leave;
     let rewritten = edit(&config_file(home), backup, |bytes, not_whole| {
         let original = as_text(bytes).inspect_err(|_| not_whole.saw(bytes))?;
@@ -148,10 +159,10 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
         Ok(Some(planned.text))
     })?;
     Ok(Registered {
-        rewritten,
-        // Babylon registers no hook entry with Codex yet.
-        duplicates: 0,
+        rewritten: rewritten || hooks.changed,
+        duplicates: hooks.duplicates,
         statusline: decided,
+        approval: hooks.approval_owed(home),
     })
 }
 
@@ -171,12 +182,19 @@ fn unsearched(problem: String) -> Unregistered {
     }
 }
 
-/// Takes Babylon's server entry out of Codex's configuration, and
-/// Babylon's selection if it is still there: the original saved in `saved`
-/// goes back in its place. A machine without the file is left as it is.
+/// Takes the managed hook entries out of Codex's hooks file, then
+/// Babylon's server entry out of Codex's configuration, and Babylon's
+/// selection if it is still there: the original saved in `saved` goes back
+/// in its place. A machine without either file is left as it is.
 ///
-/// Uninstall is how a broken Babylon is taken off a machine, so a file
-/// that cannot be searched for Babylon's entries does not stop it:
+/// The hook entries go first, and a hooks file they cannot be taken out of
+/// is an error that stops uninstall with the executables in place: an
+/// enforcement entry left naming a program that is gone would block every
+/// tool call in Codex (ADR 0005).
+///
+/// The configuration holds nothing that can block a call. Uninstall is how
+/// a broken Babylon is taken off a machine, so a configuration that cannot
+/// be searched for Babylon's entries does not stop it:
 ///
 /// - a file that is not whole TOML, or is empty, is waited for, as
 ///   another program's write in progress ([`searchable`]);
@@ -197,6 +215,7 @@ pub fn unregister(
     backup: &Path,
     saved: &SavedOriginal,
 ) -> Result<Unregistered, String> {
+    hooks_file::unregister(home)?;
     // Cleared first, so that the early returns below leave nothing a
     // killed run left beside the saved original either.
     saved.clear_leftovers();
@@ -290,9 +309,11 @@ fn searchable<'a>(
 }
 
 /// Checks, without changing anything, that [`unregister`] would be able
-/// to rewrite the configuration, if it would rewrite it at all.
+/// to edit the hooks file, and to rewrite the configuration, if it would
+/// rewrite it at all.
 ///
-/// It reads the file as [`unregister`] does. A file that would be left as
+/// A hooks file that is not whole JSON is refused, as Claude Code's
+/// settings are. The configuration is read as [`unregister`] reads it. A file that would be left as
 /// it is passes, whatever state it is in: one that holds nothing of
 /// Babylon's, and one that cannot be read or is not whole, which
 /// [`unregister`] leaves with a warning. The error is for a file that
@@ -300,6 +321,7 @@ fn searchable<'a>(
 /// stop before its first change and not after Claude Code's settings. It
 /// tells the owner what to put right, or to delete by hand.
 pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), String> {
+    hooks_file::check_unregistrable(home)?;
     let path = config_file(home);
     let restorable = saved.to_restore(check_restorable);
     let wanted = sought(home);

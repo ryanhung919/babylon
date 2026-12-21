@@ -6,6 +6,7 @@
 //! Every expected file here is written by hand.
 
 use std::fs;
+use std::path::Path;
 
 use super::{DEADLINE, Machine, NO_CODEX, failed, ok};
 use crate::support::Outcome;
@@ -173,7 +174,14 @@ fn a_selection_of_the_owners_is_left_without_the_flag_and_nothing_is_added() {
     // No server entry either: Codex would start it in every session, for
     // a statusline it does not show. The file is not written at all.
     assert_eq!(home.read(CONFIG), owners);
-    assert_eq!(codex(home), before);
+    // The hooks file is the one thing Codex's folder gains (see
+    // `codex_hooks`); the configuration's own entry is as it was.
+    let mut after = codex(home);
+    assert!(after.remove(Path::new(".codex/hooks.json")).is_some());
+    after.remove(Path::new(".codex"));
+    let mut before = before;
+    before.remove(Path::new(".codex"));
+    assert_eq!(after, before);
     assert!(!home.join(CONFIG_BACKUP).exists());
     assert!(!home.join(ORIGINAL).exists());
     assert_eq!(
@@ -184,7 +192,11 @@ fn a_selection_of_the_owners_is_left_without_the_flag_and_nothing_is_added() {
 
     ok(machine.uninstall());
     assert_eq!(home.read(CONFIG), owners);
-    assert_eq!(codex(home), before);
+    // The hooks file install created is gone again, which touched the
+    // folder; what the folder holds is what it held.
+    let mut after = codex(home);
+    after.remove(Path::new(".codex"));
+    assert_eq!(after, before);
 }
 
 #[test]

@@ -15,6 +15,11 @@ pub struct Registered {
     pub duplicates: usize,
     /// What was done about the statusline.
     pub statusline: OnInstall,
+    /// A line for install's report when the provider will not run the
+    /// entries just written until the owner approves them in the provider
+    /// itself. `None` when nothing was added or changed, and for a
+    /// provider that asks for no approval.
+    pub approval: Option<String>,
 }
 
 /// What taking Babylon out of a provider's configuration did.

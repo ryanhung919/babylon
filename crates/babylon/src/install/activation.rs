@@ -236,6 +236,9 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
     let pruned = layout.prune_and_warn(&named_before);
 
     warn_about_registrations(home, &build.checkout, &activated.registered);
+    if let Some(codex) = &activated.codex {
+        warn_about_duplicates(Provider::Codex, home, codex);
+    }
     let changed = candidate.changed || kept_previous || activated.changed || pruned || job.changed;
     let result = if changed {
         format!("installed babylon {VERSION} as release {release}\n")
@@ -263,17 +266,25 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
         ),
         None => NO_CODEX.to_string(),
     };
+    // What a provider says is owed before it runs the entries just
+    // written: the provider's own words, so no provider is named here.
+    let approvals: String = [Some(&activated.registered), activated.codex.as_ref()]
+        .into_iter()
+        .flatten()
+        .filter_map(|registered| registered.approval.as_deref())
+        .collect();
     Ok(result
         + &statusline
         + &job.report()
         + &loaded
         + &codex_statusline
+        + &approvals
         + &layout.recovery(release))
 }
 
 /// The line install prints on a machine without Codex.
-const NO_CODEX: &str =
-    "Codex is not installed (there is no ~/.codex), so its statusline was not registered\n";
+const NO_CODEX: &str = "Codex is not installed (there is no ~/.codex), so Babylon's hooks and \
+                        statusline were not registered with it\n";
 
 /// What the checks before an install found, for the steps after them.
 struct CheckedInstall {
@@ -578,16 +589,7 @@ fn activate_candidate(
 /// project's settings also hold, which it leaves for the owner to remove.
 fn warn_about_registrations(home: &Path, checkout: &Path, registered: &Registered) {
     let user = Provider::Claude.configuration_file(home);
-    if registered.duplicates > 0 {
-        eprintln!(
-            "babylon: warning: {} held a managed hook entry more than once; {}",
-            user.display(),
-            match registered.duplicates {
-                1 => "1 surplus entry was removed".to_string(),
-                count => format!("{count} surplus entries were removed"),
-            }
-        );
-    }
+    warn_about_duplicates(Provider::Claude, home, registered);
     let roots = Roots { checkout, home };
     for elsewhere in Provider::Claude.registered_elsewhere(home, &project_folders(roots)) {
         eprintln!(
@@ -597,6 +599,21 @@ fn warn_about_registrations(home: &Path, checkout: &Path, registered: &Registere
             elsewhere.events.join(", "),
             user.display(),
             elsewhere.path.display()
+        );
+    }
+}
+
+/// Warns about the surplus copies of a managed hook entry that registering
+/// with `provider` took out of its user-level file.
+fn warn_about_duplicates(provider: Provider, home: &Path, registered: &Registered) {
+    if registered.duplicates > 0 {
+        eprintln!(
+            "babylon: warning: {} held a managed hook entry more than once; {}",
+            provider.hook_entries_file(home).display(),
+            match registered.duplicates {
+                1 => "1 surplus entry was removed".to_string(),
+                count => format!("{count} surplus entries were removed"),
+            }
         );
     }
 }
