@@ -154,7 +154,9 @@ fn ls_and_why_reflect_an_added_project_at_once() {
              project: nodal\n\
              worktree: {h}/SMU/x-men\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/SMU/x-men/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         )
     );
 }
@@ -170,7 +172,9 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
              project: {id}\n\
              worktree: {h}/{worktree}\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/{worktree}/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         )
     };
 
@@ -233,7 +237,9 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
              project: Base\n\
              worktree: {h}/Projects/Base\n\
              worktree kind: main checkout\n\
-             greenfield directory: {h}/Projects/Base\n"
+             repository: {h}/Projects/Base/.git\n\
+             greenfield directory: {h}/Projects/Base\n\
+             claude chain: none\n"
         )
     );
 }
