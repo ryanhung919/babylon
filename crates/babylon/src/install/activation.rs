@@ -655,10 +655,10 @@ mod tests {
         assert_eq!(
             result,
             Err(format!(
-                "the candidate {} failed its self-test on the recorded payload \
-                 `pre-tool-use-bash`: it exited with status 2, where a hook with no objection \
-                 exits with status 0; it wrote `no registry` to standard error; it was not \
-                 activated, and the release that was active before, if any, still is",
+                "the candidate {} failed its self-test as Claude Code's hook, on the recorded \
+                 payload `pre-tool-use-bash`: it exited with status 2, where a hook with no \
+                 objection exits with status 0; it wrote `no registry` to standard error; it was \
+                 not activated, and the release that was active before, if any, still is",
                 file.display()
             ))
         );
@@ -676,11 +676,21 @@ mod tests {
     #[test]
     fn an_upgrade_whose_candidate_fails_its_self_test_leaves_the_current_release_active() {
         let bad = [
-            ("blocks what it should allow", "echo no >&2; exit 2"),
-            ("fails", "exit 1"),
-            ("answers on standard output", "echo '{}'; exit 0"),
-            ("crashes", "kill -SEGV $$"),
-            ("lets a malformed payload through", "exit 0"),
+            (
+                "blocks what it should allow",
+                "echo no >&2; exit 2".to_string(),
+            ),
+            ("fails", "exit 1".to_string()),
+            (
+                "answers on standard output",
+                "echo '{}'; exit 0".to_string(),
+            ),
+            ("crashes", "kill -SEGV $$".to_string()),
+            ("lets a malformed payload through", "exit 0".to_string()),
+            (
+                "fails only as Codex's hook",
+                format!("[ \"$2\" = codex ] && exit 1\n{ANSWERS_AS_A_HOOK_SHOULD}"),
+            ),
         ];
         for (case, body) in bad {
             let (home, checkout) = home();
@@ -690,13 +700,13 @@ mod tests {
             assert!(installed.starts_with("installed babylon "), "{installed}");
             let files = [".local/state/babylon/install.toml", ".claude/settings.json"];
             let before = files.map(|file| fs::read(home.join(file)).expect("read"));
-            let candidate = build(&checkout, body);
+            let candidate = build(&checkout, &body);
 
             let result = install_build(home.path(), &candidate, Options::default());
 
             let problem = result.expect_err(case);
             assert!(
-                problem.contains(" failed its self-test on "),
+                problem.contains(" failed its self-test as "),
                 "{case}: {problem}"
             );
             let active = home.join(&format!("{RELEASES}/{}", good.release()));

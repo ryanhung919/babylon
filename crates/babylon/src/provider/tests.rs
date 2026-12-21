@@ -163,7 +163,7 @@ fn codex_finds_and_changes_nothing_in_a_projects_files() {
 }
 
 #[test]
-fn only_claude_code_has_recorded_payloads_and_a_hook_table_so_far() {
+fn each_provider_has_its_recorded_payloads_a_hook_table_and_its_hook_arguments() {
     let names: Vec<&str> = Provider::Claude
         .fixtures()
         .iter()
@@ -184,12 +184,31 @@ fn only_claude_code_has_recorded_payloads_and_a_hook_table_so_far() {
             "session-start",
         ]
     );
+    let names: Vec<&str> = Provider::Codex
+        .fixtures()
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "pre-tool-use-apply-patch",
+            "pre-tool-use-bash",
+            "pre-tool-use-bash-read",
+            "session-start",
+        ]
+    );
     // Each is the recorded text, not an empty stand-in.
-    for (name, text) in Provider::Claude.fixtures() {
-        assert!(text.contains("\"hook_event_name\""), "{name}");
+    for provider in Provider::ALL {
+        for (name, text) in provider.fixtures() {
+            assert!(text.contains("\"hook_event_name\""), "{name}");
+        }
+        let events: Vec<&str> = provider.hooks().iter().map(|hook| hook.event).collect();
+        assert_eq!(events, ["PreToolUse", "SessionStart"]);
     }
-    assert!(Provider::Codex.fixtures().is_empty());
-    assert!(Provider::Codex.hooks().is_empty());
+    // Claude Code's entries run `babylon hook` alone until #63.
+    assert_eq!(Provider::Claude.hook_arguments(), ["hook"]);
+    assert_eq!(Provider::Codex.hook_arguments(), ["hook", "codex"]);
 }
 
 #[test]

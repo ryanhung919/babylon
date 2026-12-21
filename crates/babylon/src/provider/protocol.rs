@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
-use crate::hook::{Event, HookKind};
+use crate::hook::{Event, HookKind, Tool};
 
 /// One hook registration, a row of a provider's hook table. Every
 /// registration of a provider runs the same command; the event is read
@@ -147,6 +147,25 @@ pub(super) fn tool_input<T: DeserializeOwned>(
 pub(super) fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> Result<T, String> {
     let raw = raw.ok_or_else(|| format!("it has no {name}"))?;
     serde_json::from_str(raw.get()).map_err(|error| format!("its {name} is invalid: {error}"))
+}
+
+/// A tool an adapter has no reading of its own for: an MCP tool, which
+/// every provider names `mcp__<server>__<tool>`, or any other tool. Its
+/// input is not read.
+pub(super) fn mcp_or_other(name: String) -> Tool {
+    match mcp_parts(&name) {
+        Some((server, tool)) => Tool::Mcp {
+            server: server.to_string(),
+            tool: tool.to_string(),
+        },
+        None => Tool::Other { name },
+    }
+}
+
+/// The server and tool an MCP tool's name holds.
+fn mcp_parts(name: &str) -> Option<(&str, &str)> {
+    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
+    (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
 }
 
 /// The exit status a provider reads as "block this operation".

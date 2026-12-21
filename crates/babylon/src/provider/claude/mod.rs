@@ -15,7 +15,7 @@ use std::process::ExitCode;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::protocol::{self, Envelope, Hook, Parsed, field, tool_input};
+use super::protocol::{self, Envelope, Hook, Parsed, field, mcp_or_other, tool_input};
 use crate::hook::{Decision, Event, HookKind, Tool};
 
 mod fixtures;
@@ -24,6 +24,9 @@ pub mod settings;
 pub mod version;
 
 pub use fixtures::RECORDED;
+
+/// The arguments after `babylon` that Claude's managed hook entries run.
+pub const HOOK_ARGUMENTS: &[&str] = &["hook"];
 
 /// The hook table: every hook Babylon registers with Claude, in one place.
 /// A later event is added here and nowhere else in this adapter: the
@@ -143,19 +146,19 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
         "Read" | "Write" | "Edit" => {
             let input: FileInput = tool_input(input, &name)?;
             Tool::File {
-                path: Some(PathBuf::from(input.file_path)),
+                paths: vec![PathBuf::from(input.file_path)],
             }
         }
         "NotebookEdit" => {
             let input: NotebookInput = tool_input(input, &name)?;
             Tool::File {
-                path: Some(PathBuf::from(input.notebook_path)),
+                paths: vec![PathBuf::from(input.notebook_path)],
             }
         }
         "Glob" | "Grep" => {
             let input: SearchInput = tool_input(input, &name)?;
             Tool::File {
-                path: input.path.map(PathBuf::from),
+                paths: input.path.map(PathBuf::from).into_iter().collect(),
             }
         }
         "Bash" => {
@@ -164,21 +167,9 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
                 command: input.command,
             }
         }
-        _ => match mcp_parts(&name) {
-            Some((server, tool)) => Tool::Mcp {
-                server: server.to_string(),
-                tool: tool.to_string(),
-            },
-            None => Tool::Other { name },
-        },
+        _ => mcp_or_other(name),
     };
     Ok(tool)
-}
-
-/// An MCP tool is named `mcp__<server>__<tool>`.
-fn mcp_parts(name: &str) -> Option<(&str, &str)> {
-    let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
-    (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
 }
 
 #[cfg(test)]

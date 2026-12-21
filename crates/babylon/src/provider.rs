@@ -37,9 +37,6 @@ pub enum Provider {
     Codex,
 }
 
-/// What every method gives for Codex's hooks until its adapter is built.
-const NO_CODEX_ADAPTER: &str = "Babylon cannot read Codex's hook payloads yet";
-
 impl Provider {
     /// Every provider, in the order install, uninstall and health take
     /// them.
@@ -64,9 +61,16 @@ impl Provider {
     pub fn hooks(self) -> &'static [Hook] {
         match self {
             Provider::Claude => claude::HOOKS,
-            // None yet: Babylon registers no Codex hook until its adapter is
-            // built.
-            Provider::Codex => &[],
+            Provider::Codex => codex::HOOKS,
+        }
+    }
+
+    /// The arguments after `babylon` that the provider's managed hook
+    /// entries run, which `babylon hook` answers as this provider's.
+    pub fn hook_arguments(self) -> &'static [&'static str] {
+        match self {
+            Provider::Claude => claude::HOOK_ARGUMENTS,
+            Provider::Codex => codex::HOOK_ARGUMENTS,
         }
     }
 
@@ -75,12 +79,7 @@ impl Provider {
     pub fn parse(self, input: &[u8]) -> Parsed {
         match self {
             Provider::Claude => claude::parse(input),
-            // A payload that names no event that can be trusted, so an
-            // enforcement event is blocked rather than let through.
-            Provider::Codex => Parsed::Malformed {
-                kind: None,
-                problem: NO_CODEX_ADAPTER.to_string(),
-            },
+            Provider::Codex => codex::parse(input),
         }
     }
 
@@ -89,9 +88,7 @@ impl Provider {
     pub fn answer(self, decision: &Decision, hook: &Hook) -> ExitCode {
         match self {
             Provider::Claude => claude::answer(decision, hook),
-            // Never reached: no Codex payload is read into an event (see
-            // `parse`), so there is nothing to answer. Closed, if it were.
-            Provider::Codex => protocol::block(NO_CODEX_ADAPTER),
+            Provider::Codex => codex::answer(decision, hook),
         }
     }
 
@@ -163,8 +160,7 @@ impl Provider {
     pub fn fixtures(self) -> &'static [(&'static str, &'static str)] {
         match self {
             Provider::Claude => claude::RECORDED,
-            // None yet: recorded with Codex's adapter.
-            Provider::Codex => &[],
+            Provider::Codex => codex::RECORDED,
         }
     }
 
