@@ -5,9 +5,9 @@
 //! Code's entries held before ADR 0021, still answered as Claude Code's. The provider writes a
 //! payload to standard input, and the event is read from it. Its adapter,
 //! reached only through [`Provider`], turns the payload into Babylon's own
-//! [`Event`], the dispatcher decides scope before any other fallible work,
-//! and the complete response is serialized before anything is written (ADR
-//! 0005, 0011).
+//! [`Event`] (the resolver core's, ADR 0022), the dispatcher decides scope
+//! before any other fallible work, and the complete response is serialized
+//! before anything is written (ADR 0005, 0011).
 //!
 //! What a failure does depends on the event's kind. An enforcement hook
 //! fails closed: it blocks the operation, with a reason for the agent. A
@@ -25,7 +25,8 @@ use std::process::ExitCode;
 use crate::checkout::{self, Located};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
-use crate::provider::{Parsed, Provider};
+use crate::provider::{Parsed, Provider, Reading};
+use crate::resolver::{Decision, Event, EventKind};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,72 +36,6 @@ pub enum HookKind {
     /// Only tracks state or adds a notice, so a failure leaves the agent
     /// working: fails open.
     Lifecycle,
-}
-
-/// Babylon's own event, whatever the provider.
-pub enum Event {
-    /// A tool is about to run in `cwd`, the working directory.
-    ToolUse { cwd: PathBuf, tool: Tool },
-    /// A session started in `cwd`.
-    SessionStart { cwd: PathBuf },
-}
-
-/// The kinds of tool call Babylon tells apart.
-pub enum Tool {
-    /// A tool that reads, writes or searches files or folders: one for
-    /// Claude Code's file tools, every file a patch names for Codex's
-    /// `apply_patch`. Each path is as the tool was given it, possibly
-    /// relative to the working directory; none means the working directory
-    /// itself.
-    File { paths: Vec<PathBuf> },
-    /// A shell command.
-    Bash {
-        #[expect(
-            dead_code,
-            reason = "read by target resolution from path tokens and by command policy"
-        )]
-        command: String,
-    },
-    /// A tool an MCP server provides.
-    Mcp {
-        #[expect(dead_code, reason = "no decision depends on the server yet")]
-        server: String,
-        #[expect(dead_code, reason = "no decision depends on the tool yet")]
-        tool: String,
-    },
-    /// Any other tool.
-    Other {
-        #[expect(dead_code, reason = "no decision depends on the tool yet")]
-        name: String,
-    },
-}
-
-/// Babylon's answer to an event.
-pub enum Decision {
-    /// No objection, and nothing to say.
-    Allow,
-    /// No objection, and one line for the agent: the session-start health
-    /// notice.
-    Notice(String),
-}
-
-impl Event {
-    /// The paths the event touches, which its targets are taken from: the
-    /// working directory, and every path a file tool names, taken from the
-    /// working directory when it is relative.
-    fn touched_paths(&self) -> Vec<PathBuf> {
-        match self {
-            Event::ToolUse { cwd, tool } => {
-                let mut touched = vec![cwd.clone()];
-                if let Tool::File { paths } = tool {
-                    // `join` keeps an absolute path as it is.
-                    touched.extend(paths.iter().map(|path| cwd.join(path)));
-                }
-                touched
-            }
-            Event::SessionStart { cwd } => vec![cwd.clone()],
-        }
-    }
 }
 
 /// Runs `babylon hook` with the arguments after `hook`, and returns the exit
@@ -123,9 +58,9 @@ pub fn main(args: &[OsString]) -> ExitCode {
             &format!("cannot read the hook payload from standard input: {error}"),
         );
     }
-    let (event, hook) = match provider.parse(&input) {
-        Parsed::Event { event, hook } => (event, hook),
-        Parsed::Unregistered => return provider.silent(),
+    let (event, reading) = match provider.parse(&input) {
+        Parsed::Event { event, reading } => (event, reading),
+        Parsed::Unread => return provider.silent(),
         Parsed::Malformed { kind, problem } => {
             return fail(
                 provider,
@@ -145,15 +80,15 @@ pub fn main(args: &[OsString]) -> ExitCode {
         // Every tool call in every directory is blocked now, so a session
         // start says so, wherever it is: silence would only withhold why.
         // It still lets the session start.
-        Err(problem) if matches!(event, Event::SessionStart { .. }) => {
+        Err(problem) if matches!(event.kind, EventKind::SessionStarted { .. }) => {
             let home = crate::home().ok();
             let notice = health::broken_notice(&problem, home.as_deref());
-            return provider.answer(&Decision::Notice(notice), hook);
+            return answer(provider, &Decision::Notice(notice), &event, reading);
         }
         Err(problem) => {
             return fail(
                 provider,
-                Some(hook.kind),
+                Some(reading.kind),
                 &format!("cannot tell whether this operation is in a project: {problem}"),
             );
         }
@@ -162,7 +97,21 @@ pub fn main(args: &[OsString]) -> ExitCode {
         return provider.silent();
     }
 
-    provider.answer(&decide(&event, installation), hook)
+    let decision = decide(&event, installation);
+    answer(provider, &decision, &event, reading)
+}
+
+/// Ends the hook with `decision` on `event`, read by `reading`. A decision
+/// the event cannot carry is a failure, as any other (ADR 0022).
+fn answer(provider: Provider, decision: &Decision, event: &Event, reading: &Reading) -> ExitCode {
+    match provider.answer(decision, event.kind.class(), reading) {
+        Ok(exit) => exit,
+        Err(problem) => fail(
+            provider,
+            Some(reading.kind),
+            &format!("cannot write its answer: {problem}"),
+        ),
+    }
 }
 
 /// The provider the arguments after `hook` name. Every managed command
@@ -269,8 +218,8 @@ fn in_scope(event: &Event, resolver: &Resolver) -> bool {
 /// one line, what is wrong with Babylon, if anything: only the checks cheap
 /// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
 fn decide(event: &Event, installation: Installation) -> Decision {
-    match event {
-        Event::SessionStart { .. } => {
+    match event.kind {
+        EventKind::SessionStarted { .. } => {
             let context = health::hook_context(
                 installation.home,
                 installation.installed,
@@ -281,7 +230,7 @@ fn decide(event: &Event, installation: Installation) -> Decision {
                 None => Decision::Allow,
             }
         }
-        Event::ToolUse { .. } => Decision::Allow,
+        _ => Decision::Allow,
     }
 }
 
@@ -294,41 +243,5 @@ fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> ExitCode {
         Some(HookKind::Enforcement) | None => provider.block(&format!(
             "Babylon blocked this operation because its hook failed: {problem}"
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A tool that names several files, as a patch does, touches each of
-    /// them as well as the working directory: a relative one taken from
-    /// it, an absolute one as it is. Scope is decided over all of them.
-    #[test]
-    fn every_file_a_tool_names_is_touched() {
-        let event = Event::ToolUse {
-            cwd: PathBuf::from("/outside"),
-            tool: Tool::File {
-                paths: ["notes.txt", "/projects/a/b.rs", "../c.txt"]
-                    .map(PathBuf::from)
-                    .to_vec(),
-            },
-        };
-        assert_eq!(
-            event.touched_paths(),
-            [
-                "/outside",
-                "/outside/notes.txt",
-                "/projects/a/b.rs",
-                "/outside/../c.txt"
-            ]
-            .map(PathBuf::from)
-        );
-
-        let search = Event::ToolUse {
-            cwd: PathBuf::from("/outside"),
-            tool: Tool::File { paths: Vec::new() },
-        };
-        assert_eq!(search.touched_paths(), [PathBuf::from("/outside")]);
     }
 }

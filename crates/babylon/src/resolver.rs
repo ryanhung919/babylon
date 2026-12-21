@@ -1,0 +1,22 @@
+//! The resolver core (ADR 0022): what Babylon decides, written once for
+//! every provider.
+//!
+//! The core decides from three inputs: Babylon's own events, the
+//! capabilities an adapter declares, and the adapter's description of its
+//! provider's discovery dialect. It never knows which provider an event
+//! came from. Nothing under this module names a provider or its adapter,
+//! even in a comment, and `just lint` fails on a line that does
+//! (`scripts/check-provider-boundary.sh`).
+
+mod capability;
+mod decision;
+mod dialect;
+mod event;
+
+pub use capability::{Capabilities, Limit, Unit};
+pub use decision::{Decision, DecisionClass};
+pub use dialect::{
+    Budget, Dialect, Exclusion, Group, Held, Imports, NativeHeld, OverBudget, Root, Rules, Take,
+    When,
+};
+pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool};

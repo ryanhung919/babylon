@@ -9,8 +9,11 @@
 //! blocks by itself. A response is serialized whole before its first byte
 //! is written.
 //!
-//! An adapter brings the rest: its hook table, how its tool names and
-//! inputs become Babylon's tools, and the response it writes.
+//! An adapter brings the rest: its hook table (what install registers),
+//! its reading table (how each provider event becomes Babylon's own
+//! event), how its tool names and inputs become Babylon's tools, and the
+//! response it writes. The two tables are separate, so an adapter can read
+//! an event it does not register (ADR 0022).
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -20,11 +23,14 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
-use crate::hook::{Event, HookKind, Tool};
+use crate::hook::HookKind;
+use crate::resolver::{
+    Agent, Capabilities, Decision, Event, EventClass, EventKind, StartSource, Tool,
+};
 
-/// One hook registration, a row of a provider's hook table. Every
-/// registration of a provider runs the same command; the event is read
-/// from the payload.
+/// One hook registration, a row of a provider's hook table: what install
+/// writes. Every registration of a provider runs the same command; the
+/// event is read from the payload.
 pub struct Hook {
     /// The provider's name for the event.
     pub event: &'static str,
@@ -39,19 +45,32 @@ pub struct Hook {
     /// How long the provider waits before treating the hook as failed.
     /// `None` keeps the provider's default.
     pub timeout_seconds: Option<u32>,
-    /// Builds Babylon's event from the payload, given its working
-    /// directory, already read.
-    pub(super) read: fn(PathBuf, &Envelope) -> Result<Event, String>,
+}
+
+/// How one provider event is read, a row of an adapter's reading table.
+/// Its answer names the same event.
+pub struct Reading {
+    /// The provider's name for the event, its `hook_event_name`.
+    pub event: &'static str,
+    /// Whether a failure on this event blocks the operation (ADR 0005).
+    /// A registered event's row has its registration's kind.
+    pub kind: HookKind,
+    /// Builds the kind of Babylon's event from the payload. The agent and
+    /// the working directory every event has are already read.
+    pub(super) read: fn(&Envelope) -> Result<EventKind, String>,
 }
 
 /// What a payload turned out to be.
 pub enum Parsed {
-    /// An event in the hook table, fully read, with its row.
-    Event { event: Event, hook: &'static Hook },
-    /// A readable payload for an event Babylon does not register. A
+    /// An event in the reading table, fully read, with its row.
+    Event {
+        event: Event,
+        reading: &'static Reading,
+    },
+    /// A readable payload for an event the adapter does not read. A
     /// provider only sends one if its configuration holds a registration the
-    /// table no longer has, so it is ignored.
-    Unregistered,
+    /// hook table no longer has, so it is ignored.
+    Unread,
     /// A payload that could not be read. `kind` is the event's kind when the
     /// payload still said which event it was, and `None` when it did not.
     Malformed {
@@ -60,11 +79,11 @@ pub enum Parsed {
     },
 }
 
-/// The fields every event shares, plus `PreToolUse`'s two. Each is kept as
-/// the raw JSON text it was sent as (borrowed from the input, not copied),
-/// so that a field of the wrong type does not hide which event this is, and
-/// a large `tool_input` (a `Write` of a big file) is never copied. Other
-/// fields are skipped.
+/// The fields events share, plus those of the events read so far. Each is
+/// kept as the raw JSON text it was sent as (borrowed from the input, not
+/// copied), so that a field of the wrong type does not hide which event
+/// this is, and a large `tool_input` (a `Write` of a big file) is never
+/// copied. Other fields are skipped.
 #[derive(Deserialize)]
 pub(super) struct Envelope<'a> {
     #[serde(borrow)]
@@ -72,15 +91,21 @@ pub(super) struct Envelope<'a> {
     #[serde(borrow)]
     cwd: Option<&'a RawValue>,
     #[serde(borrow)]
+    session_id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    agent_id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pub(super) source: Option<&'a RawValue>,
+    #[serde(borrow)]
     pub(super) tool_name: Option<&'a RawValue>,
     #[serde(borrow)]
     pub(super) tool_input: Option<&'a RawValue>,
 }
 
 /// Reads a hook payload, the complete standard input the provider gave the
-/// hook, against the provider's hook `table`. Never panics, whatever the
-/// input.
-pub(super) fn parse(input: &[u8], table: &'static [Hook]) -> Parsed {
+/// hook, against the adapter's reading table `readings`. The event's agent
+/// is in the adapter's `namespace`. Never panics, whatever the input.
+pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [Reading]) -> Parsed {
     // Serde would also read the envelope from a JSON array, taking its
     // items as the fields in order. A payload is always an object.
     let first = input.iter().find(|byte| !b" \t\n\r".contains(byte));
@@ -108,27 +133,71 @@ pub(super) fn parse(input: &[u8], table: &'static [Hook]) -> Parsed {
             };
         }
     };
-    let Some(hook) = table.iter().find(|hook| hook.event == name) else {
-        return Parsed::Unregistered;
+    let Some(reading) = readings.iter().find(|reading| reading.event == name) else {
+        return Parsed::Unread;
     };
-    match event(hook, &envelope) {
-        Ok(event) => Parsed::Event { event, hook },
+    match event(reading, namespace, &envelope) {
+        Ok(event) => Parsed::Event { event, reading },
         Err(problem) => Parsed::Malformed {
-            kind: Some(hook.kind),
+            kind: Some(reading.kind),
             problem,
         },
     }
 }
 
-/// Builds `hook`'s event from the payload's fields: the working directory
-/// every event has, then what the row reads.
-fn event(hook: &Hook, envelope: &Envelope) -> Result<Event, String> {
+/// Builds `reading`'s event from the payload's fields: the agent and the
+/// working directory every event has, then what the row reads.
+fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Result<Event, String> {
     let cwd: String = field(envelope.cwd, "cwd")?;
     let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
         return Err(format!("cwd `{}` is not an absolute path", cwd.display()));
     }
-    (hook.read)(cwd, envelope)
+    let agent = Agent {
+        namespace,
+        // Optional until per-agent state needs it (#27, ADR 0022).
+        session: optional_field(envelope.session_id, "session_id")?,
+        agent: optional_field(envelope.agent_id, "agent_id")?,
+    };
+    let kind = (reading.read)(envelope)?;
+    Ok(Event { agent, cwd, kind })
+}
+
+/// Reads a session start: how it started, from `source`, which both
+/// providers spell the same way. A missing source, or one Babylon does not
+/// know, is read as unknown, so a provider adding a way to start does not
+/// stop its sessions' notices.
+pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> {
+    let source: Option<String> = optional_field(envelope.source, "source")?;
+    let source = match source.as_deref() {
+        Some("startup") => Some(StartSource::Startup),
+        Some("resume") => Some(StartSource::Resume),
+        Some("clear") => Some(StartSource::Clear),
+        Some("compact") => Some(StartSource::Compact),
+        Some("fork") => Some(StartSource::Fork),
+        _ => None,
+    };
+    Ok(EventKind::SessionStarted { source })
+}
+
+/// Refuses `decision` on an event of class `event` when the adapter's
+/// `capabilities` say that event cannot carry it. The core never asks for
+/// one; if it did, the hook fails as any hook failure does (ADR 0022).
+pub(super) fn check_carried(
+    capabilities: &Capabilities,
+    event: EventClass,
+    decision: &Decision,
+) -> Result<(), String> {
+    let class = decision.class();
+    if capabilities.can_carry(event, class) {
+        Ok(())
+    } else {
+        Err(format!(
+            "it was asked to answer {} with {}, which that event cannot carry",
+            event.name(),
+            class.name()
+        ))
+    }
 }
 
 /// Reads a tool's `tool_input` as `T`. Fields `T` does not name are
@@ -147,6 +216,15 @@ pub(super) fn tool_input<T: DeserializeOwned>(
 pub(super) fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> Result<T, String> {
     let raw = raw.ok_or_else(|| format!("it has no {name}"))?;
     serde_json::from_str(raw.get()).map_err(|error| format!("its {name} is invalid: {error}"))
+}
+
+/// Reads one top-level field that may be missing as `T`. A missing field
+/// and a `null` are both `None`; a field of the wrong type is an error.
+fn optional_field<T: DeserializeOwned>(
+    raw: Option<&RawValue>,
+    name: &str,
+) -> Result<Option<T>, String> {
+    raw.map(|raw| field(Some(raw), name)).transpose()
 }
 
 /// A tool an adapter has no reading of its own for: an MCP tool, which

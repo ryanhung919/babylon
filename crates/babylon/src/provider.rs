@@ -16,12 +16,14 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 use crate::health::{Context, Problem};
-use crate::hook::Decision;
+use crate::resolver::{Capabilities, Decision, Dialect, EventClass};
 use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 use crate::upkeep::record::HooksAsked;
 
 mod claude;
 mod codex;
+#[cfg(test)]
+mod declarations;
 mod hook_entries;
 mod protocol;
 mod registration;
@@ -29,7 +31,7 @@ mod registration;
 mod tests;
 mod version;
 
-pub use protocol::{Hook, Parsed};
+pub use protocol::{Hook, Parsed, Reading};
 pub use registration::{Elsewhere, OtherForm, Registered, Unregistered};
 
 /// A coding agent Babylon works with.
@@ -46,11 +48,12 @@ impl Provider {
     /// them.
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
-    /// The provider's name on the command line, as in `babylon hook codex`.
+    /// The provider's name on the command line, as in `babylon hook codex`,
+    /// and the namespace of its agents in Babylon's own events.
     pub fn name(self) -> &'static str {
         match self {
-            Provider::Claude => "claude",
-            Provider::Codex => "codex",
+            Provider::Claude => claude::NAMESPACE,
+            Provider::Codex => codex::NAMESPACE,
         }
     }
 
@@ -100,12 +103,41 @@ impl Provider {
         }
     }
 
-    /// Ends the hook with `decision` for the event `hook` registers, in the
-    /// provider's response format.
-    pub fn answer(self, decision: &Decision, hook: &Hook) -> ExitCode {
+    /// Ends the hook with `decision` on an event of class `event`, read by
+    /// `reading`, in the provider's response format. An error, with nothing
+    /// written, when the provider's capabilities say the event cannot carry
+    /// that decision.
+    pub fn answer(
+        self,
+        decision: &Decision,
+        event: EventClass,
+        reading: &Reading,
+    ) -> Result<ExitCode, String> {
         match self {
-            Provider::Claude => claude::answer(decision, hook),
-            Provider::Codex => codex::answer(decision, hook),
+            Provider::Claude => claude::answer(decision, event, reading),
+            Provider::Codex => codex::answer(decision, event, reading),
+        }
+    }
+
+    /// What the provider's hooks can do, for the resolver core (ADR 0022).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the resolver's tickets (#25-#35) read it")
+    )]
+    pub fn capabilities(self) -> &'static Capabilities {
+        match self {
+            Provider::Claude => &claude::CAPABILITIES,
+            Provider::Codex => &codex::CAPABILITIES,
+        }
+    }
+
+    /// Which instruction files the provider loads by itself, as its
+    /// defaults, for the resolver core (ADR 0022).
+    #[cfg_attr(not(test), expect(dead_code, reason = "discovery (#25, #26) reads it"))]
+    pub fn dialect(self) -> &'static Dialect {
+        match self {
+            Provider::Claude => &claude::DIALECT,
+            Provider::Codex => &codex::DIALECT,
         }
     }
 
