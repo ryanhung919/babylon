@@ -108,10 +108,10 @@ pub const DIALECT: Dialect = Dialect {
             when: When::NoEarlierGroupInChain,
         },
     ],
-    // ADR 0007, Discovery dialects, "Target hierarchy, not session
-    // directory": the walk goes up from the target, through every ancestor
-    // within its repository; "User and managed scope": nothing above it,
-    // such as `~/.claude/CLAUDE.md`, is part of a chain.
+    // The glossary's Instruction chain: the versions that apply to a
+    // target "inside one worktree"; ADR 0022's dialect table, Root: every
+    // ancestor within the repository. So nothing above the worktree, such
+    // as `~/.claude/CLAUDE.md`, is part of a chain.
     root: Root::Repository,
     // ADR 0022, Dialect as data; ADR 0007: `@` imports.
     imports: Some(Imports::At),
