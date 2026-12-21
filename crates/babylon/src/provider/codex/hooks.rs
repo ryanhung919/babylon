@@ -319,6 +319,17 @@ mod tests {
             files(r"*** Begin Patch\n*** Add File:  spaced.txt\n+x\n*** End Patch"),
             [PathBuf::from(" spaced.txt")]
         );
+        // A change ends at the next file that is added or deleted, so an
+        // indented marker after one names a file again.
+        assert_eq!(
+            files(concat!(
+                r"*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y\n",
+                r"*** Delete File: b.txt\n  *** Add File: c.txt\n+x\n",
+                r"*** Update File: d.txt\n@@\n-x\n+y\n",
+                r"*** Add File: e.txt\n+x\n  *** Delete File: f.txt\n*** End Patch"
+            )),
+            ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"].map(PathBuf::from)
+        );
         // A patch naming no file touches only the working directory.
         assert_eq!(files(r"*** Begin Patch\n*** End Patch"), [] as [PathBuf; 0]);
     }
