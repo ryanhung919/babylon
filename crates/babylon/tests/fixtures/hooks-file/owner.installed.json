@@ -1,0 +1,72 @@
+{
+  "description": "Sounds, and the terminal's own hooks",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "afplay /System/Library/Sounds/Tink.aiff",
+            "async": true
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Applications/Terminal Manager.app/Contents/Resources/bin/agent-hook' codex pre-tool-use",
+            "timeout": 10,
+            "statusMessage": "Telling the terminal about the call"
+          }
+        ]
+      },
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook codex",
+            "timeout": 5,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "afplay /System/Library/Sounds/Glass.aiff" }] },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Applications/Terminal Manager.app/Contents/Resources/bin/agent-hook' codex stop",
+            "statusMessage": "Telling the terminal the turn ended"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "'/Applications/Terminal Manager.app/Contents/Resources/bin/agent-hook' codex session-start",
+            "statusMessage": "Telling the terminal about the session"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

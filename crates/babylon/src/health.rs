@@ -5,8 +5,9 @@
 //! that do must stay within the hook's performance budget (ADR 0017): they
 //! read a few small files and look at a few symlinks, and never start a
 //! program or walk a folder. The others (missing tools and the settings of
-//! every project) are `doctor`'s alone. The Claude Code version check runs
-//! in both, and starts `claude --version` only for `doctor`.
+//! every project) are `doctor`'s alone. Two checks run in both and start a
+//! program only for `doctor`: the Claude Code version check (`claude
+//! --version`) and the check on Codex's hook entries (`codex app-server`).
 //!
 //! A failing check gives one or more problems, each with its fix: a
 //! command an agent can run without being asked anything, or a plain
@@ -29,7 +30,7 @@ mod upkeep_job;
 
 /// The command that shows the detail, named in the session-start notice. It
 /// runs the stable symlink, which needs nothing on `PATH`.
-const DOCTOR: &str = "~/.local/bin/babylon doctor";
+pub(crate) const DOCTOR: &str = "~/.local/bin/babylon doctor";
 
 /// The tools working on Babylon needs, besides Claude Code: the ones `just
 /// setup` installs, and the two it needs already there. `just setup` also
@@ -73,6 +74,10 @@ pub struct Context {
     /// Whether a check may start a program: for `doctor`, not for the
     /// `SessionStart` hook.
     pub starts_programs: bool,
+    /// The folder `CODEX_HOME` names, for `doctor`: Codex started with it
+    /// reads its configuration there, so the Codex checks look there too.
+    /// Always `None` for the `SessionStart` hook, which never reads it.
+    pub codex_home: Option<PathBuf>,
 }
 
 /// Which registry the hooks would read, as `doctor` reports it.
@@ -127,6 +132,11 @@ pub const CHECKS: &[Check] = &[
         name: "claude-hooks",
         at_session_start: true,
         run: |context| Provider::Claude.hook_problems(context),
+    },
+    Check {
+        name: "codex-hooks",
+        at_session_start: true,
+        run: |context| Provider::Codex.hook_problems(context),
     },
     Check {
         name: "claude-statusline",
@@ -205,8 +215,12 @@ pub fn run(context: &Context, which: Checks) -> Vec<Outcome> {
 
 /// The context for `babylon doctor`. `dev_override` is the development
 /// override's value: it names the checkout when there is no install
-/// record, as for `ls`.
-pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
+/// record, as for `ls`. `codex_home` is the folder `CODEX_HOME` names.
+pub fn doctor_context(
+    home: PathBuf,
+    dev_override: Option<&Path>,
+    codex_home: Option<PathBuf>,
+) -> Context {
     let installed = checkout::locate_installation(&home);
     let not_installed = checkout::record_missing(&home);
     let checkout = match &installed {
@@ -244,6 +258,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
         checkout,
         registry,
         starts_programs: true,
+        codex_home,
     }
 }
 
@@ -262,6 +277,7 @@ pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Conte
         not_installed: false,
         registry: RegistryState::of(source),
         starts_programs: false,
+        codex_home: None,
     }
 }
 
@@ -372,13 +388,13 @@ pub(crate) fn install_fix(context: &Context) -> String {
     }
 }
 
-/// The configuration file of a provider that holds a managed hook entry,
+/// The file of a provider that holds a managed hook entry,
 /// if any does: only then does a broken registry block tool calls.
 fn hooks_registered_in(context: &Context) -> Option<PathBuf> {
     Provider::ALL
         .into_iter()
         .find(|provider| provider.hooks_registered(&context.home))
-        .map(|provider| provider.configuration_file(&context.home))
+        .map(|provider| provider.hook_entries_file(&context.home))
 }
 
 /// No project's own settings hold a managed hook entry as well. Reads the
@@ -650,6 +666,7 @@ mod tests {
                 "install-record",
                 "symlinks",
                 "claude-hooks",
+                "codex-hooks",
                 "registry",
                 "installed-build",
                 "claude-code-version",

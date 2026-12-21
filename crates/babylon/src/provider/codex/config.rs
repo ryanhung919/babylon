@@ -111,7 +111,7 @@ fn wanted_selection() -> Value {
     Value::Table(selection)
 }
 
-fn parse(text: &str) -> Result<Table, String> {
+pub(super) fn parse(text: &str) -> Result<Table, String> {
     text.parse::<Table>().map_err(|error| {
         format!(
             "it is not valid TOML ({})",

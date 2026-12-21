@@ -57,6 +57,7 @@ fn the_check_on_claude_codes_hook_entries_is_named_for_it_in_text_and_json() {
             "install-record",
             "symlinks",
             "claude-hooks",
+            "codex-hooks",
             "claude-statusline",
             "codex-statusline",
             "registry",

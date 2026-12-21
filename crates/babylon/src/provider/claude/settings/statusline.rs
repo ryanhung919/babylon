@@ -23,9 +23,8 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::STEP_LIMIT;
-use super::text::{LOST, as_value, render};
 use crate::json_edit::{self, Member, Span};
+use crate::provider::hook_entries::{LOST, STEP_LIMIT, as_value, render};
 use crate::statusline_slot::{OnInstall, OnUninstall, Planned, Slot, on_install, on_uninstall};
 
 /// The managed statusline command: what Claude Code runs for each render,

@@ -16,6 +16,7 @@ mod basics;
 mod codex;
 mod codex_concurrency;
 mod codex_failures;
+mod codex_hooks;
 mod concurrency;
 mod damage;
 mod identity;
@@ -73,8 +74,8 @@ while ~/.local/bin/babylon can start; if it cannot, see \"Recovering from a brok
 the README\n";
 
 /// What install prints on a machine without Codex, written by hand.
-const NO_CODEX: &str =
-    "Codex is not installed (there is no ~/.codex), so its statusline was not registered\n";
+const NO_CODEX: &str = "Codex is not installed (there is no ~/.codex), so Babylon's hooks and \
+statusline were not registered with it\n";
 
 /// What rollback prints after its result, written by hand.
 const STILL_BLOCKED: &str = "if Babylon still blocks your agent's tools, remove its managed hook entries with:\n  \

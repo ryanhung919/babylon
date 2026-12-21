@@ -335,9 +335,9 @@ fn a_codex_folder_that_cannot_be_written_to_stops_install_before_its_first_chang
             &machine,
             || machine.install(),
             &format!(
-                "babylon: cannot change the Codex configuration {}: nothing can be written in \
+                "babylon: cannot change the Codex hooks file {}: nothing can be written in \
                  the folder {}: Permission denied (os error 13)\n",
-                machine.home.join(CONFIG).display(),
+                machine.home.join(".codex/hooks.json").display(),
                 folder.display()
             ),
         );

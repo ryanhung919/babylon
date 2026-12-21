@@ -21,6 +21,19 @@
 #     on one line or spread over several
 # Comments are checked like code: prose names the folder, provider/name/.
 #
+# What it does not catch, because it reads lines and not meaning:
+#   - a module reached under another name:  use provider::name as other;
+#     then other::item, where only the first line is reported
+#   - an item re-exported from provider.rs:  pub use name::Item; there,
+#     then provider::Item anywhere, which names no module at all
+# The private modules are what stops those. An alias needs the path it
+# renames, which the compiler refuses outside provider.rs, and a re-export
+# is a line in provider.rs, the one file where the boundary is decided and
+# reviewed.
+#
+# A folder under provider/ that the providers share (hook_entries) is read
+# as one more module name. Nothing outside provider/ may name it either.
+#
 # Written for the bash 3.2 and awk macOS ship.
 set -euo pipefail
 

@@ -72,6 +72,15 @@ Seen live, with a hook whose entry is trusted:
 - Codex itself reports each entry's key, hash and status (`untrusted`, `trusted`, `modified`, `managed`) without calling a model: `codex app-server` over standard input and output, `initialize`, `initialized`, then `hooks/list` with `{"cwds": [<folder>]}`.
 - `--dangerously-bypass-hook-trust` runs untrusted entries for one invocation.
 
+### What Babylon does about trust
+
+- `babylon install` writes its two entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says the owner must approve it in Codex ("Trust all and continue" when Codex next starts) and that Codex runs unguarded until then.
+- The `codex-hooks` health check reads the two files, at session start in every provider's session and in `babylon doctor`. It fails for a managed hook entry that is missing, repeated or written another way, a `hooks.json` that cannot be read or has a top-level key Codex drops the file for, an entry with no trust record at its position or with `enabled = false`, and `[features] hooks = false`. It computes no hash, so a record left at the position of an entry that has since changed passes.
+- `babylon doctor` then asks Codex itself, once the files give nothing to report: it starts `codex app-server` with `CODEX_HOME` naming `~/.codex`, in that folder, sends `initialize` (id 1), waits for the answer, sends `initialized` and `hooks/list` with `{"cwds": ["<the folder>"]}` (id 2), and reads `result.data[0].hooks[]`. Of each entry whose `command` is exactly Babylon's managed command it reads `eventName` (`preToolUse`, `sessionStart`), `trustStatus`, `enabled` and `sourcePath`. The check fails for an event of the hook table with no such entry, and for any such entry that is not `trusted` or not enabled, which is how `modified` is caught. Lines that are not the answer (notifications, requests to the client) are passed over.
+- With `CODEX_HOME` naming another folder, `doctor` asks again with that folder, after `~/.codex` passed. Babylon never writes there.
+- One deadline of 10 seconds covers the exchange with one `codex app-server`, at most 1 MiB of what it prints is read, and it is killed and waited for whatever happens. A `codex` that is not on `PATH`, cannot be started, ends early, answers with an error or in another shape, or runs out of either limit is one problem that starts "could not ask Codex".
+- Session start never starts `codex`. Upkeep does not ask Codex yet, though ADR 0021 says it will.
+
 ### Orca
 
 Read from Orca 1.4.316's files; no Orca session was started for it.
@@ -89,3 +98,5 @@ cd <folder> && CODEX_HOME=<scratch home> codex exec --skip-git-repo-check -s wor
 - The scratch home's `auth.json` is a symlink to the real one. A copy would hold a refresh token that, once used, signs the real one out.
 - `model_reasoning_effort = "low"` in the scratch `config.toml` keeps a session cheap.
 - What `codex exec` prints when signed out, offline or at a usage limit was not seen.
+
+A trust record is keyed by position, so taking a group out of an event's list moves every group after it up one place and Codex asks for those entries' approval again. Babylon's group is written last so that install moves nothing; uninstall, or the repair of a duplicate, moves only what another program added after it.

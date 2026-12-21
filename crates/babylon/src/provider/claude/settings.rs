@@ -1,51 +1,37 @@
 //! Babylon's managed hook entries and its statusline in Claude Code's
 //! settings (ADR 0008).
 //!
-//! Claude Code keeps hooks in a settings file as
-//! `hooks -> <event name> -> [group] -> hooks -> [handler]`: each event has
-//! a list of groups, a group has an optional `matcher` and a list of
-//! handlers, and a handler says what to run. Babylon registers one handler
-//! per row of the hook table, in a group of its own.
-//!
-//! A handler is Babylon's only if its `command` is exactly the managed
-//! command string, or exactly the one an older release wrote
-//! ([`FORMER_COMMAND`]). Nothing else marks it, so nothing else is ever
-//! added, changed or removed here. The statusline is the `statusLine` setting of
-//! the user-level file, which has rules of its own (see `statusline`).
-//!
-//! The file is edited as text ([`crate::json_edit`]), one small splice at a
-//! time, so every byte outside Babylon's entries stays as it was. Before
-//! anything is written the result is checked a second, independent way: it
-//! is parsed, and with Babylon's entries taken out of both it must equal
-//! the original. If the text surgery ever misjudged a file, the file is
-//! left alone.
+//! Claude Code keeps hooks in a settings file, in the `hooks` object Codex's
+//! hooks file also has. Finding Babylon's entries there, and the
+//! text-preserving edit that adds, repairs and removes them, are written
+//! once for both ([`hook_entries`]). This module says what is Claude
+//! Code's own: where its settings are, which command strings make a handler
+//! Babylon's ([`MANAGED_COMMAND`], [`FORMER_COMMAND`]), the project files it
+//! also reads, and the statusline, the `statusLine` setting of the
+//! user-level file, which has rules of its own (see `statusline`) and goes
+//! in the same rewrite as the hook entries.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::registration::{Elsewhere, Registered, Unregistered};
+use super::super::hook_entries::{
+    self, Entries, Finding, Owned, handlers, is_other_form, plan_register, plan_unregister,
+    read_json, whole,
+};
+use super::super::registration::{Elsewhere, OtherForm, Registered, Unregistered};
 use super::HOOKS;
-use crate::files::{self, Updated, when_whole};
+use crate::files;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, StatuslineSlot};
 
-mod inspect;
 mod statusline;
-mod text;
-
-pub use inspect::{Finding, inspect_elsewhere, inspect_user, other_forms};
-use text::{as_value, plan_register, plan_unregister, wanted_group};
 
 /// The user-level settings file's path inside the home directory.
 const USER_SETTINGS: &str = ".claude/settings.json";
 
 /// The settings files Claude Code also reads in a project folder.
 const PROJECT_SETTINGS: [&str; 2] = [".claude/settings.json", ".claude/settings.local.json"];
-
-/// More splices than any real file needs; reaching it means the planner is
-/// going round in circles, and the file is left alone.
-const STEP_LIMIT: usize = 200;
 
 /// The user-level settings file.
 pub fn user_settings(home: &Path) -> PathBuf {
@@ -76,190 +62,23 @@ pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook claude";
 /// start of a longer command (ADR 0008).
 pub const FORMER_COMMAND: &str = "~/.local/bin/babylon hook";
 
-/// Which handlers in a settings file are Babylon's (ADR 0008): those whose
-/// command is exactly one of these strings.
-pub(super) struct Owned {
-    /// The managed command string: what install writes.
-    pub(super) command: &'static str,
-    /// The exact strings older releases wrote. A handler holding one is
-    /// Babylon's, and is never what install leaves behind.
-    pub(super) former: &'static [&'static str],
-}
-
-/// The handlers that are Babylon's in Claude Code's settings.
-const OWNED: Owned = Owned {
-    command: MANAGED_COMMAND,
-    former: &[FORMER_COMMAND],
+/// Babylon's managed hook entries in Claude Code's settings: one for each
+/// row of its hook table, and the command strings that make a handler
+/// Babylon's.
+pub(super) const ENTRIES: Entries = Entries {
+    hooks: HOOKS,
+    owned: Owned {
+        command: MANAGED_COMMAND,
+        former: &[FORMER_COMMAND],
+    },
+    file: "the Claude Code settings",
 };
-
-impl Owned {
-    /// Whether a handler that runs `command` is Babylon's.
-    fn owns(&self, command: &str) -> bool {
-        command == self.command || self.former.contains(&command)
-    }
-
-    /// Whether `handler` is Babylon's: an object whose `command` is
-    /// exactly one of the owned strings.
-    fn owns_handler(&self, handler: &Value) -> bool {
-        handler
-            .get("command")
-            .and_then(Value::as_str)
-            .is_some_and(|command| self.owns(command))
-    }
-}
-
-/// The text a missing settings file is treated as.
-const EMPTY: &str = "{}\n";
-
-/// Checks that what was read from a settings file is a whole JSON text, and
-/// returns the text to start from. `None` is no file at all, which starts
-/// as `{}`.
-///
-/// A file that exists and is empty, blank or not JSON is never taken for
-/// "no settings": a program that writes the file in place empties it first,
-/// so that is how the file looks for a moment while the owner's settings
-/// are on their way back into it. The error says what was found;
-/// [`when_whole`] decides how long to wait for better.
-fn whole(bytes: Option<&[u8]>) -> Result<&str, String> {
-    let Some(bytes) = bytes else {
-        return Ok(EMPTY);
-    };
-    // A write cut off in the middle of a character is not UTF-8.
-    let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
-    if text.trim().is_empty() {
-        return Err("it is empty (if it is meant to be, put `{}` in it)".to_string());
-    }
-    serde_json::from_str::<Value>(text)
-        .map_err(|error| format!("it is not valid JSON ({error})"))?;
-    Ok(text)
-}
-
-/// A handler that has a command, found in parsed settings, with the event
-/// and group it stands in.
-struct FoundHandler<'a> {
-    event: &'a str,
-    group: &'a Value,
-    handler: &'a Value,
-    command: &'a str,
-}
-
-impl FoundHandler<'_> {
-    /// Whether this handler is written as `wanted`, a managed hook entry's
-    /// group, says: the same matcher and the same handler, and, alone in
-    /// its group, the whole group is Babylon's and must equal `wanted`.
-    fn is_written_as(&self, wanted: &Value) -> bool {
-        let alone = self
-            .group
-            .get("hooks")
-            .and_then(Value::as_array)
-            .is_some_and(|handlers| handlers.len() == 1);
-        self.group.get("matcher") == wanted.get("matcher")
-            && Some(self.handler) == wanted.get("hooks").and_then(|hooks| hooks.get(0))
-            && (!alone || self.group == wanted)
-    }
-}
-
-/// Every handler in parsed settings that has a command, in the order
-/// written.
-fn handlers(settings: &Value) -> Vec<FoundHandler<'_>> {
-    let mut found = Vec::new();
-    let events = settings.get("hooks").and_then(Value::as_object);
-    for (event, groups) in events.into_iter().flatten() {
-        for group in groups.as_array().into_iter().flatten() {
-            let handlers = group.get("hooks").and_then(Value::as_array);
-            for handler in handlers.into_iter().flatten() {
-                if let Some(command) = handler.get("command").and_then(Value::as_str) {
-                    found.push(FoundHandler {
-                        event,
-                        group,
-                        handler,
-                        command,
-                    });
-                }
-            }
-        }
-    }
-    found
-}
-
-/// Every handler of Babylon's in parsed settings, in the order written.
-fn managed_in<'a>(settings: &'a Value, owned: &Owned) -> Vec<FoundHandler<'a>> {
-    handlers(settings)
-        .into_iter()
-        .filter(|found| owned.owns(found.command))
-        .collect()
-}
-
-/// Parsed settings with every handler of Babylon's taken out, and with
-/// them every group, event and `hooks` left empty.
-fn stripped(mut settings: Value, owned: &Owned) -> Value {
-    let Some(root) = settings.as_object_mut() else {
-        return settings;
-    };
-    if let Some(events) = root.get_mut("hooks").and_then(Value::as_object_mut) {
-        for groups in events.values_mut().filter_map(Value::as_array_mut) {
-            for group in groups.iter_mut() {
-                if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
-                    handlers.retain(|handler| !owned.owns_handler(handler));
-                }
-            }
-            groups.retain(|group| {
-                group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .is_none_or(|handlers| !handlers.is_empty())
-            });
-        }
-        events.retain(|_, groups| groups.as_array().is_none_or(|groups| !groups.is_empty()));
-        if events.is_empty() {
-            root.remove("hooks");
-        }
-    }
-    settings
-}
-
-/// The second opinion on a planned edit, by parsing instead of by position:
-/// apart from Babylon's handlers, `planned` must say exactly what
-/// `original` says, and its handlers of Babylon's must be exactly the hook
-/// table's, each running the managed command string (`registered`), or
-/// none. A handler left running a former command fails it.
-fn check(original: &str, planned: &str, owned: &Owned, registered: bool) -> Result<(), String> {
-    const UNSAFE: &str = "Babylon's edit of it did not pass its own check, so it was not changed";
-    let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| UNSAFE.to_string());
-    let before = parse(original)?;
-    let after = parse(planned)?;
-    let found = managed_in(&after, owned);
-    let as_wanted = if registered {
-        found.len() == HOOKS.len()
-            && HOOKS.iter().all(|hook| {
-                let wanted = as_value(&wanted_group(hook, owned.command));
-                found
-                    .iter()
-                    .any(|found| found.event == hook.event && found.is_written_as(&wanted))
-            })
-    } else {
-        found.is_empty()
-    };
-    if as_wanted && stripped(before, owned) == stripped(after, owned) {
-        Ok(())
-    } else {
-        Err(UNSAFE.to_string())
-    }
-}
-
-/// Says which file a problem is about.
-fn about(path: &Path, problem: String) -> String {
-    format!(
-        "cannot change the Claude Code settings {}: {problem}",
-        path.display()
-    )
-}
 
 /// The user-level settings text after install: the managed hook entries
 /// registered, then the statusline. Also returns how many surplus hook
 /// entries went and what was decided about the statusline.
 fn plan_registered(original: &str, replace: bool) -> Result<(String, usize, OnInstall), String> {
-    let hooks = plan_register(original, &OWNED)?;
+    let hooks = plan_register(original, &ENTRIES)?;
     let planned = statusline::plan_install(&hooks.text, replace)?;
     Ok((planned.text, hooks.duplicates, planned.step))
 }
@@ -268,7 +87,7 @@ fn plan_registered(original: &str, replace: bool) -> Result<(String, usize, OnIn
 /// out, then the statusline restored or taken out if it is Babylon's.
 /// `saved` is the saved original, if a usable one exists.
 fn plan_unregistered(original: &str, saved: Option<&str>) -> Result<(String, OnUninstall), String> {
-    let hooks = plan_unregister(original, &OWNED)?;
+    let hooks = plan_unregister(original, &ENTRIES)?;
     let planned = statusline::plan_uninstall(&hooks.text, saved)?;
     Ok((planned.text, planned.step))
 }
@@ -277,12 +96,13 @@ fn plan_unregistered(original: &str, saved: Option<&str>) -> Result<(String, OnU
 /// edit the user-level settings and to save the statusline it replaces.
 pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), String> {
     let path = user_settings(home);
-    editable(&path, |original| {
-        let (text, _, step) = plan_registered(original, slot.replace)?;
-        slot.saved.check_can_follow(&step)?;
-        Ok(text)
-    })
-    .map(drop)
+    ENTRIES
+        .editable(&path, |original| {
+            let (text, _, step) = plan_registered(original, slot.replace)?;
+            slot.saved.check_can_follow(&step)?;
+            Ok(text)
+        })
+        .map(drop)
 }
 
 /// Merges the managed hook entries and Babylon's statusline into the
@@ -303,7 +123,7 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
     let mut decided = OnInstall::Leave;
     // `edit` may plan more than once, when another program changes the
     // file meanwhile.
-    let rewritten = edit(&path, backup, |original| {
+    let edited = ENTRIES.edit(&path, backup, |original| {
         let (text, surplus, step) = plan_registered(original, slot.replace)?;
         slot.saved.follow(&step)?;
         duplicates = surplus;
@@ -311,9 +131,11 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
         Ok(text)
     })?;
     Ok(Registered {
-        rewritten,
+        rewritten: edited.is_change(),
         duplicates,
         statusline: decided,
+        // Claude Code runs an entry in its user-level settings as written.
+        approval: None,
     })
 }
 
@@ -332,7 +154,7 @@ pub fn unregister(
 ) -> Result<Unregistered, String> {
     let restorable = saved.to_restore(statusline::check_restorable);
     let mut decided = OnUninstall::Leave;
-    edit(&user_settings(home), backup, |settings| {
+    ENTRIES.edit(&user_settings(home), backup, |settings| {
         let (text, step) = plan_unregistered(settings, restorable.original())?;
         decided = step;
         Ok(text)
@@ -354,19 +176,22 @@ pub fn unregister(
 /// A project's `statusLine` is not touched: Babylon registers its
 /// statusline in the user-level settings only.
 pub fn unregister_at(path: &Path, backup: &Path) -> Result<bool, String> {
-    edit(path, backup, |original| {
-        plan_unregister(original, &OWNED).map(|plan| plan.text)
-    })
+    ENTRIES
+        .edit(path, backup, |original| {
+            plan_unregister(original, &ENTRIES).map(|plan| plan.text)
+        })
+        .map(hook_entries::Edited::is_change)
 }
 
 /// Checks, without changing anything, that [`unregister`] would be able to
 /// edit the user-level settings.
 pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), String> {
     let restorable = saved.to_restore(statusline::check_restorable);
-    editable(&user_settings(home), |settings| {
-        plan_unregistered(settings, restorable.original()).map(|(text, _)| text)
-    })
-    .map(drop)
+    ENTRIES
+        .editable(&user_settings(home), |settings| {
+            plan_unregistered(settings, restorable.original()).map(|(text, _)| text)
+        })
+        .map(drop)
 }
 
 /// Checks, without changing anything, that every managed hook entry could
@@ -378,70 +203,12 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
 /// refused: it may be on its way to holding an entry, so it is never taken
 /// for a file without one.
 fn removable_at(path: &Path) -> Result<Vec<String>, String> {
-    let original = editable(path, |original| {
-        plan_unregister(original, &OWNED).map(|plan| plan.text)
+    let original = ENTRIES.editable(path, |original| {
+        plan_unregister(original, &ENTRIES).map(|plan| plan.text)
     })?;
     // `editable` has parsed this text once already.
     let settings = serde_json::from_str::<Value>(&original).unwrap_or(Value::Null);
-    Ok(events_in(&settings))
-}
-
-/// Checks, without changing anything, that the settings file at `path`
-/// could be edited into what `plan` makes of it, and returns its text as
-/// it is now (`{}` when there is no file). A file that is not whole JSON
-/// is waited for, as an edit would, and then refused; so is a file that
-/// the plan would change and that cannot be written, or whose folder
-/// takes no new file ([`files::check_folder_writable`]).
-fn editable(path: &Path, plan: impl Fn(&str) -> Result<String, String>) -> Result<String, String> {
-    when_whole(|not_whole| {
-        let target = files::follow_symlinks(path)?;
-        let seen = files::read(&target)?;
-        let original = whole(seen.as_deref()).inspect_err(|_| not_whole.saw(seen.as_deref()))?;
-        let planned = plan(original)?;
-        let rewritten = match seen.as_deref() {
-            Some(bytes) => bytes != planned.as_bytes(),
-            // A missing file is not created just to hold `{}`.
-            None => planned != EMPTY,
-        };
-        if rewritten {
-            if seen.is_some() {
-                files::check_writable(&target)?;
-            }
-            // The one folder that need not be there yet is Claude Code's
-            // own, on a machine it has never run on: install makes it.
-            let made_by_install =
-                target == path && path.parent().is_some_and(|folder| !folder.exists());
-            if !made_by_install {
-                files::check_folder_writable(&target)?;
-            }
-        }
-        Ok(original.to_string())
-    })
-    .map_err(|problem| about(path, problem))
-}
-
-/// Edits the settings file at `path` into what `plan` makes of its text,
-/// keeping the file as it was in `backup`. Returns whether the file was
-/// rewritten. `plan` runs again whenever the file was not whole or changed
-/// underneath the edit.
-fn edit(
-    path: &Path,
-    backup: &Path,
-    mut plan: impl FnMut(&str) -> Result<String, String>,
-) -> Result<bool, String> {
-    let updated = when_whole(|not_whole| {
-        files::update(path, backup, |bytes| {
-            // An error here stops `update` before it writes anything, so a
-            // file that is not whole never reaches the backup.
-            let original = whole(bytes).inspect_err(|_| not_whole.saw(bytes))?;
-            let planned = plan(original)?;
-            // A missing file is not created just to hold `{}`.
-            let unchanged = bytes.is_none() && planned == EMPTY;
-            Ok((!unchanged).then_some(planned))
-        })
-    })
-    .map_err(|problem| about(path, problem))?;
-    Ok(updated == Updated::Rewritten)
+    Ok(ENTRIES.events_in(&settings))
 }
 
 /// Whether the user-level settings hold Babylon's statusline. A file that
@@ -468,29 +235,9 @@ pub fn statusline_on_install(home: &Path) -> Result<Option<OnInstall>, String> {
     statusline::plan_install(text, false).map(|planned| Some(planned.step))
 }
 
-/// The events that have a managed hook entry in the settings file at
-/// `path`, in the order written. Empty when the file is missing or cannot
-/// be read as settings: that is someone else's problem to report.
-pub fn registered_events(path: &Path) -> Vec<String> {
-    let Ok(Some(bytes)) = files::read(path) else {
-        return Vec::new();
-    };
-    let Ok(settings) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
-    };
-    events_in(&settings)
-}
-
-/// The events that have a managed hook entry in parsed settings, each
-/// once, in the order written.
-fn events_in(settings: &Value) -> Vec<String> {
-    let mut events: Vec<String> = Vec::new();
-    for found in managed_in(settings, &OWNED) {
-        if !events.iter().any(|known| known == found.event) {
-            events.push(found.event.to_string());
-        }
-    }
-    events
+/// Whether the user-level settings hold a managed hook entry at all.
+pub fn hooks_registered(home: &Path) -> bool {
+    !ENTRIES.registered_events(&user_settings(home)).is_empty()
 }
 
 /// Looks for managed hook entries in the settings files Claude Code reads
@@ -500,7 +247,7 @@ fn events_in(settings: &Value) -> Vec<String> {
 pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> {
     let mut found = Vec::new();
     for path in project_files(home, folders) {
-        let events = registered_events(&path);
+        let events = ENTRIES.registered_events(&path);
         if !events.is_empty() {
             found.push(Elsewhere { path, events });
         }
@@ -545,6 +292,49 @@ fn project_files(home: &Path, folders: &[PathBuf]) -> Vec<PathBuf> {
             }
             seen.push(real);
             found.push(path);
+        }
+    }
+    found
+}
+
+/// What is wrong with the managed hook entries in the user-level settings.
+/// The error says why the file cannot be read.
+pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
+    hook_entries::inspect(&user_settings(home), &ENTRIES, home)
+}
+
+/// The handlers in the user-level settings, then in the project settings
+/// files in `folders`, that run `babylon hook` under another spelling of
+/// the managed command or a former one.
+pub fn other_forms(home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
+    let paths = std::iter::once(user_settings(home)).chain(project_files(home, folders));
+    hook_entries::other_forms_in(paths, &ENTRIES.owned, home)
+}
+
+/// The project settings files in `folders` that run `babylon hook` in any
+/// spelling, with what each holds. A file that cannot be read as JSON is
+/// left out: what Claude Code makes of it is not Babylon's to report.
+pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<Finding>)> {
+    let mut found = Vec::new();
+    for path in project_files(home, folders) {
+        let Ok(Some(settings)) = read_json(&path) else {
+            continue;
+        };
+        let findings: Vec<Finding> = handlers(&settings)
+            .into_iter()
+            .filter_map(|found| {
+                let (event, command) = (found.event.to_string(), found.command.to_string());
+                if ENTRIES.owned.owns(&command) {
+                    Some(Finding::Elsewhere { event, command })
+                } else if is_other_form(&command, home, &ENTRIES.owned) {
+                    Some(Finding::OtherForm { event, command })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !findings.is_empty() {
+            found.push((path, findings));
         }
     }
     found

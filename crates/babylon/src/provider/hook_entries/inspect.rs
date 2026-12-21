@@ -1,15 +1,14 @@
-//! What is wrong with Babylon's hook entries in settings, for `babylon
-//! doctor` and the session-start notice, and `babylon hook` run under a
-//! spelling other than the managed command.
+//! What is wrong with Babylon's hook entries in a file that holds a
+//! `hooks` object, for `babylon doctor` and the session-start notice, and
+//! `babylon hook` run under a spelling other than the managed command.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use super::text::{as_value, wanted_group};
-use super::{MANAGED_COMMAND, OWNED, handlers, project_files, user_settings};
+use super::{Entries, Owned, handlers};
 use crate::files;
-use crate::provider::claude::HOOKS;
 use crate::provider::registration::OtherForm;
 
 /// The names of the programs that run `babylon hook`: the stable symlink
@@ -22,8 +21,8 @@ const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 /// How many `<shell> -c` wrappers deep a command is looked into.
 const SHELL_DEPTH: usize = 3;
 
-/// Something wrong with the managed hook entries in a settings file, for
-/// `babylon doctor` and the session-start notice.
+/// Something wrong with the managed hook entries in a file, for `babylon
+/// doctor` and the session-start notice.
 pub enum Finding {
     /// The hook table's event has no managed hook entry.
     Missing { event: &'static str },
@@ -49,13 +48,28 @@ pub enum Finding {
     Elsewhere { event: String, command: String },
 }
 
+impl Finding {
+    /// The hook table's event whose managed hook entry this finding says
+    /// is not there as install writes it: missing, repeated or written
+    /// another way. `None` for a finding about some other handler.
+    pub fn unsound_event(&self) -> Option<&'static str> {
+        match self {
+            Finding::Missing { event }
+            | Finding::Repeated { event, .. }
+            | Finding::Misshapen { event }
+            | Finding::Former { event, .. } => Some(event),
+            Finding::Stale { .. } | Finding::OtherForm { .. } | Finding::Elsewhere { .. } => None,
+        }
+    }
+}
+
 /// Whether `command` runs `babylon hook` under a spelling that is neither
 /// the managed command string nor a former one: `babylon hook` found on
 /// `PATH`, an absolute path, extra spaces, a redirection after it,
 /// `babylon-previous hook`, a release's own binary, another provider's
 /// command, or any of these inside `bash -c "..."`.
-fn is_other_form(command: &str, home: &Path) -> bool {
-    !OWNED.owns(command) && runs_hook(command, home, 0)
+pub fn is_other_form(command: &str, home: &Path, owned: &Owned) -> bool {
+    !owned.owns(command) && runs_hook(command, home, 0)
 }
 
 /// Whether one of the simple commands in `command` has a program word that
@@ -152,8 +166,8 @@ fn shell_commands(line: &str) -> Vec<Vec<String>> {
     commands
 }
 
-/// Reads a settings file as JSON: `None` when it does not exist.
-fn read_settings(path: &Path) -> Result<Option<Value>, String> {
+/// Reads a file as JSON: `None` when it does not exist.
+pub fn read_json(path: &Path) -> Result<Option<Value>, String> {
     let Some(bytes) = files::read(path)? else {
         return Ok(None);
     };
@@ -162,27 +176,35 @@ fn read_settings(path: &Path) -> Result<Option<Value>, String> {
         .map_err(|error| format!("{} is not valid JSON: {error}", path.display()))
 }
 
-/// What is wrong with the managed hook entries in the user-level settings:
+/// What is wrong with the managed hook entries in the file at `path`:
 /// every row of the hook table must have exactly one managed hook entry,
 /// written as the table says, and nothing else may run `babylon hook`. The
-/// error says why the file cannot be read.
+/// error says why the file cannot be read. A missing file holds no entry.
 ///
 /// An entry that runs a former command is Babylon's. Alone under its
 /// event it is the event's one entry, written another way; beside the
-/// managed one Claude Code runs both, which is a duplicate like any other.
-pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
-    let settings = read_settings(&user_settings(home))?.unwrap_or(Value::Null);
-    let all = handlers(&settings);
+/// managed one the provider runs both, which is a duplicate like any
+/// other.
+pub fn inspect(path: &Path, entries: &Entries, home: &Path) -> Result<Vec<Finding>, String> {
+    let file = read_json(path)?.unwrap_or(Value::Null);
+    Ok(findings_in(&file, entries, home))
+}
+
+/// What is wrong with the managed hook entries in `file`, a parsed file
+/// that [`inspect`] or its caller read. `Value::Null` is a missing file.
+pub fn findings_in(file: &Value, entries: &Entries, home: &Path) -> Vec<Finding> {
+    let owned = &entries.owned;
+    let all = handlers(file);
     let mut findings = Vec::new();
-    for hook in HOOKS {
+    for hook in entries.hooks {
         let mine: Vec<_> = all
             .iter()
-            .filter(|found| found.event == hook.event && OWNED.owns(found.command))
+            .filter(|found| found.event == hook.event && owned.owns(found.command))
             .collect();
-        let wanted = as_value(&wanted_group(hook, MANAGED_COMMAND));
+        let wanted = as_value(&wanted_group(hook, owned.command));
         match mine.as_slice() {
             [] => findings.push(Finding::Missing { event: hook.event }),
-            [found] if found.command != MANAGED_COMMAND => findings.push(Finding::Former {
+            [found] if found.command != owned.command => findings.push(Finding::Former {
                 event: hook.event,
                 command: found.command.to_string(),
             }),
@@ -198,70 +220,43 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
         }
     }
     for found in &all {
-        if OWNED.owns(found.command) && HOOKS.iter().all(|hook| hook.event != found.event) {
+        if owned.owns(found.command) && entries.hooks.iter().all(|hook| hook.event != found.event) {
             findings.push(Finding::Stale {
                 event: found.event.to_string(),
             });
-        } else if is_other_form(found.command, home) {
+        } else if is_other_form(found.command, home, owned) {
             findings.push(Finding::OtherForm {
                 event: found.event.to_string(),
                 command: found.command.to_string(),
             });
         }
     }
-    Ok(findings)
+    findings
 }
 
-/// The handlers in the user-level settings, then in the project settings
-/// files in `folders`, that run `babylon hook` under another spelling of
-/// the managed command or a former one. Such a handler is not Babylon's
-/// (ADR 0008), so uninstall leaves it, and it names a program that is gone once
-/// Babylon is. A file that cannot be read as JSON is left out.
-pub fn other_forms(home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
-    let user = user_settings(home);
-    let paths = std::iter::once(user).chain(project_files(home, folders));
+/// The handlers in the files at `paths` that run `babylon hook` under
+/// another spelling of the managed command or a former one. Such a handler
+/// is not Babylon's (ADR 0008), so uninstall leaves it, and it names a
+/// program that is gone once Babylon is. A file that cannot be read as
+/// JSON is left out.
+pub fn other_forms_in(
+    paths: impl IntoIterator<Item = PathBuf>,
+    owned: &Owned,
+    home: &Path,
+) -> Vec<OtherForm> {
     let mut found = Vec::new();
     for path in paths {
-        let Ok(Some(settings)) = read_settings(&path) else {
+        let Ok(Some(file)) = read_json(&path) else {
             continue;
         };
-        for handler in handlers(&settings) {
-            if is_other_form(handler.command, home) {
+        for handler in handlers(&file) {
+            if is_other_form(handler.command, home, owned) {
                 found.push(OtherForm {
                     path: path.clone(),
                     event: handler.event.to_string(),
                     command: handler.command.to_string(),
                 });
             }
-        }
-    }
-    found
-}
-
-/// The project settings files in `folders` that run `babylon hook` in any
-/// spelling, with what each holds. A file that cannot be read as JSON is
-/// left out: what Claude Code makes of it is not Babylon's to report.
-pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<Finding>)> {
-    let mut found = Vec::new();
-    for path in project_files(home, folders) {
-        let Ok(Some(settings)) = read_settings(&path) else {
-            continue;
-        };
-        let findings: Vec<Finding> = handlers(&settings)
-            .into_iter()
-            .filter_map(|found| {
-                let (event, command) = (found.event.to_string(), found.command.to_string());
-                if OWNED.owns(&command) {
-                    Some(Finding::Elsewhere { event, command })
-                } else if is_other_form(&command, home) {
-                    Some(Finding::OtherForm { event, command })
-                } else {
-                    None
-                }
-            })
-            .collect();
-        if !findings.is_empty() {
-            found.push((path, findings));
         }
     }
     found

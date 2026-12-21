@@ -125,44 +125,52 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
             Standing::Nothing => {}
         }
     }
+    // The snapshot goes first: alone, it would make the next uninstall look
+    // for a checkout that neither the record nor a release still names.
+    remove_with_leftovers(&projects::snapshot_path(home))?;
     removed(&layout.share, fs::remove_dir_all(&layout.share))?;
     // What an install killed during its self-test left.
     self_test::clear(&layout.self_test)?;
     remove_with_leftovers(&record)?;
-    remove_with_leftovers(&projects::snapshot_path(home))?;
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
-    for handler in Provider::Claude.other_forms(home, &search.folders) {
-        eprintln!(
-            "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is not \
-             Babylon's managed hook entry and was left in place; it will fail now that Babylon \
-             is gone, so delete it by hand",
-            handler.path.display(),
-            handler.event,
-            handler.command
-        );
+    for provider in Provider::ALL {
+        for handler in provider.other_forms(home, &search.folders) {
+            eprintln!(
+                "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is \
+                 not Babylon's managed hook entry and was left in place; it will fail now that \
+                 Babylon is gone, so delete it by hand",
+                handler.path.display(),
+                handler.event,
+                handler.command
+            );
+        }
     }
     Ok(report + "uninstalled babylon\n")
 }
 
-/// Takes Babylon's entries out of Codex's configuration and adds what the
-/// owner needs to know to `report`. A configuration that cannot be read or
-/// parsed is left with a warning, and uninstall goes on. An error, which
-/// stops uninstall with the executables still in place, is for one that
-/// holds Babylon's entries and could not be rewritten, although
-/// the check before uninstall's first change found that it could.
+/// Takes Babylon's entries out of Codex's hooks file and configuration and
+/// adds what the owner needs to know to `report`. A configuration that
+/// cannot be read or parsed is left with a warning, and uninstall goes on.
+/// An error, which stops uninstall with the executables still in place, is
+/// for a hooks file the entries could not be taken out of, or a
+/// configuration that holds Babylon's entries and could not be rewritten,
+/// although the check before uninstall's first change found that each
+/// could.
 fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
-    // Codex's configuration next, while the `statusline` it runs is still
-    // there. The check before the first change found that it can be
-    // rewritten, so an error here is rare: the file changed in between.
-    // The hook entries are out by then, and stay out.
+    // Codex's files next, while the programs they run are still there. The
+    // check before the first change found that they can be rewritten, so
+    // an error here is rare: a file changed in between. Claude Code's hook
+    // entries are out by then, and stay out. The error may be the hooks
+    // file's or the configuration's, so what is said of it holds for both.
     let codex = Provider::Codex
         .unregister(home, &layout.codex_backup, &layout.codex_statusline)
         .map_err(|problem| {
             let problem = format!(
                 "{problem}; Babylon's hook entries are out of Claude Code's settings, and \
-                 everything else is still installed, so Codex's statusline still runs. Put \
-                 that file right and run `babylon uninstall` again"
+                 everything else is still installed, so whatever of Babylon's is left in \
+                 Codex's files still runs. Put that file right and run `babylon uninstall` \
+                 again"
             );
             stopped_after(problem, report)
         })?;
@@ -232,7 +240,13 @@ impl Search {
     /// when it cannot be used, the last-known-good snapshot does (ADR
     /// 0009).
     fn run(home: &Path, layout: &Layout) -> Search {
-        let by_hand = Provider::Claude.by_hand_in_projects();
+        // What each provider has to say about its project-level files,
+        // each after a `; `. One with nothing to say adds nothing.
+        let by_hand: String = Provider::ALL
+            .into_iter()
+            .filter_map(Provider::by_hand_in_projects)
+            .map(|advice| format!("; {advice}"))
+            .collect();
         let record = checkout::record_path(home);
         let mut checkouts: Vec<PathBuf> = checkout::recorded_in(&record).into_iter().collect();
         if checkouts.is_empty() {
@@ -252,11 +266,21 @@ impl Search {
             folders: Vec::new(),
             unsearched: Vec::new(),
         };
-        if checkouts.is_empty() {
+        // With no record anywhere, a machine where nothing runs Babylon
+        // any more is one a killed uninstall left: it took the projects'
+        // entries out before the programs, and has no more to search.
+        let runs_babylon = Provider::ALL
+            .into_iter()
+            .any(|provider| provider.is_registered(home))
+            || STABLE_SYMLINKS
+                .into_iter()
+                .any(|name| !matches!(layout.stable_symlink(name), Ok(Standing::Nothing)))
+            || fs::symlink_metadata(projects::snapshot_path(home)).is_ok();
+        if checkouts.is_empty() && runs_babylon {
             search.unsearched.push(format!(
                 "Babylon's checkout could not be found (there is no usable install record at \
                  {}, and no release holds a copy of one), so no project's settings file was \
-                 searched for a managed hook entry; {by_hand}",
+                 searched for a managed hook entry{by_hand}",
                 record.display()
             ));
         }
@@ -275,7 +299,7 @@ impl Search {
                     .extend(projects.projects.into_iter().map(|project| project.path)),
                 Err(problem) => search.unsearched.push(format!(
                     "the projects could not be found ({problem}), so only {} was searched for \
-                     settings files that hold a managed hook entry; {by_hand}",
+                     settings files that hold a managed hook entry{by_hand}",
                     checkout.display()
                 )),
             }
