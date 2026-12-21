@@ -114,11 +114,11 @@ Logic a description cannot express is added to the engine once. It never becomes
 | Imports, rules | `@` imports; `.claude/rules` with `paths:` | none |
 | Exclusions | `claudeMdExcludes` from every settings layer a hook can see (user, project, local, managed), the arrays merged | a project with `trust_level = "untrusted"`; `project_doc_max_bytes = 0` |
 | Budget | 4 MiB per file: a file over it is skipped, a version with an import over it is cut | 32 KiB shared, cut deepest first |
-
-A version the provider cuts or skips under its budget is not held whole, so it is never credited; Babylon still delivers it. Configuration given at launch is invisible to a hook (`docs/hooks.md`, "What a hook cannot see").
 | Native-held at start | the chain for the session's cwd | the chain for the session's cwd, held whole |
 | After compaction | root `CLAUDE.md`, its imports, unscoped rules | the versions held when the epoch began (Codex re-sends its cached chain) |
 | Subagent, clear | nothing until a fixture proves otherwise | the same |
+
+A version the provider cuts or skips under its budget is not held whole, so it is never credited; Babylon still delivers it. Configuration given at launch is invisible to a hook (`docs/hooks.md`, "What a hook cannot see").
 
 ## Agent identity at runtime
 
