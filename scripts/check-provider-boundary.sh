@@ -75,6 +75,10 @@
 #   - a provider module (claude, codex, ...) in any case, anywhere in
 #     the line, inside an identifier too:   is_claude, CODEX_REFUSAL,
 #                                           ClaudeCaps, CLAUDE_MD
+# A provider module here is a folder under provider/ named for a variant of
+# `pub enum Provider`, in snake case, as the second check reads them. A
+# folder the providers share, such as hook_entries, names no provider, so
+# the core may name it.
 # There is no word boundary on a module's name, so a word that merely
 # contains one is reported too; the core has no use for such a word.
 # Comments and tests are checked like code: the core's prose names no
@@ -242,6 +246,31 @@ fi
 # The third check: no provider is named in the resolver core.
 core="${source_root}/resolver"
 
+# The provider modules: the folders under provider/ named for a variant of
+# `Provider`, in snake case, joined for a regular expression: claude|codex.
+provider_modules="$(
+    awk -v names="${names}" -v variants="${variants}" '
+        BEGIN {
+            count = split(names, folder, "|")
+            for (f = 1; f <= count; f++) is_folder[folder[f]] = 1
+            count = split(variants, variant, "|")
+            for (v = 1; v <= count; v++) {
+                snake = ""
+                for (i = 1; i <= length(variant[v]); i++) {
+                    c = substr(variant[v], i, 1)
+                    if (c ~ /[A-Z]/ && i > 1) snake = snake "_"
+                    snake = snake tolower(c)
+                }
+                if (snake in is_folder) printf "%s%s", (found++ ? "|" : ""), snake
+            }
+        }
+    '
+)"
+if [[ -z "${provider_modules}" ]]; then
+    echo "error: no folder under ${boundary}/ is named for a variant of \`Provider\`, so the resolver core cannot be checked for a provider's name" >&2
+    exit 1
+fi
+
 # Prints each offending line of the tracked files of the core.
 named_in_core() {
     git ls-files -- "${core}.rs" "${core}/*.rs" | {
@@ -254,7 +283,7 @@ named_in_core() {
             echo "error: no tracked Rust file found in the resolver core, ${core}.rs or ${core}/, so it cannot be checked for a provider's name" >&2
             return 1
         fi
-        awk -v names="${names}" '
+        awk -v names="${provider_modules}" '
             {
                 line = tolower($0)
                 # `Provider` the type, as a word; a provider module in any
