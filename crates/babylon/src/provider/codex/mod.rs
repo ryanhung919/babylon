@@ -21,6 +21,7 @@ use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, Sta
 
 mod app_server;
 mod config;
+mod declaration;
 mod fixtures;
 pub mod health;
 mod hooks;
@@ -29,8 +30,9 @@ mod trust;
 pub mod version;
 
 use config::{SERVER, Wanted};
+pub use declaration::{CAPABILITIES, DIALECT};
 pub use fixtures::RECORDED;
-pub use hooks::{HOOK_ARGUMENTS, HOOKS, answer, parse};
+pub use hooks::{HOOK_ARGUMENTS, HOOKS, NAMESPACE, answer, parse};
 
 /// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";

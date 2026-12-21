@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0022
 ---
 # Instruction delivery is confirmed at a model-response boundary, never assumed
 
@@ -19,3 +19,9 @@ The governing invariant: **no operation generated in the same model response tha
 - State is per agent. Codex subagent hooks share the parent's `session_id`, so state keys on agent identity too. Verified on Claude 2.1.332: main-agent events carry no `agent_id`, and a subagent's `PreToolUse`, `PostToolUse` and `PostToolBatch` carry its `agent_id` and `agent_type`, so a subagent's boundary is its own. `PostToolBatch` also lists the batch's `tool_calls` with their `tool_use_id`s, so batch membership is exact rather than inferred.
 - Every transition validates the context epoch and the instruction hash, and is safe under concurrent hooks from one agent.
 - Claude is the only adapter built. Codex was researched so the core stays agent-agnostic. Its hook adapter exists for the foundation (ADR 0021); it delivers nothing until a promotion rule for it satisfies the invariant.
+
+## Amended by ADR 0022
+
+Codex now has a promotion rule that satisfies the invariant. It has no batch event, but it builds the next model request only after every output of the previous response is recorded. So the agent's next `PreModelRequest` with `kind: "sampling"` is its boundary, and after it the next `PreToolUse` or `Stop` from that agent promotes. A compaction request is not a boundary, and a retried request (same `request_id`) is the same boundary. "No promotion rule exists for it" and "it delivers nothing until a promotion rule for it satisfies the invariant" no longer hold.
+
+The limit for a chain is the declared limit of the channel it travels on, not one figure. On Claude Code both channels hold 10,000 characters. On Codex, context holds 10,000 bytes and a refusal's reason 11,000 bytes, the 12,000 bytes of a tool output less what Codex's wrapper and Babylon's prefix take.

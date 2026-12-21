@@ -1,38 +1,44 @@
 //! The Codex hook adapter (ADR 0021): the only module that knows Codex's
 //! hook formats.
 //!
-//! It holds the hook table, turns the tools named in the JSON payload Codex
-//! writes to a hook's standard input into Babylon's own [`Tool`], and turns
-//! Babylon's [`Decision`] back into what Codex reads from the hook's
-//! standard output. Reading the payload's envelope, the exit statuses and
-//! writing the response are the mechanics every provider shares
-//! ([`protocol`]). The payloads it was checked against are recorded in
-//! `tests/fixtures/codex/`, and what Codex does with a hook's answer is in
-//! `docs/hooks.md` ("Observed on Codex 0.179.0").
+//! It holds the hook table and the reading table, turns the tools named
+//! in the JSON payload Codex writes to a hook's standard input into
+//! Babylon's own [`Tool`], and writes text for the model as Codex reads it
+//! from the hook's standard output. Reading the payload's envelope, the
+//! exit statuses and writing the response are the mechanics every provider
+//! shares ([`protocol`]). The payloads it was checked against are recorded
+//! in `tests/fixtures/codex/`, and what Codex does with a hook's answer is
+//! in `docs/hooks.md` ("Observed on Codex 0.179.0").
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use super::super::protocol::{self, Envelope, Hook, Parsed, field, mcp_or_other, tool_input};
-use crate::hook::{Decision, Event, HookKind, Tool};
+use super::super::protocol::{
+    self, Ending, Envelope, Hook, Parsed, Reading, Response, field, mcp_or_other, session_started,
+    tool_input,
+};
+use super::declaration::CAPABILITIES;
+use crate::hook::HookKind;
+use crate::resolver::{Decision, EventClass, EventKind, Tool};
+
+/// The provider's name: on the command line, and as the namespace of its
+/// agents.
+pub const NAMESPACE: &str = "codex";
 
 /// The arguments after `babylon` that Codex's managed hook entries run.
-pub const HOOK_ARGUMENTS: &[&str] = &["hook", "codex"];
+pub const HOOK_ARGUMENTS: &[&str] = &["hook", NAMESPACE];
 
-/// The hook table: every hook Babylon registers with Codex, in one place.
-/// A later event is added here and nowhere else in this adapter: the
-/// registration, how its payload is read and the event name its response
-/// carries all come from its row.
+/// The hook table: every hook Babylon registers with Codex, which is what
+/// install writes. Each has a row of the same kind in [`READINGS`]. On
+/// Codex each new registration needs the owner's trust approval (ADR 0021).
 pub const HOOKS: &[Hook] = &[
     Hook {
         event: "PreToolUse",
         matcher: Some("*"),
         kind: HookKind::Enforcement,
         timeout_seconds: Some(5),
-        read: read_tool_use,
     },
     Hook {
         event: "SessionStart",
@@ -41,53 +47,75 @@ pub const HOOKS: &[Hook] = &[
         // Without one, a hung hook would hold up session start for Codex's
         // default of 600 seconds.
         timeout_seconds: Some(5),
-        read: |cwd, _| Ok(Event::SessionStart { cwd }),
     },
 ];
 
-/// Reads a hook payload against Codex's hook table: the complete standard
-/// input Codex gave the hook. Never panics, whatever the input.
+/// The reading table: every Codex event Babylon reads, and how. An event
+/// is read here before it is registered in [`HOOKS`]; the event name its
+/// response carries comes from its row.
+pub const READINGS: &[Reading] = &[
+    Reading {
+        event: "PreToolUse",
+        kind: HookKind::Enforcement,
+        read: read_tool_use,
+    },
+    Reading {
+        event: "SessionStart",
+        kind: HookKind::Lifecycle,
+        read: session_started,
+    },
+];
+
+/// Reads a hook payload against Codex's reading table: the complete
+/// standard input Codex gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, HOOKS)
+    protocol::parse(input, NAMESPACE, READINGS)
 }
 
-/// Ends the hook with `decision`, written as Codex reads it.
-pub fn answer(decision: &Decision, hook: &Hook) -> ExitCode {
-    protocol::write_answer(&response(decision, hook), hook.kind)
+/// Ends the hook with `decision` on an event of class `event`, read by
+/// `reading`, written as Codex reads it. Refuses, writing nothing, a
+/// decision [`CAPABILITIES`] says the event cannot carry.
+pub fn answer(decision: &Decision, event: EventClass, reading: &Reading) -> Result<Ending, String> {
+    let response = response(decision, event, reading)?;
+    Ok(protocol::end(response, reading.kind))
 }
 
-/// The complete response to `hook`'s event for `decision`, ready to write
-/// to standard output in one go.
-fn response(decision: &Decision, hook: &Hook) -> Vec<u8> {
-    match decision {
-        // Exit status 0 with nothing on standard output is Codex's "no
-        // objection", as it is Claude Code's.
-        Decision::Allow => Vec::new(),
-        // Codex reads a hook's JSON strictly: a key it does not know makes
-        // the answer a failure. So the notice carries these two keys and no
-        // other, as one line of compact JSON. The event name is the row's.
-        Decision::Notice(notice) => {
-            let response = Response {
-                hook_specific_output: SpecificOutput {
-                    hook_event_name: hook.event,
-                    additional_context: notice,
-                },
-            };
-            // Writing these plain structs into memory cannot fail.
-            let Ok(mut bytes) = serde_json::to_vec(&response) else {
-                return Vec::new();
-            };
-            bytes.push(b'\n');
-            bytes
-        }
-    }
+/// How the hook ends on `reading`'s event for `decision`: the mechanics
+/// every provider shares, with Codex's format for text the model sees.
+fn response<'a>(
+    decision: &'a Decision,
+    event: EventClass,
+    reading: &Reading,
+) -> Result<Response<'a>, String> {
+    protocol::response(&CAPABILITIES, decision, event, reading, context)
+}
+
+/// The complete response that gives the model `text` on `reading`'s
+/// event, ready to write to standard output in one go: a developer
+/// message, on a tool call before the call's output (facts B2).
+fn context(text: &str, reading: &Reading) -> Vec<u8> {
+    let output = SpecificOutput {
+        hook_event_name: reading.event,
+        additional_context: text,
+    };
+    // Codex reads a hook's JSON strictly: a key it does not know makes the
+    // answer a failure. So the response carries only these keys, as one
+    // line of compact JSON. Writing these plain structs into memory cannot
+    // fail.
+    let Ok(mut bytes) = serde_json::to_vec(&Output {
+        hook_specific_output: output,
+    }) else {
+        return Vec::new();
+    };
+    bytes.push(b'\n');
+    bytes
 }
 
 /// A response as Codex reads it from a hook's standard output. Fields are
 /// written in this order.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Response<'a> {
+struct Output<'a> {
     hook_specific_output: SpecificOutput<'a>,
 }
 
@@ -95,16 +123,17 @@ struct Response<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SpecificOutput<'a> {
+    /// The row's event name, never written out here.
     hook_event_name: &'static str,
     /// Text the model sees, as a developer message.
     additional_context: &'a str,
 }
 
 /// Reads a `PreToolUse` payload: which tool is about to run, and on what.
-fn read_tool_use(cwd: PathBuf, envelope: &Envelope) -> Result<Event, String> {
+fn read_tool_use(envelope: &Envelope) -> Result<EventKind, String> {
     let name: String = field(envelope.tool_name, "tool_name")?;
     let tool = tool(name, envelope.tool_input)?;
-    Ok(Event::ToolUse { cwd, tool })
+    Ok(EventKind::ToolUse { tool })
 }
 
 /// `tool_input` for `Bash`: the shell command.
@@ -120,20 +149,21 @@ struct PatchInput {
     command: PatchedFiles,
 }
 
-/// Sorts a tool call by kind and reads the arguments Babylon needs. Codex
-/// has no tool that reads or searches files: that is a shell command. The
-/// input of an MCP tool or a tool Babylon does not know is not read.
+/// Sorts a tool call into its class and reads the arguments Babylon needs.
+/// Codex has no tool that reads or searches files: that is a shell
+/// command. The input of an MCP tool or a tool Babylon does not know is not
+/// read.
 fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
     let tool = match name.as_str() {
         "Bash" => {
             let input: CommandInput = tool_input(input, &name)?;
-            Tool::Bash {
+            Tool::Shell {
                 command: input.command,
             }
         }
         "apply_patch" => {
             let input: PatchInput = tool_input(input, &name)?;
-            Tool::File {
+            Tool::Write {
                 paths: input.command.0,
             }
         }
@@ -231,28 +261,105 @@ mod tests {
         );
     }
 
+    /// The reading row of `event`.
+    fn row(event: &str) -> &'static Reading {
+        READINGS
+            .iter()
+            .find(|reading| reading.event == event)
+            .expect("a reading row")
+    }
+
+    /// `decision`'s response on an event of `class`, read by the row of
+    /// `event`, as text.
+    fn written(decision: &Decision, class: EventClass, event: &str) -> Result<String, String> {
+        match response(decision, class, row(event))? {
+            Response::Write(bytes) => Ok(String::from_utf8(bytes).expect("UTF-8")),
+            other => panic!("{decision:?} on {event} is not written: {other:?}"),
+        }
+    }
+
     /// The exact bytes a session start's notice is written as, by hand:
     /// one line of compact JSON with only the two keys Codex reads, the
     /// event's name first, and the notice's quote and line break escaped.
     #[test]
     fn a_notice_is_one_line_with_the_event_name_and_the_context_and_nothing_else() {
         let notice = Decision::Notice("Babylon: \"x\"\nfix it".to_string());
-        let session_start = HOOKS
-            .iter()
-            .find(|hook| hook.event == "SessionStart")
-            .expect("a SessionStart row");
         assert_eq!(
-            String::from_utf8(response(&notice, session_start)).expect("UTF-8"),
-            "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\
-             \"additionalContext\":\"Babylon: \\\"x\\\"\\nfix it\"}}\n"
+            written(&notice, EventClass::SessionStarted, "SessionStart"),
+            Ok(
+                "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\
+                \"additionalContext\":\"Babylon: \\\"x\\\"\\nfix it\"}}\n"
+                    .to_string()
+            )
+        );
+    }
+
+    /// Context on a tool call is `additionalContext` alone (facts B2),
+    /// written out by hand, with no key Codex does not read. A refusal
+    /// blocks through exit status 2 with its reason on standard error.
+    #[test]
+    fn context_on_a_tool_call_is_written_as_codex_reads_it_and_a_refusal_blocks() {
+        assert_eq!(
+            written(
+                &Decision::AllowWithContext("chain \"a\"".to_string()),
+                EventClass::ToolUse,
+                "PreToolUse"
+            ),
+            Ok("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\
+                \"additionalContext\":\"chain \\\"a\\\"\"}}\n"
+                .to_string())
+        );
+        let refusal = Decision::Refuse("read the chain\nfirst".to_string());
+        assert_eq!(
+            response(&refusal, EventClass::ToolUse, row("PreToolUse")),
+            Ok(Response::Block("read the chain\nfirst"))
         );
     }
 
     #[test]
     fn allowing_writes_nothing() {
-        for hook in HOOKS {
-            assert!(response(&Decision::Allow, hook).is_empty());
+        for (class, event) in [
+            (EventClass::ToolUse, "PreToolUse"),
+            (EventClass::SessionStarted, "SessionStart"),
+        ] {
+            assert_eq!(
+                response(&Decision::Allow, class, row(event)),
+                Ok(Response::Silent)
+            );
         }
+    }
+
+    /// A decision the declaration says an event cannot carry is refused,
+    /// with nothing written. On Codex a subagent start and a response
+    /// boundary carry an allow only.
+    #[test]
+    fn a_decision_the_event_cannot_carry_is_refused() {
+        let text = || "text".to_string();
+        for (decision, class) in [
+            (Decision::Notice(text()), EventClass::SubagentStarted),
+            (Decision::Notice(text()), EventClass::ResponseBoundary),
+            (
+                Decision::AllowWithContext(text()),
+                EventClass::SessionStarted,
+            ),
+            (Decision::Refuse(text()), EventClass::SessionStarted),
+            (Decision::Notice(text()), EventClass::ToolUse),
+        ] {
+            let refused = response(&decision, class, row("SessionStart"));
+            assert!(refused.is_err(), "{decision:?} on {class:?}: {refused:?}");
+        }
+        assert_eq!(
+            response(
+                &Decision::Notice(text()),
+                EventClass::ResponseBoundary,
+                row("SessionStart")
+            ),
+            Err(
+                "it was asked to answer a response boundary with a notice, which that event \
+                 cannot carry"
+                    .to_string()
+            )
+        );
     }
 
     /// The tool of a `PreToolUse` payload for `tool` with `input`.
@@ -262,7 +369,11 @@ mod tests {
         );
         match parse(payload.as_bytes()) {
             Parsed::Event {
-                event: Event::ToolUse { tool, .. },
+                event:
+                    crate::resolver::Event {
+                        kind: EventKind::ToolUse { tool },
+                        ..
+                    },
                 ..
             } => tool,
             _ => panic!("{payload} was not read as a tool call"),
@@ -272,8 +383,8 @@ mod tests {
     /// The files a patch with `text` touches.
     fn files(text: &str) -> Vec<PathBuf> {
         match read("apply_patch", &format!(r#"{{"command":"{text}"}}"#)) {
-            Tool::File { paths } => paths,
-            _ => panic!("the patch was not read as a file tool"),
+            Tool::Write { paths } => paths,
+            _ => panic!("the patch was not read as a write"),
         }
     }
 
@@ -360,7 +471,7 @@ mod tests {
     fn bash_mcp_and_other_tools_are_read_as_on_claude_code() {
         assert!(matches!(
             read("Bash", r#"{"command":"cat README.md"}"#),
-            Tool::Bash { .. }
+            Tool::Shell { .. }
         ));
         assert!(matches!(read("mcp__fixture__ping", "17"), Tool::Mcp { .. }));
         assert!(matches!(read("update_plan", "null"), Tool::Other { .. }));

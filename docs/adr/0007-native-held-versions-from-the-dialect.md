@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0022
 ---
 # Native-held versions are credited from the discovery dialect, not from provider reports
 
@@ -46,3 +46,9 @@ Existing files are not converted. Babylon and Dragunov use `AGENTS.md` with a `C
 ## Regression fixtures
 
 Provider-specific fixtures cover startup discovery, nested files, imports, path-scoped rules, precedence, configuration variations, subagents, symlinks, worktrees, compaction and instruction changes. `InstructionsLoaded` is used only here, as a cross-check: fixtures compare Babylon's computed chain to provider reports where the provider reports.
+
+## Amended by ADR 0022
+
+A discovery dialect is a description, read by one discovery engine in the core. It is not a function per provider, and "None is built" for other providers no longer holds: Codex has a description.
+
+Under it, Codex takes, in each directory from the nearest root marker (default `.git`) down to the target, the first present of `AGENTS.override.md`, `AGENTS.md` and its fallback names. It has no imports, rules or exclusions. A project with `trust_level = "untrusted"` has no chain. Codex's 32 KiB budget decides only what is native-held: a file Codex cuts or skips is not held whole, and Babylon still delivers it. After compaction Codex re-sends the chain it held when the epoch began. As on Claude Code, a subagent and a clear are credited nothing until a fixture proves otherwise.

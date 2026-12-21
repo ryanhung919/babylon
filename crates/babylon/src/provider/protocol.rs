@@ -9,22 +9,29 @@
 //! blocks by itself. A response is serialized whole before its first byte
 //! is written.
 //!
-//! An adapter brings the rest: its hook table, how its tool names and
-//! inputs become Babylon's tools, and the response it writes.
+//! An adapter brings the rest: its hook table (what install registers),
+//! its reading table (how each provider event becomes Babylon's own
+//! event), how its tool names and inputs become Babylon's tools, and the
+//! response it writes. The two tables are separate, so an adapter can read
+//! an event it does not register (ADR 0022).
 
+use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
-use crate::hook::{Event, HookKind, Tool};
+use crate::hook::HookKind;
+use crate::resolver::{
+    Agent, Capabilities, Decision, Event, EventClass, EventKind, StartSource, Tool,
+};
 
-/// One hook registration, a row of a provider's hook table. Every
-/// registration of a provider runs the same command; the event is read
-/// from the payload.
+/// One hook registration, a row of a provider's hook table: what install
+/// writes. Every registration of a provider runs the same command; the
+/// event is read from the payload.
 pub struct Hook {
     /// The provider's name for the event.
     pub event: &'static str,
@@ -39,19 +46,32 @@ pub struct Hook {
     /// How long the provider waits before treating the hook as failed.
     /// `None` keeps the provider's default.
     pub timeout_seconds: Option<u32>,
-    /// Builds Babylon's event from the payload, given its working
-    /// directory, already read.
-    pub(super) read: fn(PathBuf, &Envelope) -> Result<Event, String>,
+}
+
+/// How one provider event is read, a row of an adapter's reading table.
+/// Its answer names the same event.
+pub struct Reading {
+    /// The provider's name for the event, its `hook_event_name`.
+    pub event: &'static str,
+    /// Whether a failure on this event blocks the operation (ADR 0005).
+    /// A registered event's row has its registration's kind.
+    pub kind: HookKind,
+    /// Builds the kind of Babylon's event from the payload. The agent and
+    /// the working directory every event has are already read.
+    pub(super) read: fn(&Envelope) -> Result<EventKind, String>,
 }
 
 /// What a payload turned out to be.
 pub enum Parsed {
-    /// An event in the hook table, fully read, with its row.
-    Event { event: Event, hook: &'static Hook },
-    /// A readable payload for an event Babylon does not register. A
+    /// An event in the reading table, fully read, with its row.
+    Event {
+        event: Event,
+        reading: &'static Reading,
+    },
+    /// A readable payload for an event the adapter does not read. A
     /// provider only sends one if its configuration holds a registration the
-    /// table no longer has, so it is ignored.
-    Unregistered,
+    /// hook table no longer has, so it is ignored.
+    Unread,
     /// A payload that could not be read. `kind` is the event's kind when the
     /// payload still said which event it was, and `None` when it did not.
     Malformed {
@@ -60,11 +80,15 @@ pub enum Parsed {
     },
 }
 
-/// The fields every event shares, plus `PreToolUse`'s two. Each is kept as
-/// the raw JSON text it was sent as (borrowed from the input, not copied),
-/// so that a field of the wrong type does not hide which event this is, and
-/// a large `tool_input` (a `Write` of a big file) is never copied. Other
-/// fields are skipped.
+/// The fields events share, plus those of the events read so far. Each is
+/// kept as the raw JSON text it was sent as (borrowed from the input, not
+/// copied), so that a field of the wrong type does not hide which event
+/// this is, and a large `tool_input` (a `Write` of a big file) is never
+/// copied. Other fields are skipped. A field named here and sent twice makes
+/// the payload malformed.
+///
+/// The identity fields are not named here: [`parse`] reads them into
+/// `identity` in a pass of their own.
 #[derive(Deserialize)]
 pub(super) struct Envelope<'a> {
     #[serde(borrow)]
@@ -75,12 +99,107 @@ pub(super) struct Envelope<'a> {
     pub(super) tool_name: Option<&'a RawValue>,
     #[serde(borrow)]
     pub(super) tool_input: Option<&'a RawValue>,
+    #[serde(skip)]
+    identity: Identity<'a>,
+}
+
+/// The fields read leniently until per-agent state needs them (#27):
+/// `session_id`, `agent_id` and `source`. Each is read on its own, and any
+/// error in it, a wrong type or the key sent twice, makes it unknown and
+/// never the payload malformed, so a hook answers as it did before they
+/// were read.
+#[derive(Default)]
+struct Identity<'a> {
+    session_id: Sent<'a>,
+    agent_id: Sent<'a>,
+    source: Sent<'a>,
+}
+
+impl<'a> Identity<'a> {
+    /// Reads the identity fields of `input`, a JSON object. Anything wrong
+    /// with the object leaves them all unknown.
+    fn read(input: &'a [u8]) -> Identity<'a> {
+        serde_json::from_slice(input).unwrap_or_default()
+    }
+}
+
+/// How often one field was sent, and its value if once.
+#[derive(Default)]
+enum Sent<'a> {
+    #[default]
+    Never,
+    Once(&'a RawValue),
+    More,
+}
+
+impl<'a> Sent<'a> {
+    /// The value, when the field was sent once.
+    fn once(&self) -> Option<&'a RawValue> {
+        match self {
+            Sent::Once(value) => Some(value),
+            Sent::Never | Sent::More => None,
+        }
+    }
+
+    /// Records one more sending of the field, with `value`.
+    fn add(&mut self, value: &'a RawValue) {
+        *self = match self {
+            Sent::Never => Sent::Once(value),
+            Sent::Once(_) | Sent::More => Sent::More,
+        };
+    }
+}
+
+/// The top-level keys [`Identity`] looks at; every other is skipped.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum IdentityKey {
+    SessionId,
+    AgentId,
+    Source,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Identity<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(IdentityVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Reads [`Identity`] from a JSON object, unlike a derived reader
+/// tolerating a key sent twice.
+struct IdentityVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+impl<'de: 'a, 'a> Visitor<'de> for IdentityVisitor<'a> {
+    type Value = Identity<'a>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a hook payload, a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut found = Identity::default();
+        while let Some(key) = map.next_key::<IdentityKey>()? {
+            let sent = match key {
+                IdentityKey::SessionId => &mut found.session_id,
+                IdentityKey::AgentId => &mut found.agent_id,
+                IdentityKey::Source => &mut found.source,
+                IdentityKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            sent.add(map.next_value()?);
+        }
+        Ok(found)
+    }
 }
 
 /// Reads a hook payload, the complete standard input the provider gave the
-/// hook, against the provider's hook `table`. Never panics, whatever the
-/// input.
-pub(super) fn parse(input: &[u8], table: &'static [Hook]) -> Parsed {
+/// hook, against the adapter's reading table `readings`. The event's agent
+/// is in the adapter's `namespace`. Never panics, whatever the input.
+pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [Reading]) -> Parsed {
     // Serde would also read the envelope from a JSON array, taking its
     // items as the fields in order. A payload is always an object.
     let first = input.iter().find(|byte| !b" \t\n\r".contains(byte));
@@ -90,7 +209,7 @@ pub(super) fn parse(input: &[u8], table: &'static [Hook]) -> Parsed {
             problem: "it is not a JSON object".to_string(),
         };
     }
-    let envelope: Envelope = match serde_json::from_slice(input) {
+    let mut envelope: Envelope = match serde_json::from_slice(input) {
         Ok(envelope) => envelope,
         Err(error) => {
             return Parsed::Malformed {
@@ -99,6 +218,7 @@ pub(super) fn parse(input: &[u8], table: &'static [Hook]) -> Parsed {
             };
         }
     };
+    envelope.identity = Identity::read(input);
     let name: String = match field(envelope.hook_event_name, "hook_event_name") {
         Ok(name) => name,
         Err(problem) => {
@@ -108,27 +228,158 @@ pub(super) fn parse(input: &[u8], table: &'static [Hook]) -> Parsed {
             };
         }
     };
-    let Some(hook) = table.iter().find(|hook| hook.event == name) else {
-        return Parsed::Unregistered;
+    let Some(reading) = readings.iter().find(|reading| reading.event == name) else {
+        return Parsed::Unread;
     };
-    match event(hook, &envelope) {
-        Ok(event) => Parsed::Event { event, hook },
+    match event(reading, namespace, &envelope) {
+        Ok(event) => Parsed::Event { event, reading },
         Err(problem) => Parsed::Malformed {
-            kind: Some(hook.kind),
+            kind: Some(reading.kind),
             problem,
         },
     }
 }
 
-/// Builds `hook`'s event from the payload's fields: the working directory
-/// every event has, then what the row reads.
-fn event(hook: &Hook, envelope: &Envelope) -> Result<Event, String> {
+/// Builds `reading`'s event from the payload's fields: the agent and the
+/// working directory every event has, then what the row reads.
+fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Result<Event, String> {
     let cwd: String = field(envelope.cwd, "cwd")?;
     let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
         return Err(format!("cwd `{}` is not an absolute path", cwd.display()));
     }
-    (hook.read)(cwd, envelope)
+    let agent = Agent {
+        namespace,
+        // Read leniently until per-agent state needs them: nothing depends
+        // on them yet, so a hook answers as it did before they were read.
+        // #27 makes the identity fields required, and from then a tool call
+        // without them fails closed (ADR 0022).
+        session: lenient_field(envelope.identity.session_id.once()),
+        agent: lenient_field(envelope.identity.agent_id.once()),
+    };
+    let kind = (reading.read)(envelope)?;
+    Ok(Event { agent, cwd, kind })
+}
+
+/// Reads a session start: how it started, from `source`, which both
+/// providers spell the same way. A missing source, one of the wrong type,
+/// one sent twice, or one Babylon does not know, is read as unknown, so a
+/// provider adding a way to start does not stop its sessions' notices.
+pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> {
+    let source: Option<String> = lenient_field(envelope.identity.source.once());
+    let source = match source.as_deref() {
+        Some("startup") => Some(StartSource::Startup),
+        Some("resume") => Some(StartSource::Resume),
+        Some("clear") => Some(StartSource::Clear),
+        Some("compact") => Some(StartSource::Compact),
+        Some("fork") => Some(StartSource::Fork),
+        _ => None,
+    };
+    Ok(EventKind::SessionStarted { source })
+}
+
+/// How a hook ends, decided whole before anything is written.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Response<'a> {
+    /// Exit status 0 with nothing written: no objection.
+    Silent,
+    /// Exit status 0 with this complete response on standard output.
+    Write(Vec<u8>),
+    /// Exit status 2 with this reason on standard error: the operation is
+    /// blocked.
+    Block(&'a str),
+}
+
+/// The response to `decision` on an event of class `event`, read by
+/// `reading`. `context` writes text the model sees, in the adapter's
+/// format; everything else is the same for every provider.
+///
+/// A refusal blocks through exit status 2 with its reason on standard
+/// error, never through JSON on standard output: both providers block on
+/// it (`docs/hooks.md`), and Claude Code lets a call run when its JSON
+/// output fails to parse.
+///
+/// An error, with nothing written, when the adapter's `capabilities` say
+/// the event cannot carry `decision`.
+pub(super) fn response<'a>(
+    capabilities: &Capabilities,
+    decision: &'a Decision,
+    event: EventClass,
+    reading: &Reading,
+    context: fn(&str, &Reading) -> Vec<u8>,
+) -> Result<Response<'a>, String> {
+    check_carried(capabilities, event, decision)?;
+    Ok(match decision {
+        // Exit status 0 with nothing on standard output is "no objection".
+        // It is not an approval: the call still goes through the
+        // provider's own permission prompts.
+        Decision::Allow => Response::Silent,
+        Decision::AllowWithContext(text) | Decision::Notice(text) => {
+            Response::Write(context(text, reading))
+        }
+        Decision::Refuse(reason) => Response::Block(reason),
+    })
+}
+
+/// How the hook of kind `kind` ends with `response`.
+pub(super) fn end(response: Response, kind: HookKind) -> Ending {
+    match response {
+        Response::Silent => silent(),
+        Response::Write(bytes) => Ending::Answer {
+            stdout: bytes,
+            kind,
+        },
+        Response::Block(reason) => block(reason),
+    }
+}
+
+/// How a hook ends, as it will be written: its exit status and what it
+/// writes to each stream. [`Ending::exit`] writes it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Exits with `status`, after writing `stderr`, if any. Nothing is
+    /// written to standard output.
+    Status { status: u8, stderr: String },
+    /// Writes `stdout`, a complete response, and exits with status 0. One
+    /// that cannot be written blocks an enforcement hook, and exits 1 from
+    /// a lifecycle hook, as `kind` says.
+    Answer { stdout: Vec<u8>, kind: HookKind },
+}
+
+impl Ending {
+    /// Ends the hook: writes what it says and gives the exit status. The
+    /// one place a hook's ending is written.
+    pub fn exit(self) -> ExitCode {
+        match self {
+            Ending::Status { status, stderr } => {
+                if !stderr.is_empty() {
+                    eprint!("{stderr}");
+                }
+                ExitCode::from(status)
+            }
+            Ending::Answer { stdout, kind } => write_answer(&stdout, kind),
+        }
+    }
+}
+
+/// Refuses `decision` on an event of class `event` when the adapter's
+/// `capabilities` say that event cannot carry it. The core never asks for
+/// one; if it did, the hook fails as any hook failure does (ADR 0022).
+fn check_carried(
+    capabilities: &Capabilities,
+    event: EventClass,
+    decision: &Decision,
+) -> Result<(), String> {
+    let class = decision.class();
+    if capabilities.can_carry(event, class) {
+        Ok(())
+    } else {
+        Err(format!(
+            "it was asked to answer {} with {}, which that event cannot carry",
+            event.name(),
+            class.name()
+        ))
+    }
 }
 
 /// Reads a tool's `tool_input` as `T`. Fields `T` does not name are
@@ -147,6 +398,13 @@ pub(super) fn tool_input<T: DeserializeOwned>(
 pub(super) fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> Result<T, String> {
     let raw = raw.ok_or_else(|| format!("it has no {name}"))?;
     serde_json::from_str(raw.get()).map_err(|error| format!("its {name} is invalid: {error}"))
+}
+
+/// Reads one top-level field that may be missing as `T`. A missing field,
+/// a `null` and a value of the wrong type are all `None`: unknown, never
+/// malformed.
+fn lenient_field<T: DeserializeOwned>(raw: Option<&RawValue>) -> Option<T> {
+    raw.and_then(|raw| serde_json::from_str(raw.get()).ok())
 }
 
 /// A tool an adapter has no reading of its own for: an MCP tool, which
@@ -172,14 +430,19 @@ fn mcp_parts(name: &str) -> Option<(&str, &str)> {
 const BLOCK: u8 = 2;
 
 /// Ends the hook by blocking the operation, with `reason` for the agent.
-pub(super) fn block(reason: &str) -> ExitCode {
-    eprintln!("babylon hook: {reason}");
-    ExitCode::from(BLOCK)
+pub(super) fn block(reason: &str) -> Ending {
+    Ending::Status {
+        status: BLOCK,
+        stderr: format!("babylon hook: {reason}\n"),
+    }
 }
 
 /// Ends the hook with no objection and nothing to say.
-pub(super) fn silent() -> ExitCode {
-    ExitCode::SUCCESS
+pub(super) fn silent() -> Ending {
+    Ending::Status {
+        status: 0,
+        stderr: String::new(),
+    }
 }
 
 /// Ends the hook of kind `kind` by writing `response`, the whole response
@@ -188,7 +451,7 @@ pub(super) fn silent() -> ExitCode {
 /// enforcement event; on a lifecycle event it exits 1, which is non-zero
 /// (so whatever did reach standard output is not taken as an answer) but
 /// never blocks.
-pub(super) fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
+fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
     // With nothing to say, exit status 0 alone is the answer, and standard
     // output is not touched.
     let written = if response.is_empty() {
@@ -200,11 +463,13 @@ pub(super) fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
         (Ok(()), _) => ExitCode::SUCCESS,
         (Err(error), HookKind::Enforcement) => block(&format!(
             "Babylon blocked this operation because it cannot write its answer: {error}"
-        )),
-        (Err(error), HookKind::Lifecycle) => {
-            eprintln!("babylon hook: cannot write the answer to standard output: {error}");
-            ExitCode::FAILURE
+        ))
+        .exit(),
+        (Err(error), HookKind::Lifecycle) => Ending::Status {
+            status: 1,
+            stderr: format!("babylon hook: cannot write the answer to standard output: {error}\n"),
         }
+        .exit(),
     }
 }
 

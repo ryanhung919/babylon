@@ -14,6 +14,7 @@ mod json_edit;
 mod ls;
 mod projects;
 mod provider;
+mod resolver;
 mod run_with_deadline;
 mod self_test;
 mod statusline_slot;
