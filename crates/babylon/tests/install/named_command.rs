@@ -369,9 +369,10 @@ fn a_former_entry_in_a_projects_settings_is_babylons_to_report_and_to_remove() {
 fn a_command_that_only_resembles_either_form_is_not_babylons() {
     let machine = Machine::new();
     let home = &machine.home;
-    // Each begins with a managed command string, or with the former one,
+    // Each begins with one of the two owned strings, or ends as one does,
     // and is neither: ownership is an exact match, never a prefix test
-    // (ADR 0008). The last is Codex's command, which is not Claude Code's.
+    // (ADR 0008). `hook codex` is Codex's command, which is not Claude
+    // Code's.
     let theirs = [
         "~/.local/bin/babylon hook ",
         "~/.local/bin/babylon hook  claude",
@@ -379,6 +380,10 @@ fn a_command_that_only_resembles_either_form_is_not_babylons() {
         "~/.local/bin/babylon hook claude --verbose",
         "~/.local/bin/babylon hook claude-code",
         "~/.local/bin/babylon hook codex",
+        "/opt/tools/bin/babylon hook claude",
+        "$HOME/.local/bin/babylon hook claude",
+        "/opt/tools/bin/babylon hook",
+        "$HOME/.local/bin/babylon hook",
     ];
     let handlers: Vec<String> = theirs
         .iter()
