@@ -127,7 +127,7 @@ bench-work: build
 
 # Run the live suite: headless sessions of every installed provider, or of the one named (`just live codex`), that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
 live provider="": build
-    scripts/live.sh {{ provider }}
+    scripts/live.sh {{ quote(provider) }}
 
 # Build a release, run check and the performance gate's work-done part, then activate the release and load the upkeep job
 install: build check bench-work

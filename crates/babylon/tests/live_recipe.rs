@@ -109,11 +109,14 @@ fn a_provider_that_is_not_installed_is_skipped_with_one_line() {
         format!("{NEXTEST} test(/^claude::/)\nclaude=2.1.353\ncodex=unset\n")
     );
 
+    // Named, it is a failure: upkeep must not read a run of no case as a
+    // pass.
     let (out, cargo) = live(&home, &bin, &["codex"], &[]);
-    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(stdout(&out), "");
     assert_eq!(
-        stdout(&out),
-        "live suite: Codex is not installed (no `codex` on PATH); its cases are skipped\n"
+        String::from_utf8_lossy(&out.stderr),
+        "error: Codex is not installed (no `codex` on PATH), so none of its cases ran\n"
     );
     assert_eq!(cargo, "", "nothing is left to run");
 }
