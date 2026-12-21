@@ -9,6 +9,7 @@ mod support;
 
 mod nextest_path;
 mod prune_builds;
+mod stress;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

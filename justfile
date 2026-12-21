@@ -102,21 +102,9 @@ test: mark-build
 test-one filter: mark-build
     scripts/nextest.sh --workspace --locked -E 'test(/{{ filter }}/)'
 
-# Run the tests whose names contain FILTER in PROCS nextest processes at once, each RUNS times, to shake out races
+# Run the tests whose names contain FILTER in PROCS nextest processes at once, each RUNS times, to shake out races; prints each failing run's panic
 stress filter runs="30" procs="5": mark-build
-    #!/usr/bin/env bash
-    set -uo pipefail
-    scripts/nextest.sh --workspace --locked --no-run
-    logs="$(mktemp -d)"
-    for i in $(seq {{ procs }}); do
-        scripts/nextest.sh --workspace --locked --no-fail-fast -E 'test(/{{ filter }}/)' \
-            --stress-count {{ runs }} > "${logs}/${i}.log" 2>&1 &
-    done
-    failed=0
-    for job in $(jobs -p); do wait "${job}" || failed=1; done
-    grep -h -E '^\s+(FAIL|TIMEOUT|SIGSEGV|SIGABRT) ' "${logs}"/*.log | sort | uniq -c || true
-    echo "logs: ${logs}"
-    exit "${failed}"
+    scripts/stress.sh {{ quote(filter) }} {{ quote(runs) }} {{ quote(procs) }}
 
 # Build optimised release binaries into target/release/
 build: mark-build
