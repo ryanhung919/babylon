@@ -34,7 +34,7 @@ mod inspect;
 mod report;
 mod text;
 
-pub use inspect::{Finding, inspect, is_other_form, other_forms_in, read_json};
+pub use inspect::{Finding, findings_in, inspect, is_other_form, other_forms_in, read_json};
 pub use report::{other_form, problems};
 pub use text::{LOST, as_value, plan_register, plan_unregister, render, wanted_group};
 
@@ -130,6 +130,11 @@ pub struct FoundHandler<'a> {
     pub group: &'a Value,
     pub handler: &'a Value,
     pub command: &'a str,
+    /// Where the group stands in its event's list, counted from zero.
+    pub group_index: usize,
+    /// Where the handler stands in its group's `hooks`, counted from zero.
+    /// Every member of the list counts, with a command or without.
+    pub handler_index: usize,
 }
 
 impl FoundHandler<'_> {
@@ -154,15 +159,17 @@ pub fn handlers(file: &Value) -> Vec<FoundHandler<'_>> {
     let mut found = Vec::new();
     let events = file.get("hooks").and_then(Value::as_object);
     for (event, groups) in events.into_iter().flatten() {
-        for group in groups.as_array().into_iter().flatten() {
+        for (group_index, group) in groups.as_array().into_iter().flatten().enumerate() {
             let handlers = group.get("hooks").and_then(Value::as_array);
-            for handler in handlers.into_iter().flatten() {
+            for (handler_index, handler) in handlers.into_iter().flatten().enumerate() {
                 if let Some(command) = handler.get("command").and_then(Value::as_str) {
                     found.push(FoundHandler {
                         event,
                         group,
                         handler,
                         command,
+                        group_index,
+                        handler_index,
                     });
                 }
             }

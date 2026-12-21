@@ -320,10 +320,10 @@ fn the_version_is_the_first_word_claude_prints_and_codex_starts_no_program() {
     assert!(!marker.exists());
 }
 
-/// Babylon registers no Codex hook yet, so the session-start checks have
-/// nothing to report for it, whatever state its configuration is in.
+/// Codex's hook check says of each file it cannot read that it cannot,
+/// and crashes on neither; Babylon looks for no Codex entry in a project.
 #[test]
-fn codex_has_no_hook_or_project_problem_to_report_yet() {
+fn codex_reports_each_file_it_cannot_read_and_has_no_project_problem() {
     let home = Temp::new();
     home.write(".codex/config.toml", "{bad");
     home.write(".codex/hooks.json", "{bad");
@@ -335,7 +335,20 @@ fn codex_has_no_hook_or_project_problem_to_report_yet() {
         registry: RegistryState::Unread,
         starts_programs: false,
     };
-    assert!(Provider::Codex.hook_problems(&context).is_empty());
+    let problems = Provider::Codex.hook_problems(&context);
+    let texts: Vec<&str> = problems
+        .iter()
+        .map(|problem| problem.problem.as_str())
+        .collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert!(
+        texts[0].starts_with("cannot read the Codex hooks file: "),
+        "{texts:?}"
+    );
+    assert!(
+        texts[1].contains("where Codex keeps its trust records: it is not valid TOML ("),
+        "{texts:?}"
+    );
     assert!(
         Provider::Codex
             .project_settings_problems(&context)

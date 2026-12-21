@@ -129,6 +129,11 @@ pub const CHECKS: &[Check] = &[
         run: |context| Provider::Claude.hook_problems(context),
     },
     Check {
+        name: "codex-hooks",
+        at_session_start: true,
+        run: |context| Provider::Codex.hook_problems(context),
+    },
+    Check {
         name: "claude-statusline",
         at_session_start: false,
         run: |context| Provider::Claude.statusline_problems(context),
@@ -650,6 +655,7 @@ mod tests {
                 "install-record",
                 "symlinks",
                 "claude-hooks",
+                "codex-hooks",
                 "registry",
                 "installed-build",
                 "claude-code-version",

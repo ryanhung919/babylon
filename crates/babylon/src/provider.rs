@@ -320,13 +320,14 @@ impl Provider {
 
     // Health: what is wrong with what is registered, and what fixes it.
 
-    /// The provider's managed hook entries are as its hook table says, and
-    /// nothing else in its user-level configuration runs `babylon hook`.
+    /// The provider's managed hook entries are as its hook table says,
+    /// nothing else in its user-level configuration runs `babylon hook`,
+    /// and, where the provider runs an entry only once the owner has
+    /// approved it, each is approved. It reads files only.
     pub fn hook_problems(self, context: &Context) -> Vec<Problem> {
         match self {
             Provider::Claude => claude::health::hooks(context),
-            // Babylon registers no Codex hook yet.
-            Provider::Codex => Vec::new(),
+            Provider::Codex => codex::health::hooks(context),
         }
     }
 

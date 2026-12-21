@@ -24,6 +24,7 @@ mod fixtures;
 pub mod health;
 mod hooks;
 pub mod hooks_file;
+mod trust;
 
 use config::{SERVER, Wanted};
 pub use fixtures::RECORDED;
@@ -93,9 +94,14 @@ fn as_text(bytes: Option<&[u8]>) -> Result<Option<&str>, String> {
     let Some(bytes) = bytes else {
         return Ok(None);
     };
-    let text = std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())?;
+    let text = utf8(bytes)?;
     config::check_whole(text)?;
     Ok(Some(text))
+}
+
+/// The configuration's bytes as text.
+fn utf8(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())
 }
 
 /// Edits the configuration into what `plan` makes of its bytes, keeping

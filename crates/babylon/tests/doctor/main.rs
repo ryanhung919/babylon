@@ -10,6 +10,7 @@
 mod support;
 
 mod claude_hooks;
+mod codex_hooks;
 mod statusline;
 
 use std::fs;
@@ -41,10 +42,10 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// The output of `doctor` when every check passes.
 const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    claude-hooks\n\
-                      ok    claude-statusline\nok    codex-statusline\nok    registry\n\
-                      ok    installed-build\nok    project-settings\nok    tools\n\
-                      ok    claude-code-version\nok    upkeep-job\n\
-                      healthy: all 11 checks passed\n";
+                      ok    codex-hooks\nok    claude-statusline\nok    codex-statusline\n\
+                      ok    registry\nok    installed-build\nok    project-settings\n\
+                      ok    tools\nok    claude-code-version\nok    upkeep-job\n\
+                      healthy: all 12 checks passed\n";
 
 /// Points the checkout's branch `main`, which its `HEAD` names, at
 /// `commit`, as a commit in the checkout would.
@@ -213,7 +214,7 @@ fn a_healthy_installation_passes_every_check_and_session_start_says_nothing() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], true);
-    assert_eq!(json["checks"].as_array().map(Vec::len), Some(11));
+    assert_eq!(json["checks"].as_array().map(Vec::len), Some(12));
     assert_session_start_silent(&home);
 }
 
@@ -237,11 +238,11 @@ fn not_installed_is_reported_once_and_nothing_else_fails_for_it() {
             "FAIL  install-record\n      \
              problem: Babylon is not installed: there is no install record at {}\n      \
              fix: run `just install` in the Babylon checkout\n\
-             ok    symlinks\nok    claude-hooks\nok    claude-statusline\nok    codex-statusline\n\
-             ok    registry\n\
+             ok    symlinks\nok    claude-hooks\nok    codex-hooks\nok    claude-statusline\n\
+             ok    codex-statusline\nok    registry\n\
              ok    installed-build\nok    project-settings\nok    tools\n\
              ok    claude-code-version\nok    upkeep-job\n\
-             unhealthy: 1 of 11 checks failed (install-record)\n",
+             unhealthy: 1 of 12 checks failed (install-record)\n",
             home.join(INSTALL_RECORD).display()
         )
     );
@@ -320,7 +321,7 @@ fn a_damaged_install_record_fails_once_and_session_start_says_babylon_is_broken(
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 11 checks failed (install-record)\n"),
+            .ends_with("unhealthy: 1 of 12 checks failed (install-record)\n"),
         "{}",
         out.stdout
     );
@@ -586,8 +587,8 @@ fn a_checkout_at_another_commit_than_the_installed_build_fails_installed_build()
     );
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], false);
-    assert_eq!(json["checks"][6]["name"], "installed-build");
-    assert_eq!(json["checks"][6]["passed"], false);
+    assert_eq!(json["checks"][7]["name"], "installed-build");
+    assert_eq!(json["checks"][7]["passed"], false);
     assert_eq!(
         notice(&home),
         "Babylon is unhealthy (installed-build): the checkout is at bbbbbbb, the installed \
@@ -660,7 +661,7 @@ fn install_records_the_commit_and_rollback_the_release_it_rolled_back_from() {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 11 checks failed (installed-build)\n"),
+            .ends_with("unhealthy: 1 of 12 checks failed (installed-build)\n"),
         "{}",
         out.stdout
     );

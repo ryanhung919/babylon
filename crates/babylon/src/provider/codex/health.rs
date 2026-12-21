@@ -1,11 +1,188 @@
 //! Codex's health checks: what `babylon doctor` finds wrong with what
 //! Babylon registered in Codex's configuration, and what fixes it.
 
+use std::fs;
 use std::path::Path;
 
+use serde_json::Value;
+
+use super::super::hook_entries::{self, Finding};
+use super::hooks_file::{ENTRIES, hooks_file};
+use super::trust::{self, Standing, Trust};
 use super::{config_file, config_in, found, is_present};
 use crate::health::{Context, Problem, install_fix, problem};
 use crate::statusline_slot::OnInstall;
+
+/// Where Codex is installed, its hooks file holds one managed hook entry
+/// for each row of the hook table, as the table says, nothing else in it
+/// runs `babylon hook`, and Codex's configuration lets each entry run: a
+/// trust record stands at its position, and hooks are not turned off.
+/// Not installed, nothing is missing.
+///
+/// It reads the two files and starts nothing, so it may run at session
+/// start. It computes no hash: a record left at the position of an entry
+/// that has changed since passes here (`docs/hooks.md`, "Trust").
+pub fn hooks(context: &Context) -> Vec<Problem> {
+    if context.not_installed || !is_present(&context.home) {
+        return Vec::new();
+    }
+    let path = hooks_file(&context.home);
+    let (mut problems, sound) = match hook_entries::read_json(&path) {
+        Ok(file) => {
+            let file = file.unwrap_or(Value::Null);
+            let findings = hook_entries::findings_in(&file, &ENTRIES, &context.home);
+            let sound = sound_entries(&file, &findings);
+            (
+                hook_entries::problems(&ENTRIES, &path, findings, context),
+                sound,
+            )
+        }
+        Err(text) => (
+            vec![problem(
+                format!("cannot read the Codex hooks file: {text}"),
+                format!("repair {} so that it is valid JSON", path.display()),
+            )],
+            Vec::new(),
+        ),
+    };
+    problems.extend(trust_problems(context, &path, &sound));
+    problems
+}
+
+/// A managed hook entry that is as install writes it, and where it stands
+/// in the hooks file.
+struct Placed {
+    event: &'static str,
+    group: usize,
+    handler: usize,
+}
+
+/// The managed hook entries in `file` that `findings` say nothing against:
+/// the only ones whose trust is worth asking about. Install rewrites the
+/// others, and the owner's approval is owed for what it writes.
+fn sound_entries(file: &Value, findings: &[Finding]) -> Vec<Placed> {
+    let handlers = hook_entries::handlers(file);
+    ENTRIES
+        .hooks
+        .iter()
+        .filter(|hook| {
+            findings
+                .iter()
+                .all(|finding| finding.unsound_event() != Some(hook.event))
+        })
+        .filter_map(|hook| {
+            let found = handlers.iter().find(|found| {
+                found.event == hook.event && found.command == ENTRIES.owned.command
+            })?;
+            Some(Placed {
+                event: hook.event,
+                group: found.group_index,
+                handler: found.handler_index,
+            })
+        })
+        .collect()
+}
+
+/// What in Codex's configuration keeps the `sound` entries of the hooks
+/// file at `hooks` from running. A record counts under the hooks file's
+/// path as Babylon names it and under the path it resolves to.
+fn trust_problems(context: &Context, hooks: &Path, sound: &[Placed]) -> Vec<Problem> {
+    let config = config_file(&context.home);
+    let config = config.display();
+    let trust = match Trust::read(&config_file(&context.home)) {
+        Ok(trust) => trust,
+        Err(text) => {
+            return vec![problem(
+                format!("cannot read {config}, where Codex keeps its trust records: {text}"),
+                format!("repair {config} so that it is valid TOML"),
+            )];
+        }
+    };
+    let mut problems = Vec::new();
+    if trust.hooks_off() {
+        problems.push(problem(
+            format!(
+                "{config} has `hooks = false` under `[features]`, which turns every hook off, \
+                 so Codex skips the managed hook entries in {}",
+                hooks.display()
+            ),
+            format!("only the owner can act: remove `hooks = false` from `[features]` in {config}"),
+        ));
+    }
+    let resolved = fs::canonicalize(hooks).ok();
+    let files = [Some(hooks), resolved.as_deref()];
+    let mut untrusted = Vec::new();
+    let mut off = Vec::new();
+    let mut off_records = Vec::new();
+    for entry in sound {
+        let found = files.into_iter().flatten().find_map(|file| {
+            let key = trust::key(file, entry.event, entry.group, entry.handler);
+            match trust.standing(&key) {
+                Standing::Untrusted => None,
+                standing => Some((standing, key)),
+            }
+        });
+        match found {
+            None => untrusted.push(entry.event),
+            Some((Standing::Off, key)) => {
+                off.push(entry.event);
+                off_records.push(format!("[hooks.state.\"{key}\"]"));
+            }
+            Some(_) => {}
+        }
+    }
+    let skipped = |events: &[&str]| {
+        format!(
+            "Codex skips the managed hook {} for {} in {}",
+            if events.len() == 1 {
+                "entry"
+            } else {
+                "entries"
+            },
+            listed(events),
+            hooks.display()
+        )
+    };
+    if !untrusted.is_empty() {
+        problems.push(problem(
+            format!(
+                "{}: {config} holds no trust record for {}",
+                skipped(&untrusted),
+                if untrusted.len() == 1 { "it" } else { "them" }
+            ),
+            "only the owner can act: start Codex and choose \"Trust all and continue\"".to_string(),
+        ));
+    }
+    if !off.is_empty() {
+        let records: Vec<&str> = off_records.iter().map(String::as_str).collect();
+        problems.push(problem(
+            format!(
+                "{}: {} in {config} {} `enabled = false`",
+                skipped(&off),
+                if off.len() == 1 {
+                    "its trust record"
+                } else {
+                    "their trust records"
+                },
+                if off.len() == 1 { "has" } else { "have" }
+            ),
+            format!(
+                "only the owner can act: remove `enabled = false` from {} in {config}",
+                listed(&records)
+            ),
+        ));
+    }
+    problems
+}
+
+/// `names`, each as code, as a sentence lists them: `a`, `b` and `c`.
+fn listed(names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
 
 /// Where Codex is installed, its configuration holds Babylon's server
 /// entry and selection, as install writes them. A selection that is not

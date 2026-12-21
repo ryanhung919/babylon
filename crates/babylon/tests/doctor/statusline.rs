@@ -8,6 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::codex_hooks::approved_codex_hooks;
 use super::support::{self, Home, Outcome};
 use super::{
     ALL_OK, DEADLINE, assert_fails, assert_healthy, assert_session_start_silent, doctor, healthy,
@@ -185,10 +186,15 @@ fn codex_without_babylons_server_entry_or_selection_fails_and_a_selection_kept_b
         lacks(selection)
     );
 
-    // Both, as install writes them.
+    // Both, as install writes them. With Codex there, a healthy home also
+    // holds Babylon's hook entries and the owner's approval of them.
+    let approved = approved_codex_hooks(&home);
     home.write(
         CODEX_CONFIG,
-        &format!("{CODEX_OWN}\n{CODEX_SELECTION}\n{}", codex_entry(&home)),
+        &format!(
+            "{CODEX_OWN}\n{CODEX_SELECTION}\n{}\n{approved}",
+            codex_entry(&home)
+        ),
     );
     assert_healthy(&home);
 
@@ -196,7 +202,7 @@ fn codex_without_babylons_server_entry_or_selection_fails_and_a_selection_kept_b
     // --replace-statusline: the owner's decision, so it passes.
     home.write(
         CODEX_CONFIG,
-        &format!("{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}"),
+        &format!("{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}\n{approved}"),
     );
     assert_healthy(&home);
 
@@ -278,7 +284,11 @@ fn doctor_with_codex_home(home: &Home, codex_home: &Path) -> Outcome {
 #[test]
 fn a_codex_home_elsewhere_without_babylons_entries_fails_until_a_new_session_in_orca_copies_them() {
     let (home, _) = healthy();
-    let registered = format!("{CODEX_OWN}\n{CODEX_SELECTION}\n{}", codex_entry(&home));
+    let registered = format!(
+        "{CODEX_OWN}\n{CODEX_SELECTION}\n{}\n{}",
+        codex_entry(&home),
+        approved_codex_hooks(&home)
+    );
     home.write(CODEX_CONFIG, &registered);
     let orca = home.folder("Library/Application Support/orca/codex-accounts/1/home");
     let orca_config = orca.join("config.toml");
@@ -366,9 +376,10 @@ fn a_codex_home_elsewhere_is_not_checked_while_codex_itself_lacks_babylons_entri
 
     // The owner kept a selection of their own: there is nothing of
     // Babylon's to copy in.
+    let approved = approved_codex_hooks(&home);
     home.write(
         CODEX_CONFIG,
-        &format!("{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}"),
+        &format!("{CODEX_OWN}\n{CODEX_OWNERS_SELECTION}\n{approved}"),
     );
     let out = doctor_with_codex_home(&home, &orca);
     assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));

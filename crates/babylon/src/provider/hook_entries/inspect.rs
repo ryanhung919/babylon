@@ -48,6 +48,21 @@ pub enum Finding {
     Elsewhere { event: String, command: String },
 }
 
+impl Finding {
+    /// The hook table's event whose managed hook entry this finding says
+    /// is not there as install writes it: missing, repeated or written
+    /// another way. `None` for a finding about some other handler.
+    pub fn unsound_event(&self) -> Option<&'static str> {
+        match self {
+            Finding::Missing { event }
+            | Finding::Repeated { event, .. }
+            | Finding::Misshapen { event }
+            | Finding::Former { event, .. } => Some(event),
+            Finding::Stale { .. } | Finding::OtherForm { .. } | Finding::Elsewhere { .. } => None,
+        }
+    }
+}
+
 /// Whether `command` runs `babylon hook` under a spelling that is neither
 /// the managed command string nor a former one: `babylon hook` found on
 /// `PATH`, an absolute path, extra spaces, a redirection after it,
@@ -172,8 +187,14 @@ pub fn read_json(path: &Path) -> Result<Option<Value>, String> {
 /// other.
 pub fn inspect(path: &Path, entries: &Entries, home: &Path) -> Result<Vec<Finding>, String> {
     let file = read_json(path)?.unwrap_or(Value::Null);
+    Ok(findings_in(&file, entries, home))
+}
+
+/// What is wrong with the managed hook entries in `file`, a parsed file
+/// that [`inspect`] or its caller read. `Value::Null` is a missing file.
+pub fn findings_in(file: &Value, entries: &Entries, home: &Path) -> Vec<Finding> {
     let owned = &entries.owned;
-    let all = handlers(&file);
+    let all = handlers(file);
     let mut findings = Vec::new();
     for hook in entries.hooks {
         let mine: Vec<_> = all
@@ -210,7 +231,7 @@ pub fn inspect(path: &Path, entries: &Entries, home: &Path) -> Result<Vec<Findin
             });
         }
     }
-    Ok(findings)
+    findings
 }
 
 /// The handlers in the files at `paths` that run `babylon hook` under
