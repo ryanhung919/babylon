@@ -76,7 +76,9 @@ glossary:
 
 # Fails when a tracked Rust file under crates/babylon/src/ outside provider/
 # names a provider's module, naming each line. Provider-specific code lives
-# under provider/<name>/ and is reached through `Provider` (ADR 0021).
+# under provider/<name>/ and is reached through `Provider` (ADR 0021). Also
+# fails when one under install/ names a provider outside its tests: install
+# and uninstall take every provider in a loop over `Provider::ALL`.
 [private]
 provider-boundary:
     scripts/check-provider-boundary.sh
