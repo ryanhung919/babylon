@@ -12,7 +12,8 @@ pub struct Agent {
     /// providers' sessions never share state, whatever their ids.
     pub namespace: &'static str,
     /// The session's id. Optional until per-agent state needs it (#27):
-    /// a payload without one is still read.
+    /// a payload without one, or with one of the wrong type, is still
+    /// read. #27 makes it required.
     pub session: Option<String>,
     /// The subagent's own id; `None` for the main agent.
     pub agent: Option<String>,

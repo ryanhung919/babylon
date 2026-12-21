@@ -237,8 +237,8 @@ fn session_start(provider: Provider, fields: &str) -> Event {
 }
 
 /// Every event carries its agent: the provider's namespace, the session
-/// and the subagent. A payload without a session id is still read until
-/// per-agent state needs one (ADR 0022); one of the wrong type is not.
+/// and the subagent. A payload without a session id, or with one of the
+/// wrong type, is still read until per-agent state needs one (ADR 0022).
 #[test]
 fn every_event_carries_its_agent_in_the_providers_namespace() {
     for provider in Provider::ALL {
@@ -263,28 +263,17 @@ fn every_event_carries_its_agent_in_the_providers_namespace() {
             }
         );
 
-        for wrong in [r#","session_id":7"#, r#","agent_id":["a"]"#] {
-            let payload = format!(
-                r#"{{"hook_event_name":"PreToolUse","cwd":"/work"{wrong},"tool_name":"x","tool_input":{{}}}}"#
-            );
-            assert!(
-                matches!(
-                    provider.parse(payload.as_bytes()),
-                    Parsed::Malformed {
-                        kind: Some(crate::hook::HookKind::Enforcement),
-                        ..
-                    }
-                ),
-                "{payload}"
-            );
-        }
+        // Until #27 makes them required, one of the wrong type is read
+        // as unknown, never as malformed.
+        let wrong = session_start(provider, r#","session_id":7,"agent_id":["a"]"#);
+        assert_eq!(wrong.agent, anonymous.agent);
     }
     assert_eq!(Provider::Claude.name(), "claude");
     assert_eq!(Provider::Codex.name(), "codex");
 }
 
 /// A session start says how it started. A source Babylon does not know,
-/// or none, is read as unknown rather than refused.
+/// one of the wrong type, or none, is read as unknown rather than refused.
 #[test]
 fn a_session_start_is_read_with_its_source() {
     let source = |provider: Provider, fields: &str| match session_start(provider, fields).kind {
@@ -305,6 +294,7 @@ fn a_session_start_is_read_with_its_source() {
             );
         }
         assert_eq!(source(provider, r#","source":"teleport""#), None);
+        assert_eq!(source(provider, r#","source":5"#), None);
         assert_eq!(source(provider, ""), None);
     }
 }

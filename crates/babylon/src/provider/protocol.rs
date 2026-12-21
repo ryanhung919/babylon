@@ -155,20 +155,23 @@ fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Res
     }
     let agent = Agent {
         namespace,
-        // Optional until per-agent state needs it (#27, ADR 0022).
-        session: optional_field(envelope.session_id, "session_id")?,
-        agent: optional_field(envelope.agent_id, "agent_id")?,
+        // Read leniently until per-agent state needs them: nothing depends
+        // on them yet, so a hook answers as it did before they were read.
+        // #27 makes the identity fields required, and from then a tool call
+        // without them fails closed (ADR 0022).
+        session: lenient_field(envelope.session_id),
+        agent: lenient_field(envelope.agent_id),
     };
     let kind = (reading.read)(envelope)?;
     Ok(Event { agent, cwd, kind })
 }
 
 /// Reads a session start: how it started, from `source`, which both
-/// providers spell the same way. A missing source, or one Babylon does not
-/// know, is read as unknown, so a provider adding a way to start does not
-/// stop its sessions' notices.
+/// providers spell the same way. A missing source, one of the wrong type,
+/// or one Babylon does not know, is read as unknown, so a provider adding
+/// a way to start does not stop its sessions' notices.
 pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> {
-    let source: Option<String> = optional_field(envelope.source, "source")?;
+    let source: Option<String> = lenient_field(envelope.source);
     let source = match source.as_deref() {
         Some("startup") => Some(StartSource::Startup),
         Some("resume") => Some(StartSource::Resume),
@@ -270,13 +273,11 @@ pub(super) fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> 
     serde_json::from_str(raw.get()).map_err(|error| format!("its {name} is invalid: {error}"))
 }
 
-/// Reads one top-level field that may be missing as `T`. A missing field
-/// and a `null` are both `None`; a field of the wrong type is an error.
-fn optional_field<T: DeserializeOwned>(
-    raw: Option<&RawValue>,
-    name: &str,
-) -> Result<Option<T>, String> {
-    raw.map(|raw| field(Some(raw), name)).transpose()
+/// Reads one top-level field that may be missing as `T`. A missing field,
+/// a `null` and a value of the wrong type are all `None`: unknown, never
+/// malformed.
+fn lenient_field<T: DeserializeOwned>(raw: Option<&RawValue>) -> Option<T> {
+    raw.and_then(|raw| serde_json::from_str(raw.get()).ok())
 }
 
 /// A tool an adapter has no reading of its own for: an MCP tool, which
