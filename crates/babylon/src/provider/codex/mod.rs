@@ -26,6 +26,7 @@ pub mod health;
 mod hooks;
 pub mod hooks_file;
 mod trust;
+pub mod version;
 
 use config::{SERVER, Wanted};
 pub use fixtures::RECORDED;

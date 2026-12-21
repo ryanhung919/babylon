@@ -124,7 +124,7 @@ fn healthy() -> (Home, PathBuf) {
     home.write(
         ".local/state/babylon/upkeep.toml",
         &format!(
-            "[suite]\nrelease = \"{RELEASE}\"\nclaude_code = \"2.1.352\"\nresult = \"passed\"\n\
+            "[suites.claude]\nrelease = \"{RELEASE}\"\nversion = \"2.1.352\"\nresult = \"passed\"\n\
              finished_at = 1\n"
         ),
     );
@@ -948,7 +948,7 @@ fn suite_result(home: &Home, result: &str, summary: &str) -> PathBuf {
     home.write(
         ".local/state/babylon/upkeep.toml",
         &format!(
-            "[suite]\nrelease = \"{RELEASE}\"\nclaude_code = \"2.1.352\"\nresult = \"{result}\"\n\
+            "[suites.claude]\nrelease = \"{RELEASE}\"\nversion = \"2.1.352\"\nresult = \"{result}\"\n\
              finished_at = {now}\nsummary = \"{summary}\"\nlog = \"{}\"\n",
             log.display()
         ),

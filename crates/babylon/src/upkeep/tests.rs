@@ -6,6 +6,7 @@
 //! those times as values; its tests set up a scratch home as the binary's
 //! tests do.
 
+use super::process::{POLL, run_within_using};
 use super::*;
 use crate::testing::Temp;
 
@@ -43,8 +44,8 @@ fn checkout(temp: &Temp, justfile: &str) -> (PathBuf, String) {
 }
 
 /// Upkeep's folders in a scratch home, the folders it finds programs in
-/// (the test's own `PATH` first, for `just`), and the pair it verifies
-/// with the installed commit of `checkout`.
+/// (the test's own `PATH` first, for `just`), and Claude Code's pair with
+/// the installed commit of `checkout`, exported.
 fn upkeep_in(temp: &Temp, checkout: PathBuf, commit: String) -> (Layout, Vec<PathBuf>, Observed) {
     let layout = Layout::new(&temp.join("home"));
     files::create_folder(&layout.folder, 0o700).expect("the upkeep folder");
@@ -54,12 +55,19 @@ fn upkeep_in(temp: &Temp, checkout: PathBuf, commit: String) -> (Layout, Vec<Pat
     let observed = Observed {
         checkout,
         commit,
-        pair: Pair {
-            release: "0.1.0-00000000000000ab".to_string(),
-            claude_code: "2.1.353".to_string(),
-        },
+        release: "0.1.0-00000000000000ab".to_string(),
+        versions: vec![(Provider::Claude, Ok("2.1.353".to_string()))],
     };
+    export(&layout, &folders, &observed).expect("the export");
     (layout, folders, observed)
+}
+
+/// The pair the scratch home verifies for Claude Code.
+fn claude_pair() -> Pair {
+    Pair {
+        release: "0.1.0-00000000000000ab".to_string(),
+        version: "2.1.353".to_string(),
+    }
 }
 
 /// Times no run reaches, a wait of `pause`, and a failed first attempt
@@ -114,8 +122,9 @@ fn run_counting(fails: usize, seconds: &str, times: Times) -> (Temp, Layout, Ran
     let temp = Temp::new();
     let runs = temp.join("runs");
     let (checkout, commit) = checkout(&temp, &counting(&runs, fails, seconds));
-    let (layout, folders, observed) = upkeep_in(&temp, checkout, commit);
-    let ran = run_suite(&layout, &folders, &observed, times).expect("the export");
+    let (layout, folders, _observed) = upkeep_in(&temp, checkout, commit);
+    let ran =
+        run_suite(&layout, &folders, Provider::Claude, &claude_pair(), times).expect("the export");
     (temp, layout, ran)
 }
 
@@ -140,7 +149,7 @@ fn a_suite_that_fails_once_then_passes_is_recorded_as_passed_from_the_same_clone
     assert_eq!((ran.attempts, times_run(&temp)), (2, 2));
     // No new clone: the first run's file is still there for the second.
     assert!(layout.export.join("left-by-run-1").exists());
-    let logged = fs::read_to_string(&layout.log).expect("the log");
+    let logged = fs::read_to_string(layout.log(Provider::Claude)).expect("the log");
     for line in ["case lifecycle: run 1 failed", "run 2 passed"] {
         assert!(logged.contains(line), "{line:?} not in {logged}");
     }
@@ -164,11 +173,14 @@ fn a_suite_that_fails_twice_is_recorded_as_failed_with_the_second_run_s_summary_
         ran.suite.summary.as_deref(),
         Some("case lifecycle: run 2 failed")
     );
-    assert_eq!(ran.suite.log.as_deref(), Some(layout.log.as_path()));
+    assert_eq!(
+        ran.suite.log.as_deref(),
+        Some(layout.log(Provider::Claude).as_path())
+    );
     assert_eq!(ran.suite.first_failure, None);
     assert_eq!((ran.attempts, times_run(&temp)), (2, 2));
     assert!(layout.export.join("left-by-run-1").exists());
-    let logged = fs::read_to_string(&layout.log).expect("the log");
+    let logged = fs::read_to_string(layout.log(Provider::Claude)).expect("the log");
     for line in [
         "case lifecycle: run 1 failed",
         "case lifecycle: run 2 failed",
@@ -192,7 +204,7 @@ fn a_first_attempt_that_ran_longer_than_the_retry_limit_before_failing_is_not_ru
         Some("case lifecycle: run 1 failed")
     );
     assert_eq!((ran.attempts, times_run(&temp)), (1, 1));
-    let logged = fs::read_to_string(&layout.log).expect("the log");
+    let logged = fs::read_to_string(layout.log(Provider::Claude)).expect("the log");
     assert!(
         logged.contains("after running for more than 0.1 seconds, so it is not run again"),
         "{logged}"
@@ -239,7 +251,7 @@ fn a_suite_past_its_limit_is_stopped_with_everything_it_started_recorded_as_fail
             pid.display()
         ),
     );
-    let (layout, folders, observed) = upkeep_in(&temp, checkout, commit);
+    let (layout, folders, _observed) = upkeep_in(&temp, checkout, commit);
     let limit = Limit {
         run: Duration::from_millis(1500),
         grace: Duration::from_millis(300),
@@ -249,7 +261,8 @@ fn a_suite_past_its_limit_is_stopped_with_everything_it_started_recorded_as_fail
     let ran = run_suite(
         &layout,
         &folders,
-        &observed,
+        Provider::Claude,
+        &claude_pair(),
         Times {
             limit,
             ..times(Duration::from_millis(100))
@@ -326,7 +339,7 @@ fn upkeep_records_a_suite_that_fails_twice_as_failed_with_the_second_run_s_summa
 
     let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
 
-    let log = home.join(".local/state/babylon/upkeep/live.log");
+    let log = home.join(".local/state/babylon/upkeep/live-claude.log");
     assert_eq!(
         said,
         format!(
@@ -351,7 +364,7 @@ fn upkeep_keeps_a_pass_on_the_second_attempt_with_the_first_failure_and_a_log_th
 {
     let temp = Temp::new();
     let home = installed(&temp, 1);
-    let kept = home.join(".local/state/babylon/upkeep/live-retried.log");
+    let kept = home.join(".local/state/babylon/upkeep/live-claude-retried.log");
 
     let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
 
@@ -393,7 +406,7 @@ fn upkeep_keeps_a_pass_on_the_second_attempt_with_the_first_failure_and_a_log_th
         "{text}"
     );
     assert_eq!(fs::read_to_string(&kept).expect("the kept log"), first);
-    let logged = fs::read_to_string(home.join(".local/state/babylon/upkeep/live.log"));
+    let logged = fs::read_to_string(home.join(".local/state/babylon/upkeep/live-claude.log"));
     assert!(logged.expect("the log").contains("run 3 passed"));
 }
 
@@ -438,11 +451,12 @@ fn printing(runs: &Path, output: &[&str]) -> String {
 fn run_printing(output: &[&str]) -> (Temp, Layout, Ran) {
     let temp = Temp::new();
     let (checkout, commit) = checkout(&temp, &printing(&temp.join("runs"), output));
-    let (layout, folders, observed) = upkeep_in(&temp, checkout, commit);
+    let (layout, folders, _observed) = upkeep_in(&temp, checkout, commit);
     let ran = run_suite(
         &layout,
         &folders,
-        &observed,
+        Provider::Claude,
+        &claude_pair(),
         times(Duration::from_millis(100)),
     )
     .expect("the export");
@@ -458,7 +472,10 @@ fn a_suite_whose_failed_cases_all_got_no_answer_is_unreachable_and_not_run_again
         ran.suite.summary.as_deref(),
         Some("Claude Code is not signed in")
     );
-    assert_eq!(ran.suite.log.as_deref(), Some(layout.log.as_path()));
+    assert_eq!(
+        ran.suite.log.as_deref(),
+        Some(layout.log(Provider::Claude).as_path())
+    );
     assert_eq!((ran.attempts, times_run(&temp)), (1, 1));
 }
 
@@ -557,23 +574,21 @@ fn which_cases_did_not_pass_is_counted_from_nextest_s_summary() {
 /// Writes an upkeep record by hand: the result `result` for the pair the
 /// scratch home has installed, finished `ago`.
 fn recorded(home: &Path, result: Verdict, ago: Duration) {
-    record::write(
-        home,
-        &Record {
-            suite: Some(Suite {
-                release: "0.1.0-00000000000000ab".to_string(),
-                claude_code: "2.1.353".to_string(),
-                result,
-                finished_at: seconds_now() - ago.as_secs(),
-                summary: Some("a summary written by hand".to_string()),
-                log: None,
-                first_failure: None,
-                retried_log: None,
-            }),
-            build: None,
+    let mut record = record::Record::default();
+    record.set_result(
+        Provider::Claude,
+        Suite {
+            release: "0.1.0-00000000000000ab".to_string(),
+            version: "2.1.353".to_string(),
+            result,
+            finished_at: seconds_now() - ago.as_secs(),
+            summary: Some("a summary written by hand".to_string()),
+            log: None,
+            first_failure: None,
+            retried_log: None,
         },
-    )
-    .expect("write the record");
+    );
+    record::write(home, &record).expect("write the record");
 }
 
 /// A scratch home whose stand-in suite gets no answer from Claude.
@@ -599,7 +614,7 @@ fn a_real_failure_then_a_second_attempt_that_got_no_answer_is_the_first_failure(
 
     let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
 
-    let log = home.join(".local/state/babylon/upkeep/live.log");
+    let log = home.join(".local/state/babylon/upkeep/live-claude.log");
     assert_eq!(
         said,
         format!(
@@ -631,7 +646,7 @@ fn upkeep_records_a_suite_that_got_no_answer_as_unreachable_and_says_it_tries_ag
 
     let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
 
-    let log = home.join(".local/state/babylon/upkeep/live.log");
+    let log = home.join(".local/state/babylon/upkeep/live-claude.log");
     assert_eq!(
         said,
         format!(

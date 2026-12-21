@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use crate::health::{Context, Problem};
 use crate::hook::Decision;
@@ -25,6 +26,7 @@ mod protocol;
 mod registration;
 #[cfg(test)]
 mod tests;
+mod version;
 
 pub use protocol::{Hook, Parsed};
 pub use registration::{Elsewhere, OtherForm, Registered, Unregistered};
@@ -132,8 +134,28 @@ impl Provider {
     pub fn version(self, program: &Path) -> Result<String, String> {
         match self {
             Provider::Claude => claude::version::of(program),
-            // Nothing asks yet: upkeep verifies Claude Code only.
-            Provider::Codex => Err("Babylon cannot tell Codex's version yet".to_string()),
+            Provider::Codex => codex::version::of(program),
+        }
+    }
+
+    /// The installed version as the provider's installer names it in a
+    /// symlink, and when that symlink last changed, which an update does.
+    /// `None` when the installer left no such symlink; then only
+    /// [`Provider::version`] can tell. It starts no program, so a hook may
+    /// call it.
+    pub fn linked_version(self, home: &Path) -> Option<(String, SystemTime)> {
+        match self {
+            Provider::Claude => claude::version::linked(home),
+            Provider::Codex => codex::version::linked(home),
+        }
+    }
+
+    /// Who answers the provider's sessions, in a message that says they
+    /// got no answer.
+    pub fn service(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude",
+            Provider::Codex => "OpenAI",
         }
     }
 

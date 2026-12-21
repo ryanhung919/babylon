@@ -25,7 +25,7 @@ use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
 use crate::provider::Provider;
 use crate::upkeep;
 
-mod claude_code;
+mod provider_version;
 mod upkeep_job;
 
 /// The command that shows the detail, named in the session-start notice. It
@@ -171,7 +171,7 @@ pub const CHECKS: &[Check] = &[
     Check {
         name: "claude-code-version",
         at_session_start: true,
-        run: claude_code::claude_code_version,
+        run: |context| provider_version::verified(Provider::Claude, context),
     },
     Check {
         name: "upkeep-job",

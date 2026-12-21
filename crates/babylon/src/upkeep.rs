@@ -1,22 +1,25 @@
-//! `babylon upkeep` (ADR 0019): runs the live suite when the installed
-//! release or the Claude Code version changed, and records the result in
-//! the upkeep record.
+//! `babylon upkeep` (ADR 0019, as amended by ADR 0021): for each installed
+//! provider, runs that provider's cases of the live suite when the
+//! installed release or the provider's version changed, and records the
+//! result in the upkeep record, each provider's by itself.
 //!
-//! It never installs and never touches Claude Code's settings. It may start
-//! programs: git, to clone the installed commit and to compare commits, and
-//! `just live` in that clone. A failed suite is a result it records, not an
-//! error of its own: the session-start check reports it. So is a suite that
-//! got no answer from Claude (signed out, at a usage limit, offline), which
-//! it records as unreachable rather than failed, and runs again sooner.
+//! It never installs and never touches a provider's configuration. It may
+//! start programs: git, to clone the installed commit and to compare
+//! commits, a provider's program, to tell its version, and `just live
+//! <provider>` in that clone. A failed suite is a result it records, not an
+//! error of its own: the session-start check reports it. So is a suite
+//! that got no answer (signed out, at a usage limit, offline), which it
+//! records as unreachable rather than failed, and runs again sooner.
 
 pub mod job;
 pub mod launchd;
+mod log;
+mod process;
 pub mod record;
 
 use std::fs::{self, File};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -24,7 +27,9 @@ use crate::checkout;
 use crate::files::{self, Lock};
 use crate::health;
 use crate::provider::Provider;
-use record::{Build, Pair, Record, Suite, Verdict};
+use log::{summary, unreachable};
+use process::{Ended, Limit, run_within};
+use record::{Build, Pair, Suite, Verdict};
 
 /// The files that make up a build: a commit that changes none of them
 /// builds the same program as the commit before it.
@@ -85,10 +90,12 @@ const TIMES: Times = Times {
     retried_within: RETRIED_WITHIN,
 };
 
-/// The variable that names the Claude Code version the suite must run on.
-/// The `live` recipe passes it on to the suite, which fails a session that
-/// ran on another version.
-const VERSION_VARIABLE: &str = "BABYLON_LIVE_CLAUDE_VERSION";
+/// The variable that names the version of `provider` the suite must run
+/// on: `BABYLON_LIVE_CODEX_VERSION`. The `live` recipe passes it on to the
+/// suite, which fails a session that ran on another version.
+fn version_variable(provider: Provider) -> String {
+    format!("BABYLON_LIVE_{}_VERSION", provider.name().to_uppercase())
+}
 
 /// How long a failed pair is left alone before upkeep runs it again,
 /// unless asked with `--now`.
@@ -99,31 +106,18 @@ const RETRY_AFTER: Duration = Duration::from_secs(6 * 60 * 60);
 /// tested, and the owner may sign in, or a usage limit lift, at any time.
 const UNREACHABLE_RETRY_AFTER: Duration = Duration::from_secs(60 * 60);
 
-/// How the live suite fails a case whose session got no answer from
-/// Claude: a line that starts with this, then `<case>: <reason>`
-/// (`UNREACHABLE` in `tests/live.rs`, which must write it alike).
-const UNREACHABLE: &str = "UNREACHABLE ";
-
 /// How many times one upkeep runs the suite at most, when the pair keeps
 /// changing while the suite runs.
 const ROUNDS: usize = 3;
 
-/// The longest summary kept in the record, in characters.
-const SUMMARY_LIMIT: usize = 300;
-
 /// Where upkeep keeps its own files, under one home directory.
 struct Layout {
     /// `~/.local/state/babylon/upkeep`: the folder locked while upkeep
-    /// runs, holding the export and the log.
+    /// runs, holding the export and the logs.
     folder: PathBuf,
     /// The clone of the checkout, on the installed commit, that the suite
     /// runs in.
     export: PathBuf,
-    /// The output of the last suite run.
-    log: PathBuf,
-    /// A copy of the log of the last run that passed only on its second
-    /// attempt. Only the next such run replaces it.
-    retried_log: PathBuf,
 }
 
 impl Layout {
@@ -131,10 +125,21 @@ impl Layout {
         let folder = home.join(".local/state/babylon/upkeep");
         Layout {
             export: folder.join("checkout"),
-            log: folder.join("live.log"),
-            retried_log: folder.join("live-retried.log"),
             folder,
         }
+    }
+
+    /// The output of the last suite run of `provider`'s cases:
+    /// `live-codex.log`.
+    fn log(&self, provider: Provider) -> PathBuf {
+        self.folder.join(format!("live-{}.log", provider.name()))
+    }
+
+    /// A copy of the log of `provider`'s last run that passed only on its
+    /// second attempt. Only the next such run replaces it.
+    fn retried_log(&self, provider: Provider) -> PathBuf {
+        self.folder
+            .join(format!("live-{}-retried.log", provider.name()))
     }
 }
 
@@ -143,7 +148,33 @@ struct Observed {
     checkout: PathBuf,
     /// The commit the installed build was made from.
     commit: String,
-    pair: Pair,
+    /// The installed release.
+    release: String,
+    /// Each installed provider, with its version, or why that cannot be
+    /// told.
+    versions: Vec<(Provider, Result<String, String>)>,
+}
+
+impl Observed {
+    /// The pair upkeep verifies for `provider`: the installed release with
+    /// `version`.
+    fn pair(&self, version: &str) -> Pair {
+        Pair {
+            release: self.release.clone(),
+            version: version.to_string(),
+        }
+    }
+}
+
+/// What `provider` with `pair` is, in upkeep's line: `Codex 0.179.0 with
+/// release 0.1.0-…`.
+fn named(provider: Provider, pair: &Pair) -> String {
+    format!(
+        "{} {} with release {}",
+        provider.title(),
+        pair.version,
+        pair.release
+    )
 }
 
 /// Runs `babylon upkeep` and returns the one line to print. `now` runs a
@@ -152,7 +183,10 @@ pub fn upkeep(home: &Path, now: bool) -> Result<String, String> {
     upkeep_within(home, now, TIMES)
 }
 
-/// [`upkeep`], with the suite given `times`.
+/// [`upkeep`], with the suite given `times`. Each installed provider's
+/// pair is verified by itself, under the same rules: one that is at a
+/// usage limit, or whose program is missing, leaves the others' results
+/// as they are.
 fn upkeep_within(home: &Path, now: bool, times: Times) -> Result<String, String> {
     let layout = Layout::new(home);
     files::create_folder(&home.join(".local/state/babylon"), 0o700)?;
@@ -161,77 +195,114 @@ fn upkeep_within(home: &Path, now: bool, times: Times) -> Result<String, String>
     // must not wait for it.
     let Some(_lock) = Lock::try_take(&layout.folder)? else {
         return Ok(format!(
-            "upkeep: another upkeep is running, so this one did nothing; its suite writes to \
-             {}; run `babylon upkeep` again when it ends\n",
-            layout.log.display()
+            "upkeep: another upkeep is running, so this one did nothing; its suites write their \
+             logs in {}; run `babylon upkeep` again when it ends\n",
+            layout.folder.display()
         ));
     };
     let folders = program_folders(home);
-    let mut said = Vec::new();
+    let mut said: Vec<String> = Vec::new();
+    // The pairs this upkeep has dealt with, and the commit it exported.
+    let mut done: Vec<(Provider, Pair)> = Vec::new();
+    let mut exported: Option<String> = None;
     let mut observed = observe(home, &folders)?;
     for _ in 0..ROUNDS {
-        let record = record::read(home);
-        let pair = &observed.pair;
-        let skip = match record.result_for(pair) {
-            Some(suite) if suite.result == Verdict::Passed => Some(format!(
-                "Claude Code {} with release {} already passed the live suite; nothing run",
-                pair.claude_code, pair.release
-            )),
-            Some(suite)
-                if suite.result == Verdict::Unreachable
-                    && !now
-                    && age(suite.finished_at) < UNREACHABLE_RETRY_AFTER =>
-            {
-                Some(format!(
-                    "the live suite could not reach Claude on Claude Code {} with release {} \
-                     less than an hour ago, so it was not run again; `babylon upkeep --now` runs \
-                     it",
-                    pair.claude_code, pair.release
-                ))
+        for (provider, version) in &observed.versions {
+            let provider = *provider;
+            let pair = match version {
+                Ok(version) => observed.pair(version),
+                Err(why) => {
+                    if !said.contains(why) {
+                        said.push(why.clone());
+                    }
+                    continue;
+                }
+            };
+            if done.contains(&(provider, pair.clone())) {
+                continue;
             }
-            Some(suite)
-                if suite.result == Verdict::Failed
-                    && !now
-                    && age(suite.finished_at) < RETRY_AFTER =>
-            {
-                Some(format!(
-                    "the live suite failed on Claude Code {} with release {} less than six hours \
-                     ago, so it was not run again; `babylon upkeep --now` runs it",
-                    pair.claude_code, pair.release
-                ))
+            done.push((provider, pair.clone()));
+            let record = record::read(home);
+            if let Some(skip) = skipped(provider, &pair, record.result_for(provider, &pair), now) {
+                said.push(skip);
+                continue;
             }
-            _ => None,
-        };
-        if let Some(skip) = skip {
-            said.push(skip);
-            break;
+            // `just live` skips a provider whose program it does not find,
+            // and passes: that is no pass for this pair.
+            if health::find_program(&folders, provider.program()).is_none() {
+                said.push(format!(
+                    "{} (`{}`) was not found in {}, so its live suite was not run",
+                    provider.title(),
+                    provider.program(),
+                    joined(&folders)
+                ));
+                continue;
+            }
+            if exported.as_ref() != Some(&observed.commit) {
+                export(&layout, &folders, &observed)?;
+                exported = Some(observed.commit.clone());
+            }
+            let ran = run_suite(&layout, &folders, provider, &pair, times)?;
+            said.push(outcome(provider, &pair, &ran, &layout));
+            // Read again, so the build answer `observe` wrote is kept.
+            let mut record = record::read(home);
+            record.set_result(provider, ran.suite);
+            record::write(home, &record)?;
         }
-        let ran = run_suite(&layout, &folders, &observed, times)?;
-        said.push(outcome(pair, &ran, &layout));
-        record::write(
-            home,
-            &Record {
-                suite: Some(ran.suite),
-                build: record.build,
-            },
-        )?;
         let again = observe(home, &folders)?;
-        if again.pair == observed.pair {
+        if again.release == observed.release && again.versions == observed.versions {
             break;
         }
         observed = again;
     }
+    if said.is_empty() {
+        said.push("no provider is installed, so there was nothing to verify".to_string());
+    }
     Ok(format!("upkeep: {}\n", said.join("; then ")))
 }
 
-/// What one run of the suite came to, as upkeep's line says it.
-fn outcome(pair: &Pair, ran: &Ran, layout: &Layout) -> String {
-    let on = format!(
-        "on Claude Code {} with release {}",
-        pair.claude_code, pair.release
-    );
+/// Why `provider`'s `pair`, whose last result is `recorded`, is not run
+/// this time, as upkeep's line says it; `None` when it is run.
+fn skipped(provider: Provider, pair: &Pair, recorded: Option<&Suite>, now: bool) -> Option<String> {
+    let on = named(provider, pair);
+    match recorded {
+        Some(suite) if suite.result == Verdict::Passed => {
+            Some(format!("{on} already passed the live suite; nothing run"))
+        }
+        Some(suite)
+            if suite.result == Verdict::Unreachable
+                && !now
+                && age(suite.finished_at) < UNREACHABLE_RETRY_AFTER =>
+        {
+            Some(format!(
+                "the live suite could not reach {} on {on} less than an hour ago, so it was not \
+                 run again; `babylon upkeep --now` runs it",
+                provider.service()
+            ))
+        }
+        Some(suite)
+            if suite.result == Verdict::Failed && !now && age(suite.finished_at) < RETRY_AFTER =>
+        {
+            Some(format!(
+                "the live suite failed on {on} less than six hours ago, so it was not run again; \
+                 `babylon upkeep --now` runs it"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// What one run of `provider`'s cases came to, as upkeep's line says it.
+fn outcome(provider: Provider, pair: &Pair, ran: &Ran, layout: &Layout) -> String {
+    let on = format!("on {}", named(provider, pair));
     // A log the suite names, or else the one every run writes to.
-    let log = |path: &Option<PathBuf>| path.as_deref().unwrap_or(&layout.log).display().to_string();
+    let log = |path: &Option<PathBuf>| {
+        path.clone()
+            .unwrap_or_else(|| layout.log(provider))
+            .display()
+            .to_string()
+    };
+    let service = provider.service();
     match ran.suite.result {
         Verdict::Passed if ran.attempts > 1 => format!(
             "the live suite passed {on}, on its second attempt; the first failed: {}; log of both \
@@ -241,8 +312,8 @@ fn outcome(pair: &Pair, ran: &Ran, layout: &Layout) -> String {
         ),
         Verdict::Passed => format!("the live suite passed {on}"),
         Verdict::Failed if let Some(reason) = &ran.unreached => format!(
-            "the live suite failed {on}: {}; the second attempt could not reach Claude ({reason}); \
-             log in {}",
+            "the live suite failed {on}: {}; the second attempt could not reach {service} \
+             ({reason}); log in {}",
             ran.suite.summary.as_deref().unwrap_or_default(),
             log(&ran.suite.log)
         ),
@@ -260,8 +331,9 @@ fn outcome(pair: &Pair, ran: &Ran, layout: &Layout) -> String {
     }
 }
 
-/// Reads the install record and the Claude Code version, and records
-/// whether the checkout's commit builds the same as the installed one.
+/// Reads the install record and each installed provider's version, and
+/// records whether the checkout's commit builds the same as the installed
+/// one.
 fn observe(home: &Path, folders: &[PathBuf]) -> Result<Observed, String> {
     let located = checkout::locate_installation(home)?;
     let commit = located.provenance.commit.clone().ok_or_else(|| {
@@ -279,27 +351,36 @@ fn observe(home: &Path, folders: &[PathBuf]) -> Result<Observed, String> {
             located.checkout.display()
         )
     })?;
-    let claude_code = match record::claude_code_link(home) {
-        Some((version, _)) => version,
-        None => {
-            let claude =
-                health::find_program(folders, Provider::Claude.program()).ok_or_else(|| {
-                    "Claude Code (`claude`) was not found, so its version cannot be told"
-                        .to_string()
-                })?;
-            Provider::Claude
-                .version(&claude)
-                .map_err(|text| format!("cannot tell the Claude Code version: {text}"))?
-        }
-    };
+    let versions = Provider::ALL
+        .into_iter()
+        .filter(|provider| provider.is_installed(home))
+        .map(|provider| (provider, version(home, folders, provider)))
+        .collect();
     record_build(home, folders, &located.checkout, &commit)?;
     Ok(Observed {
         checkout: located.checkout,
         commit,
-        pair: Pair {
-            release,
-            claude_code,
-        },
+        release,
+        versions,
+    })
+}
+
+/// The installed version of `provider`: from its installer's symlink, or
+/// else from its program, found in `folders`.
+fn version(home: &Path, folders: &[PathBuf], provider: Provider) -> Result<String, String> {
+    if let Some((version, _)) = provider.linked_version(home) {
+        return Ok(version);
+    }
+    let title = provider.title();
+    let program = health::find_program(folders, provider.program()).ok_or_else(|| {
+        format!(
+            "{title} (`{}`) was not found, so its version cannot be told and its live suite was \
+             not run",
+            provider.program()
+        )
+    })?;
+    provider.version(&program).map_err(|text| {
+        format!("cannot tell the {title} version, so its live suite was not run: {text}")
     })
 }
 
@@ -341,64 +422,52 @@ fn record_build(
         Ok(Some(1)) => false,
         _ => return Ok(()),
     };
-    record::write(
-        home,
-        &Record {
-            build: Some(Build {
-                installed: installed.to_string(),
-                checkout: head,
-                builds_same,
-            }),
-            ..record
-        },
-    )
-}
-
-/// How long a program may run, and how long it is given to stop once
-/// asked to.
-#[derive(Clone, Copy)]
-struct Limit {
-    run: Duration,
-    grace: Duration,
+    let mut record = record;
+    record.build = Some(Build {
+        installed: installed.to_string(),
+        checkout: head,
+        builds_same,
+    });
+    record::write(home, &record)
 }
 
 /// A result of the live suite, and how many times `just live` ran for it.
 struct Ran {
     suite: Suite,
     attempts: usize,
-    /// For a failure whose second attempt could not reach Claude: why. The
-    /// result is then the first attempt's failure.
+    /// For a failure whose second attempt got no answer: why. The result
+    /// is then the first attempt's failure.
     unreached: Option<String>,
 }
 
-/// Exports the installed commit and runs `just live` in it, its output in
-/// the log, on the pair's Claude Code version, for at most `times.limit` a
-/// run. When it fails, waits `times.pause` and runs it once more in the
-/// same export; only a second failure is a failure. A run in which every
-/// case that did not pass got no answer from Claude is unreachable, and is
-/// not run again: a minute's wait signs no one in. A second attempt that
-/// got no answer, after a first that failed for a reason of its own, is
-/// that first failure. A pass on the second
-/// attempt keeps the first's summary, and a copy of the log in
-/// [`Layout::retried_log`]. A run stopped at its limit, one that could not
-/// start, and one that ran longer than `times.retried_within` before it
-/// failed are not run again. Errs only when the export cannot be made.
+/// Runs `just live <provider>` in the export, its output in the
+/// provider's log, on the pair's version, for at most `times.limit` a run.
+/// When it fails, waits `times.pause` and runs it once more in the same
+/// export; only a second failure is a failure. A run in which every case
+/// that did not pass got no answer is unreachable, and is not run again: a
+/// minute's wait signs no one in. A second attempt that got no answer,
+/// after a first that failed for a reason of its own, is that first
+/// failure. A pass on the second attempt keeps the first's summary, and a
+/// copy of the log in [`Layout::retried_log`]. A run stopped at its limit,
+/// one that could not start, and one that ran longer than
+/// `times.retried_within` before it failed are not run again. Errs only
+/// when the log cannot be written.
 fn run_suite(
     layout: &Layout,
     folders: &[PathBuf],
-    observed: &Observed,
+    provider: Provider,
+    pair: &Pair,
     times: Times,
 ) -> Result<Ran, String> {
-    export(layout, folders, observed)?;
-    File::create(&layout.log)
-        .map_err(|error| format!("cannot write {}: {error}", layout.log.display()))?;
+    let log = layout.log(provider);
+    File::create(&log).map_err(|error| format!("cannot write {}: {error}", log.display()))?;
     let failed = |summary: String| Suite {
-        release: observed.pair.release.clone(),
-        claude_code: observed.pair.claude_code.clone(),
+        release: pair.release.clone(),
+        version: pair.version.clone(),
         result: Verdict::Failed,
         finished_at: seconds_now(),
         summary: Some(summary),
-        log: Some(layout.log.clone()),
+        log: Some(log.clone()),
         first_failure: None,
         retried_log: None,
     };
@@ -407,7 +476,7 @@ fn run_suite(
             "`just` was not found in {}, so the live suite could not start",
             joined(folders)
         );
-        let _ = fs::write(&layout.log, format!("{summary}\n"));
+        let _ = fs::write(&log, format!("{summary}\n"));
         return Ok(Ran {
             suite: failed(summary),
             attempts: 0,
@@ -419,22 +488,22 @@ fn run_suite(
         attempts += 1;
         // Where this run's output starts in the log: its summary is read
         // from there on, so a second failure is summed up by its own lines.
-        let from = fs::metadata(&layout.log).map_or(0, |meta| meta.len());
+        let from = fs::metadata(&log).map_or(0, |meta| meta.len());
         let started = Instant::now();
-        let suite = match run_live(&just, layout, folders, observed, times.limit) {
+        let suite = match run_live(&just, layout, folders, provider, pair, times.limit) {
             Ok(Ended::Exited(status)) if status.success() => Suite {
                 result: Verdict::Passed,
                 summary: None,
                 log: None,
                 retried_log: first_failure
                     .as_ref()
-                    .and_then(|_| keep_retried_log(layout)),
+                    .and_then(|_| keep_retried_log(layout, provider)),
                 first_failure,
                 ..failed(String::new())
             },
-            Ok(Ended::Exited(_)) if let Some(reason) = unreachable(&layout.log, from) => {
+            Ok(Ended::Exited(_)) if let Some(reason) = unreachable(&log, from) => {
                 if let Some(first) = first_failure {
-                    note_unreached(&layout.log, &reason);
+                    note_unreached(&log, provider, &reason);
                     unreached = Some(reason);
                     failed(first)
                 } else {
@@ -445,13 +514,13 @@ fn run_suite(
                 }
             }
             Ok(Ended::Exited(status)) => {
-                let summary = summary(&layout.log, from).unwrap_or_else(|| {
+                let summary = summary(&log, from).unwrap_or_else(|| {
                     format!("`just live` failed ({status}) and printed nothing")
                 });
                 let quick = started.elapsed() <= times.retried_within;
                 if attempts < ATTEMPTS && quick {
                     let _ = append(
-                        &layout.log,
+                        &log,
                         &format!(
                             "\nupkeep: `just live` failed ({status}); running it once more in \
                              {}\n\n",
@@ -464,7 +533,7 @@ fn run_suite(
                 }
                 if attempts < ATTEMPTS {
                     let _ = append(
-                        &layout.log,
+                        &log,
                         &format!(
                             "\nupkeep: `just live` failed ({status}) after running for more than \
                              {}, so it is not run again\n",
@@ -481,7 +550,7 @@ fn run_suite(
             Err(error) => failed(format!(
                 "cannot run {} with its output in {}: {error}",
                 just.display(),
-                layout.log.display()
+                log.display()
             )),
         };
         return Ok(Ran {
@@ -492,47 +561,47 @@ fn run_suite(
     }
 }
 
-/// Copies the log to [`Layout::retried_log`] after a pass on the second
-/// attempt. It is kept apart, as the next run starts the log anew: such a
-/// pass may hide a fault that comes and goes.
-fn keep_retried_log(layout: &Layout) -> Option<PathBuf> {
-    fs::copy(&layout.log, &layout.retried_log)
-        .ok()
-        .map(|_| layout.retried_log.clone())
+/// Copies `provider`'s log to [`Layout::retried_log`] after a pass on the
+/// second attempt. It is kept apart, as the next run starts the log anew:
+/// such a pass may hide a fault that comes and goes.
+fn keep_retried_log(layout: &Layout, provider: Provider) -> Option<PathBuf> {
+    let kept = layout.retried_log(provider);
+    fs::copy(layout.log(provider), &kept).ok().map(|_| kept)
 }
 
-/// Notes in the log that the second attempt could not reach Claude, for
-/// `reason`, after a first that failed for a reason of its own. That first
-/// failure is a real fault, which a second attempt that tested nothing
-/// does not clear, so it is the result.
-fn note_unreached(log: &Path, reason: &str) {
+/// Notes in the log that the second attempt got no answer, for `reason`,
+/// after a first that failed for a reason of its own. That first failure
+/// is a real fault, which a second attempt that tested nothing does not
+/// clear, so it is the result.
+fn note_unreached(log: &Path, provider: Provider, reason: &str) {
     let _ = append(
         log,
         &format!(
-            "\nupkeep: the second attempt could not reach Claude ({reason}), so the first \
-             attempt's failure is the result\n"
+            "\nupkeep: the second attempt could not reach {} ({reason}), so the first \
+             attempt's failure is the result\n",
+            provider.service()
         ),
     );
 }
 
-/// Runs `just live claude` once in the export, its output added to the
-/// log.
+/// Runs `just live <provider>` once in the export, on the pair's version,
+/// its output added to the provider's log.
 fn run_live(
     just: &Path,
     layout: &Layout,
     folders: &[PathBuf],
-    observed: &Observed,
+    provider: Provider,
+    pair: &Pair,
     limit: Limit,
 ) -> std::io::Result<Ended> {
-    let log = File::options().append(true).open(&layout.log)?;
+    let log = File::options().append(true).open(layout.log(provider))?;
     let errors = log.try_clone()?;
     let mut command = Command::new(just);
     command
-        // Claude Code's pair is the one upkeep verifies, so only its cases.
-        .args(["live", Provider::Claude.name()])
+        .args(["live", provider.name()])
         .current_dir(&layout.export)
         .env("PATH", joined(folders))
-        .env(VERSION_VARIABLE, &observed.pair.claude_code)
+        .env(version_variable(provider), &pair.version)
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors);
@@ -546,81 +615,6 @@ fn append(path: &Path, text: &str) -> std::io::Result<()> {
         .append(true)
         .open(path)?
         .write_all(text.as_bytes())
-}
-
-/// How a program run with [`run_within`] ended.
-enum Ended {
-    Exited(ExitStatus),
-    /// It ran past its limit and was stopped.
-    Stopped,
-}
-
-/// Runs `command` in a process group of its own. When it is still running
-/// after `limit.run`, the whole group is asked to stop (`SIGTERM`), given
-/// `limit.grace`, then killed (`SIGKILL`). The group matters: `just` starts
-/// `cargo nextest`, which starts the tests, which start Claude Code
-/// sessions; stopping only `just` would leave them running. `cargo nextest`
-/// puts each test in a group of its own and stops them itself when asked
-/// to, which is what the grace is for.
-fn run_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended> {
-    run_within_using(command, limit, KILL)
-}
-
-/// The program that sends a signal to a process group.
-const KILL: &str = "/bin/kill";
-
-/// How often a running program is looked at.
-const POLL: Duration = Duration::from_millis(100);
-
-/// [`run_within`], with the program that sends the signals named: a test
-/// names one that cannot start.
-fn run_within_using(command: &mut Command, limit: Limit, kill: &str) -> std::io::Result<Ended> {
-    let mut child = command.process_group(0).spawn()?;
-    let started = Instant::now();
-    // The last look comes after the last sleep, at the limit itself: a
-    // program that ended during that sleep has exited, not run out of time.
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Ended::Exited(status));
-        }
-        let left = limit.run.saturating_sub(started.elapsed());
-        if left.is_zero() {
-            break;
-        }
-        thread::sleep(left.min(POLL));
-    }
-    // The group's ID is the child's process ID. The child is not waited for
-    // until the group has been killed: until then its ID cannot be given to
-    // another process, so the signals reach no one else.
-    let group = format!("-{}", child.id());
-    signal(kill, &group, "TERM");
-    // The grace ends as soon as nothing in the group is running any more.
-    // Signal 0 is sent to no one: it only asks whether anyone is there, and
-    // a child that has ended but is not yet waited for does not count.
-    let asked = Instant::now();
-    while asked.elapsed() < limit.grace && signal(kill, &group, "0") != Some(false) {
-        thread::sleep(limit.grace.saturating_sub(asked.elapsed()).min(POLL));
-    }
-    signal(kill, &group, "KILL");
-    // Should the signals not have been sent at all, this still ends the
-    // child itself, so the wait below cannot last for ever.
-    let _ = child.kill();
-    let _ = child.wait();
-    Ok(Ended::Stopped)
-}
-
-/// Sends signal `name` to the process or group `target` with the program
-/// `kill`. Says whether the signal was taken: `Some(false)` when no one was
-/// there to take it, `None` when `kill` itself could not run.
-fn signal(kill: &str, target: &str, name: &str) -> Option<bool> {
-    Command::new(kill)
-        .args(["-s", name, "--", target])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .ok()
-        .map(|status| status.success())
 }
 
 /// A limit as a person would say it: whole minutes, or else seconds.
@@ -719,65 +713,6 @@ fn joined(folders: &[PathBuf]) -> String {
     std::env::join_paths(folders)
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-/// One line from a failed run's log, read from byte `from` on: its last
-/// line that says more than that something failed, cut to
-/// [`SUMMARY_LIMIT`] characters. `just` ends
-/// with its own report that the recipe failed, and `cargo nextest` before
-/// it with `error: test run failed`; the line above those names the case
-/// that failed, or the build error.
-fn summary(log: &Path, from: u64) -> Option<String> {
-    let bytes = fs::read(log).ok()?;
-    let text = String::from_utf8_lossy(bytes.get(usize::try_from(from).ok()?..)?);
-    let line = text.lines().map(str::trim).rfind(|line| {
-        let lower = line.to_lowercase();
-        !line.is_empty()
-            && !lower.starts_with("error: recipe `")
-            && lower != "error: test run failed"
-    })?;
-    Some(line.chars().take(SUMMARY_LIMIT).collect())
-}
-
-/// Why the run whose output starts at byte `from` of the log got no answer
-/// from Claude: the reason the first case to say so gave. `None` unless
-/// some case did not pass and every one that did not said so, by
-/// [`UNREACHABLE`]. Which cases did not pass is counted from the line
-/// `cargo nextest` ends a run with,
-/// `Summary [   2.0s] 11 tests run: 9 passed, 2 failed, 0 skipped`: a log
-/// without one, as when the build failed, is a failure.
-fn unreachable(log: &Path, from: u64) -> Option<String> {
-    let bytes = fs::read(log).ok()?;
-    let text = String::from_utf8_lossy(bytes.get(usize::try_from(from).ok()?..)?);
-    // Each case that said so, once, with its reason.
-    let mut said: Vec<(&str, &str)> = Vec::new();
-    let mut not_passed = None;
-    for line in text.lines().map(str::trim) {
-        if let Some((case, reason)) = line
-            .strip_prefix(UNREACHABLE)
-            .and_then(|rest| rest.split_once(": "))
-        {
-            if !said.iter().any(|(named, _)| *named == case) {
-                said.push((case, reason));
-            }
-        } else if let Some(counts) = line.strip_prefix("Summary [") {
-            not_passed = not_passed_in(counts);
-        }
-    }
-    let not_passed = not_passed?;
-    let (_, reason) = said.first()?;
-    (said.len() == not_passed).then(|| reason.chars().take(SUMMARY_LIMIT).collect())
-}
-
-/// How many cases did not pass, from what follows `Summary [` in
-/// `cargo nextest`'s last line: `   2.0s] 11 tests run: 9 passed, …`.
-fn not_passed_in(counts: &str) -> Option<usize> {
-    let (_, counts) = counts.split_once("] ")?;
-    let (run, rest) = counts.split_once(' ')?;
-    let (_, rest) = rest.split_once(": ")?;
-    let (passed, _) = rest.split_once(" passed")?;
-    let run: usize = run.parse().ok()?;
-    run.checked_sub(passed.parse().ok()?)
 }
 
 fn seconds_now() -> u64 {
