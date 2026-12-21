@@ -595,6 +595,27 @@ fn a_damaged_saved_original_does_not_stop_uninstall_and_is_left_for_the_owner() 
     assert_eq!(home.read(ORIGINAL), "{ server = ");
 }
 
+/// Codex was taken off the machine after an install replaced its
+/// statusline. Uninstall still settles what Babylon keeps for it: the
+/// saved original has nowhere to go back to, so it is forgotten, and
+/// nothing is created for a Codex that is gone.
+#[test]
+fn uninstall_settles_the_saved_original_of_a_codex_that_is_gone() {
+    let machine = Machine::with_codex(&plain_selecting(OWNERS));
+    let home = &machine.home;
+    ok(machine.install_replacing());
+    assert_eq!(home.read(ORIGINAL), OWNERS);
+    fs::remove_dir_all(home.join(".codex")).expect("remove Codex's folder");
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, machine.uninstalled(), "{outcome:?}");
+    assert_eq!(outcome.stderr, "", "{outcome:?}");
+    assert!(!home.join(ORIGINAL).exists());
+    assert!(!home.join(".codex").exists());
+}
+
 #[test]
 fn a_run_killed_after_saving_the_original_loses_nothing() {
     // What such a run leaves: the owner's selection in both places, and
