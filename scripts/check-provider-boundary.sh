@@ -77,6 +77,9 @@
 # What it does not catch: a provider told apart by its data, such as a
 # namespace string compared with a literal that is not a provider's name.
 #
+# The second and third checks fail when they find no file to check: a
+# folder renamed or moved would otherwise pass as a check of nothing.
+#
 # Written for the bash 3.2 and awk macOS ship.
 set -euo pipefail
 
@@ -191,7 +194,11 @@ named_in_install() {
             [[ -f "${file}" ]] || continue
             files+=("${file}")
         done
-        (( ${#files[@]} > 0 )) || return 0
+        # No file means the folder moved, and a check of nothing passes.
+        if (( ${#files[@]} == 0 )); then
+            echo "error: no tracked Rust file found under ${install}/, so it cannot be checked for a provider's name" >&2
+            return 1
+        fi
         awk -v variants="${variants}" '
             BEGIN {
                 # Each variant in snake case: OpenCode becomes open_code.
@@ -217,7 +224,7 @@ named_in_install() {
     }
 }
 
-found="$(named_in_install)"
+found="$(named_in_install)" || exit 1
 
 if [[ -n "${found}" ]]; then
     echo "error: these lines name a provider under ${install}/:" >&2
@@ -237,7 +244,10 @@ named_in_core() {
             [[ -f "${file}" ]] || continue
             files+=("${file}")
         done
-        (( ${#files[@]} > 0 )) || return 0
+        if (( ${#files[@]} == 0 )); then
+            echo "error: no tracked Rust file found in the resolver core, ${core}.rs or ${core}/, so it cannot be checked for a provider's name" >&2
+            return 1
+        fi
         awk -v names="${names}" '
             {
                 line = tolower($0)
@@ -250,7 +260,7 @@ named_in_core() {
     }
 }
 
-found="$(named_in_core)"
+found="$(named_in_core)" || exit 1
 
 if [[ -n "${found}" ]]; then
     echo "error: these lines name a provider in the resolver core, ${core}/:" >&2
