@@ -40,6 +40,12 @@ pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
 const CLAUDE_MANAGED_FOLDER_VARIABLE: &str = "BABYLON_TEST_CLAUDE_MANAGED_FOLDER";
 pub const CLAUDE_MANAGED_FOLDER: &str = "Library/Application Support/ClaudeCode";
 
+/// The variable a test build of `babylon` reads Codex's system
+/// configuration folder from (`/etc/codex` on the machine), and where every
+/// run here points it: a folder in the home directory.
+const CODEX_SYSTEM_FOLDER_VARIABLE: &str = "BABYLON_TEST_CODEX_SYSTEM_FOLDER";
+pub const CODEX_SYSTEM_FOLDER: &str = "etc/codex";
+
 /// The release [`Home::installed_release`] installs the binary under test
 /// as, and the installation identity it records: that release, a dot and a
 /// nonce of sixteen hexadecimal digits. Both written by hand.
@@ -474,6 +480,24 @@ impl Home {
         )
     }
 
+    /// Writes Codex's system configuration, in the folder a test build
+    /// reads instead of the machine's ([`CODEX_SYSTEM_FOLDER`]).
+    pub fn codex_system_config(&self, toml: &str) -> PathBuf {
+        self.write(&format!("{CODEX_SYSTEM_FOLDER}/config.toml"), toml)
+    }
+
+    /// The variables that point a test build at folders in this home in
+    /// place of the machine's own system folders.
+    fn system_folders(&self) -> [(&'static str, PathBuf); 2] {
+        [
+            (
+                CLAUDE_MANAGED_FOLDER_VARIABLE,
+                self.join(CLAUDE_MANAGED_FOLDER),
+            ),
+            (CODEX_SYSTEM_FOLDER_VARIABLE, self.join(CODEX_SYSTEM_FOLDER)),
+        ]
+    }
+
     /// Prepares a run of the built `babylon` binary with this home.
     pub fn babylon<I, S>(&self, args: I) -> Run
     where
@@ -486,10 +510,7 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
-            .env(
-                CLAUDE_MANAGED_FOLDER_VARIABLE,
-                self.join(CLAUDE_MANAGED_FOLDER),
-            )
+            .envs(self.system_folders())
             .current_dir(&self.root)
             .args(args);
         Run {
@@ -515,10 +536,7 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
-            .env(
-                CLAUDE_MANAGED_FOLDER_VARIABLE,
-                self.join(CLAUDE_MANAGED_FOLDER),
-            )
+            .envs(self.system_folders())
             .current_dir(&self.root)
             .arg("-c")
             .arg(format!("{script}\nexec \"$0\" \"$@\""))
@@ -593,10 +611,7 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
-            .env(
-                CLAUDE_MANAGED_FOLDER_VARIABLE,
-                self.join(CLAUDE_MANAGED_FOLDER),
-            )
+            .envs(self.system_folders())
             .current_dir(&self.root)
             .args(args);
         Run {
