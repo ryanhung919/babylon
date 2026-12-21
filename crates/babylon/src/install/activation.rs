@@ -16,10 +16,10 @@ use super::{
     check_settings_location,
 };
 use crate::checkout::{self, InstallationId};
-use crate::claude::settings;
-use crate::codex;
 use crate::files::{self, Lock};
 use crate::projects::{self, FirstSnapshot, Roots};
+use crate::provider::claude::settings;
+use crate::provider::codex;
 use crate::self_test;
 use crate::statusline_slot;
 

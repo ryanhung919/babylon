@@ -77,7 +77,7 @@
 
 use std::path::Path;
 
-use crate::claude::settings;
+use crate::provider::claude::settings;
 
 mod activation;
 mod layout;

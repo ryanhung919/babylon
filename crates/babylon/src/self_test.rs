@@ -36,9 +36,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::checkout::{self, InstallationId};
-use crate::claude::{self, Parsed};
 use crate::files;
 use crate::hook::HookKind;
+use crate::provider::claude::{self, Parsed};
 
 mod statusline;
 

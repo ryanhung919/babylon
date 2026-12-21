@@ -20,9 +20,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::checkout::{self, Located};
-use crate::claude::{self, Parsed};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
+use crate::provider::claude::{self, Parsed};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

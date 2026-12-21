@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use super::text::{as_value, wanted_group};
 use super::{MANAGED_COMMAND, handlers, project_files, user_settings};
-use crate::claude::HOOKS;
 use crate::files;
+use crate::provider::claude::HOOKS;
 
 /// The names of the programs that run `babylon hook`: the stable symlink
 /// and the previous release's, and a release's own binary.

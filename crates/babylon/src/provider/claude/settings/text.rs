@@ -5,9 +5,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{STEP_LIMIT, check};
-use crate::claude::{HOOKS, Hook};
 use crate::hook::HookKind;
 use crate::json_edit::{self, Lookup, Span};
+use crate::provider::claude::{HOOKS, Hook};
 
 /// A handler as Claude Code's settings spell it. Fields are written in this
 /// order; one that is `None` is left out.

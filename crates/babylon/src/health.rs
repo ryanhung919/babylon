@@ -19,10 +19,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::checkout::{self, Located};
-use crate::claude::settings::{self, Finding};
-use crate::codex;
 use crate::install::{self, SymlinkFix};
 use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
+use crate::provider::claude::settings::{self, Finding};
+use crate::provider::codex;
 use crate::statusline_slot::OnInstall;
 use crate::upkeep;
 
