@@ -6,7 +6,8 @@
 //! and points `~/.codex/packages/standalone/current` at the one in use; an
 //! update replaces that symlink. Each release folder holds a
 //! `codex-package.json` that names its version. `~/.local/bin/codex` leads
-//! through `current`, so it never changes itself. Seen on Codex 0.179.0.
+//! through `current`, so a release is in use once the symlink names it,
+//! whatever else the update rewrites. Seen on Codex 0.179.0.
 
 use std::fs;
 use std::path::{Path, PathBuf};
