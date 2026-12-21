@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The live suite, `just live [provider]` (see "The live suite" in the
 # README): the live cases of every installed provider, or of the one named,
-# in one `cargo nextest` run whose result is theirs alone. A provider whose
-# program is not on PATH is skipped with one line.
+# in one `cargo nextest` run whose result is theirs alone. With no provider
+# named, one whose program is not on PATH is skipped with one line; a named
+# one that is absent is an error.
 #
 # Each provider's cases run on one version: the one upkeep names in the
 # provider's BABYLON_LIVE_<NAME>_VERSION, or, run by hand, the one its
@@ -25,12 +26,26 @@ for provider in "${wanted[@]}"; do
         codex) title="Codex" variable=BABYLON_LIVE_CODEX_VERSION ;;
     esac
     if ! command -v "${provider}" > /dev/null; then
+        if [[ -n "${1:-}" ]]; then
+            # Named and absent is a failure: a run that started no case
+            # must never read as one that passed.
+            echo "error: ${title} is not installed (no \`${provider}\` on PATH), so none of its cases ran" >&2
+            exit 1
+        fi
         echo "live suite: ${title} is not installed (no \`${provider}\` on PATH); its cases are skipped"
         continue
     fi
     version="${!variable:-}"
     if [[ -z "${version}" ]]; then
-        printed="$("${provider}" --version)"
+        # Codex writes housekeeping files to its home even for this, so it
+        # is given a folder of its own.
+        elsewhere="$(mktemp -d)"
+        printed="$(CODEX_HOME="${elsewhere}" "${provider}" --version)" || {
+            rm -rf "${elsewhere}"
+            echo "error: \`${provider} --version\` failed, so ${title}'s version is not known" >&2
+            exit 1
+        }
+        rm -rf "${elsewhere}"
         case "${provider}" in
             # "2.1.353 (Claude Code)"
             claude) version="${printed%% *}" ;;

@@ -7,11 +7,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{
-    BABYLON, BINARIES, Options, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL,
-    STABLE_SYMLINKS, STATUSLINE,
+    BABYLON, BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS,
+    STATUSLINE,
 };
 use crate::files;
-use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
+use crate::provider::Provider;
+use crate::statusline_slot::SavedOriginal;
 
 /// The statusline's stable symlink under `home`, `~/.local/bin/statusline`
 /// with the home directory's own path: what a provider that starts a
@@ -30,16 +31,6 @@ pub(super) struct Layout {
     pub(super) releases: PathBuf,
     /// `~/.local/state/babylon`, which is also the folder locked.
     pub(super) state: PathBuf,
-    /// The copy of Claude's settings kept before each change to them.
-    pub(super) settings_backup: PathBuf,
-    /// Where the statusline Babylon replaced in Claude Code's settings is
-    /// kept, for uninstall to put back.
-    pub(super) claude_statusline: SavedOriginal,
-    /// The copy of Codex's configuration kept before each change to it.
-    pub(super) codex_backup: PathBuf,
-    /// Where the statusline selection Babylon replaced in Codex's
-    /// configuration is kept, for uninstall to put back.
-    pub(super) codex_statusline: SavedOriginal,
     /// The scratch folder of the self-test. It exists only while an install
     /// runs, or after one was killed.
     pub(super) self_test: PathBuf,
@@ -53,39 +44,38 @@ impl Layout {
             bin: home.join(".local/bin"),
             releases: share.join("releases"),
             share,
-            settings_backup: state.join("claude-settings.backup.json"),
-            claude_statusline: SavedOriginal::at(state.join("claude-statusline.original.json")),
-            codex_backup: state.join("codex-config.backup.toml"),
-            codex_statusline: SavedOriginal::at(state.join("codex-statusline.original.toml")),
             self_test: state.join("self-test"),
             state,
         }
     }
 
-    /// How an install given `options` treats Claude Code's statusline
-    /// slot, and Codex's: the owner's one answer to "may it be replaced",
-    /// and where each provider's original is kept.
-    pub(super) fn claude_slot(&self, options: Options) -> StatuslineSlot<'_> {
-        StatuslineSlot {
-            replace: options.replace_statusline,
-            saved: &self.claude_statusline,
-        }
+    /// Where the copy of `provider`'s configuration is kept before each
+    /// change to it.
+    pub(super) fn configuration_backup(&self, provider: Provider) -> PathBuf {
+        self.state.join(provider.configuration_backup_name())
     }
 
-    pub(super) fn codex_slot(&self, options: Options) -> StatuslineSlot<'_> {
-        StatuslineSlot {
-            replace: options.replace_statusline,
-            saved: &self.codex_statusline,
-        }
+    /// Where the statusline Babylon replaced in `provider`'s configuration
+    /// is kept, for uninstall to put back.
+    pub(super) fn saved_statusline(&self, provider: Provider) -> SavedOriginal {
+        SavedOriginal::at(self.saved_statusline_path(provider))
     }
 
-    /// Where the copy of a project's settings file is kept before
-    /// uninstall takes a managed hook entry out of it: one name for each
-    /// file, made from a checksum of its path.
-    pub(super) fn project_settings_backup(&self, settings: &Path) -> PathBuf {
+    fn saved_statusline_path(&self, provider: Provider) -> PathBuf {
+        self.state.join(provider.saved_statusline_name())
+    }
+
+    /// Where the copy of a project's settings file, one of `provider`'s,
+    /// is kept before uninstall takes a managed hook entry out of it: one
+    /// name for each file. It is the name of the provider's own backup
+    /// with a checksum of the file's path before the extension.
+    pub(super) fn project_settings_backup(&self, provider: Provider, settings: &Path) -> PathBuf {
         let checksum = files::fnv1a64(settings.as_os_str().as_encoded_bytes());
-        self.state
-            .join(format!("claude-settings.backup.{checksum:016x}.json"))
+        let name = provider.configuration_backup_name();
+        self.state.join(match name.rsplit_once('.') {
+            Some((stem, extension)) => format!("{stem}.{checksum:016x}.{extension}"),
+            None => format!("{name}.{checksum:016x}"),
+        })
     }
 
     /// What one read of the stable symlink `name` found.
@@ -335,6 +325,44 @@ mod tests {
         let gone = io::Error::from(io::ErrorKind::NotFound);
 
         assert_eq!(Link::of(Err(gone), releases).expect("read"), Link::Nothing);
+    }
+
+    /// An installed machine has these files, so their names never change.
+    /// Each name is written out here by hand, and the checksum in a
+    /// project's backup was worked out apart from `files::fnv1a64`.
+    #[test]
+    fn the_state_files_keep_the_names_an_installed_machine_has() {
+        let layout = Layout::new(Path::new("/home"));
+        let state = Path::new("/home/.local/state/babylon");
+        let kept: Vec<[PathBuf; 2]> = Provider::ALL
+            .into_iter()
+            .map(|provider| {
+                [
+                    layout.configuration_backup(provider),
+                    layout.saved_statusline_path(provider),
+                ]
+            })
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                [
+                    state.join("claude-settings.backup.json"),
+                    state.join("claude-statusline.original.json"),
+                ],
+                [
+                    state.join("codex-config.backup.toml"),
+                    state.join("codex-statusline.original.toml"),
+                ],
+            ]
+        );
+        assert_eq!(
+            layout.project_settings_backup(
+                Provider::Claude,
+                Path::new("/projects/site/.claude/settings.json")
+            ),
+            state.join("claude-settings.backup.518383d7c19c22b1.json")
+        );
     }
 
     /// Each thing that can stand at a stable symlink's path, as the file

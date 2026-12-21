@@ -235,10 +235,7 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
     // else to change.
     let pruned = layout.prune_and_warn(&named_before);
 
-    warn_about_registrations(home, &build.checkout, &activated.registered);
-    if let Some(codex) = &activated.codex {
-        warn_about_duplicates(Provider::Codex, home, codex);
-    }
+    warn_about_registrations(home, &build.checkout, &activated.providers);
     let changed = candidate.changed || kept_previous || activated.changed || pruned || job.changed;
     let result = if changed {
         format!("installed babylon {VERSION} as release {release}\n")
@@ -253,38 +250,43 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
     } else {
         String::new()
     };
-    let statusline = statusline_slot::install_report(
-        &activated.registered.statusline,
-        &Provider::Claude.configuration_file(home),
-        &layout.claude_statusline,
-    );
-    let codex_statusline = match &activated.codex {
-        Some(codex) => statusline_slot::install_report(
-            &codex.statusline,
-            &Provider::Codex.configuration_file(home),
-            &layout.codex_statusline,
-        ),
-        None => NO_CODEX.to_string(),
-    };
+    // A line for each provider: what was done about its statusline, or
+    // that it is not installed. The first provider's comes before the
+    // upkeep job's lines and the others' after them.
+    let mut statuslines =
+        activated
+            .providers
+            .iter()
+            .map(|(provider, registered)| match registered {
+                Some(registered) => statusline_slot::install_report(
+                    &registered.statusline,
+                    &provider.configuration_file(home),
+                    &layout.saved_statusline(*provider),
+                ),
+                None => provider
+                    .not_installed_line()
+                    .unwrap_or_default()
+                    .to_string(),
+            });
+    let first = statuslines.next().unwrap_or_default();
+    let others: String = statuslines.collect();
     // What a provider says is owed before it runs the entries just
     // written: the provider's own words, so no provider is named here.
-    let approvals: String = [Some(&activated.registered), activated.codex.as_ref()]
-        .into_iter()
-        .flatten()
-        .filter_map(|registered| registered.approval.as_deref())
+    let approvals: String = activated
+        .providers
+        .iter()
+        .filter_map(|(_, registered)| registered.as_ref()?.approval.as_deref())
         .collect();
-    Ok(result
-        + &statusline
-        + &job.report()
-        + &loaded
-        + &codex_statusline
-        + &approvals
-        + &layout.recovery(release))
+    Ok(
+        result
+            + &first
+            + &job.report()
+            + &loaded
+            + &others
+            + &approvals
+            + &layout.recovery(release),
+    )
 }
-
-/// The line install prints on a machine without Codex.
-const NO_CODEX: &str = "Codex is not installed (there is no ~/.codex), so Babylon's hooks and \
-                        statusline were not registered with it\n";
 
 /// What the checks before an install found, for the steps after them.
 struct CheckedInstall {
@@ -334,9 +336,11 @@ fn check_install(
             "nothing was installed; move it away and run the command again",
         )?;
     }
-    Provider::Claude.check_registrable(home, &layout.claude_slot(options))?;
-    if Provider::Codex.is_installed(home) {
-        Provider::Codex.check_registrable(home, &layout.codex_slot(options))?;
+    for provider in Provider::ALL {
+        if provider.is_installed(home) {
+            let saved = layout.saved_statusline(provider);
+            provider.check_registrable(home, &options.slot(&saved))?;
+        }
     }
     check_recordable(home, layout, &release)?;
     // A successful install records no rollback, which clears one.
@@ -509,11 +513,10 @@ struct Activated {
     /// Whether a stable symlink moved, or the activation's record or the
     /// hook entries were written.
     changed: bool,
-    /// What registering the hook entries and the statusline did.
-    registered: Registered,
-    /// What registering the statusline with Codex did. `None` on a machine
-    /// without Codex.
-    codex: Option<Registered>,
+    /// Every provider, in the order of [`Provider::ALL`], with what
+    /// registering the hook entries and the statusline with it did. `None`
+    /// for a provider that is not installed.
+    providers: Vec<(Provider, Option<Registered>)>,
 }
 
 /// Makes the candidate the active release: the stable symlinks move to it,
@@ -554,25 +557,28 @@ fn activate_candidate(
         if let Some(problem) = recorded.snapshot_problem {
             return Err(problem);
         }
-        let registered = Provider::Claude.register(
-            home,
-            &layout.settings_backup,
-            &layout.claude_slot(options),
-        )?;
-        // Codex only where it is installed: nothing is created for it.
-        let codex = match Provider::Codex.is_installed(home) {
-            true => Some(Provider::Codex.register(
-                home,
-                &layout.codex_backup,
-                &layout.codex_slot(options),
-            )?),
-            false => None,
-        };
-        let rewritten = registered.rewritten || codex.as_ref().is_some_and(|codex| codex.rewritten);
+        let mut providers = Vec::new();
+        let mut rewritten = false;
+        for provider in Provider::ALL {
+            // Only where the provider is installed: nothing is created
+            // for one that is not.
+            let registered = if provider.is_installed(home) {
+                let saved = layout.saved_statusline(provider);
+                let registered = provider.register(
+                    home,
+                    &layout.configuration_backup(provider),
+                    &options.slot(&saved),
+                )?;
+                rewritten |= registered.rewritten;
+                Some(registered)
+            } else {
+                None
+            };
+            providers.push((provider, registered));
+        }
         Ok(Activated {
             changed: moved || recorded.changed || rewritten,
-            registered,
-            codex,
+            providers,
         })
     })();
     activated.map_err(|problem: String| {
@@ -584,22 +590,32 @@ fn activate_candidate(
     })
 }
 
-/// Warns about managed hook entries an install found more than once: the
-/// surplus copies it took out of the user-level settings, and entries a
-/// project's settings also hold, which it leaves for the owner to remove.
-fn warn_about_registrations(home: &Path, checkout: &Path, registered: &Registered) {
-    let user = Provider::Claude.configuration_file(home);
-    warn_about_duplicates(Provider::Claude, home, registered);
-    let roots = Roots { checkout, home };
-    for elsewhere in Provider::Claude.registered_elsewhere(home, &project_folders(roots)) {
-        eprintln!(
-            "babylon: warning: duplicate registration: {} also holds a managed hook entry \
-             ({}), which {} already does; remove it from {}",
-            elsewhere.path.display(),
-            elsewhere.events.join(", "),
-            user.display(),
-            elsewhere.path.display()
-        );
+/// Warns about managed hook entries an install found more than once, for
+/// each provider it registered with: the surplus copies it took out of the
+/// user-level file, and entries a project's own file also holds, which it
+/// leaves for the owner to remove.
+fn warn_about_registrations(
+    home: &Path,
+    checkout: &Path,
+    providers: &[(Provider, Option<Registered>)],
+) {
+    let folders = project_folders(Roots { checkout, home });
+    for (provider, registered) in providers {
+        let Some(registered) = registered else {
+            continue;
+        };
+        warn_about_duplicates(*provider, home, registered);
+        let user = provider.hook_entries_file(home);
+        for elsewhere in provider.registered_elsewhere(home, &folders) {
+            eprintln!(
+                "babylon: warning: duplicate registration: {} also holds a managed hook entry \
+                 ({}), which {} already does; remove it from {}",
+                elsewhere.path.display(),
+                elsewhere.events.join(", "),
+                user.display(),
+                elsewhere.path.display()
+            );
+        }
     }
 }
 

@@ -149,11 +149,32 @@ fn a_failing_session_start_hook_does_not_stop_the_codex_session() {
 fn a_codex_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
     let case = Case::new("unrelated");
     let hooks = case.installed_hooks();
-    managed_group(&hooks, "PreToolUse");
-    managed_group(&hooks, "SessionStart");
+    // Each entry notes that it ran and then is the managed command, input
+    // and all: silence from a hook Codex never started would look the same.
+    let mut groups = Vec::new();
+    for event in ["PreToolUse", "SessionStart"] {
+        let noted = case.dir.join(format!("ran-{event}"));
+        let command = case.script(
+            &format!("noted-{event}"),
+            &format!("echo ran >> '{}'\nexec {COMMAND}", noted.display()),
+        );
+        let mut group = managed_group(&hooks, event);
+        set_command(&mut group, &command);
+        groups.push(group);
+    }
+    case.write_hooks(&json!({"hooks": {
+        "PreToolUse": [groups[0]],
+        "SessionStart": [groups[1]],
+    }}));
     let prompt = format!("{TOUCH}\nThen answer this. {ASK_FOR_NOTICE}");
     let session = case.run(&prompt, Trust::Bypassed);
 
+    for event in ["PreToolUse", "SessionStart"] {
+        assert!(
+            case.dir.join(format!("ran-{event}")).exists(),
+            "Codex never started the {event} hook; did it load the hooks file?"
+        );
+    }
     assert!(
         case.cwd.join(MARKER).exists(),
         "the tool call in an unrelated directory did not run; blocked: {:?}; the model said: {}",
