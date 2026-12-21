@@ -164,6 +164,48 @@ impl Provider {
         }
     }
 
+    /// What a message to the owner calls the user-level files Babylon
+    /// registers in, after the provider's title: "Claude Code's settings".
+    pub fn configuration_title(self) -> String {
+        let files = match self {
+            Provider::Claude => "settings",
+            Provider::Codex => "files",
+        };
+        format!("{}'s {files}", self.title())
+    }
+
+    /// The line install prints where the provider is not installed, so
+    /// that nothing was registered with it. `None` for a provider install
+    /// registers with on every machine.
+    pub fn not_installed_line(self) -> Option<&'static str> {
+        match self {
+            Provider::Claude => None,
+            Provider::Codex => Some(codex::NOT_INSTALLED),
+        }
+    }
+
+    // What Babylon keeps for the provider in its state folder,
+    // `~/.local/state/babylon/`. An installed machine has these files, so
+    // a name here never changes.
+
+    /// The name of the copy of the provider's configuration kept before
+    /// each change to it.
+    pub fn configuration_backup_name(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude-settings.backup.json",
+            Provider::Codex => "codex-config.backup.toml",
+        }
+    }
+
+    /// The name of the file that keeps the statusline Babylon replaced in
+    /// the provider's configuration, for uninstall to put back.
+    pub fn saved_statusline_name(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude-statusline.original.json",
+            Provider::Codex => "codex-statusline.original.toml",
+        }
+    }
+
     /// The payloads recorded from the provider, one per event and kind of
     /// tool: each one's name and text. They are its contract fixtures.
     pub fn fixtures(self) -> &'static [(&'static str, &'static str)] {

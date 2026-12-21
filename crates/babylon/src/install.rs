@@ -82,6 +82,7 @@
 use std::path::Path;
 
 use crate::provider::Provider;
+use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 
 mod activation;
 mod layout;
@@ -110,6 +111,18 @@ pub struct Options {
     /// provider's statusline that is not Babylon's. It is one choice for
     /// every provider install registers the statusline with.
     pub replace_statusline: bool,
+}
+
+impl Options {
+    /// How an install given these options treats a provider's statusline
+    /// slot: the owner's one answer to "may it be replaced", and `saved`,
+    /// where that provider's original is kept.
+    fn slot(self, saved: &SavedOriginal) -> StatuslineSlot<'_> {
+        StatuslineSlot {
+            replace: self.replace_statusline,
+            saved,
+        }
+    }
 }
 
 /// The two binaries of a release, by name.

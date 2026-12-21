@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Fails when a tracked Rust file under crates/babylon/src/ outside provider/
-# names a provider's module, naming the file and the line. Run it through
+# names a provider's module, or when one under crates/babylon/src/install/
+# names a provider at all, naming the file and the line. Run it through
 # `just lint`.
+#
+# The first check: a provider's module.
 #
 # Everything that knows one provider's formats, files or programs is under
 # crates/babylon/src/provider/<name>/, and the rest of `babylon` reaches it
@@ -33,6 +36,33 @@
 #
 # A folder under provider/ that the providers share (hook_entries) is read
 # as one more module name. Nothing outside provider/ may name it either.
+#
+# The second check: a provider in install/.
+#
+# `babylon install` and `babylon uninstall` take every provider in a loop
+# over `Provider::ALL`, so that adding a provider changes nothing under
+# install/. What differs between providers there is data or a `Provider`
+# method: its state file names, its not-installed line, its title. The
+# compiler allows `Provider::Codex` anywhere, so only this check keeps a
+# `match` on the provider, or a field for one, out of that folder.
+#
+# The providers are read from the variants of `pub enum Provider` in
+# provider.rs, so one added there is checked from then on. A line is
+# reported when it has, for a variant `Name`:
+#   - the variant:                     Provider::Name
+#   - its name in snake case and `_`:  name_backup, the start of a field,
+#     variable or function made for that one provider
+# Comments are checked like code.
+#
+# Test code may name a provider: a test says which one it is about. Test
+# code is everything from a `#[cfg(test)]` at the start of a line to the
+# end of its file, and every file named tests.rs.
+#
+# What it does not catch:
+#   - a provider told apart by its data:  provider.name() == "codex"
+#   - `use Provider::*;` or an alias, then the bare variant
+#   - a test module that is followed by more code, which is read as tests
+#   - install.rs, the module's own file beside the folder
 #
 # Written for the bash 3.2 and awk macOS ship.
 set -euo pipefail
@@ -115,5 +145,70 @@ if [[ -n "${found}" ]]; then
     echo "error: these lines name a provider's module outside ${boundary}/:" >&2
     printf '%s\n' "${found}" >&2
     echo "Provider-specific code goes under ${boundary}/<name>/, and the rest of babylon reaches it through \`Provider\` in ${boundary}.rs (ADR 0021)." >&2
+    exit 1
+fi
+
+# The second check: no provider is named under install/.
+install="${source_root}/install"
+
+# The variants of `Provider`, joined for a regular expression: Claude|Codex.
+variants="$(
+    awk '
+        /^pub enum Provider \{/ { inside = 1; next }
+        inside && /^\}/ { exit }
+        inside && /^[[:space:]]+[A-Z][A-Za-z0-9]*,/ {
+            gsub(/[[:space:],]/, "")
+            printf "%s%s", (count++ ? "|" : ""), $0
+        }
+    ' "${boundary}.rs"
+)"
+if [[ -z "${variants}" ]]; then
+    echo "error: no variant of \`pub enum Provider\` found in ${boundary}.rs, so ${install}/ cannot be checked for a provider's name" >&2
+    exit 1
+fi
+
+# Prints each offending line of the tracked files under install/.
+named_in_install() {
+    git ls-files -- "${install}/*.rs" | {
+        files=()
+        while IFS= read -r file; do
+            case "${file}" in
+            */tests.rs) continue ;;
+            esac
+            [[ -f "${file}" ]] || continue
+            files+=("${file}")
+        done
+        (( ${#files[@]} > 0 )) || return 0
+        awk -v variants="${variants}" '
+            BEGIN {
+                # Each variant in snake case: OpenCode becomes open_code.
+                count = split(variants, variant, "|")
+                for (v = 1; v <= count; v++) {
+                    snake = ""
+                    for (i = 1; i <= length(variant[v]); i++) {
+                        c = substr(variant[v], i, 1)
+                        if (c ~ /[A-Z]/ && i > 1) snake = snake "_"
+                        snake = snake tolower(c)
+                    }
+                    snakes = snakes (v > 1 ? "|" : "") snake
+                }
+                named = "Provider::(" variants ")([^A-Za-z0-9_]|$)"
+                prefixed = "(" snakes ")_"
+            }
+            FNR == 1 { tests = 0 }
+            /^#\[cfg\(test\)\]/ { tests = 1 }
+            !tests && ($0 ~ named || $0 ~ prefixed) {
+                printf "  %s:%d: %s\n", FILENAME, FNR, $0
+            }
+        ' "${files[@]}"
+    }
+}
+
+found="$(named_in_install)"
+
+if [[ -n "${found}" ]]; then
+    echo "error: these lines name a provider under ${install}/:" >&2
+    printf '%s\n' "${found}" >&2
+    echo "Install and uninstall take every provider in a loop over \`Provider::ALL\`. What differs between providers is data or a method of \`Provider\` in ${boundary}.rs (ADR 0021)." >&2
     exit 1
 fi
