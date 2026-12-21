@@ -106,6 +106,10 @@ test-one filter: mark-build
 stress filter runs="30" procs="5": mark-build
     scripts/stress.sh {{ quote(filter) }} {{ quote(runs) }} {{ quote(procs) }}
 
+# Say whether a ticket is small enough for one implementer, from its acceptance criteria; fails when it should be split
+ticket-size issue:
+    scripts/check-ticket-size.sh {{ quote(issue) }}
+
 # Build optimised release binaries into target/release/
 build: mark-build
     cargo build --workspace --release --locked

@@ -4,7 +4,7 @@
 //! happens to have. A stand-in `cargo` prints the `PATH` it was given.
 
 use super::support::Home;
-use super::{bash, stand_in, stderr, stdout};
+use super::{run_script, stand_in, stderr, stdout};
 
 #[test]
 fn the_tests_see_only_the_folders_of_cargo_just_git_and_the_system() {
@@ -17,7 +17,7 @@ fn the_tests_see_only_the_folders_of_cargo_just_git_and_the_system() {
     stand_in(&providers, "claude", "");
     stand_in(&providers, "codex", "");
 
-    let out = bash("nextest.sh", home.path(), &cargo, home.path())
+    let out = run_script("nextest.sh", home.path(), &cargo, home.path())
         .args(["--workspace", "-E", "test(/x/)"])
         .env(
             "PATH",
@@ -46,7 +46,7 @@ fn the_tests_see_only_the_folders_of_cargo_just_git_and_the_system() {
 fn without_cargo_nothing_runs() {
     let home = Home::new();
     let bin = home.folder("bin");
-    let out = bash("nextest.sh", home.path(), &bin, home.path())
+    let out = run_script("nextest.sh", home.path(), &bin, home.path())
         .output()
         .expect("run scripts/nextest.sh");
     assert_eq!(out.status.code(), Some(1), "{out:?}");

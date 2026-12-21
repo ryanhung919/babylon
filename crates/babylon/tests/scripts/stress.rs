@@ -7,7 +7,7 @@ use std::fs;
 use std::process::Output;
 
 use super::support::Home;
-use super::{bash, stand_in, stdout};
+use super::{run_script, stand_in, stdout};
 
 /// Two failing runs of one process: an assertion and a timeout, then the
 /// summary, which names them again with no output.
@@ -58,7 +58,7 @@ fn stress(home: &Home, log: &str, status: u8) -> (Output, String) {
             log = log_file.display()
         ),
     );
-    let out = bash("stress.sh", home.path(), &bin, home.path())
+    let out = run_script("stress.sh", home.path(), &bin, home.path())
         .args(["a_", "3", "2"])
         .env("TMPDIR", home.folder("tmp"))
         .output()
@@ -130,7 +130,7 @@ fn a_build_that_fails_runs_nothing() {
         "cargo",
         "echo 'error: could not compile' >&2\nexit 101\n",
     );
-    let out = bash("stress.sh", home.path(), &bin, home.path())
+    let out = run_script("stress.sh", home.path(), &bin, home.path())
         .args(["a_", "3", "2"])
         .env("TMPDIR", home.folder("tmp"))
         .output()

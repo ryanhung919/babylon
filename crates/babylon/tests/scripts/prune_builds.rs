@@ -9,7 +9,7 @@ use std::process::Output;
 use std::time::{Duration, SystemTime};
 
 use super::support::Home;
-use super::{bash, stand_in, stderr, stdout};
+use super::{run_script, stand_in, stderr, stdout};
 
 const PER_CHECKOUT: &str =
     "[build]\nbuild-dir = \"{cargo-cache-home}/build/{workspace-path-hash}\"\n";
@@ -44,7 +44,7 @@ impl Machine {
 
     fn prune(&self, env: &[(&str, &str)]) -> Output {
         let home = self.home.path();
-        bash(
+        run_script(
             "prune-builds.sh",
             home,
             &self.home.join("bin"),
@@ -231,7 +231,7 @@ fn a_cargo_that_fails_fails_nothing() {
 fn the_marker_names_the_checkout_in_its_build_folder() {
     let machine = Machine::new(PER_CHECKOUT);
     let home = machine.home.path();
-    let out = bash(
+    let out = run_script(
         "prune-builds.sh",
         home,
         &machine.home.join("bin"),
@@ -259,7 +259,7 @@ fn the_marker_names_the_checkout_in_its_build_folder() {
         "cargo",
         &format!("echo '{metadata}'\n"),
     );
-    let out = bash(
+    let out = run_script(
         "prune-builds.sh",
         home,
         &machine.home.join("bin"),

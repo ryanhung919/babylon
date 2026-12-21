@@ -1,7 +1,7 @@
-//! The recipes' shell scripts under `scripts/` that hold logic, run with
-//! macOS's `/bin/bash` against stand-in programs (`cargo`) on a `PATH`
+//! The recipes' shell scripts under `scripts/` that hold logic, run by
+//! macOS's `/bin/bash` against stand-in programs (`cargo`, `gh`) on a `PATH`
 //! of a scratch folder and the system's, in a temporary home. No real
-//! build folder is touched.
+//! build folder, issue or test run is touched.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
@@ -10,6 +10,7 @@ mod support;
 mod nextest_path;
 mod prune_builds;
 mod stress;
+mod ticket_size;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -30,13 +31,13 @@ fn script(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// A command that runs `scripts/<name>` with `/bin/bash`, the shell macOS
-/// ships, in `dir`, with only `HOME` set and a `PATH` of `bin` and the
-/// system's folders.
-fn bash(name: &str, home: &Path, bin: &Path, dir: &Path) -> Command {
-    let mut command = Command::new("/bin/bash");
+/// A command that runs `scripts/<name>` as a recipe does, through its
+/// `#!/usr/bin/env bash` line, in `dir`, with only `HOME` set and a `PATH`
+/// of `bin` and the system's folders: so with `/bin/bash`, the shell macOS
+/// ships.
+fn run_script(name: &str, home: &Path, bin: &Path, dir: &Path) -> Command {
+    let mut command = Command::new(script(name));
     command
-        .arg(script(name))
         .current_dir(dir)
         .env_clear()
         .env("HOME", home)
