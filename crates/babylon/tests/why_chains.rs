@@ -89,8 +89,8 @@ fn an_agents_md_that_claude_md_imports_is_claude_codes_through_the_import_and_co
     assert_prints(
         &before,
         &format!(
-            "{}claude chain:\n  84576e9db5b3da676c8bdea6f55491d6  CLAUDE.md\n\
-             codex chain:\n  c62a287de76a2429e31639493aac6fb0  AGENTS.md\n",
+            "{}claude chain:\n  1. 84576e9db5b3da676c8bdea6f55491d6  CLAUDE.md\n\
+             codex chain:\n  1. c62a287de76a2429e31639493aac6fb0  AGENTS.md\n",
             main_checkout(&h, "imports")
         ),
     );
@@ -98,8 +98,8 @@ fn an_agents_md_that_claude_md_imports_is_claude_codes_through_the_import_and_co
     assert_prints(
         &after,
         &format!(
-            "{}claude chain:\n  a6cd01050f1cf8aaee72e9b8b80cb1e7  CLAUDE.md\n\
-             codex chain:\n  c1048771ce293c3370570c6bad7ed893  AGENTS.md\n",
+            "{}claude chain:\n  1. a6cd01050f1cf8aaee72e9b8b80cb1e7  CLAUDE.md\n\
+             codex chain:\n  1. c1048771ce293c3370570c6bad7ed893  AGENTS.md\n",
             main_checkout(&h, "imports")
         ),
     );
@@ -118,8 +118,8 @@ fn an_agents_md_alone_is_each_providers_chain() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n\
-             codex chain:\n  9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n",
+            "{}claude chain:\n  1. 9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n\
+             codex chain:\n  1. 9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n",
             main_checkout(&h, "agents-only")
         ),
     );
@@ -144,9 +144,9 @@ fn a_real_claude_md_with_a_symlinked_agents_md_and_a_claude_folder_one() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  9814590ceb666e3d1d130bbd1c9706bf  CLAUDE.md\n  \
-             95bd504c228d5b092745389b0bc8a938  .claude/CLAUDE.md\n\
-             codex chain:\n  9814590ceb666e3d1d130bbd1c9706bf  AGENTS.md\n",
+            "{}claude chain:\n  1. 9814590ceb666e3d1d130bbd1c9706bf  CLAUDE.md\n  \
+             2. 95bd504c228d5b092745389b0bc8a938  .claude/CLAUDE.md\n\
+             codex chain:\n  1. 9814590ceb666e3d1d130bbd1c9706bf  AGENTS.md\n",
             main_checkout(&h, "linked")
         ),
     );
@@ -173,8 +173,8 @@ fn the_project_instructions_setting_in_the_user_settings_reads_both_and_an_impor
     assert_prints(
         &both,
         &format!(
-            "{}claude chain:\n  ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n  \
-             b679df8757c8739479c75cd0d94c2e58  AGENTS.md\n",
+            "{}claude chain:\n  1. ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n  \
+             2. b679df8757c8739479c75cd0d94c2e58  AGENTS.md\n",
             main_checkout(&h, "both")
         ),
     );
@@ -182,7 +182,7 @@ fn the_project_instructions_setting_in_the_user_settings_reads_both_and_an_impor
     assert_prints(
         &imports,
         &format!(
-            "{}claude chain:\n  84576e9db5b3da676c8bdea6f55491d6  CLAUDE.md\n",
+            "{}claude chain:\n  1. 84576e9db5b3da676c8bdea6f55491d6  CLAUDE.md\n",
             main_checkout(&h, "imports")
         ),
     );
@@ -203,7 +203,7 @@ fn the_project_instructions_setting_in_the_managed_settings_wins_over_the_users(
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n",
+            "{}claude chain:\n  1. ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n",
             main_checkout(&h, "both")
         ),
     );
@@ -230,7 +230,7 @@ fn a_managed_drop_in_overrides_the_managed_settings_file() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n",
+            "{}claude chain:\n  1. ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n",
             main_checkout(&h, "both")
         ),
     );
@@ -256,8 +256,8 @@ fn an_import_in_a_fenced_block_holding_a_shorter_fence_is_not_followed() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  88781e7021ccea7139da9bceb1a057b6  CLAUDE.md\n\
-             codex chain:\n  b679df8757c8739479c75cd0d94c2e58  AGENTS.md\n",
+            "{}claude chain:\n  1. 88781e7021ccea7139da9bceb1a057b6  CLAUDE.md\n\
+             codex chain:\n  1. b679df8757c8739479c75cd0d94c2e58  AGENTS.md\n",
             main_checkout(&h, "fenced")
         ),
     );
@@ -279,7 +279,7 @@ fn a_lone_backtick_opens_no_code_span_so_an_import_after_it_is_followed() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  fee073ab337990f4e2c047672cdf4f12  CLAUDE.md\n",
+            "{}claude chain:\n  1. fee073ab337990f4e2c047672cdf4f12  CLAUDE.md\n",
             main_checkout(&h, "keys")
         ),
     );
@@ -303,8 +303,8 @@ fn codex_takes_an_agents_override_md_in_place_of_the_agents_md_beside_it() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  a575e4ec9179815d961f629135a97057  AGENTS.md\n\
-             codex chain:\n  7382244d9d656242c4ce75abd140c784  AGENTS.override.md\n",
+            "{}claude chain:\n  1. a575e4ec9179815d961f629135a97057  AGENTS.md\n\
+             codex chain:\n  1. 7382244d9d656242c4ce75abd140c784  AGENTS.override.md\n",
             main_checkout(&h, "override")
         ),
     );
@@ -340,8 +340,8 @@ fn a_directory_named_as_an_instruction_file_is_passed_over() {
     assert_prints(
         &override_folder,
         &format!(
-            "{}claude chain:\n  a575e4ec9179815d961f629135a97057  AGENTS.md\n\
-             codex chain:\n  a575e4ec9179815d961f629135a97057  AGENTS.md\n",
+            "{}claude chain:\n  1. a575e4ec9179815d961f629135a97057  AGENTS.md\n\
+             codex chain:\n  1. a575e4ec9179815d961f629135a97057  AGENTS.md\n",
             main_checkout(&h, "override-folder")
         ),
     );
@@ -362,15 +362,15 @@ fn each_installed_provider_is_named_in_order_and_one_not_installed_is_absent() {
     assert_prints(
         &without_codex,
         &format!(
-            "{}claude chain:\n  9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n",
+            "{}claude chain:\n  1. 9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n",
             main_checkout(&h, "agents-only")
         ),
     );
     assert_prints(
         &with_codex,
         &format!(
-            "{}claude chain:\n  9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n\
-             codex chain:\n  9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n",
+            "{}claude chain:\n  1. 9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n\
+             codex chain:\n  1. 9fb261db0334d3f8941a46fb320bc659  AGENTS.md\n",
             main_checkout(&h, "agents-only")
         ),
     );
@@ -401,8 +401,8 @@ fn run_from_the_babylon_checkout_another_projects_chain_is_its_own() {
     assert_prints(
         &out,
         &format!(
-            "{}claude chain:\n  0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n\
-             codex chain:\n  0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n",
+            "{}claude chain:\n  1. 0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n\
+             codex chain:\n  1. 0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n",
             main_checkout(&h, "plain")
         ),
     );
@@ -432,17 +432,18 @@ fn user_level_instructions_are_never_part_of_a_chain() {
     assert_prints(
         &plain,
         &format!(
-            "{}claude chain:\n  0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n\
-             codex chain:\n  0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n",
+            "{}claude chain:\n  1. 0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n\
+             codex chain:\n  1. 0f0879e2889c1629cc17ed74ee40a92d  AGENTS.md\n",
             main_checkout(&h, "plain")
         ),
     );
     // An import of the user-level file is outside the worktree, so the
-    // hash is the file's bytes alone.
+    // hash is the file's bytes alone, and the import is not delivered.
     assert_prints(
         &home_import,
         &format!(
-            "{}claude chain:\n  16c6eb0363f037374d1e06a2fe4a6640  CLAUDE.md\n\
+            "{}claude chain:\n  1. 16c6eb0363f037374d1e06a2fe4a6640  CLAUDE.md\n    \
+             import not delivered: ~/.claude/CLAUDE.md (outside the worktree)\n\
              codex chain: none\n",
             main_checkout(&h, "home-import")
         ),
@@ -466,8 +467,8 @@ fn a_linked_worktree_gives_its_own_files_and_the_repository_is_the_common_direct
     assert_prints(
         &main,
         &format!(
-            "{}claude chain:\n  3a024a8d859fdb4a2e8d08868ac7157f  AGENTS.md\n\
-             codex chain:\n  3a024a8d859fdb4a2e8d08868ac7157f  AGENTS.md\n",
+            "{}claude chain:\n  1. 3a024a8d859fdb4a2e8d08868ac7157f  AGENTS.md\n\
+             codex chain:\n  1. 3a024a8d859fdb4a2e8d08868ac7157f  AGENTS.md\n",
             main_checkout(&h, "dragunov")
         ),
     );
@@ -480,8 +481,8 @@ fn a_linked_worktree_gives_its_own_files_and_the_repository_is_the_common_direct
              worktree kind: linked worktree\n\
              repository: {h}/Projects/dragunov/.git\n\
              greenfield directory: none\n\
-             claude chain:\n  9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
-             codex chain:\n  9f947a34357142749ccfc22411b8d64e  AGENTS.md\n"
+             claude chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
+             codex chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n"
         ),
     );
 }
