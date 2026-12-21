@@ -210,6 +210,82 @@ fn the_project_instructions_setting_in_the_managed_settings_wins_over_the_users(
 }
 
 #[test]
+fn a_managed_drop_in_overrides_the_managed_settings_file() {
+    let (home, checkout) = babylon_home();
+    home.claude_managed_settings(&instruction_files("claude-md-and-agents-md"));
+    home.write(
+        &format!(
+            "{}/managed-settings.d/50-instructions.json",
+            support::CLAUDE_MANAGED_FOLDER
+        ),
+        &instruction_files("claude-md"),
+    );
+    project(&home, "both");
+    home.write("Projects/both/CLAUDE.md", "Claude rules.\n");
+    home.write("Projects/both/AGENTS.md", "Agent rules.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/both"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n  ca4182192868cc00ccc572180c4b8b7b  CLAUDE.md\n",
+            main_checkout(&h, "both")
+        ),
+    );
+}
+
+#[test]
+fn an_import_in_a_fenced_block_holding_a_shorter_fence_is_not_followed() {
+    let (home, checkout) = babylon_home();
+    install_codex(&home);
+    project(&home, "fenced");
+    // The three backticks inside do not close the four-backtick block.
+    home.write(
+        "Projects/fenced/CLAUDE.md",
+        "````markdown\n```\n@AGENTS.md\n```\n````\n",
+    );
+    home.write("Projects/fenced/AGENTS.md", "Agent rules.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/fenced"));
+
+    // Under the default setting a `CLAUDE.md` keeps `AGENTS.md` out of
+    // Claude Code's chain, and its hash covers its own bytes alone.
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n  88781e7021ccea7139da9bceb1a057b6  CLAUDE.md\n\
+             codex chain:\n  b679df8757c8739479c75cd0d94c2e58  AGENTS.md\n",
+            main_checkout(&h, "fenced")
+        ),
+    );
+}
+
+#[test]
+fn a_lone_backtick_opens_no_code_span_so_an_import_after_it_is_followed() {
+    let (home, checkout) = babylon_home();
+    project(&home, "keys");
+    home.write(
+        "Projects/keys/CLAUDE.md",
+        "Press the ` key, then see @docs/keys.md\n",
+    );
+    home.write("Projects/keys/docs/keys.md", "Keys.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/keys"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n  fee073ab337990f4e2c047672cdf4f12  CLAUDE.md\n",
+            main_checkout(&h, "keys")
+        ),
+    );
+}
+
+#[test]
 fn codex_takes_an_agents_override_md_in_place_of_the_agents_md_beside_it() {
     let (home, checkout) = babylon_home();
     install_codex(&home);

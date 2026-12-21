@@ -171,8 +171,9 @@ pub fn dialect(files: InstructionFiles) -> Dialect {
         root: Root::Repository,
         // ADR 0022, Dialect as data; ADR 0007: `@` imports. The memory
         // documentation, "Import additional files": a relative path is
-        // taken from the importing file, code spans and fenced code blocks
-        // are skipped, and imports go at most four hops deep.
+        // taken from the importing file, a backslash before each space
+        // keeps it in the path, code spans and fenced code blocks are
+        // skipped, and imports go at most four hops deep.
         imports: Some(Imports::At { hops: 4 }),
         // ADR 0022, Dialect as data; ADR 0007: `.claude/rules` with
         // `paths:`.
@@ -185,11 +186,13 @@ pub fn dialect(files: InstructionFiles) -> Dialect {
         exclusions: &[Exclusion::Patterns {
             setting: "claudeMdExcludes",
         }],
-        // No size budget. Not verified: neither ADR 0007 nor the Claude
-        // Code memory documentation it was written from names a limit on
-        // what Claude Code loads from instruction files, so none is
-        // assumed. A budget that exists would only make native-held credit
-        // too generous for a file it cuts; #35 checks it live.
+        // No budget shared by the chain. The memory documentation,
+        // `code.claude.com/docs/en/memory`, read on 2026-12-22, names
+        // per-file limits instead: "Claude Code skips a file over 4 MiB"
+        // ("My CLAUDE.md is too large"), and path-scoped rules and
+        // `CLAUDE.md` files in subdirectories have a smaller limit of their
+        // own, past which Claude receives only a file's start. #26 marks a
+        // file over its limit as not held natively.
         budget: None,
         // ADR 0022, Dialect as data; ADR 0007.
         native_held: NativeHeld {

@@ -243,6 +243,24 @@ fn a_versions_hash_covers_its_imports_so_a_changed_import_changes_it() {
 }
 
 #[test]
+fn an_import_with_a_backslash_before_each_space_names_a_path_with_spaces() {
+    let temp = repo();
+    let dialect = dialect(ONE, Root::Repository, Some(Imports::At { hops: 4 }));
+    temp.write("repo/RULES.md", "Rules.\n@Design\\ Docs/api.md\n");
+    temp.write("repo/Design Docs/api.md", "API rules.\n");
+    assert_eq!(
+        versions(&dialect, &temp, "")[0].hash,
+        hash("53b0701e55b42b7f12d18c0e37e45256")
+    );
+
+    temp.write("repo/Design Docs/api.md", "API rules, changed.\n");
+    assert_eq!(
+        versions(&dialect, &temp, "")[0].hash,
+        hash("eda799fe5f60e81f3787f9d1da2af486")
+    );
+}
+
+#[test]
 fn an_import_outside_the_worktree_or_missing_is_not_followed() {
     let temp = repo();
     let dialect = dialect(ONE, Root::Repository, Some(Imports::At { hops: 4 }));

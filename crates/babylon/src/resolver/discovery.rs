@@ -15,6 +15,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use babylon_shared::real_path;
 use serde::Serialize;
 use xxhash_rust::xxh3::Xxh3;
 
@@ -90,7 +91,7 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
             }
             for name in present(directory, group) {
                 let file = directory.join(name);
-                if group.when == When::NotAlreadyLoaded && loaded.contains(&real(&file)) {
+                if group.when == When::NotAlreadyLoaded && loaded.contains(&real_path(&file)) {
                     continue;
                 }
                 if let Some(version) = read(&file, dialect.imports.as_ref(), place, &mut loaded) {
@@ -156,7 +157,7 @@ fn read(
     let bytes = fs::read(file).ok()?;
     let mut hasher = Xxh3::new();
     hasher.update(&bytes);
-    let real_file = real(file);
+    let real_file = real_path(file);
     loaded.insert(real_file.clone());
     if let Some(Imports::At { hops }) = imports {
         let mut seen = HashSet::from([real_file]);
@@ -192,7 +193,7 @@ impl Reached<'_, '_> {
         }
         let text = String::from_utf8_lossy(text);
         for spelled in imports::spelled(&text) {
-            let Some(path) = self.resolve(spelled, from) else {
+            let Some(path) = self.resolve(&spelled, from) else {
                 continue;
             };
             if !self.seen.insert(path.clone()) {
@@ -224,11 +225,6 @@ impl Reached<'_, '_> {
         let path = fs::canonicalize(named).ok()?;
         (path.is_file() && path.starts_with(self.place.worktree)).then_some(path)
     }
-}
-
-/// `path` with symlinks resolved, or as it is when that fails.
-fn real(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// `path` from `worktree`, with `/` between folders. A path outside it is
