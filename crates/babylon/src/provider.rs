@@ -292,17 +292,17 @@ impl Provider {
     }
 
     /// What the owner does about a managed hook entry in a project-level
-    /// file that uninstall could not search for.
-    pub fn by_hand_in_projects(self) -> String {
+    /// file that uninstall could not search for. `None` for a provider
+    /// Babylon registers nothing with in a project: it has nothing to say.
+    pub fn by_hand_in_projects(self) -> Option<String> {
         match self {
-            Provider::Claude => format!(
+            Provider::Claude => Some(format!(
                 "if a project's .claude/settings.json or .claude/settings.local.json runs `{}` \
                  or `{}`, remove that entry by hand",
                 claude::settings::MANAGED_COMMAND,
                 claude::settings::FORMER_COMMAND
-            ),
-            // Babylon registers nothing with Codex in a project.
-            Provider::Codex => String::new(),
+            )),
+            Provider::Codex => None,
         }
     }
 
@@ -328,7 +328,7 @@ impl Provider {
     pub fn hook_problems(self, context: &Context) -> Vec<Problem> {
         match self {
             Provider::Claude => claude::health::hooks(context),
-            Provider::Codex => codex::health::hooks(context, codex::home_override().as_deref()),
+            Provider::Codex => codex::health::hooks(context),
         }
     }
 
@@ -337,9 +337,7 @@ impl Provider {
     pub fn statusline_problems(self, context: &Context) -> Vec<Problem> {
         match self {
             Provider::Claude => claude::health::statusline(context),
-            Provider::Codex => {
-                codex::health::statusline(context, codex::home_override().as_deref())
-            }
+            Provider::Codex => codex::health::statusline(context),
         }
     }
 

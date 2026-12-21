@@ -358,7 +358,7 @@ fn doctor(json: bool) -> ExitCode {
     };
     // Like `ls`, `doctor` honours the development override when Babylon
     // is not installed, to find the checkout.
-    let context = health::doctor_context(home, dev_override().as_deref());
+    let context = health::doctor_context(home, dev_override().as_deref(), codex_home());
     let outcomes = health::run(&context, health::Checks::All);
     let report = if json {
         health::render_json(&outcomes)
@@ -373,6 +373,18 @@ fn doctor(json: bool) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The folder `CODEX_HOME` names, when it is set and not empty: Codex
+/// started with it reads its configuration there instead of in `~/.codex`.
+/// Orca sets it for each account, to a folder of its own that it rebuilds
+/// from `~/.codex` (`docs/statusline.md`). This is the only place that
+/// reads it, and only `doctor` calls it: the checks find it in their
+/// context, where a hook leaves it out. Babylon never writes there.
+fn codex_home() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
 }
 
 /// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,

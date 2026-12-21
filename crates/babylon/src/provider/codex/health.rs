@@ -32,8 +32,8 @@ const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust al
 /// For `doctor`, which may start a program, files that give nothing to
 /// report are not the end of it: Codex itself is asked which of the
 /// entries it runs (see `asked`), in `~/.codex` and then in the folder
-/// `CODEX_HOME` names (`codex_home`), if that is another.
-pub fn hooks(context: &Context, codex_home: Option<&Path>) -> Vec<Problem> {
+/// `CODEX_HOME` names (the context's `codex_home`), if that is another.
+pub fn hooks(context: &Context) -> Vec<Problem> {
     if context.not_installed || !is_present(&context.home) {
         return Vec::new();
     }
@@ -58,7 +58,7 @@ pub fn hooks(context: &Context, codex_home: Option<&Path>) -> Vec<Problem> {
     };
     problems.extend(trust_problems(context, &path, &sound));
     if problems.is_empty() && context.starts_programs {
-        return asked::problems(context, codex_home);
+        return asked::problems(context);
     }
     problems
 }
@@ -205,11 +205,11 @@ fn listed(names: &[&str]) -> String {
 /// Babylon's server entry was left beside it. Not installed, nothing is
 /// missing.
 ///
-/// When they are there, and `CODEX_HOME` names a folder (`codex_home`),
-/// the configuration Codex reads from that folder must hold them too. Orca
-/// copies them in when it opens a Codex session; Babylon never writes
-/// there.
-pub fn statusline(context: &Context, codex_home: Option<&Path>) -> Vec<Problem> {
+/// When they are there, and `CODEX_HOME` names a folder (the context's
+/// `codex_home`), the configuration Codex reads from that folder must hold
+/// them too. Orca copies them in when it opens a Codex session; Babylon
+/// never writes there.
+pub fn statusline(context: &Context) -> Vec<Problem> {
     if context.not_installed || !is_present(&context.home) {
         return Vec::new();
     }
@@ -256,7 +256,7 @@ pub fn statusline(context: &Context, codex_home: Option<&Path>) -> Vec<Problem> 
     let lacks: Vec<&str> = entry.into_iter().chain(selection).collect();
     if lacks.is_empty() {
         let registered = found.entry && found.selection == OnInstall::Leave;
-        return match codex_home {
+        return match context.codex_home.as_deref() {
             // `CODEX_HOME` naming `~/.codex` itself finds the same file.
             Some(folder) if registered => codex_home_copy(context, folder),
             _ => Vec::new(),

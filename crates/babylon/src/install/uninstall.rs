@@ -238,7 +238,13 @@ impl Search {
     /// when it cannot be used, the last-known-good snapshot does (ADR
     /// 0009).
     fn run(home: &Path, layout: &Layout) -> Search {
-        let by_hand = Provider::Claude.by_hand_in_projects();
+        // What each provider has to say about its project-level files,
+        // each after a `; `. One with nothing to say adds nothing.
+        let by_hand: String = Provider::ALL
+            .into_iter()
+            .filter_map(Provider::by_hand_in_projects)
+            .map(|advice| format!("; {advice}"))
+            .collect();
         let record = checkout::record_path(home);
         let mut checkouts: Vec<PathBuf> = checkout::recorded_in(&record).into_iter().collect();
         if checkouts.is_empty() {
@@ -262,7 +268,7 @@ impl Search {
             search.unsearched.push(format!(
                 "Babylon's checkout could not be found (there is no usable install record at \
                  {}, and no release holds a copy of one), so no project's settings file was \
-                 searched for a managed hook entry; {by_hand}",
+                 searched for a managed hook entry{by_hand}",
                 record.display()
             ));
         }
@@ -281,7 +287,7 @@ impl Search {
                     .extend(projects.projects.into_iter().map(|project| project.path)),
                 Err(problem) => search.unsearched.push(format!(
                     "the projects could not be found ({problem}), so only {} was searched for \
-                     settings files that hold a managed hook entry; {by_hand}",
+                     settings files that hold a managed hook entry{by_hand}",
                     checkout.display()
                 )),
             }

@@ -23,7 +23,7 @@ use crate::health::{Context, DOCTOR, Problem, find_program, problem, search_path
 /// What Codex says against the managed hook entries: one it does not
 /// list, one it does not trust, one turned off. A Codex that cannot be
 /// asked is one problem, on one line.
-pub(super) fn problems(context: &Context, codex_home: Option<&Path>) -> Vec<Problem> {
+pub(super) fn problems(context: &Context) -> Vec<Problem> {
     let Some(codex) = find_program(&search_path(&context.home), PROGRAM) else {
         return vec![problem(
             format!("could not ask Codex which hook entries it runs: `{PROGRAM}` is not on PATH"),
@@ -35,7 +35,7 @@ pub(super) fn problems(context: &Context, codex_home: Option<&Path>) -> Vec<Prob
     if !found.is_empty() {
         return found;
     }
-    match codex_home.map(absolute) {
+    match context.codex_home.as_deref().map(absolute) {
         Some(copy) if !same_folder(&copy, &own) => problems_in(context, &codex, &Asked::Copy(copy)),
         _ => Vec::new(),
     }

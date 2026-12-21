@@ -73,6 +73,10 @@ pub struct Context {
     /// Whether a check may start a program: for `doctor`, not for the
     /// `SessionStart` hook.
     pub starts_programs: bool,
+    /// The folder `CODEX_HOME` names, for `doctor`: Codex started with it
+    /// reads its configuration there, so the Codex checks look there too.
+    /// Always `None` for the `SessionStart` hook, which never reads it.
+    pub codex_home: Option<PathBuf>,
 }
 
 /// Which registry the hooks would read, as `doctor` reports it.
@@ -210,8 +214,12 @@ pub fn run(context: &Context, which: Checks) -> Vec<Outcome> {
 
 /// The context for `babylon doctor`. `dev_override` is the development
 /// override's value: it names the checkout when there is no install
-/// record, as for `ls`.
-pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
+/// record, as for `ls`. `codex_home` is the folder `CODEX_HOME` names.
+pub fn doctor_context(
+    home: PathBuf,
+    dev_override: Option<&Path>,
+    codex_home: Option<PathBuf>,
+) -> Context {
     let installed = checkout::locate_installation(&home);
     let not_installed = checkout::record_missing(&home);
     let checkout = match &installed {
@@ -249,6 +257,7 @@ pub fn doctor_context(home: PathBuf, dev_override: Option<&Path>) -> Context {
         checkout,
         registry,
         starts_programs: true,
+        codex_home,
     }
 }
 
@@ -267,6 +276,7 @@ pub fn hook_context(home: PathBuf, installed: Located, source: &Source) -> Conte
         not_installed: false,
         registry: RegistryState::of(source),
         starts_programs: false,
+        codex_home: None,
     }
 }
 

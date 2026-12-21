@@ -334,6 +334,7 @@ fn codex_reports_each_file_it_cannot_read_and_has_no_project_problem() {
         checkout: Some(home.path().to_path_buf()),
         registry: RegistryState::Unread,
         starts_programs: false,
+        codex_home: None,
     };
     let problems = Provider::Codex.hook_problems(&context);
     let texts: Vec<&str> = problems
@@ -354,4 +355,63 @@ fn codex_reports_each_file_it_cannot_read_and_has_no_project_problem() {
             .project_settings_problems(&context)
             .is_empty()
     );
+}
+
+/// Codex's statusline check looks in the folder its context names, which
+/// `doctor` fills from `CODEX_HOME`: nothing here sets that variable.
+#[test]
+fn codex_checks_take_the_codex_home_folder_from_their_context() {
+    let home = Temp::new();
+    let config = format!(
+        "[tui]\nstatus_line_provider = {{ server = \"babylon-statusline\", tool = \"statusline\" }}\n\n\
+         [mcp_servers.babylon-statusline]\ncommand = \"{}/.local/bin/statusline\"\n\
+         args = [\"codex\"]\n",
+        home.path().display()
+    );
+    home.write(".codex/config.toml", &config);
+    let elsewhere = home.join("elsewhere");
+    let mut context = Context {
+        home: home.path().to_path_buf(),
+        installed: Err("no install record".to_string()),
+        not_installed: false,
+        checkout: None,
+        registry: RegistryState::Unread,
+        starts_programs: false,
+        codex_home: None,
+    };
+    assert!(Provider::Codex.statusline_problems(&context).is_empty());
+
+    // A folder that does not hold the entries.
+    context.codex_home = Some(elsewhere.clone());
+    let problems = Provider::Codex.statusline_problems(&context);
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].problem.starts_with(&format!(
+            "`CODEX_HOME` is {}, and {} does not hold the Babylon entries",
+            elsewhere.display(),
+            elsewhere.join("config.toml").display()
+        )),
+        "{}",
+        problems[0].problem
+    );
+
+    // The same folder once it holds them.
+    home.write("elsewhere/config.toml", &config);
+    assert!(Provider::Codex.statusline_problems(&context).is_empty());
+}
+
+/// What uninstall tells the owner to do by hand in a project is each
+/// provider's own: one Babylon registers nothing with in a project says
+/// nothing, so a caller that asks every provider prints no empty advice.
+#[test]
+fn a_provider_with_no_project_entries_has_no_by_hand_advice() {
+    assert_eq!(
+        Provider::Claude.by_hand_in_projects().as_deref(),
+        Some(
+            "if a project's .claude/settings.json or .claude/settings.local.json runs \
+             `~/.local/bin/babylon hook claude` or `~/.local/bin/babylon hook`, remove that \
+             entry by hand"
+        )
+    );
+    assert_eq!(Provider::Codex.by_hand_in_projects(), None);
 }
