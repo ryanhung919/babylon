@@ -100,13 +100,19 @@ case "$(template)" in
     *) exit 0 ;;
 esac
 
-# {workspace-path-hash} resolves to two folders, <xx>/<hash>.
+is_hex() { case "$1" in "" | *[!0-9a-f]*) return 1 ;; esac }
+
+# {workspace-path-hash} resolves to two folders, <xx>/<hash>. A build folder
+# of any other shape is not one per checkout, whatever the template said, and
+# the folder two above it is not a base to delete in.
+if [[ -z "${BABYLON_PRUNE_BASE:-}" ]]; then
+    shard="$(basename "$(dirname "${current}")")"
+    is_hex "${shard}" && [[ ${#shard} -eq 2 ]] && is_hex "$(basename "${current}")" || exit 0
+fi
 base="${BABYLON_PRUNE_BASE:-$(dirname "$(dirname "${current}")")}"
 [[ -d "${base}" ]] || exit 0
 base="$(cd "${base}" && pwd -P)" || exit 0
 current_real="$(cd "${current}" 2> /dev/null && pwd -P)" || current_real=""
-
-is_hex() { case "$1" in "" | *[!0-9a-f]*) return 1 ;; esac }
 
 # Whether FOLDER holds a build of all of this workspace's crates.
 ours() {
@@ -132,10 +138,13 @@ freed=0
 for folder in "${base}"/*/*; do
     [[ -d "${folder}" && ! -L "${folder}" ]] || continue
     is_hex "$(basename "$(dirname "${folder}")")" && is_hex "$(basename "${folder}")" || continue
+    # Through a symlinked <xx> folder the path would lead out of the base.
+    real="$(cd "${folder}" 2> /dev/null && pwd -P)" || continue
+    [[ "${real}" == "${base}/$(basename "$(dirname "${folder}")")/$(basename "${folder}")" ]] || continue
     [[ "${folder}" == "${current_real}" ]] && continue
     if [[ -f "${folder}/${MARKER}" ]]; then
         owner="$(head -n 1 "${folder}/${MARKER}")"
-        case "${owner}" in /*) ;; *) continue ;; esac
+        case "${owner}" in *[[:cntrl:]]*) continue ;; /*) ;; *) continue ;; esac
         [[ -e "${owner}" ]] && continue
     else
         ours "${folder}" || continue

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # `cargo nextest run` with its arguments, for `just test`, `just test-one` and
-# `just stress`, under a PATH cut down to what the tests need: the folder of
-# `cargo` (rustup's), the folders of `just` and `git`, and the system's. A
+# `just stress`, under a PATH cut down to what the tests need: the folders
+# of `cargo`, `rustc` and `cargo-nextest`, of `just` and `git`, and the
+# system's. A
 # test that finds a program of the owner's, such as `claude` or `codex`, on
 # PATH passes here and fails in CI, so none is left on it: a test that needs
 # one gives itself a stand-in. `just live` does not come here: its sessions
@@ -13,7 +14,7 @@ add() {
     case ":${path}:" in *":$1:"*) return ;; esac
     path="${path:+${path}:}$1"
 }
-for program in cargo just git; do
+for program in cargo rustc cargo-nextest just git; do
     found="$(command -v "${program}" || true)"
     case "${found}" in
         /*) add "$(dirname "${found}")" ;;

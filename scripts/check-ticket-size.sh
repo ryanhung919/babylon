@@ -22,6 +22,13 @@ if [[ $# -ne 1 ]]; then
     exit 2
 fi
 
+case "$1" in
+    "" | *[!0-9]*)
+        echo "error: \`$1\` is not an issue number" >&2
+        exit 2
+        ;;
+esac
+
 body="$(gh issue view "$1" --json body --jq .body)" || {
     echo "error: could not read issue #$1 with gh" >&2
     exit 2
@@ -29,6 +36,11 @@ body="$(gh issue view "$1" --json body --jq .body)" || {
 
 criteria="$(printf '%s\n' "${body}" | grep -E '^[[:space:]]*[-*] \[[ xX]\] ' || true)"
 count="$(printf '%s' "${criteria}" | grep -c . || true)"
+
+if ((count == 0)); then
+    echo "error: #$1 has no acceptance criteria written as \`- [ ]\` items, so its size cannot be told" >&2
+    exit 2
+fi
 
 # Each code span's text, then each `babylon <word>` or `just <word>` in it,
 # the program as the last part of a path (`~/.local/bin/babylon hook`).
