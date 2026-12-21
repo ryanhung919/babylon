@@ -21,6 +21,7 @@ pub struct Agent {
 
 /// Babylon's own event, whatever the provider.
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct Event {
     #[cfg_attr(
         not(test),
@@ -34,6 +35,7 @@ pub struct Event {
 
 /// What happened.
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub enum EventKind {
     /// A session started. `source` is `None` when the payload did not say
     /// how, or said it in a way Babylon does not know: nothing is credited
@@ -46,24 +48,18 @@ pub enum EventKind {
         source: Option<StartSource>,
     },
     /// A subagent started.
-    #[expect(dead_code, reason = "read from payloads by the next pass of #64")]
     SubagentStarted,
     /// A tool is about to run.
     ToolUse { tool: Tool },
     /// The model has been sent everything emitted so far (ADR 0002).
-    #[expect(dead_code, reason = "read from payloads by the next pass of #64")]
     ResponseBoundary,
     /// The model finished its response.
-    #[expect(dead_code, reason = "read from payloads by the next pass of #64")]
     ResponseFinished,
     /// Compaction is about to start.
-    #[expect(dead_code, reason = "read from payloads by the next pass of #64")]
     CompactionStarting,
     /// Compaction finished.
-    #[expect(dead_code, reason = "read from payloads by the next pass of #64")]
     CompactionFinished,
     /// The session ended.
-    #[expect(dead_code, reason = "read from payloads by the next pass of #64")]
     SessionEnded,
 }
 
@@ -100,6 +96,7 @@ pub enum StartSource {
 /// looks at the class and never at the tool's name. Each path is as the
 /// tool was given it, possibly relative to the working directory.
 #[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub enum Tool {
     /// A structured read of one path.
     Read { path: PathBuf },
@@ -111,22 +108,34 @@ pub enum Tool {
     Write { paths: Vec<PathBuf> },
     /// A shell command.
     Shell {
-        #[expect(
-            dead_code,
-            reason = "read by target resolution from path tokens and by command policy"
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "read by target resolution from path tokens and by command policy"
+            )
         )]
         command: String,
     },
     /// A tool an MCP server provides.
     Mcp {
-        #[expect(dead_code, reason = "no decision depends on the server yet")]
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "no decision depends on the server yet")
+        )]
         server: String,
-        #[expect(dead_code, reason = "no decision depends on the tool yet")]
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "no decision depends on the tool yet")
+        )]
         tool: String,
     },
     /// Any other tool.
     Other {
-        #[expect(dead_code, reason = "no decision depends on the tool yet")]
+        #[cfg_attr(
+            not(test),
+            expect(dead_code, reason = "no decision depends on the tool yet")
+        )]
         name: String,
     },
 }

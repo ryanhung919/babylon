@@ -549,10 +549,15 @@ fn repeated(payload: &Value, key: &str, first: Value, second: Value) -> String {
     format!("{{\"{key}\":{first},\"{key}\":{second},{rest}")
 }
 
-/// `payload` with each field it is read as unknown in, until per-agent
-/// state needs it (#27), sent twice.
+/// `payload` with each field read leniently (the identity fields until
+/// per-agent state needs them, #27, and a model request's `kind`) sent
+/// twice.
 fn with_a_repeated_identity(payload: &Value) -> Vec<(&'static str, String)> {
     vec![
+        (
+            "two kinds",
+            repeated(payload, "kind", json!("sampling"), json!("sampling")),
+        ),
         (
             "two sources",
             repeated(payload, "source", json!("startup"), json!("resume")),
@@ -568,7 +573,7 @@ fn with_a_repeated_identity(payload: &Value) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// A `source`, `session_id` or `agent_id` sent twice is read as unknown,
+/// A `source`, `session_id`, `agent_id` or `kind` sent twice is read as unknown,
 /// as one of the wrong type is: a session start still gets its notice, and
 /// a tool call is decided on scope. A `cwd` sent twice is still a payload
 /// that cannot be read.
@@ -606,6 +611,59 @@ fn an_unknown_event_exits_0_silently() {
         json!({"hook_event_name": "pretooluse", "cwd": "/"}),
     ] {
         assert_silent(&hook(&home, payload.to_string()), &payload.to_string());
+    }
+}
+
+/// Every event Babylon reads but does not register yet is answered as an
+/// unregistered event was before it was read: exit status 0 and nothing
+/// written, in a project, outside one, and without an install record.
+#[test]
+fn every_event_read_but_not_registered_exits_0_silently() {
+    let (home, _) = installed();
+    let bare = Home::new();
+    for (provider, folder) in [
+        ("claude", "claude-code/2.1.352"),
+        ("codex", "codex/0.179.0"),
+    ] {
+        let contract = format!(
+            "{}/tests/fixtures/{folder}/contract",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut names: Vec<PathBuf> = fs::read_dir(&contract)
+            .expect("read the contract folder")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .collect();
+        names.sort();
+        assert!(names.len() >= 9, "{contract}");
+        for path in names {
+            let text = fs::read_to_string(&path).expect("read fixture");
+            for (home, dir) in [
+                (&home, "Projects/dragunov"),
+                (&home, "Elsewhere/unrelated"),
+                (&bare, "Projects/dragunov"),
+            ] {
+                let payload = text
+                    .replace("{CWD}", home.join(dir).to_str().expect("UTF-8 path"))
+                    .replace("{HOME}", home.path().to_str().expect("UTF-8 path"));
+                let value: Value = serde_json::from_str(&payload).expect("a JSON fixture");
+                let out = home
+                    .babylon(["hook", provider])
+                    .stdin(payload)
+                    .run_within(DEADLINE);
+                assert_silent(&out, &format!("{} in {dir}", path.display()));
+                // A `kind` sent twice, read leniently, changes nothing.
+                let twice = repeated(&value, "kind", json!("sampling"), json!("sampling"));
+                let out = home
+                    .babylon(["hook", provider])
+                    .stdin(twice)
+                    .run_within(DEADLINE);
+                assert_silent(&out, &format!("{} with two kinds in {dir}", path.display()));
+            }
+        }
     }
 }
 

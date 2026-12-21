@@ -22,6 +22,8 @@ use crate::upkeep::record::HooksAsked;
 mod claude;
 mod codex;
 #[cfg(test)]
+mod contract;
+#[cfg(test)]
 mod declarations;
 mod hook_entries;
 mod protocol;
@@ -137,6 +139,16 @@ impl Provider {
         match self {
             Provider::Claude => &claude::DIALECT,
             Provider::Codex => &codex::DIALECT,
+        }
+    }
+
+    /// How the provider's adapter says each step of the contract suite: its
+    /// own payloads, and the response it writes for text the model sees.
+    #[cfg(test)]
+    fn contract(self) -> &'static contract::Adapter {
+        match self {
+            Provider::Claude => &claude::contract::ADAPTER,
+            Provider::Codex => &codex::contract::ADAPTER,
         }
     }
 

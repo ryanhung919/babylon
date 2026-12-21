@@ -1,0 +1,1 @@
+{"session_id":"00000000-0000-0000-0000-000000000000","transcript_path":"{HOME}/.claude/projects/-fixture/00000000-0000-0000-0000-000000000000.jsonl","cwd":"{CWD}","hook_event_name":"PostToolBatch","tool_calls":[{"tool_name":"Read","tool_input":{"file_path":"{CWD}/a.txt"},"tool_use_id":"toolu_00000000000000000000000000","tool_response":"hello"}]}

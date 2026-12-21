@@ -17,12 +17,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::protocol::{
-    self, Ending, Envelope, Hook, Parsed, Reading, Response, field, mcp_or_other, session_started,
-    tool_input,
+    self, Ending, Envelope, Hook, Parsed, Reading, Response, compaction_finished,
+    compaction_starting, field, mcp_or_other, response_boundary, response_finished, session_ended,
+    session_started, subagent_started, tool_input,
 };
 use crate::hook::HookKind;
 use crate::resolver::{Decision, EventClass, EventKind, Tool};
 
+#[cfg(test)]
+pub(super) mod contract;
 mod declaration;
 mod fixtures;
 pub mod health;
@@ -72,6 +75,43 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
+    }, // Read, not registered: each is registered by the ticket that first
+    // needs it (ADR 0022). Their payloads are in
+    // `tests/fixtures/claude-code/2.1.352/contract/`.
+    Reading {
+        event: "SubagentStart",
+        kind: HookKind::Lifecycle,
+        read: subagent_started,
+    },
+    Reading {
+        event: "PostToolBatch",
+        kind: HookKind::Lifecycle,
+        read: response_boundary,
+    },
+    Reading {
+        event: "Stop",
+        kind: HookKind::Lifecycle,
+        read: response_finished,
+    },
+    Reading {
+        event: "SubagentStop",
+        kind: HookKind::Lifecycle,
+        read: response_finished,
+    },
+    Reading {
+        event: "PreCompact",
+        kind: HookKind::Lifecycle,
+        read: compaction_starting,
+    },
+    Reading {
+        event: "PostCompact",
+        kind: HookKind::Lifecycle,
+        read: compaction_finished,
+    },
+    Reading {
+        event: "SessionEnd",
+        kind: HookKind::Lifecycle,
+        read: session_ended,
     },
 ];
 
@@ -139,10 +179,10 @@ struct SpecificOutput<'a> {
 }
 
 /// Reads a `PreToolUse` payload: which tool is about to run, and on what.
-fn read_tool_use(envelope: &Envelope) -> Result<EventKind, String> {
+fn read_tool_use(envelope: &Envelope) -> Result<Option<EventKind>, String> {
     let name: String = field(envelope.tool_name, "tool_name")?;
     let tool = tool(name, envelope.tool_input)?;
-    Ok(EventKind::ToolUse { tool })
+    Ok(Some(EventKind::ToolUse { tool }))
 }
 
 /// `tool_input` for the tools that name one file or folder.
