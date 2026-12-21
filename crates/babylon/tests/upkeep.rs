@@ -39,10 +39,12 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// The stand-in `live` recipe. It appends the stamp file of the folder it
 /// runs in to `~/live-runs` and the commit git sees there to
-/// `~/live-commits`, writes down the `PATH`, `BABYLON_LIVE_CLAUDE_VERSION`
+/// `~/live-commits`, writes down the provider it was given, the `PATH`,
+/// `BABYLON_LIVE_CLAUDE_VERSION`
 /// and `claude --version` it was given, then waits while `~/live-holds`
 /// exists, and passes.
-const JUSTFILE: &str = "live:\n    cat stamp.txt >> \"$HOME/live-runs\"\n    \
+const JUSTFILE: &str = "live provider=\"\":\n    printf '%s\\n' '{{ provider }}' > \"$HOME/live-provider\"\n    \
+                        cat stamp.txt >> \"$HOME/live-runs\"\n    \
                         git rev-parse HEAD >> \"$HOME/live-commits\"\n    \
                         printf '%s\\n' \"$PATH\" > \"$HOME/live-path\"\n    \
                         printf '%s\\n' \"${BABYLON_LIVE_CLAUDE_VERSION:-unset}\" \
@@ -393,6 +395,8 @@ fn the_suite_gets_a_path_of_its_own_and_the_claude_code_version_upkeep_read() {
         )]
     );
     assert_eq!(machine.lines("live-version"), ["2.1.353"]);
+    // Upkeep verifies Claude Code's pair: only its cases run.
+    assert_eq!(machine.lines("live-provider"), ["claude"]);
     assert_eq!(machine.lines("live-claude"), ["2.1.353 (Claude Code)"]);
 }
 

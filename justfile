@@ -125,16 +125,9 @@ bench-work: build
     cargo bench -p babylon --locked --bench hook -- work --binary "{{ justfile_directory() }}/target/release/babylon"
     cargo bench -p babylon --locked --bench statusline -- work --binary "{{ justfile_directory() }}/target/release/statusline"
 
-# Run the live suite: headless Claude Code sessions that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
-live: build
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Upkeep names the version it verifies; run by hand, ask `claude`.
-    version="${BABYLON_LIVE_CLAUDE_VERSION:-$(claude --version | cut -d' ' -f1)}"
-    echo "live suite: Claude Code ${version}"
-    BABYLON_LIVE_CLAUDE_VERSION="${version}" cargo nextest run -p babylon --locked \
-        --test live --run-ignored only --no-fail-fast \
-        --success-output immediate --failure-output immediate
+# Run the live suite: headless sessions of every installed provider, or of the one named (`just live codex`), that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
+live provider="": build
+    scripts/live.sh {{ provider }}
 
 # Build a release, run check and the performance gate's work-done part, then activate the release and load the upkeep job
 install: build check bench-work

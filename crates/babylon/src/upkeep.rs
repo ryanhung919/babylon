@@ -515,7 +515,8 @@ fn note_unreached(log: &Path, reason: &str) {
     );
 }
 
-/// Runs `just live` once in the export, its output added to the log.
+/// Runs `just live claude` once in the export, its output added to the
+/// log.
 fn run_live(
     just: &Path,
     layout: &Layout,
@@ -527,7 +528,8 @@ fn run_live(
     let errors = log.try_clone()?;
     let mut command = Command::new(just);
     command
-        .arg("live")
+        // Claude Code's pair is the one upkeep verifies, so only its cases.
+        .args(["live", Provider::Claude.name()])
         .current_dir(&layout.export)
         .env("PATH", joined(folders))
         .env(VERSION_VARIABLE, &observed.pair.claude_code)
