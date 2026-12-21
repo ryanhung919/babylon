@@ -42,8 +42,9 @@ The procedure every implementer agent follows. The orchestrating session picks t
 Babylon is a solo project: the owner and agents are its only contributors. The orchestrating session merges and pushes without asking.
 
 - Give an implementer one seam, or at most about 8 items of a fix list, and split a longer list by the files each item touches so parallel implementers never share a file. Epic 2's 27-item fix pass finished only once split that way.
-- Before an epic starts, split any ticket whose acceptance criteria span more than one command or seam. Epic 1's #17 held four (self-test, previous release, rollback, installation identity) and took five implementer runs.
+- Before spawning an implementer, run `just ticket-size <n>` and split a ticket it fails into tickets that pass. Epic 1's #17 held four commands and took five implementer runs; epic 3's #61 held three and took four.
 - After a ticket passes review, merge it into the integration branch yourself: `git merge --no-ff`, then `just check`, then `git push`. Start a `merger` only when the merge conflicts. No pull request is opened: nobody reviews one. CI runs on `main` only and is checked on its final commit.
+- Once a branch has merged, remove its worktree (`git worktree remove`) and run `just prune-builds`, which frees the worktree's build folder under `~/.cargo/build`.
 - Code you write yourself gets a reviewer run before it merges, like any ticket.
 - A spec names a mechanism only when you have run it; otherwise it states the outcome and leaves the mechanism to the implementer. #52's spec named `git archive`, which could never have worked.
 - Before delegating work that rests on what a third-party tool did, see it happen through the path the owner uses. In epic 2, `codex` run from an agent's shell read Orca's copy of the config (`CODEX_HOME`), and an extension built on that reading was dropped after review.

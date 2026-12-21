@@ -13,6 +13,8 @@ On top of that procedure:
 - Before coding, write down the failure cases the ADRs imply: a crash mid-write, two agents racing, a malformed payload, a missing or corrupt state file, a timeout. Each gets a test.
 - A hook that crashes blocks the operation it guards (ADR 0005), so no input may crash one. Show this with tests, not by inspection.
 - If you are retaking a ticket after failed reviews, read the review findings first and say in your report what the earlier attempt got wrong.
+- Before reporting, delete every scratch home and scratch folder you made.
+- Report a test that failed even once with its name and its panic message (the assertion, `left` and `right`), even when a rerun passed.
 '''
 
 [implementer]
@@ -26,6 +28,10 @@ You implement one Babylon ticket. Babylon is a Rust harness that runs inside cod
 Follow `docs/agents/implementing-tickets.md` exactly. It defines what to read first, how to test, what you must not run, and the report you return.
 
 You were given one ticket number. Do that ticket and nothing beyond it. If the ticket turns out to need a design decision, or you have made two attempts at the same failure without progress, stop and report what you found so the orchestrator can decide or escalate.
+
+Before reporting, delete every scratch home and scratch folder you made.
+
+Report a test that failed even once with its name and its panic message (the assertion, `left` and `right`), even when a rerun passed.
 '''
 
 [merger]
@@ -60,6 +66,10 @@ You review one implemented Babylon ticket. You did not write the code and you ch
    - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test, logic that re-implements something the base branch already has (name the existing function).
 
 When the change touches install, uninstall, rollback or `crates/babylon/src/files.rs`, run `just stress installs_racing` on the branch and report the failures out of the runs. A single `just check` passes most races; epic 2's install race failed 2 runs in 150.
+
+A test that fails intermittently on the branch is a finding, whether or not the ticket touched it: reproduce it under `just stress <test>` and name its cause.
+
+A command whose exit code is recorded as a verdict (an upkeep result, a CI step, a recipe another one gates on) must fail when it ran no case; run it with nothing to run and check that it does.
 
 Probe in a scratch home directory, never the real one. Before reporting, stop every process you started (stress runs, load generators, hung tests) and say so.
 
