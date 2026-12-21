@@ -4,7 +4,7 @@
 
 | | Claude Code | Codex |
 | --- | --- | --- |
-| Command | `~/.local/bin/babylon hook` | `~/.local/bin/babylon hook codex` |
+| Command | `~/.local/bin/babylon hook claude` (`babylon hook` alone until #63) | `~/.local/bin/babylon hook codex` |
 | Registered in | `~/.claude/settings.json`, under `hooks` | `~/.codex/hooks.json`, under `hooks` |
 | Runs the command through | `sh -c` | the owner's shell with `-c` (`/bin/zsh -c`); `~` expands |
 | Payload | one JSON object on standard input, ending in a newline | one JSON object, no trailing newline |
