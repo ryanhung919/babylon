@@ -82,7 +82,7 @@ fn times(pause: Duration) -> Times {
 /// run.
 fn counting(runs: &Path, fails: usize, seconds: &str) -> String {
     format!(
-        "live:\n    echo ran >> '{runs}'; n=$(( $(wc -l < '{runs}') )); touch \"{marks}/started-$n\"; \
+        "live provider:\n    echo ran >> '{runs}'; n=$(( $(wc -l < '{runs}') )); touch \"{marks}/started-$n\"; \
          touch \"left-by-run-$n\"; sleep {seconds}; \
          if [ \"$n\" -le {fails} ]; then echo \"case lifecycle: run $n failed\"; \
          touch \"{marks}/ended-$n\"; exit 1; fi; \
@@ -234,7 +234,7 @@ fn a_suite_past_its_limit_is_stopped_with_everything_it_started_recorded_as_fail
     let (checkout, commit) = checkout(
         &temp,
         &format!(
-            "live:\n    echo ran >> '{}'\n    sh -c 'trap \"\" TERM; sleep 60 & echo $! > {}; wait'\n",
+            "live provider:\n    echo ran >> '{}'\n    sh -c 'trap \"\" TERM; sleep 60 & echo $! > {}; wait'\n",
             runs.display(),
             pid.display()
         ),
@@ -428,7 +428,7 @@ fn printing(runs: &Path, output: &[&str]) -> String {
         .map(|line| format!("'{}'", line.replace('\'', "'\\''")))
         .collect();
     format!(
-        "live:\n    @echo ran >> '{}'\n    @printf '%s\\n' {}\n    @exit 1\n",
+        "live provider:\n    @echo ran >> '{}'\n    @printf '%s\\n' {}\n    @exit 1\n",
         runs.display(),
         lines.join(" ")
     )

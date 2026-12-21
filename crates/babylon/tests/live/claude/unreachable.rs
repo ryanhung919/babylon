@@ -9,13 +9,6 @@ use serde_json::{Value, json};
 
 use super::one_line;
 
-/// How a case whose session got no answer from Claude fails: one line,
-/// `UNREACHABLE <case>: <reason>`. `babylon upkeep` looks for it at the
-/// start of a line in the suite's log (`unreachable` in `src/upkeep.rs`)
-/// and records a run in which every case that did not pass said it as
-/// unreachable rather than failed, so both must write it alike.
-pub(super) const UNREACHABLE: &str = "UNREACHABLE";
-
 /// The kinds of API error, as an assistant message's `error` names them
 /// (`SDKAssistantMessageError` in the Agent SDK reference), that mean the
 /// request never got an answer: Claude could not be reached or would not
