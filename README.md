@@ -45,7 +45,7 @@ When `rustup` is installed for the first time, its installer also adds one line,
 | `just prune-builds` | Removes the build folders under `~/.cargo/build/` of workspaces that are gone (a removed worktree or scratch clone), and those of this project's builds unused for three days that name no workspace. It never removes the current workspace's, nor another project's, and prints one line with the count and the space freed. `just check` and `just install` run it first. |
 | `just fmt` | Reformats all Rust code in place. |
 | `just lint` | Runs `clippy`, Rust's official linter, over every crate and its tests. |
-| `just test` | Runs every test with `cargo-nextest`. |
+| `just test` | Runs every test with `cargo-nextest`, with only the folders of `cargo`, `just` and `git` and the system's on `PATH`, so a test that needs a program of the machine's, such as `claude`, fails here as it would in CI. `just test-one` and `just stress` do the same. |
 | `just build` | Builds optimised release binaries into `target/release/`. |
 | `just bench` | Measures the no-op hook against the committed baseline and fails on a regression (see [Reading the benchmark output](#reading-the-benchmark-output)). |
 | `just bench-baseline` | Records the current measurements as the new baseline. Run it only when a change to the hook's cost is deliberate, then commit the file. |

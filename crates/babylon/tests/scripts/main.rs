@@ -7,6 +7,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod nextest_path;
 mod prune_builds;
 
 use std::fs;
