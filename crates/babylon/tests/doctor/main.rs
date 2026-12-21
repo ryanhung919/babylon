@@ -45,8 +45,8 @@ const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    claude-hooks\n\
                       ok    codex-hooks\nok    claude-statusline\nok    codex-statusline\n\
                       ok    registry\nok    installed-build\nok    project-settings\n\
-                      ok    tools\nok    claude-code-version\nok    upkeep-job\n\
-                      healthy: all 12 checks passed\n";
+                      ok    tools\nok    claude-code-version\nok    codex-version\nok    upkeep-job\n\
+                      healthy: all 13 checks passed\n";
 
 /// Points the checkout's branch `main`, which its `HEAD` names, at
 /// `commit`, as a commit in the checkout would.
@@ -217,7 +217,7 @@ fn a_healthy_installation_passes_every_check_and_session_start_says_nothing() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], true);
-    assert_eq!(json["checks"].as_array().map(Vec::len), Some(12));
+    assert_eq!(json["checks"].as_array().map(Vec::len), Some(13));
     assert_session_start_silent(&home);
 }
 
@@ -244,8 +244,8 @@ fn not_installed_is_reported_once_and_nothing_else_fails_for_it() {
              ok    symlinks\nok    claude-hooks\nok    codex-hooks\nok    claude-statusline\n\
              ok    codex-statusline\nok    registry\n\
              ok    installed-build\nok    project-settings\nok    tools\n\
-             ok    claude-code-version\nok    upkeep-job\n\
-             unhealthy: 1 of 12 checks failed (install-record)\n",
+             ok    claude-code-version\nok    codex-version\nok    upkeep-job\n\
+             unhealthy: 1 of 13 checks failed (install-record)\n",
             home.join(INSTALL_RECORD).display()
         )
     );
@@ -324,7 +324,7 @@ fn a_damaged_install_record_fails_once_and_session_start_says_babylon_is_broken(
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 12 checks failed (install-record)\n"),
+            .ends_with("unhealthy: 1 of 13 checks failed (install-record)\n"),
         "{}",
         out.stdout
     );
@@ -664,7 +664,7 @@ fn install_records_the_commit_and_rollback_the_release_it_rolled_back_from() {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 12 checks failed (installed-build)\n"),
+            .ends_with("unhealthy: 1 of 13 checks failed (installed-build)\n"),
         "{}",
         out.stdout
     );
