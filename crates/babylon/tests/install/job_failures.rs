@@ -91,12 +91,13 @@ fn a_job_folder_that_cannot_be_written_to_is_a_warning_and_the_hooks_are_registe
     assert_eq!(stdout, "uninstalled babylon\n");
     assert_eq!(home.read(SETTINGS), OWNER);
     assert!(!home.join(".local/bin/babylon").exists());
-    // It is still something to uninstall: run again, it goes. With the
-    // install record gone, that run warns that it searched no project.
+    // It is still something to uninstall: run again, it goes. Nothing
+    // runs Babylon any more, so that run has no project left to search
+    // and warns of nothing.
     home.set_mode(AGENTS, 0o755);
-    let (stdout, stderr) = warned(machine.uninstall());
-    assert!(!stderr.contains("upkeep job"), "{stderr}");
-    assert_eq!(stdout, machine.uninstalled());
+    let outcome = machine.uninstall();
+    assert_eq!((outcome.code, outcome.stderr.as_str()), (Some(0), ""));
+    assert_eq!(outcome.stdout, machine.uninstalled());
     assert_eq!(agents(&machine), Vec::<String>::new());
 }
 

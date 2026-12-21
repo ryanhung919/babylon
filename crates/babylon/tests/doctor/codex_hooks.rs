@@ -546,6 +546,35 @@ fn hooks_turned_off_for_all_of_codex_fail_though_every_entry_is_approved() {
 }
 
 #[test]
+fn hooks_turned_off_under_the_former_name_of_the_switch_fail_the_same_way() {
+    let (home, _) = healthy();
+    let records = approved_codex_hooks(&home);
+    home.write(
+        CONFIG,
+        &format!("[features]\ncodex_hooks = false\n\n{records}"),
+    );
+
+    let out = doctor(&home, &[]);
+
+    assert_eq!(
+        section(&out, "codex-hooks"),
+        failure(&[(
+            &format!(
+                "{config} has `codex_hooks = false` under `[features]`, which turns every hook off, \
+                 so Codex skips the managed hook entries in {}",
+                home.join(HOOKS).display(),
+                config = home.join(CONFIG).display()
+            ),
+            &format!(
+                "only the owner can act: remove `codex_hooks = false` from `[features]` in {}",
+                home.join(CONFIG).display()
+            )
+        )])
+    );
+    assert_eq!(out.code, Some(1));
+}
+
+#[test]
 fn a_configuration_that_cannot_be_read_is_reported_as_unreadable_not_as_no_trust() {
     let (home, _) = healthy();
     let config = home.join(CONFIG);

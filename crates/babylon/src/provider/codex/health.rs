@@ -149,14 +149,14 @@ fn trust_problems(context: &Context, hooks: &Path, sound: &[Placed]) -> Vec<Prob
         }
     };
     let mut problems = Vec::new();
-    if trust.hooks_off() {
+    if let Some(key) = trust.hooks_off() {
         problems.push(problem(
             format!(
-                "{config} has `hooks = false` under `[features]`, which turns every hook off, \
+                "{config} has `{key} = false` under `[features]`, which turns every hook off, \
                  so Codex skips the managed hook entries in {}",
                 hooks.display()
             ),
-            format!("only the owner can act: remove `hooks = false` from `[features]` in {config}"),
+            format!("only the owner can act: remove `{key} = false` from `[features]` in {config}"),
         ));
     }
     let resolved = fs::canonicalize(hooks).ok();

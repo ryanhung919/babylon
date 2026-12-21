@@ -98,3 +98,5 @@ cd <folder> && CODEX_HOME=<scratch home> codex exec --skip-git-repo-check -s wor
 - The scratch home's `auth.json` is a symlink to the real one. A copy would hold a refresh token that, once used, signs the real one out.
 - `model_reasoning_effort = "low"` in the scratch `config.toml` keeps a session cheap.
 - What `codex exec` prints when signed out, offline or at a usage limit was not seen.
+
+A trust record is keyed by position, so taking a group out of an event's list moves every group after it up one place and Codex asks for those entries' approval again. Babylon's group is written last so that install moves nothing; uninstall, or the repair of a duplicate, moves only what another program added after it.

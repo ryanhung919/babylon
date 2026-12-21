@@ -125,11 +125,13 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
             Standing::Nothing => {}
         }
     }
+    // The snapshot goes first: alone, it would make the next uninstall look
+    // for a checkout that neither the record nor a release still names.
+    remove_with_leftovers(&projects::snapshot_path(home))?;
     removed(&layout.share, fs::remove_dir_all(&layout.share))?;
     // What an install killed during its self-test left.
     self_test::clear(&layout.self_test)?;
     remove_with_leftovers(&record)?;
-    remove_with_leftovers(&projects::snapshot_path(home))?;
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
     for provider in Provider::ALL {
@@ -264,7 +266,17 @@ impl Search {
             folders: Vec::new(),
             unsearched: Vec::new(),
         };
-        if checkouts.is_empty() {
+        // With no record anywhere, a machine where nothing runs Babylon
+        // any more is one a killed uninstall left: it took the projects'
+        // entries out before the programs, and has no more to search.
+        let runs_babylon = Provider::ALL
+            .into_iter()
+            .any(|provider| provider.is_registered(home))
+            || STABLE_SYMLINKS
+                .into_iter()
+                .any(|name| !matches!(layout.stable_symlink(name), Ok(Standing::Nothing)))
+            || fs::symlink_metadata(projects::snapshot_path(home)).is_ok();
+        if checkouts.is_empty() && runs_babylon {
             search.unsearched.push(format!(
                 "Babylon's checkout could not be found (there is no usable install record at \
                  {}, and no release holds a copy of one), so no project's settings file was \

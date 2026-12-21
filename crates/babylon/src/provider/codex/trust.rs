@@ -46,13 +46,14 @@ impl Trust {
         })
     }
 
-    /// Whether `[features] hooks = false` turns every hook off.
-    pub fn hooks_off(&self) -> bool {
-        self.doc
-            .get("features")
-            .and_then(|features| features.get("hooks"))
-            .and_then(Value::as_bool)
-            == Some(false)
+    /// The key under `[features]` that turns every hook off, when one is
+    /// set to `false`. Codex reads `codex_hooks` as the former name of
+    /// `hooks`.
+    pub fn hooks_off(&self) -> Option<&'static str> {
+        let features = self.doc.get("features")?;
+        ["hooks", "codex_hooks"]
+            .into_iter()
+            .find(|key| features.get(key).and_then(Value::as_bool) == Some(false))
     }
 
     /// How the configuration stands towards the hook entry whose trust
