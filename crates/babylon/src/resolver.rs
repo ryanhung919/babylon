@@ -13,7 +13,7 @@ mod decision;
 mod dialect;
 mod event;
 
-pub use capability::{Capabilities, Limit, Unit};
+pub use capability::{Capabilities, Limit, PerAgent, Unit};
 pub use decision::{Decision, DecisionClass};
 pub use dialect::{
     Budget, Dialect, Exclusion, Group, Held, Imports, NativeHeld, OverBudget, Root, Rules, Take,

@@ -64,20 +64,24 @@ Adapters never discover instructions, hash them or govern delivery. This replace
 | Attaches context to an allowed tool call | yes, read beside the result | yes, read with the call's output |
 | Refusal text reaches the model | yes | yes, as the call's output |
 | Context channel limit | 10,000 characters | 10,000 bytes (the default `additionalContextLimit` of 2,500 tokens, at 4 bytes each); Babylon's entry does not raise it, because changing the entry would cost the owner a re-approval |
-| Refusal channel limit | 10,000 characters | 12,000 bytes, the limit for a model Codex does not know; bundled models allow more |
+| Refusal channel limit | 10,000 characters | 11,000 bytes for the reason: the call's output is cut as a whole at 12,000 bytes for a model Codex does not know, and 1,000 bytes are left for Codex's wrapper and Babylon's `babylon hook: ` prefix; bundled models allow more |
 | Structured read and search tools | yes | none |
 | Subagent identity | `agent_id` | `agent_id`; `session_id` is the root's |
 | Session start sources | startup, resume, clear, compact, fork | the same for the main agent; a subagent gets `SubagentStart` only |
-| Compaction signals | `PreCompact`, `PostCompact`, compact-sourced start | `PreCompact` and `PostCompact`, with `agent_id` for a subagent; a compact-sourced start for the main agent only |
+| Compaction signals | `PreCompact`, `PostCompact` | `PreCompact` and `PostCompact`, with `agent_id` for a subagent |
+| Compact-sourced start, main agent | yes | yes |
+| Compact-sourced start, subagent | no: not verified, so the safe value is declared | no: a subagent gets `SubagentStart` only |
 | Response boundary | `PostToolBatch` | `PreModelRequest` with `kind: "sampling"` |
 | Reports what it loaded, at runtime | not used (ADR 0007) | no |
 | Events that carry a notice | session started, subagent started, response boundary | session started |
+
+An owner who lowers Codex's `tool_output_token_limit` lowers the real refusal limit; reading that setting is left to #33.
 
 ## The core's rules over capabilities
 
 - **First touch.** A read or search class is allowed with the chain attached when the tool event can carry context. Every other class is refused once with the chain. A provider with no structured read tool therefore refuses every first touch.
 - **Limits.** A delivery is split to fit the declared limit of the channel it travels on, and nothing is ever left for a provider to truncate (ADR 0002).
-- **Governed.** A provider is governed only if it declares a response boundary and its tool event can carry a refusal. The core does not gate a provider that is not governed. It refuses nothing there and claims nothing, rather than refuse every operation forever. Both providers are governed today. A health check for an ungoverned provider is added with the first provider that is not.
+- **Governed.** A provider is governed only if it intercepts tools, declares a response boundary and its tool event can carry a refusal. The core does not gate a provider that is not governed. It refuses nothing there and claims nothing, rather than refuse every operation forever. Both providers are governed today. A health check for an ungoverned provider is added with the first provider that is not.
 - **Degradation.** A missing or uncertain capability degrades towards refusal or re-delivery, never towards silence and never towards credit. Credit nothing when unsure.
 
 ## Response boundary on Codex
@@ -105,7 +109,7 @@ Logic a description cannot express is added to the engine once. It never becomes
 
 | | Claude Code | Codex 0.179.0 |
 | --- | --- | --- |
-| Candidates | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`; `AGENTS.md` per the Project instructions setting | first present of `AGENTS.override.md`, `AGENTS.md`, `project_doc_fallback_filenames` |
+| Candidates | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`; `AGENTS.md` and `.claude/AGENTS.md` per the Project instructions setting | first present of `AGENTS.override.md`, `AGENTS.md`, `project_doc_fallback_filenames` |
 | Root | every ancestor within the repository | nearest `project_root_markers` entry (default `.git`, a file or a folder); cwd alone when none |
 | Imports, rules | `@` imports; `.claude/rules` with `paths:` | none |
 | Exclusions | `claudeMdExcludes` | a project with `trust_level = "untrusted"`; `project_doc_max_bytes = 0` |
@@ -116,7 +120,7 @@ Logic a description cannot express is added to the engine once. It never becomes
 
 ## Agent identity at runtime
 
-Real payloads from both providers always carry `session_id`. Until per-agent state exists (#27), a payload without one is still read, because nothing yet depends on it. #27 makes it required, and from then a `PreToolUse` payload without one fails closed (ADR 0005).
+Real payloads from both providers always carry `session_id`. Until per-agent state exists (#27), a payload without one is still read, because nothing yet depends on it. A `source`, `session_id` or `agent_id` of the wrong type is read as unknown too, never as malformed, so the hook answers as it did before these fields were read. #27 makes the identity fields required, and from then a `PreToolUse` payload without one fails closed (ADR 0005).
 
 ## Consequences
 

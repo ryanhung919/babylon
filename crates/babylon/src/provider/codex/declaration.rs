@@ -5,7 +5,7 @@
 
 use crate::resolver::{
     Budget, Capabilities, DecisionClass, Dialect, EventClass, Exclusion, Group, Held, Limit,
-    NativeHeld, OverBudget, Root, StartSource, Take, Unit, When,
+    NativeHeld, OverBudget, PerAgent, Root, StartSource, Take, Unit, When,
 };
 
 use DecisionClass::{Allow, AllowWithContext, Notice, Refuse};
@@ -21,10 +21,16 @@ pub const CAPABILITIES: Capabilities = Capabilities {
         size: 10_000,
         unit: Unit::Bytes,
     },
-    // Facts B3: a refusal travels as the call's output, cut at 10,000 bytes
-    // x 1.2 for a model Codex does not know; bundled models allow more.
+    // Facts B3: a refusal travels as the call's output, cut as a whole at
+    // 10,000 bytes x 1.2 = 12,000 for a model Codex does not know; bundled
+    // models allow more. The model reads it inside Codex's wrapper,
+    // `Command blocked by PreToolUse hook: <reason>` or `Tool call blocked
+    // by PreToolUse hook: <reason>. Tool: <tool_name>`, after Babylon's own
+    // `babylon hook: ` prefix. So the reason itself gets 11,000 bytes,
+    // leaving 1,000 for both wrappers. An owner who lowers
+    // `tool_output_token_limit` lowers the real limit; reading it is #33.
     refusal_limit: Limit {
-        size: 12_000,
+        size: 11_000,
         unit: Unit::Bytes,
     },
     // Facts B2 and "Differences from Claude Code": Codex reads and searches
@@ -44,16 +50,20 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     // Facts B7: `PreCompact` and `PostCompact`, with `agent_id` for a
     // subagent.
     compaction_signals: true,
-    // Facts B7: a compact-sourced `SessionStart`, for the main agent only.
-    compact_sourced_start: true,
+    // Facts B7: a compact-sourced `SessionStart` for the main agent; a
+    // subagent gets `SubagentStart` and never one.
+    compact_sourced_start: PerAgent {
+        main: true,
+        subagent: false,
+    },
     // Facts B4, ADR 0022 "Response boundary on Codex": `PreModelRequest`
     // with `kind: "sampling"`.
     response_boundary: true,
     // Facts "Summary for the contract": Codex reports nothing it loaded.
     reports_loaded: false,
-    // Facts B2: `PreToolUse` reads `additionalContext` and
-    // `permissionDecision: "deny"` with a reason. `docs/hooks.md`, "Observed
-    // on Codex 0.179.0": `SessionStart` reads `additionalContext`. Facts B4:
+    // Facts B2: `PreToolUse` reads `additionalContext`. `docs/hooks.md`,
+    // "Observed on Codex 0.179.0": exit status 2 with a reason on standard
+    // error blocks a call, and `SessionStart` reads `additionalContext`. Facts B4:
     // `PreModelRequest` is an observer whose output is ignored. Facts B9:
     // `SubagentStart` carries no notice Babylon relies on.
     carries: &[

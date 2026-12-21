@@ -33,8 +33,8 @@ pub struct Capabilities {
     /// Compaction is reported as it starts and as it finishes.
     pub compaction_signals: bool,
     /// A compaction is followed by a session start whose source is
-    /// compaction.
-    pub compact_sourced_start: bool,
+    /// compaction, for the main agent and for a subagent.
+    pub compact_sourced_start: PerAgent,
     /// The provider reports a response boundary (ADR 0002).
     pub response_boundary: bool,
     /// The provider reports, at runtime, which instructions it loaded.
@@ -42,6 +42,14 @@ pub struct Capabilities {
     /// Which decisions each kind of event can carry. An event kind that is
     /// not listed carries nothing at all.
     pub carries: &'static [(EventClass, &'static [DecisionClass])],
+}
+
+/// Whether a capability holds for the main agent and for a subagent,
+/// each stated on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PerAgent {
+    pub main: bool,
+    pub subagent: bool,
 }
 
 /// A channel's size limit: how much text the model gets whole.
@@ -110,12 +118,15 @@ impl Capabilities {
         }
     }
 
-    /// Whether Babylon gates this provider: only when it reports a response
-    /// boundary and its tool call can carry a refusal. Without either the
-    /// core refuses nothing and claims nothing, rather than refuse every
-    /// operation forever.
+    /// Whether Babylon gates this provider: only when it intercepts tools,
+    /// reports a response boundary and its tool call can carry a refusal.
+    /// Without any of them the core refuses nothing and claims nothing,
+    /// rather than refuse every operation forever. Nothing reports an
+    /// ungoverned provider yet (ADR 0022).
     pub fn governed(&self) -> bool {
-        self.response_boundary && self.can_carry(EventClass::ToolUse, DecisionClass::Refuse)
+        self.intercepts_tools
+            && self.response_boundary
+            && self.can_carry(EventClass::ToolUse, DecisionClass::Refuse)
     }
 }
 
@@ -147,7 +158,10 @@ mod tests {
             subagent_identity: true,
             start_sources: &[StartSource::Startup],
             compaction_signals: true,
-            compact_sourced_start: true,
+            compact_sourced_start: PerAgent {
+                main: true,
+                subagent: true,
+            },
             response_boundary: true,
             reports_loaded: false,
             carries: &[
@@ -241,12 +255,18 @@ mod tests {
         );
     }
 
-    /// A provider is governed only with a response boundary and a tool call
-    /// that can carry a refusal. Missing either, it is not governed, so it
-    /// is reported rather than gated, never silently treated as safe.
+    /// A provider is governed only when it intercepts tools, reports a
+    /// response boundary and its tool call can carry a refusal. Missing any
+    /// of them, it is not governed, and the core gates nothing there.
     #[test]
-    fn without_a_response_boundary_or_a_refusal_a_provider_is_not_governed() {
+    fn without_interception_a_response_boundary_or_a_refusal_a_provider_is_not_governed() {
         assert!(full().governed());
+
+        let no_interception = Capabilities {
+            intercepts_tools: false,
+            ..full()
+        };
+        assert!(!no_interception.governed());
 
         let no_boundary = Capabilities {
             response_boundary: false,

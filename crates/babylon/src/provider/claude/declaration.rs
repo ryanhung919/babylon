@@ -1,32 +1,52 @@
 //! What Claude Code's hooks can do and which instruction files it loads by
 //! itself, declared as data for the resolver core (ADR 0022). Each value
-//! names its source.
+//! names a primary source:
+//!
+//! - the hooks reference, `code.claude.com/docs/en/hooks`, read on
+//!   2026-12-22;
+//! - the payloads recorded from Claude Code 2.1.352 in
+//!   `tests/fixtures/claude-code/2.1.352/`;
+//! - the facts ADRs 0002 and 0007 record as verified on Claude Code
+//!   2.1.332.
+//!
+//! A value no source shows says "not verified", and is the one that
+//! degrades towards refusal or re-delivery (ADR 0022).
 
 use crate::resolver::{
     Capabilities, DecisionClass, Dialect, EventClass, Exclusion, Group, Held, Imports, Limit,
-    NativeHeld, Root, Rules, StartSource, Take, Unit, When,
+    NativeHeld, PerAgent, Root, Rules, StartSource, Take, Unit, When,
 };
 
 use DecisionClass::{Allow, AllowWithContext, Notice, Refuse};
 
 pub const CAPABILITIES: Capabilities = Capabilities {
-    // ADR 0022, Capabilities: `PreToolUse` fires for every tool.
+    // The recorded payloads: with matcher `*`, `PreToolUse` fired before
+    // every tool called, the file tools, `Bash`, an MCP tool and
+    // `WebFetch` alike.
     intercepts_tools: true,
-    // ADR 0022, Capabilities: 10,000 characters, on the context channel and
-    // the refusal channel alike.
+    // The hooks reference, "JSON output": `additionalContext` is capped at
+    // 10,000 characters; over the cap Claude Code saves it to a file and
+    // gives the model a preview.
     context_limit: Limit {
         size: 10_000,
         unit: Unit::Characters,
     },
+    // Not verified: the hooks reference states no cap on the reason a
+    // hook blocks with on standard error, which the model reads after
+    // Claude Code's own prefix (`PreToolUse:<tool> hook error:
+    // [<command>]: `). Declared as the context channel's cap.
     refusal_limit: Limit {
         size: 10_000,
         unit: Unit::Characters,
     },
-    // ADR 0022, Capabilities: `Read`, `Grep` and `Glob`.
+    // The recorded payloads: `Read` names a `file_path`; `Glob` and `Grep`
+    // a `path`, or none for the working directory.
     structured_tools: true,
-    // ADR 0022, Capabilities: a subagent's payloads carry `agent_id`.
+    // ADR 0002, verified on 2.1.332: a main agent's events carry no
+    // `agent_id`, and a subagent's carry its own.
     subagent_identity: true,
-    // ADR 0022, Capabilities: the `source` of `SessionStart`.
+    // The hooks reference, "SessionStart input": `source` is `startup`,
+    // `resume`, `clear`, `compact` or `fork`.
     start_sources: &[
         StartSource::Startup,
         StartSource::Resume,
@@ -34,17 +54,28 @@ pub const CAPABILITIES: Capabilities = Capabilities {
         StartSource::Compact,
         StartSource::Fork,
     ],
-    // ADR 0022, Capabilities: `PreCompact` and `PostCompact`.
+    // The hooks reference: the `PreCompact` and `PostCompact` events.
     compaction_signals: true,
-    // ADR 0022, Capabilities: a `SessionStart` with source `compact`.
-    compact_sourced_start: true,
-    // ADR 0022, Capabilities: `PostToolBatch`.
+    compact_sourced_start: PerAgent {
+        // The hooks reference, "SessionStart input": `"compact"` after
+        // compaction.
+        main: true,
+        // Not verified: no fixture shows a subagent's compaction followed
+        // by a session start, so none is relied on.
+        subagent: false,
+    },
+    // ADR 0002, verified on 2.1.332: `PostToolBatch` closes every batch,
+    // and fires before the next model request.
     response_boundary: true,
-    // ADR 0007: `InstructionsLoaded` is not used at runtime.
+    // ADR 0007, verified on 2.1.332: `InstructionsLoaded` arrives after
+    // the `PreToolUse` it would credit, and not at all for `AGENTS.md`
+    // read through the Project instructions setting, so it is not used.
     reports_loaded: false,
-    // ADR 0022, Capabilities, "Events that carry a notice"; the hooks
-    // reference (code.claude.com/docs/en/hooks): `PreToolUse` reads
-    // `additionalContext` and `permissionDecision: "deny"` with a reason.
+    // The hooks reference: `additionalContext` is read from
+    // `SessionStart`, `SubagentStart`, `PreToolUse` and `PostToolBatch`
+    // ("Hook additionalContext output"), and exit status 2 blocks a
+    // `PreToolUse` call with standard error as the reason ("Exit code
+    // output"). `docs/hooks.md`: exit status 2 was seen to block.
     carries: &[
         (EventClass::SessionStarted, &[Allow, Notice]),
         (EventClass::SubagentStarted, &[Allow, Notice]),
@@ -65,11 +96,12 @@ pub const DIALECT: Dialect = Dialect {
             take: Take::Every,
             when: When::Always,
         },
-        // ADR 0007: the Project instructions setting's default reads
-        // `AGENTS.md` only where no file of the group above is present in
-        // the directory or above. Reading the setting itself is #25.
+        // ADR 0007: the Project instructions setting reads `AGENTS.md` and
+        // `.claude/AGENTS.md`; its default, only where no file of the
+        // group above is present in the directory or above. Reading the
+        // setting itself is #25.
         Group {
-            names: &["AGENTS.md"],
+            names: &["AGENTS.md", ".claude/AGENTS.md"],
             take: Take::Every,
             when: When::NoEarlierGroupInChain,
         },

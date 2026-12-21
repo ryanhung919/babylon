@@ -24,4 +24,4 @@ The governing invariant: **no operation generated in the same model response tha
 
 Codex now has a promotion rule that satisfies the invariant. It has no batch event, but it builds the next model request only after every output of the previous response is recorded. So the agent's next `PreModelRequest` with `kind: "sampling"` is its boundary, and after it the next `PreToolUse` or `Stop` from that agent promotes. A compaction request is not a boundary, and a retried request (same `request_id`) is the same boundary. "No promotion rule exists for it" and "it delivers nothing until a promotion rule for it satisfies the invariant" no longer hold.
 
-The limit for a chain is the declared limit of the channel it travels on, not one figure. On Claude Code both channels hold 10,000 characters. On Codex, context holds 10,000 bytes and a refusal 12,000 bytes.
+The limit for a chain is the declared limit of the channel it travels on, not one figure. On Claude Code both channels hold 10,000 characters. On Codex, context holds 10,000 bytes and a refusal's reason 11,000 bytes, the 12,000 bytes of a tool output less what Codex's wrapper and Babylon's prefix take.

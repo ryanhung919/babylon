@@ -5,7 +5,7 @@
 use super::{Parsed, Provider};
 use crate::resolver::{
     Agent, Budget, DecisionClass, Event, EventClass, EventKind, Exclusion, Held, Imports, Limit,
-    NativeHeld, OverBudget, Root, Rules, StartSource, Take, Unit, When,
+    NativeHeld, OverBudget, PerAgent, Root, Rules, StartSource, Take, Unit, When,
 };
 
 const ALL_SOURCES: [StartSource; 5] = [
@@ -38,10 +38,12 @@ fn each_provider_declares_the_capabilities_adr_0022_lists() {
             unit: Unit::Bytes
         }
     );
+    // 12,000 bytes for the whole tool output, less 1,000 for Codex's
+    // wrapper and Babylon's prefix.
     assert_eq!(
         codex.refusal_limit,
         Limit {
-            size: 12_000,
+            size: 11_000,
             unit: Unit::Bytes
         }
     );
@@ -55,8 +57,15 @@ fn each_provider_declares_the_capabilities_adr_0022_lists() {
     assert_eq!(claude.start_sources, ALL_SOURCES);
     assert_eq!(codex.start_sources, ALL_SOURCES);
 
-    assert!(claude.compaction_signals && claude.compact_sourced_start);
-    assert!(codex.compaction_signals && codex.compact_sourced_start);
+    assert!(claude.compaction_signals);
+    assert!(codex.compaction_signals);
+    // A compact-sourced start for the main agent only, on both.
+    let main_only = PerAgent {
+        main: true,
+        subagent: false,
+    };
+    assert_eq!(claude.compact_sourced_start, main_only);
+    assert_eq!(codex.compact_sourced_start, main_only);
 
     assert!(claude.response_boundary);
     assert!(codex.response_boundary);
@@ -133,7 +142,7 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
                 &When::Always
             ),
             (
-                &["AGENTS.md"][..],
+                &["AGENTS.md", ".claude/AGENTS.md"][..],
                 &Take::Every,
                 &When::NoEarlierGroupInChain
             ),
