@@ -196,6 +196,24 @@ mod tests {
         );
     }
 
+    /// Claude Code's command is stated twice: the string install writes
+    /// into the settings, and the arguments the self-test runs a candidate
+    /// with before install activates it. If the two drifted, the self-test
+    /// would pass a release on a command the settings do not hold.
+    #[test]
+    fn the_managed_command_is_the_stable_symlink_followed_by_exactly_the_hook_arguments() {
+        // Each written by hand.
+        assert_eq!(
+            settings::MANAGED_COMMAND,
+            "~/.local/bin/babylon hook claude"
+        );
+        assert_eq!(HOOK_ARGUMENTS, ["hook", "claude"]);
+        // And the one in terms of the other, so neither is changed alone.
+        let mut words = settings::MANAGED_COMMAND.split(' ');
+        assert_eq!(words.next(), Some("~/.local/bin/babylon"));
+        assert_eq!(words.collect::<Vec<_>>(), HOOK_ARGUMENTS);
+    }
+
     /// The exact bytes a session start's notice is written as, by hand:
     /// one line of compact JSON, keys in this order, ending in a line
     /// break, with the notice's quote and line break escaped.
