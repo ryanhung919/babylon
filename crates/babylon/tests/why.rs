@@ -68,7 +68,9 @@ fn a_repository_directly_under_the_projects_root_is_its_own_main_checkout() {
              project: dragunov\n\
              worktree: {h}/Projects/dragunov\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
@@ -88,7 +90,9 @@ fn a_listed_project_outside_the_root_and_an_override_inside_it_use_their_listed_
              project: nodal\n\
              worktree: {h}/SMU/x-men\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/SMU/x-men/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     // Base has no manifest, but it is listed, so it is not a greenfield
@@ -100,7 +104,9 @@ fn a_listed_project_outside_the_root_and_an_override_inside_it_use_their_listed_
              project: omnis\n\
              worktree: {h}/Projects/Base\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/Base/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
@@ -126,7 +132,9 @@ fn a_nested_directory_and_a_file_not_yet_created_belong_to_the_enclosing_worktre
              project: dragunov\n\
              worktree: {h}/Projects/dragunov\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     assert_prints(
@@ -136,7 +144,9 @@ fn a_nested_directory_and_a_file_not_yet_created_belong_to_the_enclosing_worktre
              project: nodal\n\
              worktree: {h}/SMU/x-men\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/SMU/x-men/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
@@ -175,7 +185,9 @@ fn a_linked_worktree_anywhere_on_disk_belongs_to_its_project_without_running_git
              project: dragunov\n\
              worktree: {h}/scratch/dragunov-spike\n\
              worktree kind: linked worktree\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     // Inside an ignored folder, a worktree still belongs to its project.
@@ -186,7 +198,9 @@ fn a_linked_worktree_anywhere_on_disk_belongs_to_its_project_without_running_git
              project: dragunov\n\
              worktree: {h}/Projects/dragunov-worktrees/feature\n\
              worktree kind: linked worktree\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     assert_prints(
@@ -196,7 +210,9 @@ fn a_linked_worktree_anywhere_on_disk_belongs_to_its_project_without_running_git
              project: nodal\n\
              worktree: {h}/tmp/nodal-fix\n\
              worktree kind: linked worktree\n\
-             greenfield directory: none\n"
+             repository: {h}/SMU/x-men/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     assert!(!marker.exists(), "babylon ran git");
@@ -222,7 +238,9 @@ fn a_worktree_whose_links_git_wrote_as_relative_paths_belongs_to_its_project() {
              project: dragunov\n\
              worktree: {h}/scratch/relative\n\
              worktree kind: linked worktree\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
@@ -250,7 +268,9 @@ fn a_path_spelt_in_another_case_gives_the_same_answer() {
              project: dragunov\n\
              worktree: {h}/Projects/dragunov\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
@@ -268,14 +288,18 @@ fn a_symlinked_a_relative_and_an_absolute_path_to_one_place_give_one_answer() {
          project: dragunov\n\
          worktree: {h}/Projects/dragunov\n\
          worktree kind: main checkout\n\
-         greenfield directory: none\n"
+         repository: {h}/Projects/dragunov/.git\n\
+         greenfield directory: none\n\
+         claude chain: none\n"
     );
     let in_worktree = format!(
         "path: {h}/scratch/spike\n\
          project: dragunov\n\
          worktree: {h}/scratch/spike\n\
          worktree kind: linked worktree\n\
-         greenfield directory: none\n"
+         repository: {h}/Projects/dragunov/.git\n\
+         greenfield directory: none\n\
+         claude chain: none\n"
     );
 
     let absolute = why(
@@ -341,7 +365,9 @@ fn a_direct_child_of_the_root_without_a_manifest_is_a_greenfield_directory() {
              project: fresh-repo\n\
              worktree: {h}/Projects/fresh-repo\n\
              worktree kind: main checkout\n\
-             greenfield directory: {h}/Projects/fresh-repo\n"
+             repository: {h}/Projects/fresh-repo/.git\n\
+             greenfield directory: {h}/Projects/fresh-repo\n\
+             claude chain: none\n"
         ),
     );
     assert_prints(
@@ -438,7 +464,9 @@ fn a_folder_whose_name_a_listed_project_already_uses_is_not_that_project() {
              project: argus\n\
              worktree: {h}/Work/argus\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Work/argus/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     assert_prints(
@@ -480,6 +508,8 @@ fn json_prints_the_same_answers() {
                 "id": "dragunov",
                 "worktree": format!("{h}/scratch/spike"),
                 "worktree_kind": "linked",
+                "repository": format!("{h}/Projects/dragunov/.git"),
+                "chains": {"claude": []},
             },
             "greenfield_directory": null,
         })
@@ -492,6 +522,8 @@ fn json_prints_the_same_answers() {
                 "id": "omnis",
                 "worktree": format!("{h}/Projects/Base"),
                 "worktree_kind": "main",
+                "repository": format!("{h}/Projects/Base/.git"),
+                "chains": {"claude": []},
             },
             "greenfield_directory": null,
         })
@@ -597,7 +629,9 @@ fn a_symlinked_child_of_the_root_is_the_project_ls_lists_under_its_name() {
              project: alias\n\
              worktree: {h}/elsewhere/repo\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/elsewhere/repo/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
     assert_prints(
@@ -607,7 +641,9 @@ fn a_symlinked_child_of_the_root_is_the_project_ls_lists_under_its_name() {
              project: alias\n\
              worktree: {h}/scratch/alias-fix\n\
              worktree kind: linked worktree\n\
-             greenfield directory: none\n"
+             repository: {h}/elsewhere/repo/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
@@ -644,7 +680,9 @@ fn a_git_link_that_is_a_pipe_or_an_endless_device_does_not_hang_resolution() {
              project: dragunov\n\
              worktree: {h}/Projects/dragunov\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         )
     };
     assert_prints(
@@ -678,7 +716,9 @@ fn a_repository_inside_a_project_that_is_no_project_resolves_to_the_enclosing_on
              project: dragunov\n\
              worktree: {h}/Projects/dragunov\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         )
     };
 
@@ -702,7 +742,9 @@ fn a_repository_inside_a_project_that_is_no_project_resolves_to_the_enclosing_on
              project: dragunov\n\
              worktree: {}\n\
              worktree kind: linked worktree\n\
-             greenfield directory: none\n",
+             repository: {h}/Projects/dragunov/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n",
             spike.display(),
             spike.display()
         ),
@@ -736,7 +778,9 @@ fn a_nested_repository_that_is_a_project_itself_wins_over_the_enclosing_one() {
              project: inner\n\
              worktree: {h}/Projects/dragunov/tools/inner\n\
              worktree kind: main checkout\n\
-             greenfield directory: none\n"
+             repository: {h}/Projects/dragunov/tools/inner/.git\n\
+             greenfield directory: none\n\
+             claude chain: none\n"
         ),
     );
 }
