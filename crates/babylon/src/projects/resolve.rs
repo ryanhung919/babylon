@@ -76,6 +76,9 @@ pub struct Membership {
     /// The worktree's top folder, with symlinks resolved.
     pub worktree: PathBuf,
     pub kind: WorktreeKind,
+    /// The repository's identity: its git common directory, with symlinks
+    /// resolved, the same for every worktree of the repository.
+    pub repository: PathBuf,
 }
 
 impl Resolver {
@@ -153,6 +156,7 @@ impl Resolver {
             id,
             worktree: worktree.root,
             kind: worktree.kind,
+            repository: worktree.common_dir,
         })
     }
 

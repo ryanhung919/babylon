@@ -313,7 +313,9 @@ fn why(path: &Path, json: bool) -> Result<(), String> {
     // A relative path is taken from the current directory.
     let path = std::path::absolute(path)
         .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
-    print(&why::render(&resolver.resolve(&path), json)?)
+    let resolution = resolver.resolve(&path);
+    let chains = why::chains(&resolution, &home);
+    print(&why::render(&resolution, &chains, json)?)
 }
 
 fn add(path: &Path, id: Option<&str>, description: Option<&str>) -> Result<(), String> {

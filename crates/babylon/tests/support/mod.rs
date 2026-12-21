@@ -34,6 +34,12 @@ pub const INSTALL_RECORD: &str = ".local/state/babylon/install.toml";
 /// no install record.
 pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
 
+/// The variable a test build of `babylon` reads Claude Code's managed
+/// settings folder from, and where every run here points it: a folder in
+/// the home directory, so no test reads the machine's managed settings.
+const CLAUDE_MANAGED_FOLDER_VARIABLE: &str = "BABYLON_TEST_CLAUDE_MANAGED_FOLDER";
+pub const CLAUDE_MANAGED_FOLDER: &str = "Library/Application Support/ClaudeCode";
+
 /// The release [`Home::installed_release`] installs the binary under test
 /// as, and the installation identity it records: that release, a dot and a
 /// nonce of sixteen hexadecimal digits. Both written by hand.
@@ -459,6 +465,15 @@ impl Home {
         self.write(".claude/settings.json", json)
     }
 
+    /// Writes a managed Claude Code settings file, in the folder a test
+    /// build reads instead of the machine's ([`CLAUDE_MANAGED_FOLDER`]).
+    pub fn claude_managed_settings(&self, json: &str) -> PathBuf {
+        self.write(
+            &format!("{CLAUDE_MANAGED_FOLDER}/managed-settings.json"),
+            json,
+        )
+    }
+
     /// Prepares a run of the built `babylon` binary with this home.
     pub fn babylon<I, S>(&self, args: I) -> Run
     where
@@ -471,6 +486,10 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
+            .env(
+                CLAUDE_MANAGED_FOLDER_VARIABLE,
+                self.join(CLAUDE_MANAGED_FOLDER),
+            )
             .current_dir(&self.root)
             .args(args);
         Run {
@@ -496,6 +515,10 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
+            .env(
+                CLAUDE_MANAGED_FOLDER_VARIABLE,
+                self.join(CLAUDE_MANAGED_FOLDER),
+            )
             .current_dir(&self.root)
             .arg("-c")
             .arg(format!("{script}\nexec \"$0\" \"$@\""))
@@ -570,6 +593,10 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
+            .env(
+                CLAUDE_MANAGED_FOLDER_VARIABLE,
+                self.join(CLAUDE_MANAGED_FOLDER),
+            )
             .current_dir(&self.root)
             .args(args);
         Run {

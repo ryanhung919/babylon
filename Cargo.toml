@@ -36,6 +36,7 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-sys
 # as the terminal shows it. No dependencies of its own; the East Asian
 # context's wider measure (`cjk`) is left out.
 unicode-width = { version = "0.2.3", default-features = false }
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 # Lints every crate inherits through `[lints] workspace = true`.
 [workspace.lints.rust]

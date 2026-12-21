@@ -11,6 +11,7 @@
 mod capability;
 mod decision;
 mod dialect;
+mod discovery;
 mod event;
 
 pub use capability::{Capabilities, Limit, PerAgent, Unit};
@@ -19,4 +20,5 @@ pub use dialect::{
     Budget, Dialect, Exclusion, Group, Held, Imports, NativeHeld, OverBudget, Root, Rules, Take,
     When,
 };
+pub use discovery::{Place, Version, chain};
 pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool};

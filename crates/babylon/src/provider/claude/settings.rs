@@ -25,7 +25,10 @@ use super::HOOKS;
 use crate::files;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, StatuslineSlot};
 
+mod project_instructions;
 mod statusline;
+
+pub use project_instructions::project_instructions;
 
 /// The user-level settings file's path inside the home directory.
 const USER_SETTINGS: &str = ".claude/settings.json";

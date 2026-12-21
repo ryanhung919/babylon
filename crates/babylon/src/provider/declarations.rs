@@ -2,10 +2,12 @@
 //! agent every payload is read with, checked against ADR 0022's tables.
 //! Every expected value is written by hand.
 
-use super::{Parsed, Provider};
+use std::path::Path;
+
+use super::{Parsed, Provider, claude};
 use crate::resolver::{
-    Agent, Budget, DecisionClass, Event, EventClass, EventKind, Exclusion, Held, Imports, Limit,
-    NativeHeld, OverBudget, PerAgent, Root, Rules, StartSource, Take, Unit, When,
+    Agent, Budget, DecisionClass, Dialect, Event, EventClass, EventKind, Exclusion, Held, Imports,
+    Limit, NativeHeld, OverBudget, PerAgent, Root, Rules, StartSource, Take, Unit, When,
 };
 
 const ALL_SOURCES: [StartSource; 5] = [
@@ -133,18 +135,22 @@ fn each_provider_declares_which_decisions_each_event_can_carry() {
     );
 }
 
+/// The candidate groups of `dialect`, as names, take and when.
+fn groups(dialect: &Dialect) -> Vec<(&'static [&'static str], &Take, &When)> {
+    dialect
+        .candidates
+        .iter()
+        .map(|group| (group.names, &group.take, &group.when))
+        .collect()
+}
+
 /// ADR 0022, Dialect as data, one assertion per row, as each provider's
 /// defaults.
 #[test]
 fn each_provider_declares_the_dialect_adr_0022_describes() {
-    let claude = Provider::Claude.dialect();
-    let groups: Vec<_> = claude
-        .candidates
-        .iter()
-        .map(|group| (group.names, &group.take, &group.when))
-        .collect();
+    let claude = claude::dialect(claude::InstructionFiles::ClaudeMdOrAgentsMd);
     assert_eq!(
-        groups,
+        groups(&claude),
         [
             (
                 &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"][..],
@@ -159,7 +165,7 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
         ]
     );
     assert_eq!(claude.root, Root::Repository);
-    assert_eq!(claude.imports, Some(Imports::At));
+    assert_eq!(claude.imports, Some(Imports::At { hops: 4 }));
     assert_eq!(
         claude.rules,
         Some(Rules {
@@ -184,14 +190,9 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
         }
     );
 
-    let codex = Provider::Codex.dialect();
-    let groups: Vec<_> = codex
-        .candidates
-        .iter()
-        .map(|group| (group.names, &group.take, &group.when))
-        .collect();
+    let codex = Provider::Codex.dialect(Path::new("/nonexistent"));
     assert_eq!(
-        groups,
+        groups(&codex),
         [(
             &["AGENTS.override.md", "AGENTS.md"][..],
             &Take::FirstPresent,
@@ -221,6 +222,31 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
             after_clear: Held::Nothing,
         }
     );
+}
+
+/// The memory documentation, "Choose which instruction files load": each
+/// value of Claude Code's Project instructions setting, as candidates.
+#[test]
+fn claude_codes_candidates_follow_its_project_instructions_setting() {
+    use claude::InstructionFiles::{ClaudeMd, ClaudeMdAndAgentsMd, ManagedOnly};
+    let claude_md = (
+        &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"][..],
+        &Take::Every,
+        &When::Always,
+    );
+    assert_eq!(
+        groups(&claude::dialect(ClaudeMdAndAgentsMd)),
+        [
+            claude_md,
+            (
+                &["AGENTS.md", ".claude/AGENTS.md"][..],
+                &Take::Every,
+                &When::NotAlreadyLoaded
+            ),
+        ]
+    );
+    assert_eq!(groups(&claude::dialect(ClaudeMd)), [claude_md]);
+    assert_eq!(groups(&claude::dialect(ManagedOnly)), []);
 }
 
 /// Every registered hook has a reading of the same event and kind, so the

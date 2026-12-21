@@ -10,6 +10,7 @@ babylon-shared.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+xxhash-rust.workspace = true
 
 # The performance gate (ADR 0017): programs with their own `main`, not the test
 # harness. `just bench` runs them; see benches/hook.rs and benches/statusline.rs.

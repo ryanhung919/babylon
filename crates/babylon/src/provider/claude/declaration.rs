@@ -90,51 +90,112 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     ],
 };
 
-pub const DIALECT: Dialect = Dialect {
-    candidates: &[
-        // ADR 0022, Dialect as data; ADR 0007.
-        Group {
-            names: &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
-            take: Take::Every,
-            when: When::Always,
-        },
-        // ADR 0007: the Project instructions setting reads `AGENTS.md` and
-        // `.claude/AGENTS.md`; its default, only where no file of the
-        // group above is present in the directory or above. Reading the
-        // setting itself is #25.
-        Group {
-            names: &["AGENTS.md", ".claude/AGENTS.md"],
-            take: Take::Every,
-            when: When::NoEarlierGroupInChain,
-        },
-    ],
-    // The glossary's Instruction chain: the versions that apply to a
-    // target "inside one worktree"; ADR 0022's dialect table, Root: every
-    // ancestor within the repository. So nothing above the worktree, such
-    // as `~/.claude/CLAUDE.md`, is part of a chain.
-    root: Root::Repository,
-    // ADR 0022, Dialect as data; ADR 0007: `@` imports.
-    imports: Some(Imports::At),
-    // ADR 0022, Dialect as data; ADR 0007: `.claude/rules` with `paths:`.
-    rules: Some(Rules {
-        directory: ".claude/rules",
-        path_scoped: true,
-    }),
-    // ADR 0007: `claudeMdExcludes` from every settings layer, read by #25.
-    exclusions: &[Exclusion::Patterns {
-        setting: "claudeMdExcludes",
-    }],
-    // No size budget. Not verified: neither ADR 0007 nor the Claude Code
-    // memory documentation it was written from names a limit on what
-    // Claude Code loads from instruction files, so none is assumed. A
-    // budget that exists would only make native-held credit too generous
-    // for a file it cuts; #35 checks it live.
-    budget: None,
-    // ADR 0022, Dialect as data; ADR 0007.
-    native_held: NativeHeld {
-        at_start: Held::CwdChain,
-        after_compaction: Held::RootSet,
-        subagent: Held::Nothing,
-        after_clear: Held::Nothing,
-    },
+/// What the Project instructions setting tells Claude Code to read. The
+/// memory documentation, `code.claude.com/docs/en/memory`, "Choose which
+/// instruction files load", read on 2026-12-22; the setting is read from
+/// the user and managed settings ([`super::settings::project_instructions`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstructionFiles {
+    /// `claude-md-or-agents-md`, the default: the `CLAUDE.md` files, or the
+    /// `AGENTS.md` files when there is no `CLAUDE.md`, `.claude/CLAUDE.md`
+    /// or `CLAUDE.local.md` in the working directory or above it.
+    ClaudeMdOrAgentsMd,
+    /// `claude-md-and-agents-md`: both, each directory's `CLAUDE.md` files
+    /// first, and an `AGENTS.md` already loaded, by an import or a
+    /// symlink, not read twice.
+    ClaudeMdAndAgentsMd,
+    /// `claude-md`: the `CLAUDE.md` files only.
+    ClaudeMd,
+    /// `managed-only`: the project's `CLAUDE.md` files and every
+    /// `AGENTS.md` are excluded; only managed instructions load, and those
+    /// are never part of a chain (ADR 0007).
+    ManagedOnly,
+}
+
+impl InstructionFiles {
+    /// The setting's value as the settings file spells it.
+    pub fn named(value: &str) -> Option<InstructionFiles> {
+        match value {
+            "claude-md-or-agents-md" => Some(InstructionFiles::ClaudeMdOrAgentsMd),
+            "claude-md-and-agents-md" => Some(InstructionFiles::ClaudeMdAndAgentsMd),
+            "claude-md" => Some(InstructionFiles::ClaudeMd),
+            "managed-only" => Some(InstructionFiles::ManagedOnly),
+            _ => None,
+        }
+    }
+}
+
+// ADR 0022, Dialect as data; ADR 0007; the memory documentation, "When
+// Claude Code reads AGENTS.md".
+const CLAUDE_MD: Group = Group {
+    names: &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
+    take: Take::Every,
+    when: When::Always,
 };
+
+const AGENTS_MD: [&str; 2] = ["AGENTS.md", ".claude/AGENTS.md"];
+
+/// The candidates under each value of the setting.
+const OR_AGENTS_MD: &[Group] = &[
+    CLAUDE_MD,
+    Group {
+        names: &AGENTS_MD,
+        take: Take::Every,
+        when: When::NoEarlierGroupInChain,
+    },
+];
+const AND_AGENTS_MD: &[Group] = &[
+    CLAUDE_MD,
+    Group {
+        names: &AGENTS_MD,
+        take: Take::Every,
+        when: When::NotAlreadyLoaded,
+    },
+];
+const ONLY_CLAUDE_MD: &[Group] = &[CLAUDE_MD];
+
+/// Claude Code's dialect under the Project instructions setting `files`.
+pub fn dialect(files: InstructionFiles) -> Dialect {
+    Dialect {
+        candidates: match files {
+            InstructionFiles::ClaudeMdOrAgentsMd => OR_AGENTS_MD,
+            InstructionFiles::ClaudeMdAndAgentsMd => AND_AGENTS_MD,
+            InstructionFiles::ClaudeMd => ONLY_CLAUDE_MD,
+            InstructionFiles::ManagedOnly => &[],
+        },
+        // The glossary's Instruction chain: the versions that apply to a
+        // target "inside one worktree"; ADR 0022's dialect table, Root:
+        // every ancestor within the repository. So nothing above the
+        // worktree, such as `~/.claude/CLAUDE.md`, is part of a chain.
+        root: Root::Repository,
+        // ADR 0022, Dialect as data; ADR 0007: `@` imports. The memory
+        // documentation, "Import additional files": a relative path is
+        // taken from the importing file, code spans and fenced code blocks
+        // are skipped, and imports go at most four hops deep.
+        imports: Some(Imports::At { hops: 4 }),
+        // ADR 0022, Dialect as data; ADR 0007: `.claude/rules` with
+        // `paths:`.
+        rules: Some(Rules {
+            directory: ".claude/rules",
+            path_scoped: true,
+        }),
+        // ADR 0007: `claudeMdExcludes` from every settings layer, read by
+        // #26.
+        exclusions: &[Exclusion::Patterns {
+            setting: "claudeMdExcludes",
+        }],
+        // No size budget. Not verified: neither ADR 0007 nor the Claude
+        // Code memory documentation it was written from names a limit on
+        // what Claude Code loads from instruction files, so none is
+        // assumed. A budget that exists would only make native-held credit
+        // too generous for a file it cuts; #35 checks it live.
+        budget: None,
+        // ADR 0022, Dialect as data; ADR 0007.
+        native_held: NativeHeld {
+            at_start: Held::CwdChain,
+            after_compaction: Held::RootSet,
+            subagent: Held::Nothing,
+            after_clear: Held::Nothing,
+        },
+    }
+}
