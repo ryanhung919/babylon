@@ -112,8 +112,10 @@ Logic a description cannot express is added to the engine once. It never becomes
 | Candidates | `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`; `AGENTS.md` and `.claude/AGENTS.md` per the Project instructions setting | first present of `AGENTS.override.md`, `AGENTS.md`, `project_doc_fallback_filenames` |
 | Root | every ancestor within the repository | nearest `project_root_markers` entry (default `.git`, a file or a folder); cwd alone when none |
 | Imports, rules | `@` imports; `.claude/rules` with `paths:` | none |
-| Exclusions | `claudeMdExcludes` | a project with `trust_level = "untrusted"`; `project_doc_max_bytes = 0` |
-| Budget | none | 32 KiB shared, cut deepest first; a cut or skipped file is not held whole |
+| Exclusions | `claudeMdExcludes` from every settings layer a hook can see (user, project, local, managed), the arrays merged | a project with `trust_level = "untrusted"`; `project_doc_max_bytes = 0` |
+| Budget | 4 MiB per file: a file over it is skipped, a version with an import over it is cut | 32 KiB shared, cut deepest first |
+
+A version the provider cuts or skips under its budget is not held whole, so it is never credited; Babylon still delivers it. Configuration given at launch is invisible to a hook (`docs/hooks.md`, "What a hook cannot see").
 | Native-held at start | the chain for the session's cwd | the chain for the session's cwd, held whole |
 | After compaction | root `CLAUDE.md`, its imports, unscoped rules | the versions held when the epoch began (Codex re-sends its cached chain) |
 | Subagent, clear | nothing until a fixture proves otherwise | the same |
