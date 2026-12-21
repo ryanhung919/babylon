@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use perf_gate::deadline::{Server, output_within, status_within};
 use perf_gate::{
-    Baseline, MEMORY_CAP, Measured, Outcome, StatuslineBaseline, Usage, WorkBaseline,
+    Baseline, HookBaseline, MEMORY_CAP, Measured, Outcome, StatuslineBaseline, Usage, WorkBaseline,
     parse_time_output, percentile,
 };
 
@@ -258,35 +258,58 @@ fn an_error_while_measuring_again_is_an_error() {
 
 // The baseline file.
 
+/// A hook baseline: Claude Code's run, gated on work and time, and
+/// Codex's, on work alone.
+fn hook_baseline() -> HookBaseline {
+    HookBaseline {
+        claude: Baseline {
+            instructions: 16_400_000,
+            peak_memory: 1_131_000,
+            time_ratio: 1.5,
+        },
+        codex: WorkBaseline {
+            instructions: 17_000_000,
+            peak_memory: 1_200_000,
+        },
+    }
+}
+
 #[test]
 fn the_baseline_is_read_from_toml() {
-    let text = "instructions = 16400000\npeak_memory = 1131000\ntime_ratio = 1.5\n";
-    let baseline = Baseline::parse(text).expect("parses");
-    assert_eq!(baseline.instructions, 16_400_000);
-    assert_eq!(baseline.peak_memory, 1_131_000);
-    assert_eq!(baseline.time_ratio, 1.5);
+    let text = "[claude]\ninstructions = 16400000\npeak_memory = 1131000\ntime_ratio = 1.5\n\n\
+                [codex]\ninstructions = 17000000\npeak_memory = 1200000\n";
+    assert_eq!(HookBaseline::parse(text).expect("parses"), hook_baseline());
 }
 
 #[test]
 fn a_written_baseline_reads_back_the_same() {
-    let written = Baseline {
-        instructions: 16_424_301,
-        peak_memory: 1_130_832,
-        time_ratio: 1.8,
-    };
-    let text = written.render();
+    let text = hook_baseline().render();
     assert!(text.starts_with('#'), "the file explains itself:\n{text}");
-    assert_eq!(Baseline::parse(&text).expect("parses"), written);
+    assert_eq!(HookBaseline::parse(&text).expect("parses"), hook_baseline());
 }
 
 #[test]
-fn a_baseline_missing_a_field_or_with_an_unknown_one_is_an_error() {
-    assert!(Baseline::parse("instructions = 1\npeak_memory = 2\n").is_err());
+fn a_baseline_missing_a_case_or_a_field_or_with_an_unknown_one_is_an_error() {
+    let claude = "[claude]\ninstructions = 1\npeak_memory = 2\ntime_ratio = 1.0\n";
+    let codex = "[codex]\ninstructions = 1\npeak_memory = 2\n";
+    assert!(HookBaseline::parse(&format!("{claude}{codex}")).is_ok());
+    // A case missing.
+    assert!(HookBaseline::parse(claude).is_err());
+    assert!(HookBaseline::parse(codex).is_err());
+    // Claude Code's run without its time ratio.
     assert!(
-        Baseline::parse("instructions = 1\npeak_memory = 2\ntime_ratio = 1.0\nextra = 3\n")
-            .is_err()
+        HookBaseline::parse(&format!(
+            "[claude]\ninstructions = 1\npeak_memory = 2\n{codex}"
+        ))
+        .is_err()
     );
-    assert!(Baseline::parse("not toml at all").is_err());
+    // A field neither case has, and a time ratio for Codex's, which is not
+    // gated on time.
+    assert!(HookBaseline::parse(&format!("{claude}extra = 3\n{codex}")).is_err());
+    assert!(HookBaseline::parse(&format!("{claude}{codex}time_ratio = 1.0\n")).is_err());
+    // The flat file of a single case, from before Codex had a run.
+    assert!(HookBaseline::parse("instructions = 1\npeak_memory = 2\ntime_ratio = 1.0\n").is_err());
+    assert!(HookBaseline::parse("not toml at all").is_err());
 }
 
 // The statusline (ADR 0020): a Claude Code render and a Codex read, each
@@ -502,7 +525,7 @@ fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
     let committed = concat!(env!("CARGO_MANIFEST_DIR"), "/benches/baseline.toml");
 
     assert!(matches!(
-        start(&Mode::Work, &binary, committed, Baseline::parse),
+        start(&Mode::Work, &binary, committed, HookBaseline::parse),
         Ok(Some(_))
     ));
     assert_eq!(
@@ -510,7 +533,7 @@ fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
             &Mode::Record,
             &binary,
             "/nowhere/baseline.toml",
-            Baseline::parse
+            HookBaseline::parse
         ),
         Ok(None)
     );
@@ -518,7 +541,7 @@ fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
         &Mode::Full,
         &binary,
         "/nowhere/baseline.toml",
-        Baseline::parse,
+        HookBaseline::parse,
     );
     assert!(
         missing.as_ref().is_err_and(|error| error
@@ -527,7 +550,7 @@ fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
         "{missing:?}"
     );
     assert_eq!(
-        start(&Mode::Full, &binary, committed, |_| Err::<Baseline, _>(
+        start(&Mode::Full, &binary, committed, |_| Err::<HookBaseline, _>(
             "bad".to_string()
         )),
         Err(format!("{committed} is not a valid baseline: bad"))
@@ -537,7 +560,7 @@ fn a_run_starts_by_reading_the_baseline_unless_it_records_one() {
             &Mode::Record,
             Path::new("/nowhere/babylon"),
             committed,
-            Baseline::parse
+            HookBaseline::parse
         ),
         Err("/nowhere/babylon does not exist; build it with `cargo build --release`".to_string())
     );
