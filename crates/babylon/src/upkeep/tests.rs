@@ -87,18 +87,23 @@ fn times(pause: Duration) -> Times {
 /// runs, touches `started-<run>` and `ended-<run>` beside `runs` as the
 /// run starts and ends, leaves a file named for the run in the folder it
 /// runs in, sleeps `seconds`, and fails its first `fails` runs, naming the
-/// run.
+/// run. A run that passes ends with `cargo nextest`'s summary of one case
+/// run and passed.
 fn counting(runs: &Path, fails: usize, seconds: &str) -> String {
     format!(
         "live provider:\n    echo ran >> '{runs}'; n=$(( $(wc -l < '{runs}') )); touch \"{marks}/started-$n\"; \
          touch \"left-by-run-$n\"; sleep {seconds}; \
          if [ \"$n\" -le {fails} ]; then echo \"case lifecycle: run $n failed\"; \
          touch \"{marks}/ended-$n\"; exit 1; fi; \
-         echo \"run $n passed\"; touch \"{marks}/ended-$n\"\n",
+         echo \"run $n passed\"; echo '{PASSED_ONE}'; touch \"{marks}/ended-$n\"\n",
         runs = runs.display(),
         marks = runs.parent().expect("the scratch folder").display()
     )
 }
+
+/// The line `cargo nextest` ends a run with in which one case ran and
+/// passed.
+const PASSED_ONE: &str = "Summary [   0.1s] 1 test run: 1 passed, 0 skipped";
 
 /// How many times the stand-in recipe ran, from the scratch folder's
 /// `runs` file.
@@ -512,6 +517,82 @@ fn a_run_with_no_count_of_its_cases_is_failed_whatever_its_cases_said() {
     let (_temp, _layout, ran) = run_printing(&output);
 
     assert_eq!(ran.suite.result, Verdict::Failed);
+}
+
+/// Runs a stand-in suite that prints `output` and passes.
+fn run_printing_and_passing(output: &[&str]) -> (Temp, Ran) {
+    let temp = Temp::new();
+    let justfile = printing(&temp.join("runs"), output).replace("@exit 1", "@exit 0");
+    let (checkout, commit) = checkout(&temp, &justfile);
+    let (layout, folders, _observed) = upkeep_in(&temp, checkout, commit);
+    let ran = run_suite(
+        &layout,
+        &folders,
+        Provider::Claude,
+        &claude_pair(),
+        times(Duration::from_millis(100)),
+    )
+    .expect("the export");
+    (temp, ran)
+}
+
+#[test]
+fn a_suite_that_passes_without_a_case_run_and_passed_is_failed_and_run_once() {
+    for (output, says) in [
+        // As when the recipe skipped every case, or ran no `cargo nextest`.
+        (
+            &["live: `codex` was not found, so its cases were skipped"][..],
+            "`just live` passed, but no case ran: its log has no summary from `cargo nextest`",
+        ),
+        (
+            &["Summary [   0.0s] 0 tests run: 0 passed, 12 skipped"][..],
+            "`just live` passed, but no case ran: `cargo nextest` ran 0 tests",
+        ),
+        (
+            &["Summary [   0.0s] 2 tests run: 0 passed, 2 skipped"][..],
+            "`just live` passed, but no case passed: `cargo nextest` ran 2 tests and passed none",
+        ),
+    ] {
+        let (temp, ran) = run_printing_and_passing(output);
+
+        assert_eq!(ran.suite.result, Verdict::Failed, "{output:?}");
+        assert_eq!(ran.suite.summary.as_deref(), Some(says));
+        assert_eq!((ran.attempts, times_run(&temp)), (1, 1), "{output:?}");
+    }
+}
+
+#[test]
+fn a_suite_that_passes_with_a_case_run_and_passed_is_passed() {
+    // Only the last summary counts: a test binary's own before it does not.
+    let (_temp, ran) = run_printing_and_passing(&[
+        "Summary [   0.0s] 0 tests run: 0 passed, 3 skipped",
+        "     Summary [   9.9s] 3 tests run: 1 passed, 2 skipped",
+    ]);
+
+    assert_eq!(ran.suite.result, Verdict::Passed);
+}
+
+#[test]
+fn upkeep_records_a_suite_that_ran_no_case_as_failed() {
+    let temp = Temp::new();
+    let justfile = printing(&temp.join("runs"), &["no case ran"]).replace("@exit 1", "@exit 0");
+    let home = installed_with(&temp, &justfile);
+
+    let said = upkeep_within(&home, false, times(Duration::from_millis(100))).expect("upkeep");
+
+    let log = home.join(".local/state/babylon/upkeep/live-claude.log");
+    assert_eq!(
+        said,
+        format!(
+            "upkeep: the live suite failed on Claude Code 2.1.353 with release \
+             0.1.0-00000000000000ab: `just live` passed, but no case ran: its log has no summary \
+             from `cargo nextest`; log in {}\n",
+            log.display()
+        )
+    );
+    let text = record_text(&home);
+    assert!(text.contains("result = \"failed\""), "{text}");
+    assert_eq!(times_run(&temp), 1);
 }
 
 #[test]

@@ -45,7 +45,8 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// its version is, then waits while `~/live-holds` exists. Where
 /// `~/live-unreachable-<provider>` exists, it ends as `cargo nextest` does
 /// when the one case it ran got no answer, with the reason the file
-/// holds; otherwise it passes.
+/// holds; otherwise it passes, ending as `cargo nextest` does when its one
+/// case passed.
 const JUSTFILE: &str = "live provider=\"\":\n    printf '%s\\n' '{{ provider }}' >> \"$HOME/live-provider\"\n    \
                         cat stamp.txt >> \"$HOME/live-runs\"\n    \
                         git rev-parse HEAD >> \"$HOME/live-commits\"\n    \
@@ -56,7 +57,8 @@ const JUSTFILE: &str = "live provider=\"\":\n    printf '%s\\n' '{{ provider }}'
                         while [ -e \"$HOME/live-holds\" ]; do sleep 0.05; done\n    \
                         if [ -e \"$HOME/live-unreachable-{{ provider }}\" ]; then \
                         echo \"UNREACHABLE lifecycle: $(cat \"$HOME/live-unreachable-{{ provider }}\")\"; \
-                        echo 'Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped'; exit 1; fi\n";
+                        echo 'Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped'; exit 1; fi\n    \
+                        echo 'Summary [   1.0s] 1 test run: 1 passed, 0 skipped'\n";
 
 /// When every commit of the stand-in checkout was made, long before any
 /// test runs: an export that kept commit times would show it.
