@@ -54,6 +54,25 @@ const FIXED_FOLDERS: &[&str] = &[
     "/sbin",
 ];
 
+/// The variable that, in a debug build only, names the folders upkeep
+/// searches in place of [`FIXED_FOLDERS`], as a `PATH` does: the binary's
+/// tests set it, so that what the machine running them has in Homebrew's
+/// folders (a `codex`, a `claude`) never reaches them. A release build,
+/// which `just install` makes, does not read it.
+#[cfg(debug_assertions)]
+const FIXED_FOLDERS_IN_TESTS: &str = "BABYLON_TEST_FIXED_FOLDERS";
+
+/// The folders upkeep searches besides `~/.local/bin`, `~/.cargo/bin` and
+/// `PATH`: [`FIXED_FOLDERS`], or in a debug build the ones
+/// [`FIXED_FOLDERS_IN_TESTS`] names.
+fn fixed_folders() -> Vec<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(named) = std::env::var_os(FIXED_FOLDERS_IN_TESTS) {
+        return std::env::split_paths(&named).collect();
+    }
+    FIXED_FOLDERS.iter().map(PathBuf::from).collect()
+}
+
 /// How long the suite may run before upkeep stops it and records a
 /// failure. A full run takes a few minutes.
 const SUITE_LIMIT: Limit = Limit {
@@ -737,7 +756,7 @@ fn export(layout: &Layout, folders: &[PathBuf], observed: &Observed) -> Result<(
 /// The folders upkeep looks for programs in, and gives the suite as its
 /// `PATH`: `~/.local/bin` first, where Claude Code's installer puts the
 /// `claude` whose version upkeep read; then `~/.cargo/bin` and
-/// [`FIXED_FOLDERS`]; then the `PATH` upkeep was started with. Each once,
+/// [`fixed_folders`]; then the `PATH` upkeep was started with. Each once,
 /// in that order. A launchd job's `PATH` holds only the system folders.
 fn program_folders(home: &Path) -> Vec<PathBuf> {
     let mut folders = Vec::new();
@@ -746,7 +765,7 @@ fn program_folders(home: &Path) -> Vec<PathBuf> {
         .unwrap_or_default();
     let all = [home.join(".local/bin"), home.join(".cargo/bin")]
         .into_iter()
-        .chain(FIXED_FOLDERS.iter().map(PathBuf::from))
+        .chain(fixed_folders())
         .chain(inherited);
     for folder in all {
         if !folders.contains(&folder) {
