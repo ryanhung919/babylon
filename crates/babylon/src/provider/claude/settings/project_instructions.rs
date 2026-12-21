@@ -50,7 +50,7 @@ pub fn project_instructions(home: &Path) -> InstructionFiles {
         .unwrap_or(InstructionFiles::ClaudeMdOrAgentsMd)
 }
 
-fn managed_folder() -> PathBuf {
+pub(super) fn managed_folder() -> PathBuf {
     #[cfg(debug_assertions)]
     if let Some(folder) = std::env::var_os(MANAGED_FOLDER_IN_TESTS) {
         return PathBuf::from(folder);
@@ -61,7 +61,7 @@ fn managed_folder() -> PathBuf {
 /// The managed settings files in `folder`, in the order Claude Code merges
 /// them: `managed-settings.json`, then the drop-ins by name, hidden files
 /// and names not ending in `.json` left out.
-fn managed_files(folder: &Path) -> Vec<PathBuf> {
+pub(super) fn managed_files(folder: &Path) -> Vec<PathBuf> {
     let mut drop_ins: Vec<PathBuf> = fs::read_dir(folder.join("managed-settings.d"))
         .into_iter()
         .flatten()

@@ -3,6 +3,7 @@
 //! names its source: a section of `docs/codex-resolver-facts.md`, read in
 //! Codex's source at `rust-v0.179.0`.
 
+use super::discovery_config::DiscoveryConfig;
 use crate::resolver::{
     Budget, Capabilities, DecisionClass, Dialect, EventClass, Exclusion, Group, Held, Limit,
     NativeHeld, OverBudget, PerAgent, Root, StartSource, Take, Unit, When,
@@ -78,31 +79,56 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     ],
 };
 
-/// Codex's dialect, as its defaults: reading its configuration into it is
-/// #26.
-pub fn dialect() -> Dialect {
+/// The candidate names Codex always tries first. Facts A1.
+const ALWAYS: [&str; 2] = ["AGENTS.override.md", "AGENTS.md"];
+
+/// Codex's dialect under its configuration `config`
+/// ([`super::discovery_config::read`]).
+pub fn dialect(config: DiscoveryConfig) -> Dialect {
+    let mut names: Vec<String> = ALWAYS.iter().map(|name| (*name).to_string()).collect();
+    // Facts A1: a fallback name that is empty, `.` or `..`, or holds `/` or
+    // a NUL, is ignored, and so is a repeat.
+    for name in config.fallbacks {
+        let ignored = name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains(['/', '\0'])
+            || names.contains(&name);
+        if !ignored {
+            names.push(name);
+        }
+    }
     Dialect {
-        // Facts A1: in each directory, the first present of `AGENTS.override.md`,
-        // `AGENTS.md` and `project_doc_fallback_filenames`, which defaults to
-        // none. Reading the fallbacks from the configuration is #26.
-        candidates: &[Group {
-            names: &["AGENTS.override.md", "AGENTS.md"],
+        // Facts A1: in each directory, the first present of
+        // `AGENTS.override.md`, `AGENTS.md` and
+        // `project_doc_fallback_filenames`.
+        candidates: vec![Group {
+            names,
             take: Take::FirstPresent,
             when: When::Always,
         }],
         // Facts A2: the nearest `project_root_markers` entry, `.git` by
-        // default, a file or a folder; the working directory alone when none.
-        root: Root::NearestMarker(&[".git"]),
+        // default, a file or a folder; the working directory alone when
+        // none, or when the list is empty.
+        root: Root::NearestMarker(config.markers),
         // Facts A5: no imports and no rules.
         imports: None,
         rules: None,
-        // Facts A8: an untrusted project has no chain. Facts A4:
-        // `project_doc_max_bytes = 0` turns project instructions off.
-        exclusions: &[Exclusion::UntrustedProject, Exclusion::ZeroBudget],
-        // Facts A4: 32 KiB shared by the chain, consumed root first, so the
-        // deepest files are cut or skipped first.
+        // Facts A8: a project marked `trust_level = "untrusted"` has no
+        // chain. Facts A4: `project_doc_max_bytes = 0` turns project
+        // instructions off.
+        exclusions: vec![
+            Exclusion::UntrustedProject {
+                untrusted: config.untrusted,
+            },
+            Exclusion::ZeroBudget,
+        ],
+        // Facts A4: `project_doc_max_bytes`, 32 KiB by default, shared by
+        // the chain and consumed root first: the file that crosses it is
+        // cut, and deeper ones skipped. A file empty after trimming takes
+        // none of it.
         budget: Some(Budget {
-            bytes: 32 * 1024,
+            bytes: config.max_bytes,
             over: OverBudget::CutDeepestFirst,
         }),
         native_held: NativeHeld {

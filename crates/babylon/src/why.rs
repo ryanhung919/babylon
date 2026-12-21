@@ -56,7 +56,7 @@ pub fn chains(resolution: &Resolution, home: &Path) -> Vec<Chain> {
         .filter(|provider| provider.is_installed(home))
         .map(|provider| Chain {
             provider: provider.name(),
-            versions: resolver::chain(&provider.dialect(home), &place),
+            versions: resolver::chain(&provider.dialect(home, &place), &place),
         })
         .collect()
 }

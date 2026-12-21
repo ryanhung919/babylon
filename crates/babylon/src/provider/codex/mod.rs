@@ -24,6 +24,7 @@ mod config;
 #[cfg(test)]
 pub(super) mod contract;
 mod declaration;
+pub mod discovery_config;
 mod fixtures;
 pub mod health;
 mod hooks;

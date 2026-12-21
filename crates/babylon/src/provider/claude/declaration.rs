@@ -13,8 +13,8 @@
 //! degrades towards refusal or re-delivery (ADR 0022).
 
 use crate::resolver::{
-    Capabilities, DecisionClass, Dialect, EventClass, Exclusion, Group, Held, Imports, Limit,
-    NativeHeld, PerAgent, Root, Rules, StartSource, Take, Unit, When,
+    Budget, Capabilities, DecisionClass, Dialect, EventClass, Exclusion, Group, Held, Imports,
+    Limit, NativeHeld, OverBudget, PerAgent, Root, Rules, StartSource, Take, Unit, When,
 };
 
 use DecisionClass::{Allow, AllowWithContext, Notice, Refuse};
@@ -127,43 +127,42 @@ impl InstructionFiles {
 
 // ADR 0022, Dialect as data; ADR 0007; the memory documentation, "When
 // Claude Code reads AGENTS.md".
-const CLAUDE_MD: Group = Group {
-    names: &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
-    take: Take::Every,
-    when: When::Always,
-};
-
+const CLAUDE_MD: [&str; 3] = ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
 const AGENTS_MD: [&str; 2] = ["AGENTS.md", ".claude/AGENTS.md"];
 
 /// The candidates under each value of the setting.
-const OR_AGENTS_MD: &[Group] = &[
-    CLAUDE_MD,
-    Group {
-        names: &AGENTS_MD,
-        take: Take::Every,
-        when: When::NoEarlierGroupInChain,
-    },
-];
-const AND_AGENTS_MD: &[Group] = &[
-    CLAUDE_MD,
-    Group {
-        names: &AGENTS_MD,
-        take: Take::Every,
-        when: When::NotAlreadyLoaded,
-    },
-];
-const ONLY_CLAUDE_MD: &[Group] = &[CLAUDE_MD];
+fn candidates(files: InstructionFiles) -> Vec<Group> {
+    let claude_md = || Group::new(&CLAUDE_MD, Take::Every, When::Always);
+    match files {
+        InstructionFiles::ClaudeMdOrAgentsMd => vec![
+            claude_md(),
+            Group::new(&AGENTS_MD, Take::Every, When::NoEarlierGroupInChain),
+        ],
+        InstructionFiles::ClaudeMdAndAgentsMd => vec![
+            claude_md(),
+            Group::new(&AGENTS_MD, Take::Every, When::NotAlreadyLoaded),
+        ],
+        InstructionFiles::ClaudeMd => vec![claude_md()],
+        // The memory documentation, "Choose which instruction files
+        // load": the project's `CLAUDE.md` files and every `AGENTS.md` are
+        // excluded at launch, and a subdirectory's `CLAUDE.md` still loads
+        // on demand. A chain is evaluated as if the agent had been started
+        // at the top of the worktree (ADR 0007), so only the folders below
+        // it take one.
+        InstructionFiles::ManagedOnly => vec![Group::new(&CLAUDE_MD, Take::Every, When::BelowTop)],
+    }
+}
 
-/// Claude Code's dialect under the Project instructions setting `files`.
-pub fn dialect(files: InstructionFiles) -> Dialect {
+/// Claude Code's dialect under the Project instructions setting `files`,
+/// with the `claudeMdExcludes` patterns `excludes`.
+///
+/// Configuration given at launch is invisible to a hook, so Babylon reads
+/// none of it: a `--settings` file can change either setting for one
+/// session, and Babylon still computes the chain from the settings files.
+pub fn dialect(files: InstructionFiles, excludes: Vec<String>) -> Dialect {
+    let managed_only = files == InstructionFiles::ManagedOnly;
     Dialect {
-        candidates: match files {
-            InstructionFiles::ClaudeMdOrAgentsMd => OR_AGENTS_MD,
-            InstructionFiles::ClaudeMdAndAgentsMd => AND_AGENTS_MD,
-            InstructionFiles::ClaudeMd => ONLY_CLAUDE_MD,
-            // No root candidates. Rules are read by #26.
-            InstructionFiles::ManagedOnly => &[],
-        },
+        candidates: candidates(files),
         // The glossary's Instruction chain: the versions that apply to a
         // target "inside one worktree"; ADR 0022's dialect table, Root:
         // every ancestor within the repository. So nothing above the
@@ -176,24 +175,35 @@ pub fn dialect(files: InstructionFiles) -> Dialect {
         // skipped, and imports go at most four hops deep.
         imports: Some(Imports::At { hops: 4 }),
         // ADR 0022, Dialect as data; ADR 0007: `.claude/rules` with
-        // `paths:`.
+        // `paths:`. The memory documentation, "Set up rules": every `.md`
+        // file below `.claude/rules/`, in its folders too, and a
+        // subdirectory's `.claude/rules/` loads on demand; "Rule frontmatter
+        // reference": `paths` is a YAML list or a comma-separated string.
+        // "Choose which instruction files load": under `managed-only` the
+        // project's `.claude/rules/` files are excluded at launch, while a
+        // subdirectory's and path-scoped rules still load on demand.
         rules: Some(Rules {
             directory: ".claude/rules",
             path_scoped: true,
+            unscoped_at_top: !managed_only,
         }),
-        // ADR 0007: `claudeMdExcludes` from every settings layer, read by
-        // #26.
-        exclusions: &[Exclusion::Patterns {
-            setting: "claudeMdExcludes",
+        // ADR 0007; the memory documentation, "Exclude specific CLAUDE.md
+        // files": `claudeMdExcludes`, read from the user and managed
+        // settings ([`super::settings::md_excludes`]).
+        exclusions: vec![Exclusion::Patterns {
+            setting: super::settings::MD_EXCLUDES_SETTING,
+            patterns: excludes,
         }],
-        // No budget shared by the chain. The memory documentation,
-        // `code.claude.com/docs/en/memory`, read on 2026-12-22, names
-        // per-file limits instead: "Claude Code skips a file over 4 MiB"
-        // ("My CLAUDE.md is too large"), and path-scoped rules and
-        // `CLAUDE.md` files in subdirectories have a smaller limit of their
-        // own, past which Claude receives only a file's start. #26 marks a
-        // file over its limit as not held natively.
-        budget: None,
+        // The memory documentation, `code.claude.com/docs/en/memory`, read
+        // on 2026-12-22, "My CLAUDE.md is too large": "Claude Code skips a
+        // file over 4 MiB", and an import is a file it loads. A smaller
+        // limit cuts files Claude Code loads on demand ("Claude ignores the
+        // end of my subdirectory CLAUDE.md"), but a file loaded on demand is
+        // never credited (ADR 0007), so only this one is described.
+        budget: Some(Budget {
+            bytes: 4 * 1024 * 1024,
+            over: OverBudget::SkipEachFileOver,
+        }),
         // ADR 0022, Dialect as data; ADR 0007.
         native_held: NativeHeld {
             at_start: Held::CwdChain,
