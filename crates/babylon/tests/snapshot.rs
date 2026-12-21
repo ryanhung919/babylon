@@ -942,7 +942,7 @@ const WORKERS: usize = 8;
 
 /// How many hooks end after each change to the registry before the next:
 /// the hooks run on every generation, however long the machine takes.
-const HOOKS_PER_CHANGE: usize = 4;
+const HOOKS_PER_CHANGE: usize = WORKERS + 1;
 
 /// How long the concurrency tests wait for their hooks before failing: far
 /// longer than a busy machine takes, so only hooks that stop running fail

@@ -63,5 +63,5 @@ filter="${filters[0]}"
 for more in "${filters[@]:1}"; do
     filter+=" | ${more}"
 done
-exec cargo nextest run -p babylon --locked --test live --run-ignored only --no-fail-fast \
+exec cargo nextest run --color never -p babylon --locked --test live --run-ignored only --no-fail-fast \
     --success-output immediate --failure-output immediate -E "${filter}"

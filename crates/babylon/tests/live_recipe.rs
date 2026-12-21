@@ -48,7 +48,7 @@ fn stdout(out: &Output) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-const NEXTEST: &str = "nextest run -p babylon --locked --test live --run-ignored only \
+const NEXTEST: &str = "nextest run --color never -p babylon --locked --test live --run-ignored only \
                        --no-fail-fast --success-output immediate --failure-output immediate -E";
 
 #[test]

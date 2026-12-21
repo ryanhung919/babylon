@@ -668,6 +668,12 @@ fn run_live(
         .current_dir(&layout.export)
         .env("PATH", joined(folders))
         .env(version_variable(provider), &pair.version)
+        // The log is read for its summary line: colour codes forced by the
+        // caller's environment or a cargo configuration would hide it.
+        .env("CARGO_TERM_COLOR", "never")
+        .env("NO_COLOR", "1")
+        .env_remove("FORCE_COLOR")
+        .env_remove("CLICOLOR_FORCE")
         .stdin(Stdio::null())
         .stdout(log)
         .stderr(errors);
