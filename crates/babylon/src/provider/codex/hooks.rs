@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::super::protocol::{
-    self, Ending, Envelope, Hook, Parsed, Reading, Response, field, mcp_or_other, session_started,
-    tool_input,
+    self, Ending, Envelope, Hook, Parsed, Reading, Response, compaction_finished,
+    compaction_starting, field, lenient_field, mcp_or_other, response_finished, session_ended,
+    session_started, subagent_started, tool_input,
 };
 use super::declaration::CAPABILITIES;
 use crate::hook::HookKind;
@@ -63,6 +64,43 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
+    }, // Read, not registered: each is registered by the ticket that first
+    // needs it, with the owner's trust approval (ADR 0022). Their payloads
+    // are in `tests/fixtures/codex/0.179.0/contract/`.
+    Reading {
+        event: "SubagentStart",
+        kind: HookKind::Lifecycle,
+        read: subagent_started,
+    },
+    Reading {
+        event: "PreModelRequest",
+        kind: HookKind::Lifecycle,
+        read: model_request,
+    },
+    Reading {
+        event: "Stop",
+        kind: HookKind::Lifecycle,
+        read: response_finished,
+    },
+    Reading {
+        event: "SubagentStop",
+        kind: HookKind::Lifecycle,
+        read: response_finished,
+    },
+    Reading {
+        event: "PreCompact",
+        kind: HookKind::Lifecycle,
+        read: compaction_starting,
+    },
+    Reading {
+        event: "PostCompact",
+        kind: HookKind::Lifecycle,
+        read: compaction_finished,
+    },
+    Reading {
+        event: "SessionEnd",
+        kind: HookKind::Lifecycle,
+        read: session_ended,
     },
 ];
 
@@ -130,10 +168,30 @@ struct SpecificOutput<'a> {
 }
 
 /// Reads a `PreToolUse` payload: which tool is about to run, and on what.
-fn read_tool_use(envelope: &Envelope) -> Result<EventKind, String> {
+fn read_tool_use(envelope: &Envelope) -> Result<Option<EventKind>, String> {
     let name: String = field(envelope.tool_name, "tool_name")?;
     let tool = tool(name, envelope.tool_input)?;
-    Ok(EventKind::ToolUse { tool })
+    Ok(Some(EventKind::ToolUse { tool }))
+}
+
+/// Reads a `PreModelRequest` payload (facts B4; ADR 0022, "Response
+/// boundary on Codex"). A request for a response, `kind: "sampling"`, is a
+/// response boundary: Codex builds it only after every output of the
+/// previous response is in its history.
+///
+/// A retried request keeps its `request_id` and raises `attempt_number`.
+/// It is read exactly as its first attempt, so the request id is not
+/// carried: a boundary marks what the model has been sent, a retry sends
+/// nothing the first attempt did not, and the response is proven by the
+/// agent's next tool call or stop, never by a second boundary.
+///
+/// A compaction request (`foreground_compaction`,
+/// `background_compaction`), or a kind Babylon does not know, is no
+/// boundary and is read as nothing. A boundary missed only delays credit,
+/// so an unknown kind degrades towards re-delivery (ADR 0022).
+fn model_request(envelope: &Envelope) -> Result<Option<EventKind>, String> {
+    let kind: Option<String> = lenient_field(envelope.kind);
+    Ok((kind.as_deref() == Some("sampling")).then_some(EventKind::ResponseBoundary))
 }
 
 /// `tool_input` for `Bash`: the shell command.
@@ -476,5 +534,30 @@ mod tests {
         assert!(matches!(read("mcp__fixture__ping", "17"), Tool::Mcp { .. }));
         assert!(matches!(read("update_plan", "null"), Tool::Other { .. }));
         assert!(matches!(read("mcp__", "null"), Tool::Other { .. }));
+    }
+
+    /// Only a request for a response is a boundary: a compaction request,
+    /// a kind Babylon does not know, and a missing or mistyped kind are
+    /// read as nothing.
+    #[test]
+    fn a_model_request_is_a_boundary_only_for_a_response() {
+        let request =
+            |kind: &str| format!(r#"{{"hook_event_name":"PreModelRequest","cwd":"/work"{kind}}}"#);
+        assert!(matches!(
+            parse(request(r#","kind":"sampling""#).as_bytes()),
+            Parsed::Event { .. }
+        ));
+        for kind in [
+            r#","kind":"background_compaction""#,
+            r#","kind":"foreground_compaction""#,
+            r#","kind":"warmup""#,
+            r#","kind":7"#,
+            "",
+        ] {
+            assert!(
+                matches!(parse(request(kind).as_bytes()), Parsed::Unread),
+                "{kind}"
+            );
+        }
     }
 }

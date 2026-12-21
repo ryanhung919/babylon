@@ -21,6 +21,8 @@ use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, Sta
 
 mod app_server;
 mod config;
+#[cfg(test)]
+pub(super) mod contract;
 mod declaration;
 mod fixtures;
 pub mod health;

@@ -56,9 +56,10 @@ pub struct Reading {
     /// Whether a failure on this event blocks the operation (ADR 0005).
     /// A registered event's row has its registration's kind.
     pub kind: HookKind,
-    /// Builds the kind of Babylon's event from the payload. The agent and
-    /// the working directory every event has are already read.
-    pub(super) read: fn(&Envelope) -> Result<EventKind, String>,
+    /// Builds the kind of Babylon's event from the payload, or `None` when
+    /// this payload of the event is none of the core's concern. The agent
+    /// and the working directory every event has are already read.
+    pub(super) read: fn(&Envelope) -> Result<Option<EventKind>, String>,
 }
 
 /// What a payload turned out to be.
@@ -68,9 +69,10 @@ pub enum Parsed {
         event: Event,
         reading: &'static Reading,
     },
-    /// A readable payload for an event the adapter does not read. A
-    /// provider only sends one if its configuration holds a registration the
-    /// hook table no longer has, so it is ignored.
+    /// A readable payload for an event the adapter does not read, or one
+    /// its reading row says is none of the core's concern. A provider only
+    /// sends an event the adapter does not read if its configuration holds
+    /// a registration the hook table no longer has. Either is ignored.
     Unread,
     /// A payload that could not be read. `kind` is the event's kind when the
     /// payload still said which event it was, and `None` when it did not.
@@ -99,6 +101,9 @@ pub(super) struct Envelope<'a> {
     pub(super) tool_name: Option<&'a RawValue>,
     #[serde(borrow)]
     pub(super) tool_input: Option<&'a RawValue>,
+    /// What a model request is for.
+    #[serde(borrow)]
+    pub(super) kind: Option<&'a RawValue>,
     #[serde(skip)]
     identity: Identity<'a>,
 }
@@ -232,7 +237,8 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
         return Parsed::Unread;
     };
     match event(reading, namespace, &envelope) {
-        Ok(event) => Parsed::Event { event, reading },
+        Ok(Some(event)) => Parsed::Event { event, reading },
+        Ok(None) => Parsed::Unread,
         Err(problem) => Parsed::Malformed {
             kind: Some(reading.kind),
             problem,
@@ -241,8 +247,13 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
 }
 
 /// Builds `reading`'s event from the payload's fields: the agent and the
-/// working directory every event has, then what the row reads.
-fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Result<Event, String> {
+/// working directory every event has, then what the row reads. `None` when
+/// the row reads the payload as nothing.
+fn event(
+    reading: &Reading,
+    namespace: &'static str,
+    envelope: &Envelope,
+) -> Result<Option<Event>, String> {
     let cwd: String = field(envelope.cwd, "cwd")?;
     let cwd = PathBuf::from(cwd);
     if !cwd.is_absolute() {
@@ -258,14 +269,14 @@ fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Res
         agent: lenient_field(envelope.identity.agent_id.once()),
     };
     let kind = (reading.read)(envelope)?;
-    Ok(Event { agent, cwd, kind })
+    Ok(kind.map(|kind| Event { agent, cwd, kind }))
 }
 
 /// Reads a session start: how it started, from `source`, which both
 /// providers spell the same way. A missing source, one of the wrong type,
 /// one sent twice, or one Babylon does not know, is read as unknown, so a
 /// provider adding a way to start does not stop its sessions' notices.
-pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> {
+pub(super) fn session_started(envelope: &Envelope) -> Result<Option<EventKind>, String> {
     let source: Option<String> = lenient_field(envelope.identity.source.once());
     let source = match source.as_deref() {
         Some("startup") => Some(StartSource::Startup),
@@ -275,7 +286,37 @@ pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> 
         Some("fork") => Some(StartSource::Fork),
         _ => None,
     };
-    Ok(EventKind::SessionStarted { source })
+    Ok(Some(EventKind::SessionStarted { source }))
+}
+
+/// Reads a subagent's start. Its agent is the subagent, from `agent_id`.
+pub(super) fn subagent_started(_: &Envelope) -> Result<Option<EventKind>, String> {
+    Ok(Some(EventKind::SubagentStarted))
+}
+
+/// Reads an event every payload of which is a response boundary.
+pub(super) fn response_boundary(_: &Envelope) -> Result<Option<EventKind>, String> {
+    Ok(Some(EventKind::ResponseBoundary))
+}
+
+/// Reads the end of an agent's response.
+pub(super) fn response_finished(_: &Envelope) -> Result<Option<EventKind>, String> {
+    Ok(Some(EventKind::ResponseFinished))
+}
+
+/// Reads the start of an agent's compaction.
+pub(super) fn compaction_starting(_: &Envelope) -> Result<Option<EventKind>, String> {
+    Ok(Some(EventKind::CompactionStarting))
+}
+
+/// Reads the end of an agent's compaction.
+pub(super) fn compaction_finished(_: &Envelope) -> Result<Option<EventKind>, String> {
+    Ok(Some(EventKind::CompactionFinished))
+}
+
+/// Reads the end of a session.
+pub(super) fn session_ended(_: &Envelope) -> Result<Option<EventKind>, String> {
+    Ok(Some(EventKind::SessionEnded))
 }
 
 /// How a hook ends, decided whole before anything is written.
@@ -403,7 +444,7 @@ pub(super) fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> 
 /// Reads one top-level field that may be missing as `T`. A missing field,
 /// a `null` and a value of the wrong type are all `None`: unknown, never
 /// malformed.
-fn lenient_field<T: DeserializeOwned>(raw: Option<&RawValue>) -> Option<T> {
+pub(super) fn lenient_field<T: DeserializeOwned>(raw: Option<&RawValue>) -> Option<T> {
     raw.and_then(|raw| serde_json::from_str(raw.get()).ok())
 }
 
