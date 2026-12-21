@@ -1,5 +1,5 @@
 //! The engine over made-up dialects. Each provider's own dialect is tested
-//! through `babylon why` (`tests/why.rs`). Expected hashes were computed
+//! through `babylon why` (`tests/why_chains.rs`). Expected hashes were computed
 //! outside Babylon, with the Python `xxhash` package's `xxh3_128` over the
 //! bytes the hash is defined on ([`ContentHash`]).
 
