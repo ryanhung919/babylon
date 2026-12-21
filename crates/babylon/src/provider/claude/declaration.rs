@@ -108,7 +108,10 @@ pub const DIALECT: Dialect = Dialect {
             when: When::NoEarlierGroupInChain,
         },
     ],
-    // ADR 0022, Dialect as data: every ancestor within the repository.
+    // ADR 0007, Discovery dialects, "Target hierarchy, not session
+    // directory": the walk goes up from the target, through every ancestor
+    // within its repository; "User and managed scope": nothing above it,
+    // such as `~/.claude/CLAUDE.md`, is part of a chain.
     root: Root::Repository,
     // ADR 0022, Dialect as data; ADR 0007: `@` imports.
     imports: Some(Imports::At),
@@ -121,7 +124,9 @@ pub const DIALECT: Dialect = Dialect {
     exclusions: &[Exclusion::Patterns {
         setting: "claudeMdExcludes",
     }],
-    // ADR 0022, Dialect as data: no budget.
+    // No size budget: ADR 0007's Discovery dialects rules "Target
+    // hierarchy, not session directory" and "User and managed scope" bound
+    // the chain to the target's repository instead.
     budget: None,
     // ADR 0022, Dialect as data; ADR 0007.
     native_held: NativeHeld {
