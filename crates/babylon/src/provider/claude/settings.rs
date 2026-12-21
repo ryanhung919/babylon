@@ -65,7 +65,7 @@ pub const FORMER_COMMAND: &str = "~/.local/bin/babylon hook";
 /// Babylon's managed hook entries in Claude Code's settings: one for each
 /// row of its hook table, and the command strings that make a handler
 /// Babylon's.
-pub(super) const ENTRIES: Entries = Entries {
+pub(in crate::provider) const ENTRIES: Entries = Entries {
     hooks: HOOKS,
     owned: Owned {
         command: MANAGED_COMMAND,

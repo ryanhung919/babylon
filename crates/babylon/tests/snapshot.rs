@@ -16,9 +16,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use support::{Home, Outcome, changes};
 
@@ -937,28 +937,55 @@ impl Drop for Stop {
     }
 }
 
-/// Runs hooks from `workers` threads until `stop`, each checking that the
-/// hook answered in silence. Returns how many ran.
+/// How many hooks the concurrency tests run at once.
+const WORKERS: usize = 8;
+
+/// How many hooks end after each change to the registry before the next:
+/// the hooks run on every generation, however long the machine takes.
+const HOOKS_PER_CHANGE: usize = 4;
+
+/// How long the concurrency tests wait for their hooks before failing: far
+/// longer than a busy machine takes, so only hooks that stop running fail
+/// it.
+const HOOKS_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Runs hooks from [`WORKERS`] threads until `stop`, each checking that the
+/// hook answered in silence and adding one to `ran` when it ends.
 fn run_hooks(
     home: &Arc<Home>,
-    workers: usize,
     stop: &Arc<AtomicBool>,
-) -> Vec<thread::JoinHandle<usize>> {
-    (0..workers)
+    ran: &Arc<AtomicUsize>,
+) -> Vec<thread::JoinHandle<()>> {
+    (0..WORKERS)
         .map(|worker| {
             let home = Arc::clone(home);
             let stop = Arc::clone(stop);
+            let ran = Arc::clone(ran);
             thread::spawn(move || {
                 let dir = ["Elsewhere/unrelated", "Projects/dragunov", "SMU/x-men"][worker % 3];
-                let mut runs = 0;
                 while !stop.load(Ordering::Relaxed) {
                     assert_silent(&read_hook(&home, dir), &format!("worker {worker}"));
-                    runs += 1;
+                    ran.fetch_add(1, Ordering::Relaxed);
                 }
-                runs
             })
         })
         .collect()
+}
+
+/// Writes `registry` into the checkout, then waits until
+/// [`HOOKS_PER_CHANGE`] more hooks have ended, failing once
+/// [`HOOKS_DEADLINE`] has passed since `started`.
+fn change_registry(checkout: &Path, registry: &str, ran: &AtomicUsize, started: Instant) {
+    let until = ran.load(Ordering::Relaxed) + HOOKS_PER_CHANGE;
+    replace_registry(checkout, registry);
+    while ran.load(Ordering::Relaxed) < until {
+        assert!(
+            started.elapsed() < HOOKS_DEADLINE,
+            "only {} hooks ended within {HOOKS_DEADLINE:?}",
+            ran.load(Ordering::Relaxed)
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
 }
 
 /// Many hooks at once, while the registry moves through generations, leave
@@ -976,16 +1003,18 @@ fn concurrent_hooks_leave_whole_snapshots_and_end_on_the_last_registry() {
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = Stop(Arc::clone(&stop));
     let watcher = watch_snapshot(home.join(SNAPSHOT), Arc::clone(&stop));
-    let workers = run_hooks(&home, 8, &stop);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let workers = run_hooks(&home, &stop, &ran);
 
+    let started = Instant::now();
     for number in 1..=60 {
-        replace_registry(&checkout, &generation(number));
-        thread::sleep(Duration::from_millis(10));
+        change_registry(&checkout, &generation(number), &ran, started);
     }
     drop(stopping);
-    let runs: usize = workers.into_iter().map(|w| w.join().expect("worker")).sum();
+    for worker in workers {
+        worker.join().expect("worker");
+    }
     let reads = watcher.join().expect("watcher");
-    assert!(runs > 60, "only {runs} hooks ran");
     assert!(reads > 0, "the snapshot was never read");
 
     // The last registry is the one kept, once a hook has seen it.
@@ -1009,16 +1038,17 @@ fn hooks_reading_the_snapshot_never_see_one_half_written() {
     let stop = Arc::new(AtomicBool::new(false));
     let stopping = Stop(Arc::clone(&stop));
     let watcher = watch_snapshot(home.join(SNAPSHOT), Arc::clone(&stop));
-    let workers = run_hooks(&home, 8, &stop);
+    let ran = Arc::new(AtomicUsize::new(0));
+    let workers = run_hooks(&home, &stop, &ran);
 
+    let started = Instant::now();
     for number in 1..=40 {
-        replace_registry(&checkout, &generation(number));
-        thread::sleep(Duration::from_millis(8));
-        replace_registry(&checkout, BROKEN);
-        thread::sleep(Duration::from_millis(8));
+        change_registry(&checkout, &generation(number), &ran, started);
+        change_registry(&checkout, BROKEN, &ran, started);
     }
     drop(stopping);
-    let runs: usize = workers.into_iter().map(|w| w.join().expect("worker")).sum();
+    for worker in workers {
+        worker.join().expect("worker");
+    }
     watcher.join().expect("watcher");
-    assert!(runs > 40, "only {runs} hooks ran");
 }

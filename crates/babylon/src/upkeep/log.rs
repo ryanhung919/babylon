@@ -1,5 +1,6 @@
 //! What upkeep reads from a live suite run's log: one line that sums up a
-//! failure, and whether every case that did not pass got no answer.
+//! failure, whether every case that did not pass got no answer, and
+//! whether a run that exited 0 ran and passed a case.
 
 use std::fs;
 use std::path::Path;
@@ -60,13 +61,53 @@ pub fn unreachable(log: &Path, from: u64) -> Option<String> {
     (said.len() == not_passed).then(|| reason.chars().take(SUMMARY_LIMIT).collect())
 }
 
+/// Why a run that exited 0, whose output starts at byte `from` of the
+/// log, is still no pass: no case ran in it, or none passed. `None` when
+/// the last line `cargo nextest` ended a run with counts a case run and
+/// passed. A recipe that skipped every case exits 0 as well, and a pass
+/// that tested nothing must not read as verified.
+pub fn no_case_ran(log: &Path, from: u64) -> Option<String> {
+    let bytes = fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(
+        bytes
+            .get(usize::try_from(from).unwrap_or(usize::MAX)..)
+            .unwrap_or_default(),
+    );
+    let counts = text
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("Summary ["))
+        .next_back()
+        .and_then(counted);
+    match counts {
+        None => Some(
+            "`just live` passed, but no case ran: its log has no summary from `cargo nextest`"
+                .to_string(),
+        ),
+        Some((0, _)) => {
+            Some("`just live` passed, but no case ran: `cargo nextest` ran 0 tests".to_string())
+        }
+        Some((run, 0)) => Some(format!(
+            "`just live` passed, but no case passed: `cargo nextest` ran {run} tests and passed \
+             none"
+        )),
+        Some(_) => None,
+    }
+}
+
 /// How many cases did not pass, from what follows `Summary [` in
 /// `cargo nextest`'s last line: `   2.0s] 11 tests run: 9 passed, …`.
 pub fn not_passed_in(counts: &str) -> Option<usize> {
+    let (run, passed) = counted(counts)?;
+    run.checked_sub(passed)
+}
+
+/// How many cases ran and how many passed, from what follows `Summary [`
+/// in `cargo nextest`'s last line: `   2.0s] 11 tests run: 9 passed, …`.
+fn counted(counts: &str) -> Option<(usize, usize)> {
     let (_, counts) = counts.split_once("] ")?;
     let (run, rest) = counts.split_once(' ')?;
     let (_, rest) = rest.split_once(": ")?;
     let (passed, _) = rest.split_once(" passed")?;
-    let run: usize = run.parse().ok()?;
-    run.checked_sub(passed.parse().ok()?)
+    Some((run.parse().ok()?, passed.parse().ok()?))
 }

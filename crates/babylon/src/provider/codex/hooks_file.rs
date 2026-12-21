@@ -51,7 +51,7 @@ pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook codex";
 
 /// Babylon's managed hook entries in Codex's hooks file: one for each row
 /// of its hook table. No release wrote them under another command.
-pub(super) const ENTRIES: Entries = Entries {
+pub(in crate::provider) const ENTRIES: Entries = Entries {
     hooks: HOOKS,
     owned: Owned {
         command: MANAGED_COMMAND,

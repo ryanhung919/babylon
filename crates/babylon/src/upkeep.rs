@@ -33,7 +33,7 @@ use crate::checkout;
 use crate::files::{self, Lock};
 use crate::health;
 use crate::provider::Provider;
-use log::{summary, unreachable};
+use log::{no_case_ran, summary, unreachable};
 use process::{Ended, Limit, run_within};
 use record::{Build, HooksAnswer, HooksAsked, Pair, Suite, Verdict};
 
@@ -53,6 +53,25 @@ const FIXED_FOLDERS: &[&str] = &[
     "/usr/sbin",
     "/sbin",
 ];
+
+/// The variable that, in a debug build only, names the folders upkeep
+/// searches in place of [`FIXED_FOLDERS`], as a `PATH` does: the binary's
+/// tests set it, so that what the machine running them has in Homebrew's
+/// folders (a `codex`, a `claude`) never reaches them. A release build,
+/// which `just install` makes, does not read it.
+#[cfg(debug_assertions)]
+const FIXED_FOLDERS_IN_TESTS: &str = "BABYLON_TEST_FIXED_FOLDERS";
+
+/// The folders upkeep searches besides `~/.local/bin`, `~/.cargo/bin` and
+/// `PATH`: [`FIXED_FOLDERS`], or in a debug build the ones
+/// [`FIXED_FOLDERS_IN_TESTS`] names.
+fn fixed_folders() -> Vec<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(named) = std::env::var_os(FIXED_FOLDERS_IN_TESTS) {
+        return std::env::split_paths(&named).collect();
+    }
+    FIXED_FOLDERS.iter().map(PathBuf::from).collect()
+}
 
 /// How long the suite may run before upkeep stops it and records a
 /// failure. A full run takes a few minutes.
@@ -479,7 +498,9 @@ struct Ran {
 /// Runs `just live <provider>` in the export, its output in the
 /// provider's log, on the pair's version, for at most `times.limit` a run.
 /// When it fails, waits `times.pause` and runs it once more in the same
-/// export; only a second failure is a failure. A run in which every case
+/// export; only a second failure is a failure. A run that exits 0 but ran
+/// or passed no case, by `cargo nextest`'s summary, is a failure that is
+/// not run again: a recipe that skipped every case skips them again. A run in which every case
 /// that did not pass got no answer is unreachable, and is not run again: a
 /// minute's wait signs no one in. A second attempt that got no answer,
 /// after a first that failed for a reason of its own, is that first
@@ -508,13 +529,8 @@ fn run_suite(
         retried_log: None,
     };
     let Some(just) = health::find_program(folders, "just") else {
-        let summary = format!(
-            "`just` was not found in {}, so the live suite could not start",
-            joined(folders)
-        );
-        let _ = fs::write(&log, format!("{summary}\n"));
         return Ok(Ran {
-            suite: failed(summary),
+            suite: failed(no_just(&log, folders)),
             attempts: 0,
             unreached: None,
         });
@@ -527,15 +543,18 @@ fn run_suite(
         let from = fs::metadata(&log).map_or(0, |meta| meta.len());
         let started = Instant::now();
         let suite = match run_live(&just, layout, folders, provider, pair, times.limit) {
-            Ok(Ended::Exited(status)) if status.success() => Suite {
-                result: Verdict::Passed,
-                summary: None,
-                log: None,
-                retried_log: first_failure
-                    .as_ref()
-                    .and_then(|_| keep_retried_log(layout, provider)),
-                first_failure,
-                ..failed(String::new())
+            Ok(Ended::Exited(status)) if status.success() => match no_case_ran(&log, from) {
+                Some(why) => failed(why),
+                None => Suite {
+                    result: Verdict::Passed,
+                    summary: None,
+                    log: None,
+                    retried_log: first_failure
+                        .as_ref()
+                        .and_then(|_| keep_retried_log(layout, provider)),
+                    first_failure,
+                    ..failed(String::new())
+                },
             },
             Ok(Ended::Exited(_)) if let Some(reason) = unreachable(&log, from) => {
                 if let Some(first) = first_failure {
@@ -595,6 +614,17 @@ fn run_suite(
             unreached,
         });
     }
+}
+
+/// Why the live suite could not start when `just` is not in `folders`,
+/// written to the log as well.
+fn no_just(log: &Path, folders: &[PathBuf]) -> String {
+    let summary = format!(
+        "`just` was not found in {}, so the live suite could not start",
+        joined(folders)
+    );
+    let _ = fs::write(log, format!("{summary}\n"));
+    summary
 }
 
 /// Copies `provider`'s log to [`Layout::retried_log`] after a pass on the
@@ -726,7 +756,7 @@ fn export(layout: &Layout, folders: &[PathBuf], observed: &Observed) -> Result<(
 /// The folders upkeep looks for programs in, and gives the suite as its
 /// `PATH`: `~/.local/bin` first, where Claude Code's installer puts the
 /// `claude` whose version upkeep read; then `~/.cargo/bin` and
-/// [`FIXED_FOLDERS`]; then the `PATH` upkeep was started with. Each once,
+/// [`fixed_folders`]; then the `PATH` upkeep was started with. Each once,
 /// in that order. A launchd job's `PATH` holds only the system folders.
 fn program_folders(home: &Path) -> Vec<PathBuf> {
     let mut folders = Vec::new();
@@ -735,7 +765,7 @@ fn program_folders(home: &Path) -> Vec<PathBuf> {
         .unwrap_or_default();
     let all = [home.join(".local/bin"), home.join(".cargo/bin")]
         .into_iter()
-        .chain(FIXED_FOLDERS.iter().map(PathBuf::from))
+        .chain(fixed_folders())
         .chain(inherited);
     for folder in all {
         if !folders.contains(&folder) {

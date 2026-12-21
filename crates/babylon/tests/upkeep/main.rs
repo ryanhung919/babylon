@@ -14,7 +14,10 @@
 //! system folders on `PATH`, as a launchd job does, and finds `just` in
 //! `~/.local/bin`.
 
+#[path = "../support/mod.rs"]
 mod support;
+
+mod checks;
 
 use std::fs;
 use std::path::PathBuf;
@@ -37,6 +40,12 @@ const OTHER_INSTALLATION: &str = "0.1.1-00000000000000cd.00000000000000b2";
 /// The `PATH` a launchd job starts with.
 const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/// The variable that names, to a debug build of upkeep, the folders it
+/// searches besides `PATH` in place of Homebrew's and the system's. The
+/// tests name only the system's, so a `codex` or `claude` the machine has
+/// in Homebrew's folders never takes part in them.
+const FIXED_FOLDERS_IN_TESTS: &str = "BABYLON_TEST_FIXED_FOLDERS";
+
 /// The stand-in `live` recipe. It appends the provider it was given to
 /// `~/live-provider`, the stamp file of the folder it runs in to
 /// `~/live-runs` and the commit git sees there to `~/live-commits`, writes
@@ -45,7 +54,8 @@ const SYSTEM_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 /// its version is, then waits while `~/live-holds` exists. Where
 /// `~/live-unreachable-<provider>` exists, it ends as `cargo nextest` does
 /// when the one case it ran got no answer, with the reason the file
-/// holds; otherwise it passes.
+/// holds; otherwise it passes, ending as `cargo nextest` does when its one
+/// case passed.
 const JUSTFILE: &str = "live provider=\"\":\n    printf '%s\\n' '{{ provider }}' >> \"$HOME/live-provider\"\n    \
                         cat stamp.txt >> \"$HOME/live-runs\"\n    \
                         git rev-parse HEAD >> \"$HOME/live-commits\"\n    \
@@ -56,7 +66,8 @@ const JUSTFILE: &str = "live provider=\"\":\n    printf '%s\\n' '{{ provider }}'
                         while [ -e \"$HOME/live-holds\" ]; do sleep 0.05; done\n    \
                         if [ -e \"$HOME/live-unreachable-{{ provider }}\" ]; then \
                         echo \"UNREACHABLE lifecycle: $(cat \"$HOME/live-unreachable-{{ provider }}\")\"; \
-                        echo 'Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped'; exit 1; fi\n";
+                        echo 'Summary [   1.0s] 1 test run: 0 passed, 1 failed, 0 skipped'; exit 1; fi\n    \
+                        echo 'Summary [   1.0s] 1 test run: 1 passed, 0 skipped'\n";
 
 /// When every commit of the stand-in checkout was made, long before any
 /// test runs: an export that kept commit times would show it.
@@ -196,18 +207,21 @@ impl Machine {
         assert!(status.success());
     }
 
-    /// Runs upkeep with only the system folders on `PATH`.
+    /// Runs upkeep with only the system folders on `PATH`, and as the
+    /// folders it searches besides `PATH`.
     fn upkeep(&self, args: &[&str]) -> Outcome {
-        self.upkeep_with_path(SYSTEM_PATH, args)
+        self.upkeep_command(args).run_within(DEADLINE)
     }
 
-    fn upkeep_with_path(&self, path: &str, args: &[&str]) -> Outcome {
+    /// Upkeep with `args`, ready to run, with only the system folders on
+    /// `PATH` and as the folders it searches besides `PATH`.
+    fn upkeep_command(&self, args: &[&str]) -> support::Run {
         let mut all = vec!["upkeep"];
         all.extend_from_slice(args);
         self.home
             .babylon(all)
-            .env("PATH", path)
-            .run_within(DEADLINE)
+            .env("PATH", SYSTEM_PATH)
+            .env(FIXED_FOLDERS_IN_TESTS, SYSTEM_PATH)
     }
 
     /// The stamps the `live` recipe left, one for each run.
@@ -334,6 +348,15 @@ fn modified(path: &std::path::Path) -> u64 {
         .duration_since(UNIX_EPOCH)
         .expect("after 1970")
         .as_secs()
+}
+
+/// Writes an upkeep record by hand: one result for the pair of the
+/// installed release and Claude Code 2.1.353.
+fn result(machine: &Machine, fields: &str) {
+    machine.home.write(
+        RECORD,
+        &format!("[suites.claude]\nrelease = \"{RELEASE}\"\nversion = \"2.1.353\"\n{fields}"),
+    );
 }
 
 #[track_caller]
@@ -627,6 +650,33 @@ fn a_provider_whose_program_is_missing_is_named_and_the_others_still_run() {
 }
 
 #[test]
+fn a_provider_s_program_in_a_folder_searched_besides_path_is_found_and_run() {
+    let machine = Machine::new();
+    machine.codex("0.179.0");
+    // Codex's launcher is not in `~/.local/bin` but in a folder upkeep
+    // searches besides `PATH`, as Homebrew's is.
+    let fixed = machine.home.join("fixed/bin");
+    fs::create_dir_all(&fixed).expect("the fixed folder");
+    fs::rename(machine.home.join(".local/bin/codex"), fixed.join("codex"))
+        .expect("move the launcher");
+
+    let out = machine
+        .upkeep_command(&[])
+        .env(
+            FIXED_FOLDERS_IN_TESTS,
+            format!("{}:{SYSTEM_PATH}", fixed.display()),
+        )
+        .run_within(DEADLINE);
+
+    assert_succeeds(
+        &out,
+        &format!("then the live suite passed on Codex 0.179.0 with release {RELEASE}"),
+    );
+    assert_eq!(machine.lines("live-provider"), ["claude", "codex"]);
+    assert_eq!(machine.lines("live-codex"), ["codex-cli 0.179.0"]);
+}
+
+#[test]
 fn a_record_from_before_results_per_provider_is_no_result_so_the_suite_runs() {
     let machine = Machine::new();
     machine.home.write(
@@ -752,7 +802,15 @@ fn the_suite_gets_a_path_of_its_own_and_the_claude_code_version_upkeep_read() {
     let elsewhere = machine.home.join("elsewhere");
     let inherited = format!("{SYSTEM_PATH}:{}", elsewhere.display());
 
-    assert_succeeds(&machine.upkeep_with_path(&inherited, &[]), "passed");
+    // With the folders upkeep searches in production: Claude Code's
+    // program is in `~/.local/bin`, first, and Codex is not installed, so
+    // nothing in them takes part.
+    let out = machine
+        .home
+        .babylon(["upkeep"])
+        .env("PATH", &inherited)
+        .run_within(DEADLINE);
+    assert_succeeds(&out, "passed");
 
     let home = machine.home.path().display();
     assert_eq!(
@@ -792,7 +850,7 @@ fn a_new_claude_code_version_or_a_new_release_makes_the_next_run_start_the_suite
 fn a_second_upkeep_while_one_runs_exits_at_once_without_running_the_suite() {
     let machine = Machine::new();
     machine.home.write("live-holds", "");
-    let first = machine.home.babylon(["upkeep"]).env("PATH", SYSTEM_PATH);
+    let first = machine.upkeep_command(&[]);
     let first = thread::spawn(move || first.run_within(DEADLINE));
     let started = Instant::now();
     while machine.runs().is_empty() {
@@ -853,158 +911,6 @@ fn a_commit_outside_the_build_inputs_leaves_installed_build_passing_and_one_insi
             &machine.installed[..7]
         )
     );
-}
-
-/// Writes an upkeep record by hand: one result for the pair of the
-/// installed release and Claude Code 2.1.353.
-fn result(machine: &Machine, fields: &str) {
-    machine.home.write(
-        RECORD,
-        &format!("[suites.claude]\nrelease = \"{RELEASE}\"\nversion = \"2.1.353\"\n{fields}"),
-    );
-}
-
-#[test]
-fn session_start_names_a_failed_pair_and_one_left_unverified_for_an_hour() {
-    let machine = Machine::new();
-    let log = machine
-        .home
-        .join(".local/state/babylon/upkeep/live-claude.log");
-
-    // A failed pair.
-    result(
-        &machine,
-        &format!(
-            "result = \"failed\"\nfinished_at = 1\nsummary = \"case tilde failed\"\n\
-             log = \"{}\"\n",
-            log.display()
-        ),
-    );
-    assert_eq!(
-        machine.notice().expect("a notice"),
-        format!(
-            "Babylon is unhealthy (claude-code-version): the live suite failed on Claude Code \
-             2.1.353 with release {RELEASE}: case tilde failed. `~/.local/bin/babylon doctor` \
-             says what is wrong and what fixes it."
-        )
-    );
-
-    // A passed pair.
-    result(&machine, "result = \"passed\"\nfinished_at = 1\n");
-    assert_eq!(machine.notice(), None);
-
-    // A pair with no result, Claude Code and Babylon installed just now.
-    fs::remove_file(machine.home.join(RECORD)).expect("remove the record");
-    assert_eq!(machine.notice(), None);
-
-    // Claude Code changed long ago, Babylon was installed just now: the
-    // pair is new, and upkeep has an hour to verify it.
-    machine.changed("claude", "202001010000");
-    assert_eq!(machine.notice(), None);
-
-    // Both long ago.
-    machine.changed("babylon", "202001010000");
-    assert_eq!(
-        machine.notice().expect("a notice"),
-        format!(
-            "Babylon is unhealthy (claude-code-version): Babylon has not been verified against \
-             Claude Code 2.1.353 with release {RELEASE}. `~/.local/bin/babylon doctor` says what \
-             is wrong and what fixes it."
-        )
-    );
-    // The result of another pair is no result for this one.
-    machine.home.write(
-        RECORD,
-        &format!(
-            "[suites.claude]\nrelease = \"{RELEASE}\"\nversion = \"2.1.352\"\n\
-             result = \"passed\"\nfinished_at = 1\n"
-        ),
-    );
-    assert!(machine.notice().is_some());
-}
-
-/// What the `codex-version` check says, from `doctor --json`: its first
-/// problem, `None` when it passed. With the installer's `current` symlink
-/// in place it reads the version there, as at session start, and starts
-/// no program.
-fn codex_version(machine: &Machine) -> Option<String> {
-    let out = machine
-        .home
-        .babylon(["doctor", "--json"])
-        .env("PATH", machine.home.join("stubs"))
-        .run_within(DEADLINE);
-    let json: Value = serde_json::from_str(&out.stdout).expect("JSON");
-    let check = json["checks"]
-        .as_array()
-        .and_then(|checks| checks.iter().find(|check| check["name"] == "codex-version"))
-        .cloned()
-        .expect("the codex-version check");
-    check["problems"][0]["problem"].as_str().map(str::to_string)
-}
-
-#[test]
-fn codex_version_names_a_codex_pair_left_unverified_for_an_hour_and_one_that_failed() {
-    let machine = Machine::new();
-    machine.codex("0.179.0");
-    result(&machine, "result = \"passed\"\nfinished_at = 1\n");
-
-    // Codex updated just now: an hour for upkeep.
-    assert_eq!(codex_version(&machine), None);
-
-    // Codex and Babylon both changed long ago, Claude Code's pair passed.
-    let status = Command::new("/usr/bin/touch")
-        .args(["-h", "-t", "202001010000"])
-        .arg(machine.home.join(".codex/packages/standalone/current"))
-        .status()
-        .expect("touch runs");
-    assert!(status.success());
-    machine.changed("babylon", "202001010000");
-    assert_eq!(
-        codex_version(&machine),
-        Some(format!(
-            "Babylon has not been verified against Codex 0.179.0 with release {RELEASE}"
-        ))
-    );
-
-    // Codex's own result, read from its own table.
-    machine.home.write(
-        RECORD,
-        &format!(
-            "[suites.claude]\nrelease = \"{RELEASE}\"\nversion = \"2.1.353\"\n\
-             result = \"passed\"\nfinished_at = 1\n\n\
-             [suites.codex]\nrelease = \"{RELEASE}\"\nversion = \"0.179.0\"\n\
-             result = \"failed\"\nfinished_at = 1\nsummary = \"case codex-crash failed\"\n"
-        ),
-    );
-    assert_eq!(
-        codex_version(&machine),
-        Some(format!(
-            "the live suite failed on Codex 0.179.0 with release {RELEASE}: case codex-crash \
-             failed"
-        ))
-    );
-
-    // Not installed: nothing to verify.
-    fs::remove_dir_all(machine.home.join(".codex")).expect("remove Codex");
-    assert_eq!(codex_version(&machine), None);
-}
-
-#[test]
-fn session_start_starts_no_claude_when_the_version_cannot_be_read_from_the_symlink() {
-    let machine = Machine::new();
-    fs::remove_file(machine.home.join(".local/bin/claude")).expect("remove the symlink");
-    let marker = machine.home.join("claude-ran");
-    machine.home.write(
-        "stubs/claude",
-        &format!(
-            "#!/bin/sh\ntouch '{}'\necho '2.1.353 (Claude Code)'\n",
-            marker.display()
-        ),
-    );
-    machine.home.set_mode("stubs/claude", 0o755);
-
-    assert_eq!(machine.notice(), None);
-    assert!(!marker.exists());
 }
 
 #[test]
