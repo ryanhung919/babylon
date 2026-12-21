@@ -1,14 +1,13 @@
-//! `babylon why <path>`: the root instruction chain each installed provider
+//! `babylon why <path>`: the instruction chain each installed provider
 //! would load (ADR 0006, 0007, 0022), from fixture repositories laid out for
-//! each discovery case.
+//! each discovery case: nested files, rules, each provider's exclusions,
+//! configuration and size budget, and imports that are not delivered.
 //!
 //! Every expected hash was computed outside Babylon, with Python's `xxhash`
 //! package: `xxh3_128_hexdigest` over the file's bytes, followed for each
-//! import by a zero byte, the import's path from the worktree's top folder,
-//! a zero byte, its length in eight little-endian bytes and its bytes.
-//!
-//! Codex's fallback names (`project_doc_fallback_filenames`) come from its
-//! configuration, which #26 reads; that fixture is #26's.
+//! import it delivers by a zero byte, the import's path from the worktree's
+//! top folder, a zero byte, its length in eight little-endian bytes and its
+//! bytes.
 
 mod support;
 
@@ -484,5 +483,493 @@ fn a_linked_worktree_gives_its_own_files_and_the_repository_is_the_common_direct
              claude chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
              codex chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n"
         ),
+    );
+}
+
+/// Writes the user's Codex configuration, `~/.codex/config.toml`, which
+/// also makes Codex installed.
+fn codex_config(home: &Home, toml: &str) {
+    home.write(".codex/config.toml", toml);
+}
+
+#[test]
+fn nested_instruction_files_follow_from_the_top_down_to_the_target_and_no_sibling() {
+    let (home, checkout) = babylon_home();
+    install_codex(&home);
+    project(&home, "nested");
+    home.write("Projects/nested/CLAUDE.md", "Top Claude rules.\n");
+    home.write("Projects/nested/AGENTS.md", "Top agent rules.\n");
+    home.write("Projects/nested/sub/CLAUDE.md", "Sub Claude rules.\n");
+    home.write("Projects/nested/sub/AGENTS.md", "Sub agent rules.\n");
+    home.write(
+        "Projects/nested/sub/deep/CLAUDE.local.md",
+        "Deep local rules.\n",
+    );
+    home.write("Projects/nested/other/CLAUDE.md", "Sibling rules.\n");
+    home.write("Projects/nested/other/AGENTS.md", "Sibling rules.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/nested/sub/deep"));
+
+    // A `CLAUDE.md` in the chain keeps every `AGENTS.md` out of Claude
+    // Code's.
+    assert_prints(
+        &out,
+        &format!(
+            "path: {h}/Projects/nested/sub/deep\n\
+             project: nested\n\
+             worktree: {h}/Projects/nested\n\
+             worktree kind: main checkout\n\
+             repository: {h}/Projects/nested/.git\n\
+             greenfield directory: none\n\
+             claude chain:\n\
+             \x20 1. 44696d86bdde8bb795e49006a7d746b9  CLAUDE.md\n\
+             \x20 2. a5a6446a7fbe5c3d62b1e1ec4c10c55c  sub/CLAUDE.md\n\
+             \x20 3. cc7d0306349d5d8a045956410a9c9e0e  sub/deep/CLAUDE.local.md\n\
+             codex chain:\n\
+             \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
+             \x20 2. 78901a3de268ee0d4eac1001ed7f778f  sub/AGENTS.md\n"
+        ),
+    );
+}
+
+/// The lines before the chains for `<path>` in `~/Projects/<name>`, the
+/// main checkout.
+fn in_main_checkout(h: &str, name: &str, path: &str) -> String {
+    format!(
+        "path: {h}/Projects/{name}/{path}\n\
+         project: {name}\n\
+         worktree: {h}/Projects/{name}\n\
+         worktree kind: main checkout\n\
+         repository: {h}/Projects/{name}/.git\n\
+         greenfield directory: none\n"
+    )
+}
+
+#[test]
+fn an_unscoped_rule_always_applies_and_a_path_scoped_one_only_to_its_paths() {
+    let (home, checkout) = babylon_home();
+    install_codex(&home);
+    project(&home, "rules");
+    home.write("Projects/rules/CLAUDE.md", "Project rules.\n");
+    home.write(
+        "Projects/rules/.claude/rules/general.md",
+        "Always tidy up.\n",
+    );
+    home.write(
+        "Projects/rules/.claude/rules/rust.md",
+        "---\npaths:\n  - \"src/**/*.rs\"\n---\nUse rustfmt.\n",
+    );
+    home.write("Projects/rules/src/main.rs", "fn main() {}\n");
+    home.write("Projects/rules/docs/guide.md", "Guide.\n");
+    let h = home.path().display().to_string();
+
+    let source = why(&home, &checkout, &format!("{h}/Projects/rules/src/main.rs"));
+    let guide = why(
+        &home,
+        &checkout,
+        &format!("{h}/Projects/rules/docs/guide.md"),
+    );
+
+    // A directory's rules come after its instruction files. Codex has no
+    // rules.
+    assert_prints(
+        &source,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 0f0879e2889c1629cc17ed74ee40a92d  CLAUDE.md\n\
+             \x20 2. 3c6add44915ce0d7084cf93de2c665ac  .claude/rules/general.md\n\
+             \x20 3. f3d106be84e41cc029d826fd8b68d9a6  .claude/rules/rust.md\n\
+             codex chain: none\n",
+            in_main_checkout(&h, "rules", "src/main.rs")
+        ),
+    );
+    assert_prints(
+        &guide,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 0f0879e2889c1629cc17ed74ee40a92d  CLAUDE.md\n\
+             \x20 2. 3c6add44915ce0d7084cf93de2c665ac  .claude/rules/general.md\n\
+             codex chain: none\n",
+            in_main_checkout(&h, "rules", "docs/guide.md")
+        ),
+    );
+}
+
+#[test]
+fn claude_md_excludes_from_the_user_project_local_and_managed_settings_all_count() {
+    let (home, checkout) = babylon_home();
+    project(&home, "excludes");
+    home.write("Projects/excludes/CLAUDE.md", "Top rules.\n");
+    home.write("Projects/excludes/a/CLAUDE.md", "A rules.\n");
+    home.write("Projects/excludes/a/b/CLAUDE.md", "B rules.\n");
+    home.write("Projects/excludes/a/b/c/CLAUDE.md", "C rules.\n");
+    home.write("Projects/excludes/a/b/c/d/CLAUDE.md", "D rules.\n");
+    home.write("Projects/excludes/a/b/c/d/e/CLAUDE.md", "E rules.\n");
+    home.claude_settings(r#"{"claudeMdExcludes": ["**/a/CLAUDE.md"]}"#);
+    home.write(
+        "Projects/excludes/.claude/settings.json",
+        r#"{"claudeMdExcludes": ["**/b/CLAUDE.md"]}"#,
+    );
+    home.write(
+        "Projects/excludes/.claude/settings.local.json",
+        r#"{"claudeMdExcludes": ["**/c/CLAUDE.md"]}"#,
+    );
+    home.claude_managed_settings(r#"{"claudeMdExcludes": ["**/d/CLAUDE.md"]}"#);
+    let h = home.path().display().to_string();
+
+    let out = why(
+        &home,
+        &checkout,
+        &format!("{h}/Projects/excludes/a/b/c/d/e"),
+    );
+
+    // The arrays of every layer merge.
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 810d81645c67008f84c0ddceffcb7556  CLAUDE.md\n\
+             \x20 2. 88a93b2aa55305eba67016952427bbe6  a/b/c/d/e/CLAUDE.md\n",
+            in_main_checkout(&h, "excludes", "a/b/c/d/e")
+        ),
+    );
+}
+
+#[test]
+fn codex_takes_a_configured_fallback_name_where_no_agents_md_is() {
+    let (home, checkout) = babylon_home();
+    codex_config(&home, "project_doc_fallback_filenames = [\"TEAM.md\"]\n");
+    project(&home, "fallback");
+    home.write("Projects/fallback/TEAM.md", "Team rules.\n");
+    home.write("Projects/fallback/sub/AGENTS.md", "Sub agent rules.\n");
+    home.write("Projects/fallback/sub/TEAM.md", "Sub team rules.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/fallback/sub"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 78901a3de268ee0d4eac1001ed7f778f  sub/AGENTS.md\n\
+             codex chain:\n\
+             \x20 1. 693ee0c4462305f7247bd634a7c0d9f9  TEAM.md\n\
+             \x20 2. 78901a3de268ee0d4eac1001ed7f778f  sub/AGENTS.md\n",
+            in_main_checkout(&h, "fallback", "sub")
+        ),
+    );
+}
+
+#[test]
+fn codex_takes_a_nested_agents_override_md_in_place_of_the_agents_md_beside_it() {
+    let (home, checkout) = babylon_home();
+    install_codex(&home);
+    project(&home, "override");
+    home.write("Projects/override/AGENTS.md", "Top agent rules.\n");
+    home.write("Projects/override/sub/AGENTS.md", "Sub agent rules.\n");
+    home.write(
+        "Projects/override/sub/AGENTS.override.md",
+        "Sub override.\n",
+    );
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/override/sub"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
+             \x20 2. 78901a3de268ee0d4eac1001ed7f778f  sub/AGENTS.md\n\
+             codex chain:\n\
+             \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
+             \x20 2. 2fa9f787a5403afbacb9b8259caf0ad0  sub/AGENTS.override.md\n",
+            in_main_checkout(&h, "override", "sub")
+        ),
+    );
+}
+
+#[test]
+fn a_root_marker_from_the_system_configuration_moves_codexs_top_and_a_projects_cannot() {
+    let (home, checkout) = babylon_home();
+    let h = home.path().display().to_string();
+    home.codex_system_config("project_root_markers = [\".codex-root\"]\n");
+    codex_config(
+        &home,
+        &format!("[projects.\"{h}/Projects/marker/pkg/src\"]\ntrust_level = \"trusted\"\n"),
+    );
+    project(&home, "marker");
+    home.write("Projects/marker/AGENTS.md", "Top agent rules.\n");
+    home.write("Projects/marker/pkg/.codex-root", "");
+    home.write("Projects/marker/pkg/AGENTS.md", "Package rules.\n");
+    // A trusted project's own layer may not set the markers.
+    home.write(
+        "Projects/marker/pkg/.codex/config.toml",
+        "project_root_markers = [\".git\"]\n",
+    );
+    home.folder("Projects/marker/pkg/src");
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/marker/pkg/src"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
+             \x20 2. 7af5aafee55cf8e809c69b71b14d62f7  pkg/AGENTS.md\n\
+             codex chain:\n\
+             \x20 1. 7af5aafee55cf8e809c69b71b14d62f7  pkg/AGENTS.md\n",
+            in_main_checkout(&h, "marker", "pkg/src")
+        ),
+    );
+}
+
+#[test]
+fn an_untrusted_codex_project_has_no_codex_chain() {
+    let (home, checkout) = babylon_home();
+    let h = home.path().display().to_string();
+    codex_config(
+        &home,
+        &format!("[projects.\"{h}/Projects/untrusted\"]\ntrust_level = \"untrusted\"\n"),
+    );
+    project(&home, "untrusted");
+    home.write("Projects/untrusted/AGENTS.md", "Top agent rules.\n");
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/untrusted"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
+             codex chain: none\n",
+            main_checkout(&h, "untrusted")
+        ),
+    );
+}
+
+#[test]
+fn a_codex_budget_of_zero_bytes_turns_codexs_chain_off() {
+    let (home, checkout) = babylon_home();
+    codex_config(&home, "project_doc_max_bytes = 0\n");
+    project(&home, "no-budget");
+    home.write("Projects/no-budget/AGENTS.md", "Top agent rules.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/no-budget"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
+             codex chain: none\n",
+            main_checkout(&h, "no-budget")
+        ),
+    );
+}
+
+#[test]
+fn codexs_shared_budget_cuts_the_file_that_crosses_it_and_skips_the_deeper_ones() {
+    let (home, checkout) = babylon_home();
+    // Twenty bytes for the top file leave ten for the next.
+    codex_config(&home, "project_doc_max_bytes = 30\n");
+    project(&home, "budget");
+    home.write("Projects/budget/AGENTS.md", "Top rules, 20 bytes\n");
+    home.write("Projects/budget/sub/AGENTS.md", "Sub rules, 20 bytes\n");
+    home.write(
+        "Projects/budget/sub/deep/AGENTS.md",
+        "Deep rules, 21 bytes\n",
+    );
+    let h = home.path().display().to_string();
+    let target = format!("{h}/Projects/budget/sub/deep");
+
+    let text = why(&home, &checkout, &target);
+    let json = home
+        .babylon(["why", &target, "--json"])
+        .dev_override(&checkout)
+        .run();
+
+    assert_prints(
+        &text,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. d1f0c4672a3716a0fcff46f07d477944  AGENTS.md\n\
+             \x20 2. 31429bc346c786124abce66345bcb559  sub/AGENTS.md\n\
+             \x20 3. 2621b1975c4889c34d0daf7aa42b8f34  sub/deep/AGENTS.md\n\
+             codex chain:\n\
+             \x20 1. d1f0c4672a3716a0fcff46f07d477944  AGENTS.md\n\
+             \x20 2. 31429bc346c786124abce66345bcb559  sub/AGENTS.md  (the provider cuts it short)\n\
+             \x20 3. 2621b1975c4889c34d0daf7aa42b8f34  sub/deep/AGENTS.md  (the provider skips it)\n",
+            in_main_checkout(&h, "budget", "sub/deep")
+        ),
+    );
+    assert_eq!(json.stderr, "");
+    let answer: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+    assert_eq!(
+        answer["project"]["chains"]["codex"],
+        serde_json::json!([
+            {"path": "AGENTS.md", "hash": "d1f0c4672a3716a0fcff46f07d477944",
+             "native": "whole", "not_delivered": []},
+            {"path": "sub/AGENTS.md", "hash": "31429bc346c786124abce66345bcb559",
+             "native": "cut", "not_delivered": []},
+            {"path": "sub/deep/AGENTS.md", "hash": "2621b1975c4889c34d0daf7aa42b8f34",
+             "native": "skipped", "not_delivered": []},
+        ])
+    );
+}
+
+#[test]
+fn a_selected_codex_profile_overrides_the_user_layers_names_markers_and_budget() {
+    let (home, checkout) = babylon_home();
+    // Without the profile, the budget of zero turns the chain off.
+    codex_config(
+        &home,
+        "profile = \"team\"\n\
+         project_doc_fallback_filenames = [\"OTHER.md\"]\n\
+         project_doc_max_bytes = 0\n\
+         \n\
+         [profiles.team]\n\
+         project_doc_fallback_filenames = [\"TEAM.md\"]\n\
+         project_root_markers = [\".team-root\"]\n\
+         project_doc_max_bytes = 8\n",
+    );
+    project(&home, "profile");
+    home.write("Projects/profile/OTHER.md", "Other rules.\n");
+    home.write("Projects/profile/TEAM.md", "Team rules.\n");
+    home.write("Projects/profile/sub/.team-root", "");
+    home.write("Projects/profile/sub/OTHER.md", "Sub other rules.\n");
+    home.write("Projects/profile/sub/TEAM.md", "Sub team rules.\n");
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/profile/sub"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain: none\n\
+             codex chain:\n\
+             \x20 1. 75d3d26782cd1d161c7180739c46db0c  sub/TEAM.md  (the provider cuts it short)\n",
+            in_main_checkout(&h, "profile", "sub")
+        ),
+    );
+}
+
+#[test]
+fn claude_code_skips_a_file_over_four_mebibytes_and_cuts_one_whose_import_is() {
+    let (home, checkout) = babylon_home();
+    let over = format!("{}\n", "x".repeat(4 * 1024 * 1024));
+    project(&home, "big");
+    home.write("Projects/big/CLAUDE.md", "Top rules.\n@notes.md\n");
+    home.write("Projects/big/notes.md", &over);
+    home.write("Projects/big/sub/CLAUDE.md", &over);
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/big/sub"));
+
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. aa2b07408f420a15857f4cb62a0447d2  CLAUDE.md  (the provider cuts it short)\n\
+             \x20 2. 633f716232007918ca50fd98f669d874  sub/CLAUDE.md  (the provider skips it)\n",
+            in_main_checkout(&h, "big", "sub")
+        ),
+    );
+}
+
+#[test]
+fn a_linked_worktree_walks_its_own_folders_and_codex_trusts_it_as_its_main_checkout() {
+    let (home, checkout) = babylon_home();
+    install_codex(&home);
+    let spiked = project(&home, "spiked");
+    home.worktree(&spiked, "scratch/spiked");
+    home.write("Projects/spiked/AGENTS.md", "Main checkout rules.\n");
+    home.write("scratch/spiked/AGENTS.md", "Spike rules.\n");
+    home.write("scratch/spiked/src/AGENTS.md", "Spike src rules.\n");
+    let h = home.path().display().to_string();
+    let target = format!("{h}/scratch/spiked/src");
+    let head = format!(
+        "path: {h}/scratch/spiked/src\n\
+         project: spiked\n\
+         worktree: {h}/scratch/spiked\n\
+         worktree kind: linked worktree\n\
+         repository: {h}/Projects/spiked/.git\n\
+         greenfield directory: none\n"
+    );
+
+    let trusted = why(&home, &checkout, &target);
+    codex_config(
+        &home,
+        &format!("[projects.\"{h}/Projects/spiked\"]\ntrust_level = \"untrusted\"\n"),
+    );
+    let untrusted = why(&home, &checkout, &target);
+
+    assert_prints(
+        &trusted,
+        &format!(
+            "{head}claude chain:\n\
+             \x20 1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
+             \x20 2. 4fde1947a95a97f850ec88da20ee7082  src/AGENTS.md\n\
+             codex chain:\n\
+             \x20 1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
+             \x20 2. 4fde1947a95a97f850ec88da20ee7082  src/AGENTS.md\n"
+        ),
+    );
+    // Codex reads a linked worktree's trust from its main checkout's entry.
+    assert_prints(
+        &untrusted,
+        &format!(
+            "{head}claude chain:\n\
+             \x20 1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
+             \x20 2. 4fde1947a95a97f850ec88da20ee7082  src/AGENTS.md\n\
+             codex chain: none\n"
+        ),
+    );
+}
+
+#[test]
+fn an_import_outside_the_worktree_and_a_missing_one_are_listed_as_not_delivered() {
+    let (home, checkout) = babylon_home();
+    project(&home, "unresolved");
+    home.write("Projects/outside.md", "Outside rules.\n");
+    home.write(
+        "Projects/unresolved/CLAUDE.md",
+        "Read these.\n@../outside.md\n@missing.md\n",
+    );
+    let h = home.path().display().to_string();
+    let target = format!("{h}/Projects/unresolved");
+
+    let text = why(&home, &checkout, &target);
+    let json = home
+        .babylon(["why", &target, "--json"])
+        .dev_override(&checkout)
+        .run();
+
+    // Neither import adds to the hash.
+    assert_prints(
+        &text,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 9f036359b3b80efed3435a07cab1f6cd  CLAUDE.md\n\
+             \x20   import not delivered: ../outside.md (outside the worktree)\n\
+             \x20   import not delivered: missing.md (not found)\n",
+            main_checkout(&h, "unresolved")
+        ),
+    );
+    assert_eq!(json.stderr, "");
+    let answer: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+    assert_eq!(
+        answer["project"]["chains"]["claude"],
+        serde_json::json!([{
+            "path": "CLAUDE.md",
+            "hash": "9f036359b3b80efed3435a07cab1f6cd",
+            "native": "whole",
+            "not_delivered": [
+                {"import": "../outside.md", "reason": "outside_worktree"},
+                {"import": "missing.md", "reason": "not_found"},
+            ],
+        }])
     );
 }
