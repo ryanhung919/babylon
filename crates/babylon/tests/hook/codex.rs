@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::support::{self, Home, Outcome};
 use super::{
     DEADLINE, assert_blocks, assert_same_answer, assert_silent, hook_writing_to, installed,
-    is_one_json_line, of_the_wrong_type, with, without,
+    is_one_json_line, of_the_wrong_type, with, with_a_repeated_identity, without,
 };
 
 /// Codex's recorded payloads, from `tests/fixtures/codex/`.
@@ -160,6 +160,32 @@ fn hook_codex_a_source_or_identity_of_the_wrong_type_changes_no_answer() {
                 &hook_codex(&home, payload.to_string()),
                 &format!("{case} in {dir}"),
             );
+        }
+    }
+}
+
+/// As on Claude Code: a `source`, `session_id` or `agent_id` sent twice is
+/// read as unknown, so a Codex session start still gets its notice, and a
+/// Codex tool call is decided on scope.
+#[test]
+fn hook_codex_a_repeated_source_or_identity_changes_no_answer() {
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let start =
+        serde_json::from_str::<Value>(&codex_fixture(&home, "session-start", &cwd)).expect("JSON");
+    let expected = hook_codex(&home, start.to_string());
+    assert_codex_notice(&expected, support::BROKEN_UNINSTALL);
+    for (case, payload) in with_a_repeated_identity(&start) {
+        assert_same_answer(&hook_codex(&home, payload), &expected, case);
+    }
+
+    let (home, _) = installed();
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let cwd = home.join(dir);
+        let bash = serde_json::from_str::<Value>(&codex_fixture(&home, "pre-tool-use-bash", &cwd))
+            .expect("JSON");
+        for (case, payload) in with_a_repeated_identity(&bash) {
+            assert_silent(&hook_codex(&home, payload), &format!("{case} in {dir}"));
         }
     }
 }

@@ -541,6 +541,61 @@ fn a_source_or_identity_of_the_wrong_type_changes_no_answer() {
     }
 }
 
+/// `payload`'s text with `key` sent twice, first as `first` and then as
+/// `second`, which a JSON value cannot hold.
+fn repeated(payload: &Value, key: &str, first: Value, second: Value) -> String {
+    let rest = without(payload, &[key]).to_string();
+    let rest = rest.strip_prefix('{').expect("a JSON object");
+    format!("{{\"{key}\":{first},\"{key}\":{second},{rest}")
+}
+
+/// `payload` with each field it is read as unknown in, until per-agent
+/// state needs it (#27), sent twice.
+fn with_a_repeated_identity(payload: &Value) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "two sources",
+            repeated(payload, "source", json!("startup"), json!("resume")),
+        ),
+        (
+            "two session_ids",
+            repeated(payload, "session_id", json!("a"), json!("b")),
+        ),
+        (
+            "two agent_ids",
+            repeated(payload, "agent_id", json!("a"), json!("b")),
+        ),
+    ]
+}
+
+/// A `source`, `session_id` or `agent_id` sent twice is read as unknown,
+/// as one of the wrong type is: a session start still gets its notice, and
+/// a tool call is decided on scope. A `cwd` sent twice is still a payload
+/// that cannot be read.
+#[test]
+fn a_repeated_source_or_identity_changes_no_answer() {
+    let home = Home::new();
+    let start = fixture_json(&home, "session-start", &home.folder("anywhere"));
+    let expected = hook(&home, start.to_string());
+    support::assert_broken_notice(&expected, support::BROKEN_UNINSTALL);
+    for (case, payload) in with_a_repeated_identity(&start) {
+        assert_same_answer(&hook(&home, payload), &expected, case);
+    }
+
+    let (home, _) = installed();
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let read = fixture_json(&home, "pre-tool-use-read", &home.join(dir));
+        for (case, payload) in with_a_repeated_identity(&read) {
+            assert_silent(&hook(&home, payload), &format!("{case} in {dir}"));
+        }
+        let cwd = json!(home.join(dir));
+        assert_blocks(
+            &hook(&home, repeated(&read, "cwd", cwd.clone(), cwd)),
+            &format!("two cwds in {dir}"),
+        );
+    }
+}
+
 #[test]
 fn an_unknown_event_exits_0_silently() {
     let (home, _) = installed();

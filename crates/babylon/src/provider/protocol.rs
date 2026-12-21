@@ -15,12 +15,13 @@
 //! response it writes. The two tables are separate, so an adapter can read
 //! an event it does not register (ADR 0022).
 
+use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Deserialize;
-use serde::de::DeserializeOwned;
+use serde::de::{DeserializeOwned, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::hook::HookKind;
@@ -83,7 +84,11 @@ pub enum Parsed {
 /// kept as the raw JSON text it was sent as (borrowed from the input, not
 /// copied), so that a field of the wrong type does not hide which event
 /// this is, and a large `tool_input` (a `Write` of a big file) is never
-/// copied. Other fields are skipped.
+/// copied. Other fields are skipped. A field named here and sent twice makes
+/// the payload malformed.
+///
+/// The identity fields are not named here: [`parse`] reads them into
+/// `identity` in a pass of their own.
 #[derive(Deserialize)]
 pub(super) struct Envelope<'a> {
     #[serde(borrow)]
@@ -91,15 +96,104 @@ pub(super) struct Envelope<'a> {
     #[serde(borrow)]
     cwd: Option<&'a RawValue>,
     #[serde(borrow)]
-    session_id: Option<&'a RawValue>,
-    #[serde(borrow)]
-    agent_id: Option<&'a RawValue>,
-    #[serde(borrow)]
-    pub(super) source: Option<&'a RawValue>,
-    #[serde(borrow)]
     pub(super) tool_name: Option<&'a RawValue>,
     #[serde(borrow)]
     pub(super) tool_input: Option<&'a RawValue>,
+    #[serde(skip)]
+    identity: Identity<'a>,
+}
+
+/// The fields read leniently until per-agent state needs them (#27):
+/// `session_id`, `agent_id` and `source`. Each is read on its own, and any
+/// error in it, a wrong type or the key sent twice, makes it unknown and
+/// never the payload malformed, so a hook answers as it did before they
+/// were read.
+#[derive(Default)]
+struct Identity<'a> {
+    session_id: Sent<'a>,
+    agent_id: Sent<'a>,
+    source: Sent<'a>,
+}
+
+impl<'a> Identity<'a> {
+    /// Reads the identity fields of `input`, a JSON object. Anything wrong
+    /// with the object leaves them all unknown.
+    fn read(input: &'a [u8]) -> Identity<'a> {
+        serde_json::from_slice(input).unwrap_or_default()
+    }
+}
+
+/// How often one field was sent, and its value if once.
+#[derive(Default)]
+enum Sent<'a> {
+    #[default]
+    Never,
+    Once(&'a RawValue),
+    More,
+}
+
+impl<'a> Sent<'a> {
+    /// The value, when the field was sent once.
+    fn once(&self) -> Option<&'a RawValue> {
+        match self {
+            Sent::Once(value) => Some(value),
+            Sent::Never | Sent::More => None,
+        }
+    }
+
+    /// Records one more sending of the field, with `value`.
+    fn add(&mut self, value: &'a RawValue) {
+        *self = match self {
+            Sent::Never => Sent::Once(value),
+            Sent::Once(_) | Sent::More => Sent::More,
+        };
+    }
+}
+
+/// The top-level keys [`Identity`] looks at; every other is skipped.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum IdentityKey {
+    SessionId,
+    AgentId,
+    Source,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for Identity<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(IdentityVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Reads [`Identity`] from a JSON object, unlike a derived reader
+/// tolerating a key sent twice.
+struct IdentityVisitor<'a>(std::marker::PhantomData<&'a ()>);
+
+impl<'de: 'a, 'a> Visitor<'de> for IdentityVisitor<'a> {
+    type Value = Identity<'a>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a hook payload, a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut found = Identity::default();
+        while let Some(key) = map.next_key::<IdentityKey>()? {
+            let sent = match key {
+                IdentityKey::SessionId => &mut found.session_id,
+                IdentityKey::AgentId => &mut found.agent_id,
+                IdentityKey::Source => &mut found.source,
+                IdentityKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                    continue;
+                }
+            };
+            sent.add(map.next_value()?);
+        }
+        Ok(found)
+    }
 }
 
 /// Reads a hook payload, the complete standard input the provider gave the
@@ -115,7 +209,7 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
             problem: "it is not a JSON object".to_string(),
         };
     }
-    let envelope: Envelope = match serde_json::from_slice(input) {
+    let mut envelope: Envelope = match serde_json::from_slice(input) {
         Ok(envelope) => envelope,
         Err(error) => {
             return Parsed::Malformed {
@@ -124,6 +218,7 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
             };
         }
     };
+    envelope.identity = Identity::read(input);
     let name: String = match field(envelope.hook_event_name, "hook_event_name") {
         Ok(name) => name,
         Err(problem) => {
@@ -159,8 +254,8 @@ fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Res
         // on them yet, so a hook answers as it did before they were read.
         // #27 makes the identity fields required, and from then a tool call
         // without them fails closed (ADR 0022).
-        session: lenient_field(envelope.session_id),
-        agent: lenient_field(envelope.agent_id),
+        session: lenient_field(envelope.identity.session_id.once()),
+        agent: lenient_field(envelope.identity.agent_id.once()),
     };
     let kind = (reading.read)(envelope)?;
     Ok(Event { agent, cwd, kind })
@@ -168,10 +263,10 @@ fn event(reading: &Reading, namespace: &'static str, envelope: &Envelope) -> Res
 
 /// Reads a session start: how it started, from `source`, which both
 /// providers spell the same way. A missing source, one of the wrong type,
-/// or one Babylon does not know, is read as unknown, so a provider adding
-/// a way to start does not stop its sessions' notices.
+/// one sent twice, or one Babylon does not know, is read as unknown, so a
+/// provider adding a way to start does not stop its sessions' notices.
 pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> {
-    let source: Option<String> = lenient_field(envelope.source);
+    let source: Option<String> = lenient_field(envelope.identity.source.once());
     let source = match source.as_deref() {
         Some("startup") => Some(StartSource::Startup),
         Some("resume") => Some(StartSource::Resume),
