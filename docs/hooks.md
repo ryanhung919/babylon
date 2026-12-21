@@ -18,6 +18,8 @@
 
 ## Observed on Codex 0.179.0
 
+What Codex does with repository instructions, and what its other hook events let the resolver see and say, is in [`codex-resolver-facts.md`](codex-resolver-facts.md).
+
 Recorded on 2026-12-21 with `codex exec` in scratch `CODEX_HOME` folders, and read in the source at tag `rust-v0.179.0`.
 
 ### Where hooks are read

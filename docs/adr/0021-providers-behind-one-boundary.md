@@ -33,6 +33,7 @@ Fail-closed on Codex holds for a hook that runs. These are outside it, and Babyl
 2. Add a variant to `Provider` and fill each method the compiler names, in `provider/<name>/`.
 3. Add its cases to the live suite and its fixtures to the self-test.
 4. Say in `docs/hooks.md` what it cannot guarantee.
+5. Declare its capabilities and its dialect description (ADR 0022), and pass the contract suite.
 
 ## Consequences
 

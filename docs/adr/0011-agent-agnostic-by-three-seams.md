@@ -1,5 +1,5 @@
 ---
-status: accepted, amended by ADR 0020 and ADR 0021
+status: accepted, amended by ADR 0020, ADR 0021 and ADR 0022
 ---
 # The core is agent-agnostic through three seams; only the Claude adapter is built
 
@@ -25,3 +25,7 @@ The statusline has a Codex adapter and a Codex install path. Hooks are unchanged
 ## Amended by ADR 0021
 
 Codex use became regular, so the second adapter is built: hooks, registration, health and verification reach each provider through one `Provider` boundary. The three seams stand. "Only the Claude adapter is built" and the consequences that leave Codex alone no longer hold for the foundation; delivery on Codex still waits for ADR 0002's invariant.
+
+## Amended by ADR 0022
+
+The three seams stand, and two of them are now data. The discovery dialect is a description that one engine reads, and an adapter also declares its capabilities, which the core reads in place of ever learning which provider an event came from.

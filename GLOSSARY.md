@@ -97,7 +97,7 @@ A coding agent product Babylon integrates with: through its native hooks and its
 _Avoid_: Agent, vendor
 
 **Adapter**:
-The thin provider-specific translation between a provider's native contract and Babylon's own types: hook payloads and responses to events and decisions, or statusline telemetry to a readout and the lines back to the provider's output.
+The thin provider-specific translation between a provider's native contract and Babylon's own types: hook payloads and responses to events and decisions, or statusline telemetry to a readout and the lines back to the provider's output. A hook adapter also declares its provider's capabilities and discovery dialect, as data. It never discovers, hashes or governs (ADR 0022).
 _Avoid_: Plugin, integration
 
 **Readout**:
@@ -105,8 +105,16 @@ The provider-neutral values one statusline render shows: model, effort, reposito
 _Avoid_: Status values, stats
 
 **Discovery dialect**:
-A provider's rule for which instruction files apply to a target, evaluated as if the agent had been started in the target's repository and honouring that provider's effective configuration and exclusions.
+A provider's rule for which instruction files apply to a target, evaluated as if the agent had been started in the target's repository and honouring that provider's effective configuration and exclusions. Each provider describes it as data, and one discovery engine reads every description.
 _Avoid_: Loader, parser
+
+**Capability**:
+A fact an adapter declares about what its provider lets a hook see or say, such as whether a tool event can carry context, which event marks a response boundary, or the size limit of a channel. The core reads capabilities in place of ever learning which provider an event came from.
+_Avoid_: Support flag, provider feature
+
+**Response boundary**:
+The event that shows an agent's previous model response is finished and its next model request includes every tool output of that response: `PostToolBatch` on Claude Code, `PreModelRequest` for a sampling request on Codex. Emitted instructions become delivered at the first event attributable to a response after it.
+_Avoid_: Batch boundary
 
 
 **Command policy**:

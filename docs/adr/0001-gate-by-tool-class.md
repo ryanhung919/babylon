@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0022
 ---
 # Deliver instructions at first touch, gated by tool class
 
@@ -16,3 +16,7 @@ On a first touch, structured read tools (Claude `Read`, `Grep`, `Glob`) are allo
 - `Grep` and `Glob` deliver only the repository-root chain, never nested chains, matching Gemini CLI's decision that broad discovery tools must not trigger cascading context floods. `Read` delivers the chain down to the file's directory.
 - Prior art agrees on result-attached delivery for reads: Gemini CLI's just-in-time context appends newly discovered `GEMINI.md` files to the read tool's output, and OpenCode attaches unclaimed instruction files when a file is read. Neither refuses writes, so the refusal path is Babylon-specific.
 - Hooks fail open by default in both agents. Babylon's enforcement hooks opt in to fail-closed handling; see ADR 0005.
+
+## Amended by ADR 0022
+
+The gate decides by tool class (a structured read, a structured search, a write, a shell command, an MCP tool, any other tool), which each adapter reads from its provider's tool names. A read or search is allowed with the chain attached only where the tool event can carry context. Codex declares no read or search class, so every first touch there is refused, as the consequence above already says.
