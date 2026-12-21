@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::super::registration::{Elsewhere, Registered, Unregistered};
 use super::HOOKS;
 use crate::files::{self, Updated, when_whole};
-use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, StatuslineSlot};
+use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, StatuslineSlot};
 
 mod inspect;
 mod statusline;
@@ -199,31 +200,6 @@ fn check(original: &str, planned: &str, command: &str, registered: bool) -> Resu
     }
 }
 
-/// What taking the managed hook entries out of a settings file did.
-pub struct Outcome {
-    /// Whether the settings file was rewritten.
-    pub rewritten: bool,
-}
-
-/// What [`register`] did.
-pub struct Registered {
-    /// Whether the settings file was rewritten.
-    pub rewritten: bool,
-    /// How many surplus copies of a managed hook entry were taken out of
-    /// the file.
-    pub duplicates: usize,
-    /// What was done about the statusline.
-    pub statusline: OnInstall,
-}
-
-/// What [`unregister`] did.
-pub struct Unregistered {
-    /// What was done about the statusline.
-    pub statusline: OnUninstall,
-    /// What became of the saved original.
-    pub original: Settled,
-}
-
 /// Says which file a problem is about.
 fn about(path: &Path, problem: String) -> String {
     format!(
@@ -317,21 +293,23 @@ pub fn unregister(
     Ok(Unregistered {
         original: saved.settle(restorable, &decided),
         statusline: decided,
+        unsearched: None,
+        foreign_entry: None,
     })
 }
 
 /// Removes every managed hook entry from the settings file at `path`, one
 /// that [`removable_elsewhere`] found, with the same edit and the same
-/// check as [`unregister`] makes for them. `backup` receives the file as it
-/// was. The caller holds Babylon's lock.
+/// check as [`unregister`] makes for them, and says whether the file was
+/// rewritten. `backup` receives the file as it was. The caller holds
+/// Babylon's lock.
 ///
 /// A project's `statusLine` is not touched: Babylon registers its
 /// statusline in the user-level settings only.
-pub fn unregister_at(path: &Path, backup: &Path) -> Result<Outcome, String> {
-    let rewritten = edit(path, backup, |original| {
+pub fn unregister_at(path: &Path, backup: &Path) -> Result<bool, String> {
+    edit(path, backup, |original| {
         plan_unregister(original, MANAGED_COMMAND).map(|plan| plan.text)
-    })?;
-    Ok(Outcome { rewritten })
+    })
 }
 
 /// Checks, without changing anything, that [`unregister`] would be able to
@@ -466,13 +444,6 @@ fn events_in(settings: &Value) -> Vec<String> {
         }
     }
     events
-}
-
-/// A settings file other than the user-level one that holds a managed hook
-/// entry.
-pub struct Elsewhere {
-    pub path: PathBuf,
-    pub events: Vec<String>,
 }
 
 /// Looks for managed hook entries in the settings files Claude Code reads

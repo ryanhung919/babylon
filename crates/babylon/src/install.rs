@@ -77,7 +77,7 @@
 
 use std::path::Path;
 
-use crate::provider::claude::settings;
+use crate::provider::Provider;
 
 mod activation;
 mod layout;
@@ -158,6 +158,6 @@ fn check_settings_location(home: &Path) -> Result<(), String> {
         "{CLAUDE_CONFIG_DIR} is set, so Claude Code reads its settings from that folder and not \
          from {}, which is the only settings file Babylon manages; nothing was changed. Run \
          this command without {CLAUDE_CONFIG_DIR}",
-        settings::user_settings(home).display()
+        Provider::Claude.configuration_file(home).display()
     ))
 }

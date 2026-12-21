@@ -18,8 +18,7 @@ use super::{
 use crate::checkout::{self, InstallationId};
 use crate::files::{self, Lock};
 use crate::projects::{self, FirstSnapshot, Roots};
-use crate::provider::claude::settings;
-use crate::provider::codex;
+use crate::provider::{Provider, Registered};
 use crate::self_test;
 use crate::statusline_slot;
 
@@ -253,13 +252,13 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
     };
     let statusline = statusline_slot::install_report(
         &activated.registered.statusline,
-        &settings::user_settings(home),
+        &Provider::Claude.configuration_file(home),
         &layout.claude_statusline,
     );
     let codex_statusline = match &activated.codex {
         Some(codex) => statusline_slot::install_report(
             &codex.statusline,
-            &codex::config_file(home),
+            &Provider::Codex.configuration_file(home),
             &layout.codex_statusline,
         ),
         None => NO_CODEX.to_string(),
@@ -324,9 +323,9 @@ fn check_install(
             "nothing was installed; move it away and run the command again",
         )?;
     }
-    settings::check_registrable(home, &layout.claude_slot(options))?;
-    if codex::is_present(home) {
-        codex::check_registrable(home, &layout.codex_slot(options))?;
+    Provider::Claude.check_registrable(home, &layout.claude_slot(options))?;
+    if Provider::Codex.is_installed(home) {
+        Provider::Codex.check_registrable(home, &layout.codex_slot(options))?;
     }
     check_recordable(home, layout, &release)?;
     // A successful install records no rollback, which clears one.
@@ -500,10 +499,10 @@ struct Activated {
     /// hook entries were written.
     changed: bool,
     /// What registering the hook entries and the statusline did.
-    registered: settings::Registered,
+    registered: Registered,
     /// What registering the statusline with Codex did. `None` on a machine
     /// without Codex.
-    codex: Option<codex::Registered>,
+    codex: Option<Registered>,
 }
 
 /// Makes the candidate the active release: the stable symlinks move to it,
@@ -544,11 +543,14 @@ fn activate_candidate(
         if let Some(problem) = recorded.snapshot_problem {
             return Err(problem);
         }
-        let registered =
-            settings::register(home, &layout.settings_backup, &layout.claude_slot(options))?;
+        let registered = Provider::Claude.register(
+            home,
+            &layout.settings_backup,
+            &layout.claude_slot(options),
+        )?;
         // Codex only where it is installed: nothing is created for it.
-        let codex = match codex::is_present(home) {
-            true => Some(codex::register(
+        let codex = match Provider::Codex.is_installed(home) {
+            true => Some(Provider::Codex.register(
                 home,
                 &layout.codex_backup,
                 &layout.codex_slot(options),
@@ -574,8 +576,8 @@ fn activate_candidate(
 /// Warns about managed hook entries an install found more than once: the
 /// surplus copies it took out of the user-level settings, and entries a
 /// project's settings also hold, which it leaves for the owner to remove.
-fn warn_about_registrations(home: &Path, checkout: &Path, registered: &settings::Registered) {
-    let user = settings::user_settings(home);
+fn warn_about_registrations(home: &Path, checkout: &Path, registered: &Registered) {
+    let user = Provider::Claude.configuration_file(home);
     if registered.duplicates > 0 {
         eprintln!(
             "babylon: warning: {} held a managed hook entry more than once; {}",
@@ -587,7 +589,7 @@ fn warn_about_registrations(home: &Path, checkout: &Path, registered: &settings:
         );
     }
     let roots = Roots { checkout, home };
-    for elsewhere in settings::registered_elsewhere(home, &project_folders(roots)) {
+    for elsewhere in Provider::Claude.registered_elsewhere(home, &project_folders(roots)) {
         eprintln!(
             "babylon: warning: duplicate registration: {} also holds a managed hook entry \
              ({}), which {} already does; remove it from {}",

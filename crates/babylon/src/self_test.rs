@@ -38,39 +38,11 @@ use std::time::{Duration, Instant};
 use crate::checkout::{self, InstallationId};
 use crate::files;
 use crate::hook::HookKind;
-use crate::provider::{Parsed, claude};
+use crate::provider::{Parsed, Provider};
 
 mod statusline;
 
 pub use statusline::run as run_statusline;
-
-/// Builds the table of recorded payloads. `include_str!` copies a file's
-/// text into the program when it is compiled; this macro (a piece of code
-/// that writes code) spares repeating the folder for every name.
-macro_rules! recorded {
-    ($($name:literal),* $(,)?) => {
-        &[$((
-            $name,
-            include_str!(concat!("../tests/fixtures/claude-code/2.1.352/", $name, ".json")),
-        )),*]
-    };
-}
-
-/// The payloads recorded from Claude Code, one per event and kind of tool:
-/// each one's name and text. They are the contract fixtures `tests/hook.rs`
-/// replays, and a unit test below checks that none is missing here.
-const RECORDED: &[(&str, &str)] = recorded![
-    "pre-tool-use-bash",
-    "pre-tool-use-edit",
-    "pre-tool-use-glob",
-    "pre-tool-use-grep",
-    "pre-tool-use-mcp",
-    "pre-tool-use-notebook-edit",
-    "pre-tool-use-read",
-    "pre-tool-use-unknown-tool",
-    "pre-tool-use-write",
-    "session-start",
-];
 
 /// A payload no hook can read. A candidate that lets it through would let
 /// an operation run unguarded.
@@ -79,8 +51,16 @@ const MALFORMED: &str = "{bad";
 /// How long a candidate has to answer when the hook table sets no timeout.
 const DEFAULT_DEADLINE: Duration = Duration::from_secs(5);
 
+/// The provider the candidate is run as: `babylon hook` is the command
+/// Claude Code's managed hook entries run. One so far. ADR 0021 has the
+/// self-test run the candidate as each provider would, which comes with
+/// Codex's adapter.
+const PROVIDER: Provider = Provider::Claude;
+
 /// Whose time a hook's deadline is, for the message when it runs out.
-const HOOK_TIME: &str = "the time Claude Code gives a hook";
+fn hook_time() -> String {
+    format!("the time {} gives a hook", PROVIDER.title())
+}
 
 /// How long the self-test sleeps between two looks at a running candidate.
 const POLL: Duration = Duration::from_millis(1);
@@ -120,7 +100,7 @@ pub fn starts(program: &Path, scratch: &Path) -> Result<(), String> {
             scratch,
             scratch,
             b"",
-            (deadline(), HOOK_TIME),
+            (deadline(), &hook_time()),
         )?;
         match ended.status.code() {
             Some(0) => Ok(()),
@@ -132,9 +112,10 @@ pub fn starts(program: &Path, scratch: &Path) -> Result<(), String> {
 }
 
 /// The time a candidate gets for one payload: the shortest timeout the
-/// hook table registers, since Claude Code gives a hook no longer.
+/// hook table registers, since the provider gives a hook no longer.
 fn deadline() -> Duration {
-    claude::HOOKS
+    PROVIDER
+        .hooks()
         .iter()
         .filter_map(|hook| hook.timeout_seconds)
         .min()
@@ -218,14 +199,14 @@ fn exercise(
     // the candidate goes all the way through reading the registry and
     // deciding. Then one payload from a folder outside every project,
     // which a hook must leave alone just as quietly.
-    let in_checkout = RECORDED.iter().map(|(name, text)| {
+    let in_checkout = PROVIDER.fixtures().iter().map(|(name, text)| {
         (
             format!("on the recorded payload `{name}`"),
             text,
             checkout_text,
         )
     });
-    let outside_any = RECORDED.iter().take(1).map(|(name, text)| {
+    let outside_any = PROVIDER.fixtures().iter().take(1).map(|(name, text)| {
         let case = format!("on the recorded payload `{name}`, in a folder outside every project");
         (case, text, outside_text)
     });
@@ -237,12 +218,12 @@ fn exercise(
             scratch,
             &home,
             payload.as_bytes(),
-            (deadline, HOOK_TIME),
+            (deadline, &hook_time()),
         )
         .map_err(|problem| format!("{case}: {problem}"))?;
         // Which rule applies is read from the payload by this program's
         // own adapter, the one `babylon hook` uses.
-        let rule = match claude::parse(payload.as_bytes()) {
+        let rule = match PROVIDER.parse(payload.as_bytes()) {
             Parsed::Event { hook, .. } if hook.kind == HookKind::Lifecycle => did_not_fail,
             _ => no_objection,
         };
@@ -255,7 +236,7 @@ fn exercise(
         scratch,
         &home,
         MALFORMED.as_bytes(),
-        (deadline, HOOK_TIME),
+        (deadline, &hook_time()),
     )
     .map_err(|problem| format!("{case}: {problem}"))?;
     blocked(&ended).map_err(|problem| format!("{case}: {problem}"))
@@ -923,31 +904,5 @@ mod tests {
             problem.contains("does not start: it could not be run: "),
             "{problem}"
         );
-    }
-
-    /// Every payload recorded in the fixture folder is compiled in, so a
-    /// fixture added for a new event cannot be left out of the self-test.
-    #[test]
-    fn every_recorded_payload_in_the_fixture_folder_is_in_the_self_test() {
-        let folder = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/claude-code/2.1.352"
-        );
-        let mut on_disk: Vec<String> = fs::read_dir(folder)
-            .expect("read the fixture folder")
-            .map(|entry| {
-                entry
-                    .expect("entry")
-                    .file_name()
-                    .into_string()
-                    .expect("UTF-8")
-            })
-            .filter_map(|name| name.strip_suffix(".json").map(str::to_string))
-            .collect();
-        on_disk.sort();
-        let compiled_in: Vec<&str> = RECORDED.iter().map(|(name, _)| *name).collect();
-
-        assert_eq!(on_disk, compiled_in);
-        assert_eq!(compiled_in.len(), 10);
     }
 }

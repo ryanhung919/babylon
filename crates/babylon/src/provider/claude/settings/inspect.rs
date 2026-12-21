@@ -10,6 +10,7 @@ use super::text::{as_value, wanted_group};
 use super::{MANAGED_COMMAND, handlers, project_files, user_settings};
 use crate::files;
 use crate::provider::claude::HOOKS;
+use crate::provider::registration::OtherForm;
 
 /// The names of the programs that run `babylon hook`: the stable symlink
 /// and the previous release's, and a release's own binary.
@@ -194,14 +195,6 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
         }
     }
     Ok(findings)
-}
-
-/// A handler that runs `babylon hook` under another spelling of the
-/// managed command, in the settings file `path`.
-pub struct OtherForm {
-    pub path: PathBuf,
-    pub event: String,
-    pub command: String,
 }
 
 /// The handlers in the user-level settings, then in the project settings
