@@ -70,9 +70,15 @@
 # The resolver core, crates/babylon/src/resolver.rs and everything under
 # crates/babylon/src/resolver/, decides from events, capabilities and
 # dialect descriptions, and never knows which provider it serves (ADR
-# 0022). A line there is reported when it names `Provider` or a provider
-# module (claude, codex, ...), in any case, as a word. Comments and tests
-# are checked like code: the core's prose names no provider either.
+# 0022). A line there is reported when it has:
+#   - `Provider` as a word:                 Provider, Provider::ALL
+#   - a provider module (claude, codex, ...) in any case, anywhere in
+#     the line, inside an identifier too:   is_claude, CODEX_REFUSAL,
+#                                           ClaudeCaps, CLAUDE_MD
+# There is no word boundary on a module's name, so a word that merely
+# contains one is reported too; the core has no use for such a word.
+# Comments and tests are checked like code: the core's prose names no
+# provider either.
 #
 # What it does not catch: a provider told apart by its data, such as a
 # namespace string compared with a literal that is not a provider's name.
@@ -251,8 +257,9 @@ named_in_core() {
         awk -v names="${names}" '
             {
                 line = tolower($0)
-                # `Provider` the type; a provider module in any case.
-                if ($0 ~ /(^|[^A-Za-z0-9_])Provider([^A-Za-z0-9_]|$)/ || line ~ ("(^|[^a-z0-9_])(" names ")([^a-z0-9_]|$)")) {
+                # `Provider` the type, as a word; a provider module in any
+                # case, anywhere in the line, inside an identifier too.
+                if ($0 ~ /(^|[^A-Za-z0-9_])Provider([^A-Za-z0-9_]|$)/ || line ~ ("(" names ")")) {
                     printf "  %s:%d: %s\n", FILENAME, FNR, $0
                 }
             }
