@@ -686,7 +686,7 @@ fn the_input_of_an_mcp_or_unknown_tool_is_not_read() {
 }
 
 #[test]
-fn hook_takes_no_arguments() {
+fn hook_refuses_an_argument_that_names_no_provider() {
     let (home, _) = installed();
     let payload = fixture(
         &home,
@@ -702,6 +702,97 @@ fn hook_takes_no_arguments() {
     assert_eq!(out.stdout, "");
     assert!(out.stderr.contains("usage"), "{}", out.stderr);
     assert_eq!(out.code, Some(2));
+}
+
+// The provider is named on the command line (ADR 0021).
+
+/// Runs `babylon hook claude` with `payload` on standard input.
+fn hook_claude(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
+    home.babylon(["hook", "claude"])
+        .stdin(payload)
+        .run_within(DEADLINE)
+}
+
+#[test]
+fn hook_claude_answers_as_hook_alone_does() {
+    let (home, _) = installed();
+    for dir in ["Projects/dragunov", "Elsewhere/unrelated"] {
+        let cwd = home.join(dir);
+        for name in ALL_FIXTURES {
+            let out = hook_claude(&home, fixture(&home, name, &cwd));
+            assert_silent(&out, &format!("{name} in {dir}"));
+        }
+    }
+
+    // Without an install record: an enforcement event blocks with the same
+    // reason, and a session start gives the same notice.
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let h = home.path().display();
+    let out = hook_claude(&home, fixture(&home, "pre-tool-use-bash", &cwd));
+    assert_blocks(&out, "pre-tool-use-bash");
+    assert_eq!(
+        out.stderr,
+        format!(
+            "babylon hook: Babylon blocked this operation because its hook failed: \
+             cannot tell whether this operation is in a project: \
+             Babylon is not installed: there is no install record at \
+             {h}/.local/state/babylon/install.toml.\n"
+        )
+    );
+    let out = hook_claude(&home, fixture(&home, "session-start", &cwd));
+    assert_eq!(
+        support::assert_broken_notice(&out, support::BROKEN_UNINSTALL),
+        format!(
+            "Babylon is broken: Babylon is not installed: there is no install record at \
+             {h}/.local/state/babylon/install.toml. {}",
+            support::BROKEN_UNINSTALL
+        )
+    );
+}
+
+/// No managed hook entry runs `babylon hook codex` yet; until one does, the
+/// command is refused like any wrong argument.
+#[test]
+fn hook_codex_is_a_usage_error_for_now() {
+    let (home, _) = installed();
+    let cwd = home.join("Projects/dragunov");
+
+    for name in ["pre-tool-use-bash", "session-start"] {
+        let out = home
+            .babylon(["hook", "codex"])
+            .stdin(fixture(&home, name, &cwd))
+            .run_within(DEADLINE);
+
+        assert_eq!(out.stdout, "", "{name}");
+        assert!(
+            out.stderr.starts_with("babylon: ") && out.stderr.contains("usage"),
+            "{name}: {}",
+            out.stderr
+        );
+        assert_eq!(out.code, Some(2), "{name}");
+    }
+}
+
+#[test]
+fn hook_refuses_more_than_a_provider_and_a_provider_in_another_case() {
+    let (home, _) = installed();
+    let payload = fixture(&home, "pre-tool-use-read", &home.join("Projects/dragunov"));
+
+    for args in [
+        &["hook", "claude", "PreToolUse"][..],
+        &["hook", "Claude"],
+        &["hook", ""],
+    ] {
+        let out = home
+            .babylon(args)
+            .stdin(payload.clone())
+            .run_within(DEADLINE);
+
+        assert_eq!(out.stdout, "", "{args:?}");
+        assert!(out.stderr.contains("usage"), "{args:?}: {}", out.stderr);
+        assert_eq!(out.code, Some(2), "{args:?}");
+    }
 }
 
 /// `payload` with `key` set to `value`.

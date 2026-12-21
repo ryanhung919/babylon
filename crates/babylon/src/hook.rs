@@ -1,10 +1,12 @@
 //! `babylon hook`: the one command every hook registration runs.
 //!
-//! The provider writes a payload to standard input; the event is read from
-//! it. The adapter turns the payload into Babylon's own [`Event`], the
-//! dispatcher decides scope before any other fallible work, and the
-//! complete response is serialized before anything is written (ADR 0005,
-//! 0011).
+//! The provider is named on the command line, `babylon hook <provider>`;
+//! `babylon hook` alone is Claude Code's (ADR 0021). The provider writes a
+//! payload to standard input, and the event is read from it. Its adapter,
+//! reached only through [`Provider`], turns the payload into Babylon's own
+//! [`Event`], the dispatcher decides scope before any other fallible work,
+//! and the complete response is serialized before anything is written (ADR
+//! 0005, 0011).
 //!
 //! What a failure does depends on the event's kind. An enforcement hook
 //! fails closed: it blocks the operation, with a reason for the agent. A
@@ -20,9 +22,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::checkout::{self, Located};
-use crate::claude::{self, Parsed};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
+use crate::provider::{Parsed, Provider};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,28 +103,32 @@ impl Event {
 /// Runs `babylon hook` with the arguments after `hook`, and returns the exit
 /// status.
 pub fn main(args: &[OsString]) -> ExitCode {
-    if let Some(arg) = args.first() {
-        eprintln!(
-            "babylon: unexpected argument `{}` for hook\n{}",
-            arg.to_string_lossy(),
-            crate::USAGE
-        );
-        // A usage error, as for every command.
-        return ExitCode::from(2);
-    }
+    let provider = match provider(args) {
+        Ok(provider) => provider,
+        Err(problem) => {
+            eprintln!("babylon: {problem}\n{}", crate::USAGE);
+            // A usage error, as for every command.
+            return ExitCode::from(2);
+        }
+    };
 
     let mut input = Vec::new();
     if let Err(error) = io::stdin().lock().read_to_end(&mut input) {
         return fail(
+            provider,
             None,
             &format!("cannot read the hook payload from standard input: {error}"),
         );
     }
-    let (event, hook) = match claude::parse(&input) {
+    let (event, hook) = match provider.parse(&input) {
         Parsed::Event { event, hook } => (event, hook),
-        Parsed::Unregistered => return claude::silent(),
+        Parsed::Unregistered => return provider.silent(),
         Parsed::Malformed { kind, problem } => {
-            return fail(kind, &format!("cannot read the hook payload: {problem}"));
+            return fail(
+                provider,
+                kind,
+                &format!("cannot read the hook payload: {problem}"),
+            );
         }
     };
     // The input buffer can be large (a `Write` of a big file); nothing
@@ -139,20 +145,49 @@ pub fn main(args: &[OsString]) -> ExitCode {
         Err(problem) if matches!(event, Event::SessionStart { .. }) => {
             let home = crate::home().ok();
             let notice = health::broken_notice(&problem, home.as_deref());
-            return claude::answer(&Decision::Notice(notice), hook);
+            return provider.answer(&Decision::Notice(notice), hook);
         }
         Err(problem) => {
             return fail(
+                provider,
                 Some(hook.kind),
                 &format!("cannot tell whether this operation is in a project: {problem}"),
             );
         }
     };
     if !in_scope(&event, &installation.resolver) {
-        return claude::silent();
+        return provider.silent();
     }
 
-    claude::answer(&decide(&event, installation), hook)
+    provider.answer(&decide(&event, installation), hook)
+}
+
+/// The provider the arguments after `hook` name: Claude Code's when there
+/// are none, since its managed command string is `babylon hook` (ADR 0008,
+/// 0021). A provider Babylon registers no hook with has nothing to answer,
+/// so naming it is a usage error too.
+fn provider(args: &[OsString]) -> Result<Provider, String> {
+    let provider = match args {
+        [] => Provider::Claude,
+        [name] => name
+            .to_str()
+            .and_then(Provider::named)
+            .ok_or_else(|| unexpected(name))?,
+        [_, extra, ..] => return Err(unexpected(extra)),
+    };
+    if provider.hooks().is_empty() {
+        return Err(format!(
+            "Babylon registers no hooks with `{name}` yet, so `babylon hook {name}` has nothing \
+             to answer",
+            name = provider.name()
+        ));
+    }
+    Ok(provider)
+}
+
+/// The usage error for an argument `hook` does not take.
+fn unexpected(arg: &OsString) -> String {
+    format!("unexpected argument `{}` for hook", arg.to_string_lossy())
 }
 
 /// The Babylon installation a hook runs under, as it reads it before it
@@ -240,10 +275,10 @@ fn decide(event: &Event, installation: Installation) -> Decision {
 /// The outcome of a failure: an enforcement event, or one whose kind is
 /// unknown, is blocked with `problem` as the reason; a lifecycle event is
 /// let through in silence.
-fn fail(kind: Option<HookKind>, problem: &str) -> ExitCode {
+fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> ExitCode {
     match kind {
-        Some(HookKind::Lifecycle) => claude::silent(),
-        Some(HookKind::Enforcement) | None => claude::block(&format!(
+        Some(HookKind::Lifecycle) => provider.silent(),
+        Some(HookKind::Enforcement) | None => provider.block(&format!(
             "Babylon blocked this operation because its hook failed: {problem}"
         )),
     }

@@ -6,8 +6,6 @@
 //! warnings and errors go to standard error.
 
 mod checkout;
-mod claude;
-mod codex;
 mod files;
 mod health;
 mod hook;
@@ -15,6 +13,7 @@ mod install;
 mod json_edit;
 mod ls;
 mod projects;
+mod provider;
 mod run_with_deadline;
 mod self_test;
 mod statusline_slot;
@@ -51,7 +50,7 @@ commands:
   upkeep [--now]                             run the live suite when the installed release or
                                              Claude Code changed, and record the result
   --version                                  print the version
-  hook                                       (internal) answer a Claude Code hook; the
+  hook [claude]                              (internal) answer a Claude Code hook; the
                                              payload comes on standard input";
 
 /// A command line that parsed.
@@ -359,7 +358,11 @@ fn doctor(json: bool) -> ExitCode {
     };
     // Like `ls`, `doctor` honours the development override when Babylon
     // is not installed, to find the checkout.
-    let context = health::doctor_context(home, dev_override().as_deref(), codex::home_override());
+    let context = health::doctor_context(
+        home,
+        dev_override().as_deref(),
+        provider::codex::home_override(),
+    );
     let outcomes = health::run(&context, health::Checks::All);
     let report = if json {
         health::render_json(&outcomes)
