@@ -16,6 +16,13 @@
 | Version in a payload | no | no |
 | Fixtures | `crates/babylon/tests/fixtures/claude-code/` | `crates/babylon/tests/fixtures/codex/` |
 
+## What a hook cannot see
+
+A hook is told nothing of how its provider was launched, so Babylon computes each chain from the configuration files alone. Configuration given any other way is invisible to it, and a chain Babylon computes can then differ from the one the provider loads:
+
+- Claude Code: a `--settings` file given at launch, which can set the Project instructions setting and `claudeMdExcludes` for one session; managed settings an MDM profile or the server delivers.
+- Codex: a value given at launch with `-c`; a profile chosen at launch with `--profile` (a `profile` key in the system or user `config.toml` is read); the macOS managed preferences and the enterprise bundle.
+
 ## Observed on Codex 0.179.0
 
 What Codex does with repository instructions, and what its other hook events let the resolver see and say, is in [`codex-resolver-facts.md`](codex-resolver-facts.md).

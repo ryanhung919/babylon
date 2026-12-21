@@ -13,16 +13,29 @@
 //! repository: <the git common directory>              (only with a project)
 //! greenfield directory: <folder> | none
 //! <provider> chain: none | (nothing, then a line per version)
-//!   <content hash>  <path from the worktree's top folder>
+//!   <n>. <content hash>  <path from the worktree's top folder>[  <budget>]
+//!     import not delivered: <import as written> (outside the worktree | not found)
 //! ```
 //!
 //! A chain is given for each installed provider, in [`Provider::ALL`]'s
 //! order and named alike, only with a project.
 //!
+//! A chain's versions are numbered from 1 in the order the provider reads
+//! them: a version with a later number is read later and takes precedence
+//! over one with an earlier number. `<budget>` is there only for a version
+//! the provider does not read whole by itself under its own size budget:
+//! `(the provider cuts it short)` or `(the provider skips it)`. Babylon
+//! still delivers such a version. Under a version, one indented line names
+//! each import it gives that is not delivered with it, in the order it is
+//! reached, as the file spells it, and why.
+//!
 //! `--json` prints the same on one line:
 //! `{"path", "project": {"id", "worktree", "worktree_kind": "main" |
-//! "linked", "repository", "chains": {<provider>: [{"path", "hash"}]}} |
-//! null, "greenfield_directory": <folder> | null}`.
+//! "linked", "repository", "chains": {<provider>: [{"path", "hash",
+//! "native": "whole" | "cut" | "skipped", "not_delivered": [{"import",
+//! "reason": "outside_worktree" | "not_found"}]}]}} | null,
+//! "greenfield_directory": <folder> | null}`. Each chain's array is in the
+//! same reading order, the first entry being version 1.
 
 use std::path::Path;
 
@@ -30,7 +43,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::projects::{Resolution, WorktreeKind};
 use crate::provider::Provider;
-use crate::resolver::{self, Place, Version};
+use crate::resolver::{self, NativeLoad, NotDelivered, Place, Unresolved, Version};
 
 /// One provider's instruction chain for the path.
 pub struct Chain {
@@ -56,7 +69,7 @@ pub fn chains(resolution: &Resolution, home: &Path) -> Vec<Chain> {
         .filter(|provider| provider.is_installed(home))
         .map(|provider| Chain {
             provider: provider.name(),
-            versions: resolver::chain(&provider.dialect(home), &place),
+            versions: resolver::chain(&provider.dialect(home, &place), &place),
         })
         .collect()
 }
@@ -98,11 +111,34 @@ fn render_text(resolution: &Resolution, chains: &[Chain]) -> String {
             continue;
         }
         out.push_str(&format!("{} chain:\n", chain.provider));
-        for version in &chain.versions {
-            out.push_str(&format!("  {}  {}\n", version.hash, version.path));
+        for (number, version) in chain.versions.iter().enumerate() {
+            out.push_str(&format!(
+                "  {}. {}  {}",
+                number + 1,
+                version.hash,
+                version.path
+            ));
+            match version.native {
+                NativeLoad::Whole => {}
+                NativeLoad::Cut => out.push_str("  (the provider cuts it short)"),
+                NativeLoad::Skipped => out.push_str("  (the provider skips it)"),
+            }
+            out.push('\n');
+            for import in &version.not_delivered {
+                out.push_str(&not_delivered_line(import));
+            }
         }
     }
     out
+}
+
+/// The line under a version that names an import not delivered with it.
+fn not_delivered_line(import: &NotDelivered) -> String {
+    let reason = match import.reason {
+        Unresolved::OutsideWorktree => "outside the worktree",
+        Unresolved::NotFound => "not found",
+    };
+    format!("    import not delivered: {} ({reason})\n", import.import)
 }
 
 #[derive(serde::Serialize)]
@@ -134,6 +170,22 @@ impl Serialize for JsonChains<'_> {
                 .map(|version| JsonVersion {
                     path: &version.path,
                     hash: version.hash.to_string(),
+                    native: match version.native {
+                        NativeLoad::Whole => "whole",
+                        NativeLoad::Cut => "cut",
+                        NativeLoad::Skipped => "skipped",
+                    },
+                    not_delivered: version
+                        .not_delivered
+                        .iter()
+                        .map(|import| JsonNotDelivered {
+                            import: &import.import,
+                            reason: match import.reason {
+                                Unresolved::OutsideWorktree => "outside_worktree",
+                                Unresolved::NotFound => "not_found",
+                            },
+                        })
+                        .collect(),
                 })
                 .collect();
             map.serialize_entry(chain.provider, &versions)?;
@@ -146,6 +198,14 @@ impl Serialize for JsonChains<'_> {
 struct JsonVersion<'a> {
     path: &'a str,
     hash: String,
+    native: &'static str,
+    not_delivered: Vec<JsonNotDelivered<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonNotDelivered<'a> {
+    import: &'a str,
+    reason: &'static str,
 }
 
 fn render_json(resolution: &Resolution, chains: &[Chain]) -> Result<String, String> {

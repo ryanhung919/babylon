@@ -4,26 +4,24 @@
 //! added to the engine once, never written as a function for one provider.
 //!
 //! An adapter builds its provider's description from the provider's own
-//! configuration, each time one is needed, so the values are chosen at run
-//! time among the ones it declares.
+//! configuration, each time one is needed, so the values it reads there
+//! (file names, root markers, exclusion patterns, a budget, a project's
+//! trust) are owned.
 
 /// A provider's discovery dialect.
 #[derive(Debug)]
 pub struct Dialect {
     /// The candidate file groups in each directory, in order.
-    pub candidates: &'static [Group],
+    pub candidates: Vec<Group>,
     /// How the top of the walk is found.
     pub root: Root,
     /// The import syntax, if any.
     pub imports: Option<Imports>,
     /// The rule directory and its path-scoped rules, if any.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by discovery (#26)"))]
     pub rules: Option<Rules>,
-    /// What keeps a candidate out of the chain.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by discovery (#26)"))]
-    pub exclusions: &'static [Exclusion],
+    /// What keeps a file, or the whole chain, out.
+    pub exclusions: Vec<Exclusion>,
     /// The provider's size budget, if any.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by discovery (#26)"))]
     pub budget: Option<Budget>,
     /// What the provider holds by itself, case by case.
     #[cfg_attr(
@@ -37,9 +35,19 @@ pub struct Dialect {
 #[derive(Debug)]
 pub struct Group {
     /// Each name, a path relative to the directory.
-    pub names: &'static [&'static str],
+    pub names: Vec<String>,
     pub take: Take,
     pub when: When,
+}
+
+impl Group {
+    pub fn new(names: &[&str], take: Take, when: When) -> Group {
+        Group {
+            names: names.iter().map(|name| (*name).to_string()).collect(),
+            take,
+            when,
+        }
+    }
 }
 
 /// Which names of a group apply. A name applies only where it is a file,
@@ -58,16 +66,21 @@ pub enum Take {
 pub enum When {
     /// Always.
     Always,
-    /// Only where no file of an earlier group is present in the directory
-    /// walked or any directory above it.
+    /// Only where no file of an earlier group is present in any directory
+    /// walked, from the top down to the target's: the target's directory
+    /// stands for the working directory the provider was started in.
     NoEarlierGroupInChain,
     /// Always, but a file already in the chain, as a version or one of its
     /// imports, is not taken again. Symlinks are resolved to tell.
     NotAlreadyLoaded,
+    /// Only in a directory below the top of the walk.
+    BelowTop,
 }
 
 /// How the top of the walk is found. A chain applies inside one worktree
-/// (the glossary's Instruction chain), so the top is never above it.
+/// (the glossary's Instruction chain), so the top is never above it. The
+/// walk goes from the top down to the target's directory: the target itself
+/// when it is a directory, else the directory holding it.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Root {
     /// Every ancestor within the repository is walked: the top is the
@@ -75,39 +88,56 @@ pub enum Root {
     Repository,
     /// The nearest directory, from the target's up to the worktree's top
     /// folder, holding one of these entries, a file or a folder, is the
-    /// top; with none, the target's directory alone.
-    NearestMarker(&'static [&'static str]),
+    /// top; with none, or with no entries listed, the target's directory
+    /// alone.
+    NearestMarker(Vec<String>),
 }
 
 /// An import syntax.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Imports {
     /// `@path` in the file's text, at the start of a line or after
-    /// whitespace, outside code spans and fenced code blocks. A relative
-    /// path is taken from the importing file's directory. An imported file
-    /// can import in turn, up to `hops` imports away from the file that
-    /// started.
+    /// whitespace, outside code spans and fenced code blocks; a path
+    /// wrapped in quotes is no import. A relative path is taken from the
+    /// importing file's directory. An imported file can import in turn, up
+    /// to `hops` imports away from the file that started. An import outside
+    /// the worktree, or one naming no file, is not followed, and the
+    /// version lists it as not delivered.
     At { hops: usize },
 }
 
-/// A rule directory.
+/// A rule directory, in each directory walked.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Rules {
-    /// The directory, relative to the directory walked.
+    /// The directory, relative to the directory walked. Every `.md` file
+    /// below it, in its folders too, is a rule, taken in the order of its
+    /// path, after the directory's candidates.
     pub directory: &'static str,
-    /// A rule can name the paths it applies to (`paths:`); one that names
-    /// none applies everywhere.
+    /// A rule can name the paths it applies to, as glob patterns from the
+    /// directory walked, in a `paths:` field of front matter; one that
+    /// names none applies everywhere. Without this, every rule applies
+    /// everywhere.
     pub path_scoped: bool,
+    /// Whether a rule that names no paths applies from the top's rule
+    /// directory; one below the top always does.
+    pub unscoped_at_top: bool,
 }
 
-/// What keeps a candidate out of the chain.
+/// What keeps a file, or the whole chain, out.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exclusion {
-    /// Path patterns from the provider's configuration setting of this
-    /// name; none by default.
-    Patterns { setting: &'static str },
-    /// A project the owner marked untrusted holds no chain.
-    UntrustedProject,
+    /// A candidate or a rule whose absolute path matches one of these glob
+    /// patterns, read from the provider's configuration setting `setting`,
+    /// is not part of the chain. `**` matches any number of folders, `*`
+    /// and `?` any characters and one character within a folder's name,
+    /// `[...]` one of a set and `{a,b}` either.
+    Patterns {
+        setting: &'static str,
+        patterns: Vec<String>,
+    },
+    /// A project the owner marked untrusted holds no chain: `untrusted`
+    /// says whether the target's project is one, as the provider decides.
+    UntrustedProject { untrusted: bool },
     /// A size budget of zero turns discovery off.
     ZeroBudget,
 }
@@ -115,17 +145,25 @@ pub enum Exclusion {
 /// A provider's size budget for the files it loads itself.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Budget {
-    /// Bytes, shared by every file of the chain.
+    /// Bytes: shared by every file of the chain, or each file's own, as
+    /// `over` says.
     pub bytes: usize,
     pub over: OverBudget,
 }
 
-/// What the provider does with a chain over its budget. A file it cuts or
-/// skips is not held whole, so it is never credited.
+/// What the provider does with a version over its budget. A version it
+/// cuts or skips is not held whole, so it is never credited; it is still
+/// Babylon's to deliver.
 #[derive(Debug, PartialEq, Eq)]
 pub enum OverBudget {
-    /// The deepest files are cut first.
+    /// The budget is shared by the chain and taken from the top down: the
+    /// version that crosses it is cut, and every one after it skipped, so
+    /// the deepest go first. A version of nothing but whitespace takes
+    /// none of it.
     CutDeepestFirst,
+    /// The budget is each file's own: a version whose file is over it is
+    /// skipped, and one with an import over it is cut.
+    SkipEachFileOver,
 }
 
 /// What the provider holds by itself, case by case.

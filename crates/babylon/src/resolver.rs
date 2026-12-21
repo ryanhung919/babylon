@@ -20,5 +20,5 @@ pub use dialect::{
     Budget, Dialect, Exclusion, Group, Held, Imports, NativeHeld, OverBudget, Root, Rules, Take,
     When,
 };
-pub use discovery::{Place, Version, chain};
+pub use discovery::{NativeLoad, NotDelivered, Place, Unresolved, Version, chain, walk};
 pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool};

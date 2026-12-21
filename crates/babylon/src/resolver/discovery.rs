@@ -7,8 +7,10 @@
 //! user-level file, and not another repository's file that would suppress
 //! this one's.
 //!
-//! It covers the files at the top of the walk, the repository-root chain.
-//! The directories from there down to the target's are #26.
+//! The walk goes from the top the dialect finds down to the target's
+//! directory. In each directory it takes the candidates, then the rules
+//! that apply to the target. Exclusions and a budget are decided here, from
+//! the description.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -19,9 +21,13 @@ use babylon_shared::real_path;
 use serde::Serialize;
 use xxhash_rust::xxh3::Xxh3;
 
-use super::dialect::{Dialect, Group, Imports, Root, Take, When};
+use super::dialect::{
+    Budget, Dialect, Exclusion, Group, Imports, OverBudget, Root, Rules, Take, When,
+};
 
+mod glob;
 mod imports;
+mod rules;
 #[cfg(test)]
 mod tests;
 
@@ -36,13 +42,49 @@ pub struct Place<'a> {
 }
 
 /// One instruction version of a chain: the repository's identity is the
-/// chain's, so the version names its path and content.
+/// chain's, so the version names its path and content. A chain lists its
+/// versions in the order the provider reads them, so a later one takes
+/// precedence over an earlier one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version {
     /// The file's path from the worktree's top folder, with `/` between
     /// folders: the path as it is spelt there, a symlink by its own name.
     pub path: String,
     pub hash: ContentHash,
+    /// How much of the version the provider reads by itself, under its budget.
+    pub native: NativeLoad,
+    /// The imports the version names that are not delivered with it, in
+    /// the order they are reached.
+    pub not_delivered: Vec<NotDelivered>,
+}
+
+/// How much of a version the provider reads by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NativeLoad {
+    /// Whole.
+    Whole,
+    /// Only in part: it is over the budget, or an import of it is.
+    Cut,
+    /// Not at all: the budget is spent, or the file is over it.
+    Skipped,
+}
+
+/// An import a version names that is not delivered with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotDelivered {
+    /// The import as it is spelt.
+    pub import: String,
+    pub reason: Unresolved,
+}
+
+/// Why an import is not delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unresolved {
+    /// It names a file outside the worktree, which the provider may not
+    /// load without the owner's approval.
+    OutsideWorktree,
+    /// It names no file.
+    NotFound,
 }
 
 /// The content hash of an instruction version: XXH3, 128 bits, over the
@@ -71,19 +113,24 @@ impl Serialize for ContentHash {
 
 /// The chain `dialect` gives at `place`, in order.
 pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
-    let top = top(&dialect.root, place);
-    // #26 walks on, down to the target's directory.
-    let walked = [top];
+    if turned_off(dialect) {
+        return Vec::new();
+    }
+    let walked = walk(&dialect.root, place);
+    let excluded = |file: &Path| excluded(&dialect.exclusions, file);
     let mut loaded = HashSet::new();
-    let mut versions = Vec::new();
+    let mut read_so_far = Vec::new();
     for (depth, directory) in walked.iter().enumerate() {
         for (index, group) in dialect.candidates.iter().enumerate() {
+            if group.when == When::BelowTop && depth == 0 {
+                continue;
+            }
             if group.when == When::NoEarlierGroupInChain {
                 let earlier = &dialect.candidates[..index];
-                let suppressed = walked[..=depth].iter().any(|above| {
+                let suppressed = walked.iter().any(|folder| {
                     earlier
                         .iter()
-                        .any(|group| !present(above, group).is_empty())
+                        .any(|group| !present(folder, group).is_empty())
                 });
                 if suppressed {
                     continue;
@@ -91,28 +138,172 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
             }
             for name in present(directory, group) {
                 let file = directory.join(name);
-                if group.when == When::NotAlreadyLoaded && loaded.contains(&real_path(&file)) {
+                if excluded(&file)
+                    || (group.when == When::NotAlreadyLoaded && loaded.contains(&real_path(&file)))
+                {
                     continue;
                 }
-                if let Some(version) = read(&file, dialect.imports.as_ref(), place, &mut loaded) {
-                    versions.push(version);
+                if let Some(read) = read(&file, dialect.imports.as_ref(), place, &mut loaded) {
+                    read_so_far.push(read);
+                }
+            }
+        }
+        if let Some(rules) = &dialect.rules {
+            for rule in applying_rules(rules, directory, place.target, depth == 0) {
+                if excluded(&rule) {
+                    continue;
+                }
+                if let Some(read) = read(&rule, dialect.imports.as_ref(), place, &mut loaded) {
+                    read_so_far.push(read);
                 }
             }
         }
     }
-    versions
+    if let Some(budget) = &dialect.budget {
+        mark_budget(budget, &mut read_so_far);
+    }
+    read_so_far.into_iter().map(|read| read.version).collect()
 }
 
-/// The top of the walk.
-fn top(root: &Root, place: &Place) -> PathBuf {
+/// Whether the description turns the whole chain off: an untrusted
+/// project, or a budget of zero where that turns discovery off.
+fn turned_off(dialect: &Dialect) -> bool {
+    dialect.exclusions.iter().any(|exclusion| match exclusion {
+        Exclusion::UntrustedProject { untrusted } => *untrusted,
+        Exclusion::ZeroBudget => dialect
+            .budget
+            .as_ref()
+            .is_some_and(|budget| budget.bytes == 0),
+        Exclusion::Patterns { .. } => false,
+    })
+}
+
+/// Whether a pattern in `exclusions` matches `file`'s absolute path, as it
+/// is spelt or with symlinks resolved: a pattern that matches either path
+/// excludes the file.
+fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
+    let resolved = real_path(file);
+    let paths: Vec<&str> = [file, resolved.as_path()]
+        .into_iter()
+        .filter_map(Path::to_str)
+        .collect();
+    exclusions.iter().any(|exclusion| match exclusion {
+        Exclusion::Patterns { patterns, .. } => patterns
+            .iter()
+            .any(|pattern| paths.iter().any(|path| glob::matches(pattern, path))),
+        _ => false,
+    })
+}
+
+/// The directories a walk under `root` takes at `place`, from the top down
+/// to the target's. An adapter reads the provider's configuration layers
+/// that sit in these directories from here, so they follow the walk.
+pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
+    let bottom = if place.target.is_dir() {
+        place.target
+    } else {
+        place.target.parent().unwrap_or(place.target)
+    };
+    let top = top(root, place, bottom);
+    let mut walked: Vec<PathBuf> = bottom
+        .ancestors()
+        .take_while(|folder| folder.starts_with(&top))
+        .map(Path::to_path_buf)
+        .collect();
+    if walked.is_empty() {
+        walked.push(top);
+    }
+    walked.reverse();
+    walked
+}
+
+/// The rules in `directory` under `rules` that apply to `target`, in the
+/// order of their paths. `at_top` says whether `directory` is the top of
+/// the walk.
+fn applying_rules(rules: &Rules, directory: &Path, target: &Path, at_top: bool) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    gather_rules(&directory.join(rules.directory), &mut seen, &mut found);
+    found.sort();
+    let from_directory = relative(target, directory);
+    found.retain(|rule| {
+        let unscoped = !at_top || rules.unscoped_at_top;
+        if !rules.path_scoped {
+            return unscoped;
+        }
+        let Ok(text) = fs::read(rule) else {
+            return false;
+        };
+        match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
+            None => unscoped,
+            Some(patterns) => patterns
+                .iter()
+                .any(|pattern| glob::matches(pattern, &from_directory)),
+        }
+    });
+    found
+}
+
+/// Adds every `.md` file below `folder`, in its folders too, to `found`.
+/// Symlinks are followed; a folder reached twice is read once.
+fn gather_rules(folder: &Path, seen: &mut HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
+    if !seen.insert(real_path(folder)) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => gather_rules(&path, seen, found),
+            Ok(meta) if meta.is_file() && path.extension().is_some_and(|ext| ext == "md") => {
+                found.push(path);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Marks each version the provider would cut or skip under `budget`.
+fn mark_budget(budget: &Budget, read: &mut [Read]) {
+    match budget.over {
+        OverBudget::CutDeepestFirst => {
+            let mut left = budget.bytes;
+            for one in read {
+                if one.blank {
+                    continue;
+                }
+                one.version.native = if left == 0 {
+                    NativeLoad::Skipped
+                } else if one.total > left {
+                    left = 0;
+                    NativeLoad::Cut
+                } else {
+                    left -= one.total;
+                    NativeLoad::Whole
+                };
+            }
+        }
+        OverBudget::SkipEachFileOver => {
+            for one in read {
+                one.version.native = if one.own > budget.bytes {
+                    NativeLoad::Skipped
+                } else if one.largest_import > budget.bytes {
+                    NativeLoad::Cut
+                } else {
+                    NativeLoad::Whole
+                };
+            }
+        }
+    }
+}
+
+/// The top of the walk, from `start`, the target's directory.
+fn top(root: &Root, place: &Place, start: &Path) -> PathBuf {
     match root {
         Root::Repository => place.worktree.to_path_buf(),
         Root::NearestMarker(markers) => {
-            let start = if place.target.is_dir() {
-                place.target
-            } else {
-                place.target.parent().unwrap_or(place.target)
-            };
             // A marker counts when it is there at all, a file or a folder,
             // and a symlink by what it leads to. The search stops at the
             // worktree's top folder, as a chain is the worktree's: a marker
@@ -133,16 +324,29 @@ fn top(root: &Root, place: &Place) -> PathBuf {
 
 /// The names of `group` that apply in `directory`, in the group's order: a
 /// file or a symlink to one.
-fn present(directory: &Path, group: &Group) -> Vec<&'static str> {
+fn present<'g>(directory: &Path, group: &'g Group) -> Vec<&'g str> {
     let mut found = group
         .names
         .iter()
-        .copied()
+        .map(String::as_str)
         .filter(|name| fs::metadata(directory.join(name)).is_ok_and(|meta| meta.is_file()));
     match group.take {
         Take::Every => found.collect(),
         Take::FirstPresent => found.next().into_iter().collect(),
     }
+}
+
+/// A version read, with the sizes a budget is decided on.
+struct Read {
+    version: Version,
+    /// The bytes of the file itself.
+    own: usize,
+    /// The bytes of the file and every import it resolves.
+    total: usize,
+    /// The bytes of its largest import, 0 with none.
+    largest_import: usize,
+    /// Whether the file holds nothing but whitespace.
+    blank: bool,
 }
 
 /// The version `file` is, with every import it resolves under `imports`,
@@ -153,12 +357,15 @@ fn read(
     imports: Option<&Imports>,
     place: &Place,
     loaded: &mut HashSet<PathBuf>,
-) -> Option<Version> {
+) -> Option<Read> {
     let bytes = fs::read(file).ok()?;
     let mut hasher = Xxh3::new();
     hasher.update(&bytes);
     let real_file = real_path(file);
     loaded.insert(real_file.clone());
+    let mut not_delivered = Vec::new();
+    let mut total = bytes.len();
+    let mut largest_import = 0;
     if let Some(Imports::At { hops }) = imports {
         let mut seen = HashSet::from([real_file]);
         let mut reached = Reached {
@@ -166,12 +373,23 @@ fn read(
             hasher: &mut hasher,
             loaded,
             seen: &mut seen,
+            not_delivered: &mut not_delivered,
+            total: &mut total,
+            largest_import: &mut largest_import,
         };
         reached.follow(&bytes, file, *hops);
     }
-    Some(Version {
-        path: relative(file, place.worktree),
-        hash: ContentHash(hasher.digest128()),
+    Some(Read {
+        version: Version {
+            path: relative(file, place.worktree),
+            hash: ContentHash(hasher.digest128()),
+            native: NativeLoad::Whole,
+            not_delivered,
+        },
+        own: bytes.len(),
+        total,
+        largest_import,
+        blank: bytes.iter().all(u8::is_ascii_whitespace),
     })
 }
 
@@ -183,6 +401,9 @@ struct Reached<'a, 'p> {
     /// Every file reached from the version, itself included, so a cycle
     /// or a repeat is followed once.
     seen: &'a mut HashSet<PathBuf>,
+    not_delivered: &'a mut Vec<NotDelivered>,
+    total: &'a mut usize,
+    largest_import: &'a mut usize,
 }
 
 impl Reached<'_, '_> {
@@ -193,13 +414,24 @@ impl Reached<'_, '_> {
         }
         let text = String::from_utf8_lossy(text);
         for spelled in imports::spelled(&text) {
-            let Some(path) = self.resolve(&spelled, from) else {
-                continue;
+            let path = match self.resolve(&spelled, from) {
+                Ok(path) => path,
+                Err(reason) => {
+                    self.not_delivered.push(NotDelivered {
+                        import: spelled.into_owned(),
+                        reason,
+                    });
+                    continue;
+                }
             };
             if !self.seen.insert(path.clone()) {
                 continue;
             }
             let Ok(bytes) = fs::read(&path) else {
+                self.not_delivered.push(NotDelivered {
+                    import: spelled.into_owned(),
+                    reason: Unresolved::NotFound,
+                });
                 continue;
             };
             self.hasher.update(&[0]);
@@ -208,6 +440,8 @@ impl Reached<'_, '_> {
             self.hasher.update(&[0]);
             self.hasher.update(&(bytes.len() as u64).to_le_bytes());
             self.hasher.update(&bytes);
+            *self.total += bytes.len();
+            *self.largest_import = (*self.largest_import).max(bytes.len());
             self.loaded.insert(path.clone());
             self.follow(&bytes, &path, hops - 1);
         }
@@ -216,14 +450,20 @@ impl Reached<'_, '_> {
     /// The file an import spelt `spelled` in `from` names, by its real
     /// path, when it is a file inside the worktree. One outside is an
     /// external import, which the provider may not load without the
-    /// owner's approval; #26 names it as not delivered.
-    fn resolve(&self, spelled: &str, from: &Path) -> Option<PathBuf> {
+    /// owner's approval.
+    fn resolve(&self, spelled: &str, from: &Path) -> Result<PathBuf, Unresolved> {
         let named = match spelled.strip_prefix("~/") {
             Some(rest) => self.place.home.join(rest),
-            None => from.parent()?.join(spelled),
+            None => from.parent().ok_or(Unresolved::NotFound)?.join(spelled),
         };
-        let path = fs::canonicalize(named).ok()?;
-        (path.is_file() && path.starts_with(self.place.worktree)).then_some(path)
+        let path = fs::canonicalize(named).map_err(|_| Unresolved::NotFound)?;
+        if !path.starts_with(self.place.worktree) {
+            return Err(Unresolved::OutsideWorktree);
+        }
+        if !path.is_file() {
+            return Err(Unresolved::NotFound);
+        }
+        Ok(path)
     }
 }
 

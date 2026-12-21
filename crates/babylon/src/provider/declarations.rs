@@ -136,11 +136,14 @@ fn each_provider_declares_which_decisions_each_event_can_carry() {
 }
 
 /// The candidate groups of `dialect`, as names, take and when.
-fn groups(dialect: &Dialect) -> Vec<(&'static [&'static str], &Take, &When)> {
+fn groups(dialect: &Dialect) -> Vec<(Vec<&str>, &Take, &When)> {
     dialect
         .candidates
         .iter()
-        .map(|group| (group.names, &group.take, &group.when))
+        .map(|group| {
+            let names = group.names.iter().map(String::as_str).collect();
+            (names, &group.take, &group.when)
+        })
         .collect()
 }
 
@@ -148,17 +151,17 @@ fn groups(dialect: &Dialect) -> Vec<(&'static [&'static str], &Take, &When)> {
 /// defaults.
 #[test]
 fn each_provider_declares_the_dialect_adr_0022_describes() {
-    let claude = claude::dialect(claude::InstructionFiles::ClaudeMdOrAgentsMd);
+    let claude = claude::dialect(claude::InstructionFiles::ClaudeMdOrAgentsMd, Vec::new());
     assert_eq!(
         groups(&claude),
         [
             (
-                &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"][..],
+                vec!["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
                 &Take::Every,
                 &When::Always
             ),
             (
-                &["AGENTS.md", ".claude/AGENTS.md"][..],
+                vec!["AGENTS.md", ".claude/AGENTS.md"],
                 &Take::Every,
                 &When::NoEarlierGroupInChain
             ),
@@ -170,16 +173,24 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
         claude.rules,
         Some(Rules {
             directory: ".claude/rules",
-            path_scoped: true
+            path_scoped: true,
+            unscoped_at_top: true
         })
     );
     assert_eq!(
         claude.exclusions,
         [Exclusion::Patterns {
-            setting: "claudeMdExcludes"
+            setting: "claudeMdExcludes",
+            patterns: Vec::new()
         }]
     );
-    assert_eq!(claude.budget, None);
+    assert_eq!(
+        claude.budget,
+        Some(Budget {
+            bytes: 4_194_304,
+            over: OverBudget::SkipEachFileOver
+        })
+    );
     assert_eq!(
         claude.native_held,
         NativeHeld {
@@ -190,21 +201,30 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
         }
     );
 
-    let codex = Provider::Codex.dialect(Path::new("/nonexistent"));
+    let nowhere = Path::new("/nonexistent");
+    let place = crate::resolver::Place {
+        worktree: nowhere,
+        target: nowhere,
+        home: nowhere,
+    };
+    let codex = Provider::Codex.dialect(nowhere, &place);
     assert_eq!(
         groups(&codex),
         [(
-            &["AGENTS.override.md", "AGENTS.md"][..],
+            vec!["AGENTS.override.md", "AGENTS.md"],
             &Take::FirstPresent,
             &When::Always
         )]
     );
-    assert_eq!(codex.root, Root::NearestMarker(&[".git"]));
+    assert_eq!(codex.root, Root::NearestMarker(vec![".git".to_string()]));
     assert_eq!(codex.imports, None);
     assert_eq!(codex.rules, None);
     assert_eq!(
         codex.exclusions,
-        [Exclusion::UntrustedProject, Exclusion::ZeroBudget]
+        [
+            Exclusion::UntrustedProject { untrusted: false },
+            Exclusion::ZeroBudget
+        ]
     );
     assert_eq!(
         codex.budget,
@@ -230,23 +250,28 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
 fn claude_codes_candidates_follow_its_project_instructions_setting() {
     use claude::InstructionFiles::{ClaudeMd, ClaudeMdAndAgentsMd, ManagedOnly};
     let claude_md = (
-        &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"][..],
+        vec!["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
         &Take::Every,
         &When::Always,
     );
     assert_eq!(
-        groups(&claude::dialect(ClaudeMdAndAgentsMd)),
+        groups(&claude::dialect(ClaudeMdAndAgentsMd, Vec::new())),
         [
-            claude_md,
+            claude_md.clone(),
             (
-                &["AGENTS.md", ".claude/AGENTS.md"][..],
+                vec!["AGENTS.md", ".claude/AGENTS.md"],
                 &Take::Every,
                 &When::NotAlreadyLoaded
             ),
         ]
     );
-    assert_eq!(groups(&claude::dialect(ClaudeMd)), [claude_md]);
-    assert_eq!(groups(&claude::dialect(ManagedOnly)), []);
+    // Under `managed-only` a subdirectory's `CLAUDE.md` still loads on
+    // demand.
+    assert_eq!(
+        groups(&claude::dialect(ManagedOnly, Vec::new())),
+        [(claude_md.0.clone(), &Take::Every, &When::BelowTop)]
+    );
+    assert_eq!(groups(&claude::dialect(ClaudeMd, Vec::new())), [claude_md]);
 }
 
 /// Every registered hook has a reading of the same event and kind, so the

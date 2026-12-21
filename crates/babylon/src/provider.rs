@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::health::{Context, Problem};
-use crate::resolver::{Capabilities, Decision, Dialect, EventClass};
+use crate::resolver::{Capabilities, Decision, Dialect, EventClass, Place};
 use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 use crate::upkeep::record::HooksAsked;
 
@@ -133,11 +133,15 @@ impl Provider {
     }
 
     /// Which instruction files the provider loads by itself, for the
-    /// resolver core (ADR 0022), as its configuration in `home` sets them.
-    pub fn dialect(self, home: &Path) -> Dialect {
+    /// resolver core (ADR 0022), as its configuration sets them for an
+    /// agent at `place`, with `home` the home directory.
+    pub fn dialect(self, home: &Path, place: &Place) -> Dialect {
         match self {
-            Provider::Claude => claude::dialect(claude::settings::project_instructions(home)),
-            Provider::Codex => codex::dialect(),
+            Provider::Claude => claude::dialect(
+                claude::settings::project_instructions(home),
+                claude::settings::md_excludes(home, place.worktree),
+            ),
+            Provider::Codex => codex::dialect(codex::discovery_config::read(home, place)),
         }
     }
 

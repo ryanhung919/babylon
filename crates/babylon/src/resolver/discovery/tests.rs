@@ -5,7 +5,7 @@
 
 use std::os::unix::fs::symlink;
 
-use super::{ContentHash, Place, Version, chain};
+use super::{ContentHash, NativeLoad, Place, Version, chain};
 use crate::resolver::dialect::{Dialect, Group, Held, Imports, NativeHeld, Root, Take, When};
 use crate::testing::Temp;
 
@@ -16,16 +16,46 @@ const NOTHING_HELD: NativeHeld = NativeHeld {
     after_clear: Held::Nothing,
 };
 
-fn dialect(candidates: &'static [Group], root: Root, imports: Option<Imports>) -> Dialect {
+/// A candidate group as a constant, made a [`Group`] by [`dialect`].
+struct G {
+    names: &'static [&'static str],
+    take: Take,
+    when: When,
+}
+
+fn dialect(candidates: &'static [G], root: Root, imports: Option<Imports>) -> Dialect {
     Dialect {
-        candidates,
+        candidates: candidates
+            .iter()
+            .map(|group| Group::new(group.names, copy_take(&group.take), copy_when(&group.when)))
+            .collect(),
         root,
         imports,
         rules: None,
-        exclusions: &[],
+        exclusions: Vec::new(),
         budget: None,
         native_held: NOTHING_HELD,
     }
+}
+
+fn copy_take(take: &Take) -> Take {
+    match take {
+        Take::Every => Take::Every,
+        Take::FirstPresent => Take::FirstPresent,
+    }
+}
+
+fn copy_when(when: &When) -> When {
+    match when {
+        When::Always => When::Always,
+        When::NoEarlierGroupInChain => When::NoEarlierGroupInChain,
+        When::NotAlreadyLoaded => When::NotAlreadyLoaded,
+        When::BelowTop => When::BelowTop,
+    }
+}
+
+fn markers(names: &[&str]) -> Root {
+    Root::NearestMarker(names.iter().map(|name| (*name).to_string()).collect())
 }
 
 /// The paths of the chain `dialect` gives for `target` in the worktree at
@@ -60,7 +90,7 @@ fn hash(hex: &str) -> ContentHash {
     ContentHash(u128::from_str_radix(hex, 16).expect("a hexadecimal hash"))
 }
 
-const FIRST_PRESENT: &[Group] = &[Group {
+const FIRST_PRESENT: &[G] = &[G {
     names: &["OVERRIDE.md", "SHARED.md", "FALLBACK.md"],
     take: Take::FirstPresent,
     when: When::Always,
@@ -69,7 +99,7 @@ const FIRST_PRESENT: &[Group] = &[Group {
 #[test]
 fn first_present_takes_the_first_file_passing_over_a_folder_and_a_dangling_symlink() {
     let temp = repo();
-    let dialect = dialect(FIRST_PRESENT, Root::NearestMarker(&[".git"]), None);
+    let dialect = dialect(FIRST_PRESENT, markers(&[".git"]), None);
     std::fs::create_dir_all(temp.join("repo/OVERRIDE.md")).expect("a folder");
     symlink("missing.md", temp.join("repo/SHARED.md")).expect("a dangling symlink");
     temp.write("repo/FALLBACK.md", "Fallback.\n");
@@ -82,7 +112,7 @@ fn first_present_takes_the_first_file_passing_over_a_folder_and_a_dangling_symli
 #[test]
 fn every_takes_each_file_in_the_groups_order_hashed_as_its_bytes() {
     let temp = repo();
-    const EVERY: &[Group] = &[Group {
+    const EVERY: &[G] = &[G {
         names: &["RULES.md", ".tool/RULES.md", "RULES.local.md"],
         take: Take::Every,
         when: When::Always,
@@ -105,13 +135,13 @@ fn every_takes_each_file_in_the_groups_order_hashed_as_its_bytes() {
     );
 }
 
-const TWO_GROUPS: &[Group] = &[
-    Group {
+const TWO_GROUPS: &[G] = &[
+    G {
         names: &["RULES.md", "RULES.local.md"],
         take: Take::Every,
         when: When::Always,
     },
-    Group {
+    G {
         names: &["SHARED.md"],
         take: Take::Every,
         when: When::NoEarlierGroupInChain,
@@ -138,13 +168,13 @@ fn nothing_above_the_worktree_takes_part() {
     assert_eq!(paths(&dialect, &temp, "a.rs"), ["SHARED.md"]);
 }
 
-const UNLESS_LOADED: &[Group] = &[
-    Group {
+const UNLESS_LOADED: &[G] = &[
+    G {
         names: &["RULES.md"],
         take: Take::Every,
         when: When::Always,
     },
-    Group {
+    G {
         names: &["SHARED.md"],
         take: Take::Every,
         when: When::NotAlreadyLoaded,
@@ -178,7 +208,7 @@ fn a_file_already_loaded_by_import_or_symlink_is_not_taken_again() {
 #[test]
 fn the_nearest_marker_from_the_target_up_is_the_top() {
     let temp = repo();
-    let dialect = dialect(FIRST_PRESENT, Root::NearestMarker(&[".git"]), None);
+    let dialect = dialect(FIRST_PRESENT, markers(&[".git"]), None);
     temp.write("repo/SHARED.md", "Outer.\n");
     temp.write("repo/sub/inner/.git", "gitdir: elsewhere\n");
     temp.write("repo/sub/inner/SHARED.md", "Inner.\n");
@@ -188,18 +218,19 @@ fn the_nearest_marker_from_the_target_up_is_the_top() {
     );
     assert_eq!(paths(&dialect, &temp, "sub/file.rs"), ["SHARED.md"]);
 
-    // The repository's own top, whatever lies between.
+    // The repository's own top, and every directory down to the
+    // target's.
     let repository = self::dialect(FIRST_PRESENT, Root::Repository, None);
     assert_eq!(
         paths(&repository, &temp, "sub/inner/x/file.rs"),
-        ["SHARED.md"]
+        ["SHARED.md", "sub/inner/SHARED.md"]
     );
 }
 
 #[test]
 fn with_no_marker_inside_the_worktree_the_targets_directory_alone_is_walked() {
     let temp = Temp::new();
-    let dialect = dialect(FIRST_PRESENT, Root::NearestMarker(&["MARK"]), None);
+    let dialect = dialect(FIRST_PRESENT, markers(&["MARK"]), None);
     temp.write("MARK", "");
     temp.write("repo/SHARED.md", "Top.\n");
     temp.write("repo/sub/SHARED.md", "Sub.\n");
@@ -207,7 +238,7 @@ fn with_no_marker_inside_the_worktree_the_targets_directory_alone_is_walked() {
     assert_eq!(paths(&dialect, &temp, "sub/file.rs"), ["sub/SHARED.md"]);
 }
 
-const ONE: &[Group] = &[Group {
+const ONE: &[G] = &[G {
     names: &["RULES.md"],
     take: Take::Every,
     when: When::Always,
@@ -225,6 +256,8 @@ fn a_versions_hash_covers_its_imports_so_a_changed_import_changes_it() {
         [Version {
             path: "RULES.md".into(),
             hash: hash("dee9a8ecabe773fd0245ba05452e8356"),
+            native: NativeLoad::Whole,
+            not_delivered: Vec::new(),
         }]
     );
 
@@ -317,7 +350,7 @@ fn framed(root: &str, imports: &[(&str, &str)]) -> ContentHash {
 #[test]
 fn imports_are_followed_as_many_hops_as_the_dialect_says_and_a_cycle_once() {
     let temp = repo();
-    const A: &[Group] = &[Group {
+    const A: &[G] = &[G {
         names: &["a.md"],
         take: Take::Every,
         when: When::Always,
@@ -352,6 +385,8 @@ fn a_symlinked_instruction_file_is_read_through_and_named_by_the_link() {
         [Version {
             path: "RULES.md".into(),
             hash: hash("84493db66e2177ea334d9520cfcfb666"),
+            native: NativeLoad::Whole,
+            not_delivered: Vec::new(),
         }]
     );
 }

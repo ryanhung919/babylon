@@ -381,9 +381,10 @@ fn doctor(json: bool) -> ExitCode {
 /// The folder `CODEX_HOME` names, when it is set and not empty: Codex
 /// started with it reads its configuration there instead of in `~/.codex`.
 /// Orca sets it for each account, to a folder of its own that it rebuilds
-/// from `~/.codex` (`docs/statusline.md`). This is the only place that
-/// reads it, and only `doctor` calls it: the checks find it in their
-/// context, where a hook leaves it out. Babylon never writes there.
+/// from `~/.codex` (`docs/statusline.md`). Only `doctor` calls it: the
+/// checks find it in their context, where a hook leaves it out. Codex's
+/// adapter reads it too, for the configuration its dialect takes. Babylon
+/// never writes there.
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME")
         .filter(|value| !value.is_empty())
