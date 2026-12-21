@@ -1,0 +1,243 @@
+//! The boundary's own answers: which provider's file each method reads,
+//! what counts as registered, and that a provider with nothing to register
+//! somewhere reads and writes nothing there. Expected values are written
+//! by hand.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::Provider;
+use crate::health::{Context, RegistryState};
+use crate::testing::{Temp, executable, script};
+
+/// Claude Code settings that hold one managed hook entry and nothing else.
+const MANAGED_HOOK_ENTRY: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"~/.local/bin/babylon hook","timeout":5}]}]}}"#;
+
+/// Claude Code settings that hold Babylon's statusline and nothing else.
+const MANAGED_STATUSLINE: &str = r#"{"statusLine":{"type":"command","command":"~/.local/bin/statusline claude","refreshInterval":60}}"#;
+
+/// Whether each provider holds anything of Babylon's, then whether it
+/// holds a managed hook entry: Claude Code's pair, then Codex's.
+fn registered(home: &Path) -> [(bool, bool); 2] {
+    Provider::ALL.map(|provider| {
+        (
+            provider.is_registered(home),
+            provider.hooks_registered(home),
+        )
+    })
+}
+
+#[test]
+fn each_provider_is_named_and_found_as_itself() {
+    assert_eq!(Provider::ALL, [Provider::Claude, Provider::Codex]);
+    assert_eq!(Provider::Claude.title(), "Claude Code");
+    assert_eq!(Provider::Claude.program(), "claude");
+    assert_eq!(Provider::Codex.title(), "Codex");
+    assert_eq!(Provider::Codex.program(), "codex");
+}
+
+#[test]
+fn each_provider_is_registered_in_its_own_user_level_file() {
+    let home = Path::new("/home/owner");
+    assert_eq!(
+        Provider::Claude.configuration_file(home),
+        PathBuf::from("/home/owner/.claude/settings.json")
+    );
+    assert_eq!(
+        Provider::Codex.configuration_file(home),
+        PathBuf::from("/home/owner/.codex/config.toml")
+    );
+}
+
+#[test]
+fn claude_code_is_registered_with_on_every_machine_and_codex_only_where_its_folder_is() {
+    let home = Temp::new();
+    assert!(Provider::Claude.is_installed(home.path()));
+    assert!(!Provider::Codex.is_installed(home.path()));
+
+    // A file of that name is not Codex's folder.
+    home.write(".codex", "");
+    assert!(!Provider::Codex.is_installed(home.path()));
+    fs::remove_file(home.join(".codex")).expect("remove the file");
+    fs::create_dir(home.join(".codex")).expect("create the folder");
+    assert!(Provider::Codex.is_installed(home.path()));
+}
+
+#[test]
+fn a_missing_configuration_holds_nothing_of_babylons() {
+    let home = Temp::new();
+    assert_eq!(registered(home.path()), [(false, false), (false, false)]);
+}
+
+/// Malformed, truncated, not UTF-8, and a folder where the file should be:
+/// none is a crash, and none counts as registered.
+#[test]
+fn a_configuration_that_cannot_be_read_holds_nothing_and_crashes_nothing() {
+    for corrupt in [
+        &b"{bad"[..],
+        b"",
+        b"\xff\xfe{",
+        b"[mcp_servers.babylon-statusline",
+    ] {
+        let home = Temp::new();
+        fs::create_dir_all(home.join(".claude")).expect("create .claude");
+        fs::create_dir_all(home.join(".codex")).expect("create .codex");
+        fs::write(home.join(".claude/settings.json"), corrupt).expect("write settings");
+        fs::write(home.join(".codex/config.toml"), corrupt).expect("write config");
+        assert_eq!(
+            registered(home.path()),
+            [(false, false), (false, false)],
+            "{corrupt:?}"
+        );
+    }
+    let home = Temp::new();
+    fs::create_dir_all(home.join(".claude/settings.json")).expect("create a folder");
+    fs::create_dir_all(home.join(".codex/config.toml")).expect("create a folder");
+    assert_eq!(registered(home.path()), [(false, false), (false, false)]);
+}
+
+#[test]
+fn a_managed_hook_entry_or_the_statusline_alone_counts_as_registered() {
+    let home = Temp::new();
+    home.write(".claude/settings.json", MANAGED_HOOK_ENTRY);
+    assert_eq!(registered(home.path()), [(true, true), (false, false)]);
+
+    home.write(".claude/settings.json", MANAGED_STATUSLINE);
+    assert_eq!(registered(home.path()), [(true, false), (false, false)]);
+
+    home.write(".claude/settings.json", "{}");
+    let entry = format!(
+        "[mcp_servers.babylon-statusline]\ncommand = \"{}/.local/bin/statusline\"\nargs = [\"codex\"]\n",
+        home.path().display()
+    );
+    home.write(".codex/config.toml", &entry);
+    assert_eq!(registered(home.path()), [(false, false), (true, false)]);
+}
+
+/// Babylon registers nothing with Codex in a project. Its arms for
+/// project-level files must find nothing there and change nothing, even in
+/// a file that holds Claude Code's managed hook entry.
+#[test]
+fn codex_finds_and_changes_nothing_in_a_projects_files() {
+    let home = Temp::new();
+    let project = home.join("project");
+    let settings = home.write("project/.claude/settings.json", MANAGED_HOOK_ENTRY);
+    let folders = [project];
+    let backup = home.join("backup.json");
+
+    // Claude Code's arms do find the entry: the file is one they read.
+    let found = Provider::Claude.registered_elsewhere(home.path(), &folders);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].path, settings);
+    assert_eq!(found[0].events, ["PreToolUse"]);
+
+    assert!(
+        Provider::Codex
+            .registered_elsewhere(home.path(), &folders)
+            .is_empty()
+    );
+    assert!(
+        Provider::Codex
+            .removable_elsewhere(home.path(), &folders)
+            .expect("nothing to read")
+            .is_empty()
+    );
+    assert!(
+        Provider::Codex
+            .other_forms(home.path(), &folders)
+            .is_empty()
+    );
+    assert_eq!(Provider::Codex.unregister_at(&settings, &backup), Ok(false));
+    assert_eq!(
+        fs::read_to_string(&settings).expect("read the settings"),
+        MANAGED_HOOK_ENTRY
+    );
+    assert!(!backup.exists());
+
+    // The same call through Claude Code's arm takes the entry out.
+    assert_eq!(Provider::Claude.unregister_at(&settings, &backup), Ok(true));
+    assert_eq!(
+        fs::read_to_string(&backup).expect("read the backup"),
+        MANAGED_HOOK_ENTRY
+    );
+}
+
+#[test]
+fn only_claude_code_has_recorded_payloads_and_a_hook_table_so_far() {
+    let names: Vec<&str> = Provider::Claude
+        .fixtures()
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "pre-tool-use-bash",
+            "pre-tool-use-edit",
+            "pre-tool-use-glob",
+            "pre-tool-use-grep",
+            "pre-tool-use-mcp",
+            "pre-tool-use-notebook-edit",
+            "pre-tool-use-read",
+            "pre-tool-use-unknown-tool",
+            "pre-tool-use-write",
+            "session-start",
+        ]
+    );
+    // Each is the recorded text, not an empty stand-in.
+    for (name, text) in Provider::Claude.fixtures() {
+        assert!(text.contains("\"hook_event_name\""), "{name}");
+    }
+    assert!(Provider::Codex.fixtures().is_empty());
+    assert!(Provider::Codex.hooks().is_empty());
+}
+
+#[test]
+fn the_version_is_the_first_word_claude_prints_and_codex_starts_no_program() {
+    let temp = Temp::new();
+    let program = temp.join("claude");
+    executable(&program, &script("echo '2.1.352 (Claude Code)'"));
+    assert_eq!(
+        Provider::Claude.version(&program),
+        Ok("2.1.352".to_string())
+    );
+
+    executable(&program, &script("exit 3"));
+    let problem = Provider::Claude.version(&program).expect_err("it failed");
+    assert!(problem.contains("--version` failed"), "{problem}");
+
+    // Were it started, this stand-in would leave a file behind.
+    let marker = temp.join("started");
+    executable(
+        &program,
+        &script(&format!("touch '{}'; echo 0.179.0", marker.display())),
+    );
+    assert_eq!(
+        Provider::Codex.version(&program),
+        Err("Babylon cannot tell Codex's version yet".to_string())
+    );
+    assert!(!marker.exists());
+}
+
+/// Babylon registers no Codex hook yet, so the session-start checks have
+/// nothing to report for it, whatever state its configuration is in.
+#[test]
+fn codex_has_no_hook_or_project_problem_to_report_yet() {
+    let home = Temp::new();
+    home.write(".codex/config.toml", "{bad");
+    home.write(".codex/hooks.json", "{bad");
+    let context = Context {
+        home: home.path().to_path_buf(),
+        installed: Err("no install record".to_string()),
+        not_installed: false,
+        checkout: Some(home.path().to_path_buf()),
+        registry: RegistryState::Unread,
+        starts_programs: false,
+    };
+    assert!(Provider::Codex.hook_problems(&context).is_empty());
+    assert!(
+        Provider::Codex
+            .project_settings_problems(&context)
+            .is_empty()
+    );
+}

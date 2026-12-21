@@ -22,6 +22,8 @@ mod claude;
 mod codex;
 mod protocol;
 mod registration;
+#[cfg(test)]
+mod tests;
 
 pub use protocol::{Hook, Parsed};
 pub use registration::{Elsewhere, OtherForm, Registered, Unregistered};
