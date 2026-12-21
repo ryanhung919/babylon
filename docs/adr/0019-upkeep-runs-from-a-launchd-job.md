@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0021
 ---
 # Upkeep runs by itself, from a launchd job
 
@@ -21,3 +21,7 @@ Upkeep verifies; it never installs. Installing changes the program that guards e
 - **Tests never reach the real launchd.** `babylon install` into a scratch home writes the job file there and starts nothing. Only the flag `--launchd` makes `babylon install` load the job or `babylon uninstall` unload it, and only the `just install` and `just uninstall` recipes pass it. `babylon doctor` asks launchd whether the job is loaded and changes nothing. `launchctl` is looked for on `PATH` alone, so a test gives a stand-in. The job's label holds the home's path, so nothing done for a scratch home can name the owner's job.
 - **Cost.** One suite run is eleven short sessions on the cheapest model, about a third of a cent, per Claude Code update and per install. A failed pair is retried no more often than every six hours unless an agent asks. An unreachable pair may be retried every hour; its sessions get no answer and cost nothing, but each run still builds the release in a fresh clone.
 - **macOS only**, like the rest of Babylon (ADR 0017).
+
+## Amended by ADR 0021
+
+Upkeep verifies a pair per provider: the installed release with the Claude Code version, and with the Codex version where Codex is installed. Each has its own result in the upkeep record, under the rules above. Upkeep also asks Codex whether Babylon's hook entries are trusted and records the answer.

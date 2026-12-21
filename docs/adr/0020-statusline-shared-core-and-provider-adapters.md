@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0021
 ---
 # The statusline is one shared core with an adapter per provider
 
@@ -28,7 +28,7 @@ The shared core changes only when a provider reports a value no other does.
 
 ## Consequences
 
-- ADR 0011 is amended for the statusline only: Codex gets an adapter and an install path here. Hooks stay Claude-only until a separate decision for epics 3 to 5.
+- ADR 0011 is amended for the statusline only: Codex gets an adapter and an install path here. Hooks stayed Claude-only until ADR 0021.
 - ADR 0013 is amended: a third crate, `babylon-shared`, holds what both binaries share. It was first named `babylon-core` in `crates/core`, and renamed so the crate is not confused with the repository's top-level `core/` folder of shared agent instructions. `statusline` still does not depend on `babylon`, so a broken harness build cannot break the statusline.
 - ADR 0008 is amended: install writes `~/.codex/config.toml`, for the statusline only, with the same text-preserving, race-checked edit it uses for Claude's settings.
 - ADR 0017's gate applies to a Claude render and to a Codex read on instructions and peak memory, with the same 10 MB peak-memory cap; their wall-clock time is reported with the load average, not gated.

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0021
 ---
 # Enforcement hooks fail closed; lifecycle hooks fail open
 
@@ -35,3 +35,7 @@ The resolver, not a new subsystem, keeps a per-agent compaction-pending state.
 ## Scope
 
 Claude is the primary implementation target. Shared interfaces stay agent-agnostic, and Codex's unresolved capabilities (ADR 0002) do not block Claude work.
+
+## Amended by ADR 0021
+
+The scope line above is replaced: the foundation's hooks are built for Claude Code and Codex. Codex takes the same `"onFailure": "block"` on an entry, and with it blocks a crash, a timeout, a missing executable, schema-invalid JSON and also malformed JSON printed with exit status 0 (verified on Codex 0.179.0, `docs/hooks.md`). It runs an entry only once the owner has trusted it, which fail-closed cannot cover; health reports it.

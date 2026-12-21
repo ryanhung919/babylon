@@ -1,5 +1,5 @@
 ---
-status: accepted, amended by ADR 0020
+status: accepted, amended by ADR 0020 and ADR 0021
 ---
 # The core is agent-agnostic through three seams; only the Claude adapter is built
 
@@ -21,3 +21,7 @@ Nothing else is generalised ahead of a second provider: no trait hierarchies, no
 ## Amended by ADR 0020
 
 The statusline has a Codex adapter and a Codex install path. Hooks are unchanged: only the Claude adapter is built for them.
+
+## Amended by ADR 0021
+
+Codex use became regular, so the second adapter is built: hooks, registration, health and verification reach each provider through one `Provider` boundary. The three seams stand. "Only the Claude adapter is built" and the consequences that leave Codex alone no longer hold for the foundation; delivery on Codex still waits for ADR 0002's invariant.

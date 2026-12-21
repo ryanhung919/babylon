@@ -1,5 +1,5 @@
 ---
-status: accepted, amended by ADR 0020
+status: accepted, amended by ADR 0020 and ADR 0021
 ---
 # Install by direct merge into provider configuration, not as a plugin
 
@@ -29,3 +29,7 @@ Hooks are global, but enforcement is scoped by the operation's actual target, no
 ## Amended by ADR 0020
 
 Install also registers the statusline with Codex, in `~/.codex/config.toml`: an MCP server entry and `tui.status_line_provider`, under the statusline rules above. Codex is otherwise left alone.
+
+## Amended by ADR 0021
+
+Install also merges Babylon's hook entries into `~/.codex/hooks.json`, under the rules above, with its group last in each event's list. It writes no trust record: approving the entries in Codex stays the owner's.

@@ -1,0 +1,91 @@
+# Hooks: what each provider's contract is
+
+`babylon hook` answers every hook Babylon registers, in every provider (ADR 0021). This page holds what each provider was seen to do, so an adapter is written from facts. A line marked **source** was read in the provider's source and not seen live.
+
+| | Claude Code | Codex |
+| --- | --- | --- |
+| Command | `~/.local/bin/babylon hook` | `~/.local/bin/babylon hook codex` |
+| Registered in | `~/.claude/settings.json`, under `hooks` | `~/.codex/hooks.json`, under `hooks` |
+| Runs the command through | `sh -c` | the owner's shell with `-c` (`/bin/zsh -c`); `~` expands |
+| Payload | one JSON object on standard input, ending in a newline | one JSON object, no trailing newline |
+| No objection | exit status 0, nothing written | the same |
+| Block, with a reason for the agent | exit status 2, reason on standard error | the same |
+| A hook that fails blocks the call | `"onFailure": "block"` on the entry | the same key, the same value |
+| Context for the model at session start | `hookSpecificOutput.additionalContext` | the same JSON (**source**), or plain text on standard output |
+| Runs only once the owner approved it | no | yes: see "Trust" |
+| Version in a payload | no | no |
+| Fixtures | `crates/babylon/tests/fixtures/claude-code/` | `crates/babylon/tests/fixtures/codex/` |
+
+## Observed on Codex 0.179.0
+
+Recorded on 2026-12-21 with `codex exec` in scratch `CODEX_HOME` folders, and read in the source at tag `rust-v0.179.0`.
+
+### Where hooks are read
+
+- `hooks.json` in `CODEX_HOME` (default `~/.codex`), `[hooks]` in the same folder's `config.toml`, `.codex/hooks.json` in a trusted project, plugins, and managed files under `/etc/codex`. All are merged; the same command in two places runs twice. (**source**)
+- `hooks.json` is `{"description"?: …, "hooks": {…}}`. Any other top-level key makes Codex drop the whole file with a warning. (**source**)
+- An event holds a list of groups, `{"matcher"?: …, "hooks": [handler]}`. A command handler takes `type`, `command`, `timeout` (seconds, default 600), `async`, `statusMessage`, `onFailure` (`continue`, the default, or `block`), `includeWorkspaceRoots` and `additionalContextLimit`. `onFailure` is in the source and the installed binary and absent from the published documentation.
+- A matcher that is absent, empty or `*` matches everything. One made only of letters, digits, `_` and `|` is an exact match on one of its alternatives. Anything else is an unanchored regular expression. For `PreToolUse` it is matched against the tool name. (**source**)
+- All matching hooks of one event start together; one cannot stop another from starting. (**source**)
+- `[features] hooks = false` turns every hook off.
+
+### Payloads
+
+- `SessionStart`: `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`, `permission_mode`, `source`. `source` is `startup`, `resume`, `clear`, `compact` or `fork` (only `startup` was seen live).
+- `PreToolUse`: `session_id`, `turn_id`, `transcript_path`, `cwd`, `hook_event_name`, `model`, `permission_mode`, `tool_name`, `tool_input`, `tool_use_id`; an `apply_patch` call adds `tool_target_is_remote`. `cwd` is the call's own working directory.
+- A shell command is `tool_name` `Bash` with `tool_input` `{"command": "…"}`. Codex has no tool for reading or searching files: `cat README.md` arrives as `Bash`.
+- A patch is `tool_name` `apply_patch` with `tool_input` `{"command": "<the patch text>"}`. The files it touches are named only inside that text, on lines starting `*** Add File: `, `*** Update File: `, `*** Delete File: ` and `*** Move to: `, relative to `cwd` or absolute.
+- An MCP tool is `mcp__<server>__<tool>`; any other tool has its plain name (`update_plan`, `spawn_agent`). (**source**)
+- A subagent's tool call carries its parent's `session_id`, plus `agent_id` and `agent_type`. A subagent fires `SubagentStart`, not `SessionStart`. (**source**)
+- Web search and other hosted tools fire no hook. Codex's documentation says tool hooks are "a useful guardrail, not a complete enforcement boundary".
+
+### What blocks a call
+
+Seen live, with a hook whose entry is trusted:
+
+| The hook | Default | With `"onFailure": "block"` |
+| --- | --- | --- |
+| exits 0, writes nothing | runs | runs |
+| exits 0, writes plain text | runs | runs |
+| exits 2 with a reason on standard error | blocked | blocked |
+| writes `permissionDecision: "deny"` with a reason | blocked | blocked |
+| exits 1 | runs | blocked |
+| is killed by a signal | runs | blocked |
+| runs past its timeout | runs | blocked |
+| is not found | runs | blocked |
+| exits 2 with nothing on standard error | runs | blocked |
+| exits 0 with malformed JSON (`{not json`) | runs | blocked |
+| exits 0 with JSON of another shape | runs | blocked |
+
+- The agent reads `Command blocked by PreToolUse hook: <reason>`. For a failure blocked by `onFailure` the reason is always `PreToolUse hook failed. This hook is configured to block continuation on failure`: what the hook wrote is not passed on.
+- Codex reads a hook's JSON strictly: an unknown key anywhere makes it a failure.
+- Unlike Claude Code (ADR 0005), malformed JSON with exit status 0 is blocked. Plain text that does not start with `{` or `[` counts as success under both settings, so Babylon never writes any.
+- A `SessionStart` hook that exits 1 does not stop the session. With `"onFailure": "block"` it would (**source**), so Babylon sets it on enforcement entries only.
+- Plain text a `SessionStart` hook writes reaches the model as a developer message.
+
+### Trust
+
+- Codex runs a hook entry only when `~/.codex/config.toml` holds a trust record for it: `[hooks.state."<path of hooks.json>:<event in snake_case>:<group index>:<handler index>"]` with `trusted_hash`. Without one the entry is skipped and the call runs. `codex exec` prints nothing about it, even for an entry with `"onFailure": "block"`.
+- The hash covers the entry as written (event, matcher, command, timeout, `onFailure` and so on), not the program it runs. Changing any of them makes the entry `modified`; moving it to another position makes it `untrusted`, and the record left behind then belongs to whatever sits there. Neither runs. A group added after it changes nothing.
+- The owner grants trust in Codex's terminal UI: a dialog at start when any entry is not trusted ("Review hooks", "Trust all and continue", "Continue without trusting"), or `/hooks`.
+- `enabled = false` in the record turns a trusted entry off.
+- Codex itself reports each entry's key, hash and status (`untrusted`, `trusted`, `modified`, `managed`) without calling a model: `codex app-server` over standard input and output, `initialize`, `initialized`, then `hooks/list` with `{"cwds": [<folder>]}`.
+- `--dangerously-bypass-hook-trust` runs untrusted entries for one invocation.
+
+### Orca
+
+Read from Orca 1.4.316's files; no Orca session was started for it.
+
+- Orca starts Codex with `CODEX_HOME` set to a folder of its own per account. That folder's `hooks.json` holds the handlers of `~/.codex/hooks.json` in another order, written when the source changed, not at every session.
+- Its `config.toml` holds the same trust records under that folder's own path, so trust is carried over. Orca's code computes a hash itself when none is stored, without `onFailure`. Whether an entry with `"onFailure": "block"` stays trusted in an Orca session is **not verified**.
+
+### Running Codex headless
+
+```
+cd <folder> && CODEX_HOME=<scratch home> codex exec --skip-git-repo-check -s workspace-write --json "<prompt>" < /dev/null
+```
+
+- Without `< /dev/null` it waits for more input.
+- The scratch home's `auth.json` is a symlink to the real one. A copy would hold a refresh token that, once used, signs the real one out.
+- `model_reasoning_effort = "low"` in the scratch `config.toml` keeps a session cheap.
+- What `codex exec` prints when signed out, offline or at a usage limit was not seen.

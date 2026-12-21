@@ -93,7 +93,7 @@ An instruction version the provider's own loader placed in an agent's context wh
 _Avoid_: Preloaded, built-in
 
 **Provider**:
-A coding agent product Babylon integrates with: through its native hooks (Claude Code only, today) or its statusline (Claude Code and Codex).
+A coding agent product Babylon integrates with: through its native hooks and its statusline: Claude Code and Codex. Code reaches one only through the `Provider` boundary (ADR 0021).
 _Avoid_: Agent, vendor
 
 **Adapter**:
@@ -140,6 +140,10 @@ _Avoid_: Manifest, project list
 **Managed hook entry**:
 A hook registration in provider configuration whose command exactly matches one in Babylon's canonical hook table. Only managed entries are added, updated or removed by install and uninstall.
 _Avoid_: Babylon hook, owned hook
+
+**Hook trust**:
+Codex's own record that the owner approved a hook entry as it is written, at its position in the file. Codex runs no entry without one and skips it in silence. Babylon never writes it; health reports a managed hook entry that lacks it.
+_Avoid_: Hook allowlist
 
 **Upkeep**:
 The work that keeps an installed Babylon verified without anyone running a command: `babylon upkeep`, started by a launchd job, runs the live suite whenever the installed release or the Claude Code version changes and records the result. Upkeep never installs.
