@@ -108,6 +108,8 @@ A project's own `.claude/settings.json` or `.claude/settings.local.json` can hol
 
 **A known limit during an install.** Activation renames a new symlink over the old one, which is one step, so `~/.local/bin/babylon` is never missing. On some macOS versions (seen on the CI runner, not on macOS 27), a program that looks the path up at the very instant of that rename is told "Invalid argument", although the old and the new program both exist. If a hook starts in that instant, Claude Code blocks that one tool call with an error; the next call works. Babylon cannot prevent it, and it can only happen while an install or a rollback is running.
 
+`babylon hook codex` answers Codex's `PreToolUse` and `SessionStart` hooks by the same rules as Claude Code's: it reads the JSON payload Codex writes to standard input, takes `Bash` as a shell command and `apply_patch` as touching every file its patch text names (`*** Add File: `, `*** Update File: `, `*** Delete File: `, `*** Move to: `), and writes a session-start notice as `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}`. Nothing registers it with Codex yet.
+
 ## Recovering from a broken Babylon
 
 Babylon's hook runs before every tool call, and Claude Code blocks the call when the hook fails ([ADR 0005](docs/adr/0005-enforcement-hooks-fail-closed.md)). A broken `babylon` therefore stops your agents from repairing it. This is the one thing you do yourself, in a terminal. `babylon install` prints the command every time it runs:
@@ -208,8 +210,6 @@ The tests in `just check` run `babylon` against recorded Claude Code payloads. O
 Then *message* checks the commit message: a Conventional Commit title (`type(scope): subject`; a merge is titled `merge: …`, never git's "Merge branch …") and no line crediting an AI. On a machine without `lefthook`, commits still go through, just unchecked.
 
 ## The performance gate
-
-`babylon hook codex` answers Codex's `PreToolUse` and `SessionStart` hooks by the same rules as Claude Code's: it reads the JSON payload Codex writes to standard input, takes `Bash` as a shell command and `apply_patch` as touching every file its patch text names (`*** Add File: `, `*** Update File: `, `*** Delete File: `, `*** Move to: `), and writes a session-start notice as `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}`. Nothing registers it with Codex yet.
 
 Claude Code runs `babylon hook` before every tool call, so its cost is paid thousands of times a day. [ADR 0017](docs/adr/0017-performance-gated-on-load-independent-measures.md) sets budgets for it, and `just bench` checks them. The machine is often busy running several agents at once, so a plain "must take under 10 ms" check would fail at random. Instead the performance gate uses measures that load barely moves, and prints the wall-clock times without judging them.
 
