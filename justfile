@@ -15,8 +15,19 @@ default:
 setup:
     scripts/setup.sh
 
-# Run everything CI runs: format check, lint and tests
-check: fmt-check lint test
+# Run everything CI runs: format check, lint and tests, after removing the build folders of removed workspaces
+check: prune-builds fmt-check lint test
+
+# Remove the build folders under ~/.cargo/build of workspaces that are gone, and of unmarked ones unused for 3 days
+prune-builds:
+    -scripts/prune-builds.sh
+
+# Leaves a marker in this workspace's build folder naming the workspace, so
+# `prune-builds` can tell when the workspace is gone: Cargo records no
+# workspace path there. Every recipe that builds runs it first.
+[private]
+mark-build:
+    -scripts/prune-builds.sh --mark
 
 # Format all Rust code in place
 fmt:
@@ -35,7 +46,7 @@ fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
 # Lint with clippy, any warning failing, and check file sizes, glossary terms and the provider boundary
-lint: file-size glossary provider-boundary
+lint: mark-build file-size glossary provider-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Fails when a tracked Rust file under crates/ is over 40,000 bytes, naming
@@ -84,15 +95,15 @@ provider-boundary:
     scripts/check-provider-boundary.sh
 
 # Run all tests with cargo-nextest
-test:
+test: mark-build
     cargo nextest run --workspace --locked
 
 # Run the tests whose names contain FILTER, e.g. `just test-one wide_characters`
-test-one filter:
+test-one filter: mark-build
     cargo nextest run --workspace --locked -E 'test(/{{ filter }}/)'
 
 # Run the tests whose names contain FILTER in PROCS nextest processes at once, each RUNS times, to shake out races
-stress filter runs="30" procs="5":
+stress filter runs="30" procs="5": mark-build
     #!/usr/bin/env bash
     set -uo pipefail
     cargo nextest run --workspace --locked --no-run
@@ -108,7 +119,7 @@ stress filter runs="30" procs="5":
     exit "${failed}"
 
 # Build optimised release binaries into target/release/
-build:
+build: mark-build
     cargo build --workspace --release --locked
 
 # Run the performance gate on the no-op hook and the statusline against the committed baselines; absolute times are only printed
@@ -132,7 +143,7 @@ live provider="": build
     scripts/live.sh {{ quote(provider) }}
 
 # Build a release, run check and the performance gate's work-done part, then activate the release and load the upkeep job
-install: build check bench-work
+install: prune-builds build check bench-work
     target/release/babylon install --launchd
 
 # Remove Babylon's managed hook entries, then unload the upkeep job and remove its file, then remove the installed programs
