@@ -9,6 +9,7 @@
 use std::fs;
 
 use super::codex::{BABYLONS, CONFIG, PLAIN, plain_selecting};
+use super::settings::left_in_place;
 use super::{Machine, assert_no_leftovers, assert_unchanged, failed, ok};
 
 pub(super) const HOOKS: &str = ".codex/hooks.json";
@@ -442,4 +443,47 @@ fn a_hooks_file_that_is_not_whole_json_refuses_the_uninstall_with_nothing_remove
     ok(machine.uninstall());
     assert_eq!(home.read(HOOKS), OWNER);
     assert!(!home.join(".local/bin/babylon").exists());
+}
+
+/// A handler that runs Babylon's hook under another spelling is not a
+/// managed hook entry (ADR 0008), in Codex's hooks file as in Claude
+/// Code's settings: install and uninstall leave it, and uninstall says it
+/// now names a program that is gone.
+#[test]
+fn uninstall_warns_about_a_codex_handler_that_runs_babylon_under_another_spelling() {
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    // The program's absolute path, and Claude Code's managed command,
+    // which in Codex's file is not Codex's.
+    let full = format!("{}/.local/bin/babylon hook codex", home.path().display());
+    let claudes = "~/.local/bin/babylon hook claude";
+    let theirs = format!(
+        r#"{{
+  "hooks": {{
+    "PreToolUse": [
+      {{ "hooks": [{{ "type": "command", "command": "{full}" }}] }},
+      {{ "hooks": [{{ "type": "command", "command": "{claudes}" }}] }}
+    ]
+  }}
+}}
+"#
+    );
+    home.write(HOOKS, &theirs);
+    let outcome = machine.install();
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stdout, machine.uninstalled());
+    let hooks = home.join(HOOKS);
+    assert_eq!(
+        outcome.stderr,
+        format!(
+            "{}{}",
+            left_in_place(&hooks, "PreToolUse", &full),
+            left_in_place(&hooks, "PreToolUse", claudes)
+        )
+    );
+    assert_eq!(home.read(HOOKS), theirs);
 }

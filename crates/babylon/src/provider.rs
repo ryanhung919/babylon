@@ -313,8 +313,8 @@ impl Provider {
     pub fn other_forms(self, home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
         match self {
             Provider::Claude => claude::settings::other_forms(home, folders),
-            // Babylon registers no Codex hook yet, so nothing to misspell.
-            Provider::Codex => Vec::new(),
+            // Babylon looks for no Codex entry in a project.
+            Provider::Codex => codex::hooks_file::other_forms(home),
         }
     }
 

@@ -21,7 +21,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::super::hook_entries::{Edited, Entries, Owned, plan_register, plan_unregister};
+use super::super::hook_entries::{
+    Edited, Entries, Owned, other_forms_in, plan_register, plan_unregister,
+};
+use super::super::registration::OtherForm;
 use super::{FOLDER, HOOKS};
 use crate::files;
 
@@ -210,6 +213,14 @@ fn holds_nothing(bytes: &[u8]) -> bool {
 /// is missing or cannot be read holds none.
 pub fn is_registered(home: &Path) -> bool {
     !ENTRIES.registered_events(&hooks_file(home)).is_empty()
+}
+
+/// The handlers in the hooks file that run `babylon hook` under another
+/// spelling of the managed command: none of them is a managed hook entry
+/// (ADR 0008), so uninstall leaves each. A file that is missing or cannot
+/// be read as JSON holds none.
+pub fn other_forms(home: &Path) -> Vec<OtherForm> {
+    other_forms_in([hooks_file(home)], &ENTRIES.owned, home)
 }
 
 #[cfg(test)]

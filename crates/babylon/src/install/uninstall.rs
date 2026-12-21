@@ -132,37 +132,43 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     remove_with_leftovers(&projects::snapshot_path(home))?;
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
-    for handler in Provider::Claude.other_forms(home, &search.folders) {
-        eprintln!(
-            "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is not \
-             Babylon's managed hook entry and was left in place; it will fail now that Babylon \
-             is gone, so delete it by hand",
-            handler.path.display(),
-            handler.event,
-            handler.command
-        );
+    for provider in Provider::ALL {
+        for handler in provider.other_forms(home, &search.folders) {
+            eprintln!(
+                "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is \
+                 not Babylon's managed hook entry and was left in place; it will fail now that \
+                 Babylon is gone, so delete it by hand",
+                handler.path.display(),
+                handler.event,
+                handler.command
+            );
+        }
     }
     Ok(report + "uninstalled babylon\n")
 }
 
-/// Takes Babylon's entries out of Codex's configuration and adds what the
-/// owner needs to know to `report`. A configuration that cannot be read or
-/// parsed is left with a warning, and uninstall goes on. An error, which
-/// stops uninstall with the executables still in place, is for one that
-/// holds Babylon's entries and could not be rewritten, although
-/// the check before uninstall's first change found that it could.
+/// Takes Babylon's entries out of Codex's hooks file and configuration and
+/// adds what the owner needs to know to `report`. A configuration that
+/// cannot be read or parsed is left with a warning, and uninstall goes on.
+/// An error, which stops uninstall with the executables still in place, is
+/// for a hooks file the entries could not be taken out of, or a
+/// configuration that holds Babylon's entries and could not be rewritten,
+/// although the check before uninstall's first change found that each
+/// could.
 fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
-    // Codex's configuration next, while the `statusline` it runs is still
-    // there. The check before the first change found that it can be
-    // rewritten, so an error here is rare: the file changed in between.
-    // The hook entries are out by then, and stay out.
+    // Codex's files next, while the programs they run are still there. The
+    // check before the first change found that they can be rewritten, so
+    // an error here is rare: a file changed in between. Claude Code's hook
+    // entries are out by then, and stay out. The error may be the hooks
+    // file's or the configuration's, so what is said of it holds for both.
     let codex = Provider::Codex
         .unregister(home, &layout.codex_backup, &layout.codex_statusline)
         .map_err(|problem| {
             let problem = format!(
                 "{problem}; Babylon's hook entries are out of Claude Code's settings, and \
-                 everything else is still installed, so Codex's statusline still runs. Put \
-                 that file right and run `babylon uninstall` again"
+                 everything else is still installed, so whatever of Babylon's is left in \
+                 Codex's files still runs. Put that file right and run `babylon uninstall` \
+                 again"
             );
             stopped_after(problem, report)
         })?;
