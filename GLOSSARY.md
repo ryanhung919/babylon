@@ -146,9 +146,9 @@ Codex's own record that the owner approved a hook entry as it is written, at its
 _Avoid_: Hook allowlist
 
 **Upkeep**:
-The work that keeps an installed Babylon verified without anyone running a command: `babylon upkeep`, started by a launchd job, runs the live suite whenever the installed release or the Claude Code version changes and records the result. Upkeep never installs.
+The work that keeps an installed Babylon verified without anyone running a command: `babylon upkeep`, started by a launchd job, runs each installed provider's cases of the live suite whenever the installed release or that provider's version changes, and records each provider's result by itself. At each start it also asks Codex whether it runs Babylon's managed hook entries, and records the answer. Upkeep never installs.
 _Avoid_: Maintenance, auto-update, self-update
 
 **Upkeep record**:
-The file under `~/.local/state/babylon/` where upkeep keeps what it found: the pair of installed release and Claude Code version the live suite last ran on with its result, and whether the checkout's commit builds the same as the installed one. The result is one of three: `passed`, every case passed; `failed`, a case failed for a reason of its own, which is a real fault and is run again after six hours; `unreachable`, every case that did not pass got no answer from Claude (Claude Code not signed in, at a usage limit, or offline), so nothing was tested, and it is run again after an hour.
+The file under `~/.local/state/babylon/` where upkeep keeps what it found: for each installed provider, the pair of installed release and that provider's version the live suite last ran on, with its result; what Codex last answered when asked whether it runs Babylon's managed hook entries, with when it was asked and the modification times of the two files the answer is about; and whether the checkout's commit builds the same as the installed one. A result is one of three: `passed`, every case passed; `failed`, a case failed for a reason of its own, which is a real fault and is run again after six hours; `unreachable`, every case that did not pass got no answer from the provider's service (not signed in, at a usage limit, or offline), so nothing was tested, and it is run again after an hour. Each provider's result is read and retried by itself.
 _Avoid_: Verified-version file
