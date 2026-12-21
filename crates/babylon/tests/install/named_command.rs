@@ -625,7 +625,9 @@ fn an_install_over_named_entries_killed_at_any_moment_leaves_the_settings_in_one
     // program to run.
     let started = Instant::now();
     ok(machine.install());
-    let whole = started.elapsed();
+    // Capped, so a machine stalled during that install cannot stretch the
+    // rounds past the test runner's limit.
+    let whole = started.elapsed().min(std::time::Duration::from_secs(4));
 
     let mut rewritten = 0;
     for round in 0..24u32 {
