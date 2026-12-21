@@ -609,6 +609,51 @@ fn an_unknown_event_exits_0_silently() {
     }
 }
 
+/// Every event Babylon reads but does not register yet is answered as an
+/// unregistered event was before it was read: exit status 0 and nothing
+/// written, in a project, outside one, and without an install record.
+#[test]
+fn every_event_read_but_not_registered_exits_0_silently() {
+    let (home, _) = installed();
+    let bare = Home::new();
+    for (provider, folder) in [
+        ("claude", "claude-code/2.1.352"),
+        ("codex", "codex/0.179.0"),
+    ] {
+        let contract = format!(
+            "{}/tests/fixtures/{folder}/contract",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut names: Vec<PathBuf> = fs::read_dir(&contract)
+            .expect("read the contract folder")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .collect();
+        names.sort();
+        assert!(names.len() >= 9, "{contract}");
+        for path in names {
+            let text = fs::read_to_string(&path).expect("read fixture");
+            for (home, dir) in [
+                (&home, "Projects/dragunov"),
+                (&home, "Elsewhere/unrelated"),
+                (&bare, "Projects/dragunov"),
+            ] {
+                let payload = text
+                    .replace("{CWD}", home.join(dir).to_str().expect("UTF-8 path"))
+                    .replace("{HOME}", home.path().to_str().expect("UTF-8 path"));
+                let out = home
+                    .babylon(["hook", provider])
+                    .stdin(payload)
+                    .run_within(DEADLINE);
+                assert_silent(&out, &format!("{} in {dir}", path.display()));
+            }
+        }
+    }
+}
+
 // Output (ADR 0005: the whole response or nothing, and an output failure
 // exits non-zero).
 
