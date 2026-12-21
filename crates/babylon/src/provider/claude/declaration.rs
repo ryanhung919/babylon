@@ -124,9 +124,11 @@ pub const DIALECT: Dialect = Dialect {
     exclusions: &[Exclusion::Patterns {
         setting: "claudeMdExcludes",
     }],
-    // No size budget: ADR 0007's Discovery dialects rules "Target
-    // hierarchy, not session directory" and "User and managed scope" bound
-    // the chain to the target's repository instead.
+    // No size budget. Not verified: neither ADR 0007 nor the Claude Code
+    // memory documentation it was written from names a limit on what
+    // Claude Code loads from instruction files, so none is assumed. A
+    // budget that exists would only make native-held credit too generous
+    // for a file it cuts; #35 checks it live.
     budget: None,
     // ADR 0022, Dialect as data; ADR 0007.
     native_held: NativeHeld {

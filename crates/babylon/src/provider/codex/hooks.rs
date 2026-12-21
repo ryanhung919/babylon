@@ -190,7 +190,7 @@ fn read_tool_use(envelope: &Envelope) -> Result<Option<EventKind>, String> {
 /// boundary and is read as nothing. A boundary missed only delays credit,
 /// so an unknown kind degrades towards re-delivery (ADR 0022).
 fn model_request(envelope: &Envelope) -> Result<Option<EventKind>, String> {
-    let kind: Option<String> = lenient_field(envelope.kind);
+    let kind: Option<String> = lenient_field(envelope.kind());
     Ok((kind.as_deref() == Some("sampling")).then_some(EventKind::ResponseBoundary))
 }
 

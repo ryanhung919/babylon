@@ -89,7 +89,7 @@ pub enum Parsed {
 /// copied. Other fields are skipped. A field named here and sent twice makes
 /// the payload malformed.
 ///
-/// The identity fields are not named here: [`parse`] reads them into
+/// The fields read leniently are not named here: [`parse`] reads them into
 /// `identity` in a pass of their own.
 #[derive(Deserialize)]
 pub(super) struct Envelope<'a> {
@@ -101,23 +101,30 @@ pub(super) struct Envelope<'a> {
     pub(super) tool_name: Option<&'a RawValue>,
     #[serde(borrow)]
     pub(super) tool_input: Option<&'a RawValue>,
-    /// What a model request is for.
-    #[serde(borrow)]
-    pub(super) kind: Option<&'a RawValue>,
     #[serde(skip)]
     identity: Identity<'a>,
 }
 
-/// The fields read leniently until per-agent state needs them (#27):
-/// `session_id`, `agent_id` and `source`. Each is read on its own, and any
-/// error in it, a wrong type or the key sent twice, makes it unknown and
-/// never the payload malformed, so a hook answers as it did before they
-/// were read.
+impl<'a> Envelope<'a> {
+    /// What a model request is for, as sent once: read leniently, so a
+    /// repeated or mistyped `kind` is unknown and never makes the payload
+    /// malformed.
+    pub(super) fn kind(&self) -> Option<&'a RawValue> {
+        self.identity.kind.once()
+    }
+}
+
+/// The fields read leniently: `session_id`, `agent_id` and `source` until
+/// per-agent state needs them (#27), and a model request's `kind`. Each is
+/// read on its own, and any error in it, a wrong type or the key sent
+/// twice, makes it unknown and never the payload malformed, so a hook
+/// answers as it did before they were read.
 #[derive(Default)]
 struct Identity<'a> {
     session_id: Sent<'a>,
     agent_id: Sent<'a>,
     source: Sent<'a>,
+    kind: Sent<'a>,
 }
 
 impl<'a> Identity<'a> {
@@ -162,6 +169,7 @@ enum IdentityKey {
     SessionId,
     AgentId,
     Source,
+    Kind,
     #[serde(other)]
     Other,
 }
@@ -190,6 +198,7 @@ impl<'de: 'a, 'a> Visitor<'de> for IdentityVisitor<'a> {
                 IdentityKey::SessionId => &mut found.session_id,
                 IdentityKey::AgentId => &mut found.agent_id,
                 IdentityKey::Source => &mut found.source,
+                IdentityKey::Kind => &mut found.kind,
                 IdentityKey::Other => {
                     map.next_value::<IgnoredAny>()?;
                     continue;
