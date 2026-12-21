@@ -124,9 +124,9 @@ pub const CHECKS: &[Check] = &[
         run: symlinks,
     },
     Check {
-        name: "hooks",
+        name: "claude-hooks",
         at_session_start: true,
-        run: hooks,
+        run: |context| Provider::Claude.hook_problems(context),
     },
     Check {
         name: "claude-statusline",
@@ -379,15 +379,6 @@ fn hooks_registered_in(context: &Context) -> Option<PathBuf> {
         .into_iter()
         .find(|provider| provider.hooks_registered(&context.home))
         .map(|provider| provider.configuration_file(&context.home))
-}
-
-/// The managed hook entries of every provider are as its hook table says,
-/// and nothing else runs `babylon hook`.
-fn hooks(context: &Context) -> Vec<Problem> {
-    Provider::ALL
-        .into_iter()
-        .flat_map(|provider| provider.hook_problems(context))
-        .collect()
 }
 
 /// No project's own settings hold a managed hook entry as well. Reads the
@@ -658,7 +649,7 @@ mod tests {
             [
                 "install-record",
                 "symlinks",
-                "hooks",
+                "claude-hooks",
                 "registry",
                 "installed-build",
                 "claude-code-version",

@@ -97,7 +97,7 @@ fn a_home_directory_with_a_space_gets_the_same_command_and_the_command_runs() {
         serde_json::from_str(&outer.read("my home/.claude/settings.json")).expect("valid JSON");
     assert_eq!(
         settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        "~/.local/bin/babylon hook"
+        "~/.local/bin/babylon hook claude"
     );
     // The shell puts the home directory in place of `~` as one word, space
     // and all: the hook runs and has no objection.
@@ -106,7 +106,10 @@ fn a_home_directory_with_a_space_gets_the_same_command_and_the_command_runs() {
         cwd = checkout.display()
     );
     let outcome = outer
-        .run(Path::new("/bin/sh"), ["-c", "~/.local/bin/babylon hook"])
+        .run(
+            Path::new("/bin/sh"),
+            ["-c", "~/.local/bin/babylon hook claude"],
+        )
         .env("HOME", &spaced)
         .stdin(payload)
         .run_within(DEADLINE);

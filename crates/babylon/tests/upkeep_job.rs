@@ -86,7 +86,7 @@ fn session_start(home: &Home) -> Outcome {
         home.join("Projects/dragunov").to_str().expect("UTF-8"),
     )
     .replace("{HOME}", home.path().to_str().expect("UTF-8"));
-    home.babylon(["hook"])
+    home.babylon(["hook", "claude"])
         .env("PATH", home.join("stubs"))
         .stdin(payload)
         .run_within(DEADLINE)

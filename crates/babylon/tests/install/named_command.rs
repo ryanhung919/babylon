@@ -1,14 +1,8 @@
-//! Claude Code's managed command changes over two releases (ADR 0021).
-//! This is the first: it still writes `~/.local/bin/babylon hook`, and it
-//! already owns `~/.local/bin/babylon hook claude`, the string the next
-//! release writes.
-//!
-//! Rollback moves the symlinks and leaves the settings alone (ADR 0008),
-//! so after a rollback from the next release this one runs over settings
-//! that hold the named string. It must treat those entries as Babylon's:
-//! install rewrites them where they stand, and uninstall removes them
-//! before the program they name. Ownership stays an exact match on the two
-//! whole strings, never a prefix.
+//! Claude Code's managed command names its provider (ADR 0021): install
+//! writes `~/.local/bin/babylon hook claude`, and the former string,
+//! `~/.local/bin/babylon hook`, which settings written by an older release
+//! hold, is still Babylon's (ADR 0008: a second exact string, never a
+//! prefix). Install rewrites it where it stands, and uninstall removes it.
 
 use std::fs;
 use std::process::{Command, Stdio};
@@ -17,28 +11,16 @@ use std::time::{Duration, Instant};
 
 use super::concurrency::{Finish, RACE_LOSSES, Race, Round, replace};
 use super::{
-    BACKUP, COMMAND, DEADLINE, Machine, OWNER, OWNER_INSTALLED, SETTINGS, assert_no_leftovers,
-    assert_no_objection, assert_unchanged, failed, ok,
+    BACKUP, COMMAND, DEADLINE, FORMER_COMMAND, Machine, OWNER, OWNER_FORMER, OWNER_INSTALLED,
+    SETTINGS, assert_no_leftovers, assert_no_objection, assert_unchanged, failed, ok,
 };
 use crate::support::{Outcome, changes};
 
-/// The managed command string the next release writes, written by hand.
-const NAMED: &str = "~/.local/bin/babylon hook claude";
-
-/// The owner-shaped settings file as the next release leaves it: the
-/// installed fixture with each of its two managed hook entries running the
-/// named command, and nothing else different.
-fn owner_named() -> String {
-    let bare = "\"command\": \"~/.local/bin/babylon hook\"";
-    assert_eq!(OWNER_INSTALLED.matches(bare).count(), 2);
-    OWNER_INSTALLED.replace(bare, "\"command\": \"~/.local/bin/babylon hook claude\"")
-}
-
 /// Settings in which Babylon's entries stand first, in the middle and in a
 /// group shared with another program's handler, each running `command`.
-/// Written by hand; the one text serves as the file the next release left
-/// (the named command) and as the file after this one installs (the bare
-/// one), so the two differ in the command and in nothing else.
+/// Written by hand; the one text serves as the file before an upgrade
+/// (the former command) and as the file after it (the named one), so the
+/// two differ in the command and in nothing else.
 fn placed(command: &str) -> String {
     format!(
         r#"{{
@@ -94,50 +76,72 @@ fn hook_as(machine: &Machine, command: &str) -> Outcome {
         .run_within(DEADLINE)
 }
 
-/// Every command in the settings `text` that names Babylon's program, in
-/// the order written.
-fn babylon_commands(text: &str) -> Vec<String> {
-    let settings: serde_json::Value = serde_json::from_str(text).expect("JSON");
-    let mut found = Vec::new();
-    for groups in settings["hooks"].as_object().into_iter().flatten() {
-        for group in groups.1.as_array().into_iter().flatten() {
-            for handler in group["hooks"].as_array().into_iter().flatten() {
-                let command = handler["command"].as_str().unwrap_or_default();
-                if command.contains("babylon") {
-                    found.push(command.to_string());
-                }
-            }
-        }
+#[test]
+fn a_fresh_install_writes_the_command_that_names_claude_code() {
+    // Into the owner's shape of file.
+    let machine = Machine::with_owner_settings();
+    let home = &machine.home;
+    ok(machine.install());
+    assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
+    let settings: serde_json::Value = serde_json::from_str(&home.read(SETTINGS)).expect("JSON");
+    for event in ["PreToolUse", "SessionStart"] {
+        let groups = settings["hooks"][event].as_array().expect("groups");
+        assert_eq!(
+            groups.last().expect("a group")["hooks"][0]["command"],
+            "~/.local/bin/babylon hook claude",
+            "{event}"
+        );
     }
-    found
+    // The former command is nowhere in it.
+    assert!(
+        !home
+            .read(SETTINGS)
+            .contains("\"~/.local/bin/babylon hook\"")
+    );
+    // What the entry runs answers.
+    assert_no_objection(&machine.hook());
+
+    // And into no file at all.
+    let machine = Machine::new();
+    ok(machine.install());
+    let settings: serde_json::Value =
+        serde_json::from_str(&machine.home.read(SETTINGS)).expect("JSON");
+    assert_eq!(
+        settings["hooks"],
+        serde_json::json!({
+            "PreToolUse": [{ "matcher": "*", "hooks": [{
+                "type": "command",
+                "command": "~/.local/bin/babylon hook claude",
+                "timeout": 5,
+                "onFailure": "block"
+            }] }],
+            "SessionStart": [{ "hooks": [{
+                "type": "command",
+                "command": "~/.local/bin/babylon hook claude",
+                "timeout": 5
+            }] }]
+        })
+    );
 }
 
 #[test]
-fn install_over_named_entries_leaves_one_bare_entry_per_event_and_a_second_install_writes_nothing()
-{
+fn an_upgrade_rewrites_the_former_command_in_the_owners_file_and_a_second_install_writes_nothing() {
     let machine = Machine::new();
     let home = &machine.home;
-    // The owner's shape of file, as the next release left it and a
-    // rollback did not change.
-    home.claude_settings(&owner_named());
+    home.claude_settings(OWNER_FORMER);
 
     let outcome = machine.install();
 
-    // The named entries are Babylon's own, so nothing is warned about:
+    // The former entries are Babylon's own, so nothing is warned about:
     // neither a spelling it does not recognise nor a duplicate.
     assert_eq!(outcome.code, Some(0), "{outcome:?}");
     assert_eq!(outcome.stderr, "");
-    // Each rewritten where it stood, and no second entry beside it.
     assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
-    assert_eq!(
-        babylon_commands(&home.read(SETTINGS)),
-        ["~/.local/bin/babylon hook", "~/.local/bin/babylon hook"]
-    );
-    // The file as the other release left it is kept.
-    assert_eq!(home.read(BACKUP), owner_named());
-    // A Claude Code session that started before this install still holds
-    // the named command: both answer.
-    assert_no_objection(&hook_as(&machine, NAMED));
+    // The file as the older release left it is kept.
+    assert_eq!(home.read(BACKUP), OWNER_FORMER);
+    // Until the owner's next Claude Code session reads the new settings,
+    // a running session still holds the former command: both answer.
+    assert_no_objection(&hook_as(&machine, FORMER_COMMAND));
     assert_no_objection(&hook_as(&machine, COMMAND));
 
     let before = home.files();
@@ -148,15 +152,15 @@ fn install_over_named_entries_leaves_one_bare_entry_per_event_and_a_second_insta
         .collect();
     assert_eq!(rewritten, Vec::<String>::new());
     assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
-    assert_eq!(home.read(BACKUP), owner_named());
+    assert_eq!(home.read(BACKUP), OWNER_FORMER);
     assert_no_leftovers(&home.files());
 }
 
 #[test]
-fn install_rewrites_each_named_entry_at_its_position_and_changes_nothing_else() {
+fn an_upgrade_rewrites_each_former_entry_at_its_position_and_changes_nothing_else() {
     let machine = Machine::new();
     let home = &machine.home;
-    home.claude_settings(&placed("~/.local/bin/babylon hook claude"));
+    home.claude_settings(&placed("~/.local/bin/babylon hook"));
 
     let outcome = machine.install();
 
@@ -166,7 +170,7 @@ fn install_rewrites_each_named_entry_at_its_position_and_changes_nothing_else() 
     // `SessionStart`: each where it was, the odd spacing of the other
     // programs' groups untouched. The statusline is install's other edit.
     let installed = home.read(SETTINGS);
-    let expected = placed("~/.local/bin/babylon hook");
+    let expected = placed("~/.local/bin/babylon hook claude");
     let (hooks, _) = expected
         .split_once("  \"permissions\"")
         .expect("the hand-written text");
@@ -186,7 +190,7 @@ fn install_rewrites_each_named_entry_at_its_position_and_changes_nothing_else() 
 }
 
 #[test]
-fn a_named_entry_written_another_way_becomes_the_bare_entry_as_the_hook_table_says() {
+fn a_former_entry_written_another_way_becomes_the_named_entry_as_the_hook_table_says() {
     let machine = Machine::new();
     let home = &machine.home;
     // Another timeout and no failure rule, and under an event the hook
@@ -196,10 +200,10 @@ fn a_named_entry_written_another_way_becomes_the_bare_entry_as_the_hook_table_sa
   "hooks": {
     "PreToolUse": [
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "guard" } ] },
-      { "matcher": "*", "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 60 } ] }
+      { "matcher": "*", "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 60 } ] }
     ],
     "Stop": [
-      { "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook claude" } ] }
+      { "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook" } ] }
     ]
   }
 }
@@ -222,14 +226,14 @@ fn a_named_entry_written_another_way_becomes_the_bare_entry_as_the_hook_table_sa
                 { "matcher": "Bash", "hooks": [{ "type": "command", "command": "guard" }] },
                 { "matcher": "*", "hooks": [{
                     "type": "command",
-                    "command": "~/.local/bin/babylon hook",
+                    "command": "~/.local/bin/babylon hook claude",
                     "timeout": 5,
                     "onFailure": "block"
                 }] }
             ],
             "SessionStart": [{ "hooks": [{
                 "type": "command",
-                "command": "~/.local/bin/babylon hook",
+                "command": "~/.local/bin/babylon hook claude",
                 "timeout": 5
             }] }]
         } })
@@ -237,7 +241,7 @@ fn a_named_entry_written_another_way_becomes_the_bare_entry_as_the_hook_table_sa
 }
 
 #[test]
-fn both_forms_under_one_event_leave_one_bare_entry_where_the_first_stood() {
+fn both_forms_under_one_event_leave_one_named_entry_where_the_first_stood() {
     let machine = Machine::new();
     let home = &machine.home;
     let entry = |command: &str| {
@@ -245,11 +249,11 @@ fn both_forms_under_one_event_leave_one_bare_entry_where_the_first_stood() {
             r#"{{ "matcher": "*", "hooks": [ {{ "type": "command", "command": "{command}", "timeout": 5, "onFailure": "block" }} ] }}"#
         )
     };
+    let former = entry("~/.local/bin/babylon hook");
     let named = entry("~/.local/bin/babylon hook claude");
-    let bare = entry("~/.local/bin/babylon hook");
     let guard = r#"{ "matcher": "Bash", "hooks": [ { "type": "command", "command": "guard" } ] }"#;
     home.claude_settings(&format!(
-        "{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {named},\n      {guard},\n      {bare}\n    ]\n  }}\n}}\n"
+        "{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {former},\n      {guard},\n      {named}\n    ]\n  }}\n}}\n"
     ));
 
     let outcome = machine.install();
@@ -271,7 +275,7 @@ fn both_forms_under_one_event_leave_one_bare_entry_where_the_first_stood() {
         serde_json::json!([
             { "matcher": "*", "hooks": [{
                 "type": "command",
-                "command": "~/.local/bin/babylon hook",
+                "command": "~/.local/bin/babylon hook claude",
                 "timeout": 5,
                 "onFailure": "block"
             }] },
@@ -281,17 +285,17 @@ fn both_forms_under_one_event_leave_one_bare_entry_where_the_first_stood() {
 }
 
 #[test]
-fn uninstall_removes_entries_in_either_form_so_none_names_a_program_that_is_gone() {
-    // The named form, in the owner's shape of file; the bare form; and one
-    // event in each.
+fn uninstall_removes_entries_in_either_form() {
+    // The former form, in the owner's shape of file; the named form; and
+    // one event in each.
     let mixed_before = r#"{
   "hooks": {
     "PreToolUse": [
       { "matcher": "Bash", "hooks": [ { "type": "command", "command": "guard" } ] },
-      { "matcher": "*", "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block" } ] }
+      { "matcher": "*", "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block" } ] }
     ],
     "SessionStart": [
-      { "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5 } ] }
+      { "hooks": [ { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 } ] }
     ]
   }
 }
@@ -304,10 +308,9 @@ fn uninstall_removes_entries_in_either_form_so_none_names_a_program_that_is_gone
   }
 }
 "#;
-    let named = owner_named();
     for (case, held, left) in [
-        ("named", named.as_str(), OWNER),
-        ("bare", OWNER_INSTALLED, OWNER),
+        ("former", OWNER_FORMER, OWNER),
+        ("named", OWNER_INSTALLED, OWNER),
         ("one event in each", mixed_before, mixed_after),
     ] {
         let machine = Machine::with_owner_settings();
@@ -321,22 +324,16 @@ fn uninstall_removes_entries_in_either_form_so_none_names_a_program_that_is_gone
         assert_eq!(outcome.code, Some(0), "{case}: {outcome:?}");
         assert_eq!(outcome.stderr, "", "{case}");
         assert_eq!(home.read(SETTINGS), left, "{case}");
-        // The program is gone, and so is every entry that named it.
         assert!(!home.join(".local/bin/babylon").exists(), "{case}");
-        assert_eq!(
-            babylon_commands(&home.read(SETTINGS)),
-            Vec::<String>::new(),
-            "{case}"
-        );
     }
 }
 
 #[test]
-fn a_named_entry_in_a_projects_settings_is_babylons_to_report_and_to_remove() {
+fn a_former_entry_in_a_projects_settings_is_babylons_to_report_and_to_remove() {
     let machine = Machine::with_owner_settings();
     let home = &machine.home;
     home.git_repo("Projects/app");
-    let held = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"},{"type":"command","command":"~/.local/bin/babylon hook claude"}]}]}}"#;
+    let held = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"},{"type":"command","command":"~/.local/bin/babylon hook"}]}]}}"#;
     let left = r#"{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"}]}]}}"#;
     let project = home.write("Projects/app/.claude/settings.json", held);
 
@@ -385,6 +382,8 @@ fn a_command_that_only_resembles_either_form_is_not_babylons() {
         "~/.local/bin/babylon hook codex",
         "/opt/tools/bin/babylon hook claude",
         "$HOME/.local/bin/babylon hook claude",
+        "/opt/tools/bin/babylon hook",
+        "$HOME/.local/bin/babylon hook",
     ];
     let handlers: Vec<String> = theirs
         .iter()
@@ -408,7 +407,7 @@ fn a_command_that_only_resembles_either_form_is_not_babylons() {
     // Babylon added one entry of its own to each event.
     assert_eq!(
         installed
-            .matches("\"command\": \"~/.local/bin/babylon hook\"")
+            .matches("\"command\": \"~/.local/bin/babylon hook claude\"")
             .count(),
         2
     );
@@ -427,19 +426,18 @@ fn a_command_that_only_resembles_either_form_is_not_babylons() {
     assert_eq!(home.read(SETTINGS), settings);
 }
 
-// Failure and concurrency while the named entries are rewritten.
+// Concurrency and failure during the upgrade.
 
 #[test]
-fn settings_cut_short_inside_a_named_entry_are_refused_and_left_as_they_are() {
+fn settings_cut_short_inside_a_former_entry_are_refused_and_left_as_they_are() {
     // What a program that crashed while writing the file leaves: the text
-    // ends inside the `SessionStart` entry, after the named command.
-    let named = owner_named();
-    let (cut, _) = named
+    // ends inside the `SessionStart` entry, after the former command.
+    let (cut, _) = OWNER_FORMER
         .rsplit_once("\"timeout\": 5")
         .expect("the SessionStart entry's timeout");
-    assert!(cut.ends_with("\"command\": \"~/.local/bin/babylon hook claude\",\n            "));
+    assert!(cut.ends_with("\"command\": \"~/.local/bin/babylon hook\",\n            "));
 
-    // Install: nothing is installed and the file is not touched.
+    // The upgrade: nothing is installed and the file is not touched.
     let machine = Machine::new();
     let home = &machine.home;
     home.claude_settings(cut);
@@ -464,14 +462,14 @@ fn settings_cut_short_inside_a_named_entry_are_refused_and_left_as_they_are() {
         "{stderr}"
     );
     assert_unchanged(&before, home);
-    assert_no_objection(&hook_as(&machine, NAMED));
+    assert_no_objection(&hook_as(&machine, FORMER_COMMAND));
 }
 
 #[test]
-fn several_installs_at_once_over_named_entries_all_succeed_and_leave_one_bare_registration() {
+fn several_upgrades_at_once_all_succeed_and_leave_one_named_registration() {
     let machine = Machine::new();
     let home = &machine.home;
-    home.claude_settings(&owner_named());
+    home.claude_settings(OWNER_FORMER);
 
     std::thread::scope(|scope| {
         let runs: Vec<_> = (0..6).map(|_| scope.spawn(|| machine.install())).collect();
@@ -487,7 +485,7 @@ fn several_installs_at_once_over_named_entries_all_succeed_and_leave_one_bare_re
 }
 
 /// Another program keeps replacing the settings while `babylon install`
-/// rewrites the named entries in them, as in
+/// upgrades them from the former command, as in
 /// `an_install_racing_a_program_that_replaces_the_settings_never_loses_the_registration`,
 /// whose claims these are:
 ///
@@ -495,16 +493,14 @@ fn several_installs_at_once_over_named_entries_all_succeed_and_leave_one_bare_re
 ///   event of the hook table holds exactly one entry of Babylon's, in one
 ///   form or the other, so Claude Code never runs the hook twice or not at
 ///   all;
-/// - an install that succeeds leaves the bare entries, each once, in the
+/// - an install that succeeds leaves the named entries, each once, in the
 ///   other program's settings, and kept that program's last change;
 /// - an install that gives up has not touched them.
 #[test]
-fn an_install_over_named_entries_racing_a_program_that_replaces_the_settings_never_loses_or_doubles_an_entry()
- {
+fn an_upgrade_racing_a_program_that_replaces_the_settings_never_loses_or_doubles_an_entry() {
     let machine = Machine::new();
     let home = &machine.home;
-    let named = owner_named();
-    home.claude_settings(&named);
+    home.claude_settings(OWNER_FORMER);
     let path = home.join(SETTINGS);
     let installed: serde_json::Value =
         serde_json::from_str(OWNER_INSTALLED).expect("the fixture is JSON");
@@ -537,7 +533,7 @@ fn an_install_over_named_entries_racing_a_program_that_replaces_the_settings_nev
         };
         for pause in [4, 9, 15, 22, 30, 40, 12, 26] {
             loop {
-                replace(&path, &named);
+                replace(&path, OWNER_FORMER);
                 let Round {
                     status,
                     stderr,
@@ -591,8 +587,8 @@ fn an_install_over_named_entries_racing_a_program_that_replaces_the_settings_nev
 }
 
 /// The settings `text` are whole JSON in which `PreToolUse` and
-/// `SessionStart` each hold exactly one handler whose command is one of
-/// the two owned strings.
+/// `SessionStart` each hold exactly one handler whose command is the
+/// managed command string or the former one.
 #[track_caller]
 fn assert_one_entry_per_event(text: &str, case: &str) {
     let settings: serde_json::Value =
@@ -614,24 +610,22 @@ fn assert_one_entry_per_event(text: &str, case: &str) {
 }
 
 #[test]
-fn an_install_over_named_entries_killed_at_any_moment_leaves_the_settings_in_one_form_or_the_other()
-{
+fn an_upgrade_killed_at_any_moment_leaves_the_settings_in_one_form_or_the_other() {
     let machine = Machine::new();
     let home = &machine.home;
     let path = home.join(SETTINGS);
-    let named = owner_named();
-    home.claude_settings(&named);
-    // This release is installed and stays so: the entries always have a
-    // program to run.
+    home.claude_settings(OWNER_FORMER);
+    // The release the former settings belong to is installed and stays so:
+    // the entries always have a program to run.
     let started = Instant::now();
     ok(machine.install());
     // Capped, so a machine stalled during that install cannot stretch the
     // rounds past the test runner's limit.
-    let whole = started.elapsed().min(std::time::Duration::from_secs(4));
+    let whole = started.elapsed().min(Duration::from_secs(4));
 
-    let mut rewritten = 0;
+    let mut upgraded = 0;
     for round in 0..24u32 {
-        replace(&path, &named);
+        replace(&path, OWNER_FORMER);
         let mut child = Command::new(&machine.babylon)
             .env_clear()
             .env("HOME", home.path())
@@ -652,19 +646,19 @@ fn an_install_over_named_entries_killed_at_any_moment_leaves_the_settings_in_one
         // other, never a mix and never cut short.
         let settings = home.read(SETTINGS);
         if settings == OWNER_INSTALLED {
-            rewritten += 1;
+            upgraded += 1;
         } else {
-            assert_eq!(settings, named, "round {round}");
+            assert_eq!(settings, OWNER_FORMER, "round {round}");
         }
         // Whichever it holds, the hook answers.
-        assert_no_objection(&hook_as(&machine, NAMED));
+        assert_no_objection(&hook_as(&machine, FORMER_COMMAND));
         assert_no_objection(&hook_as(&machine, COMMAND));
     }
-    assert!(rewritten > 0, "no round reached the settings");
-    assert!(rewritten < 24, "no round was killed before the settings");
+    assert!(upgraded > 0, "no round reached the settings");
+    assert!(upgraded < 24, "no round was killed before the settings");
 
     // Whatever the killed runs left, the next one finishes the job.
-    replace(&path, &named);
+    replace(&path, OWNER_FORMER);
     ok(machine.install());
     assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
     assert_no_leftovers(&home.files());

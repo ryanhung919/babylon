@@ -12,7 +12,7 @@
 //! payload from a project directory, so the hook takes the real in-scope
 //! path: it trusts the identity, compares the live registry with the
 //! snapshot, writes nothing and decides "allow, no output". There is one
-//! case per provider: `babylon hook` with Claude Code's payload, and
+//! case per provider: `babylon hook claude` with Claude Code's payload, and
 //! `babylon hook codex` with Codex's.
 //!
 //! Three things are measured, because load on the machine moves them very
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
 /// Which provider a hook run answers, as the provider runs it.
 #[derive(Clone, Copy)]
 enum Case {
-    /// `babylon hook`, the command Claude Code's hook entries run.
+    /// `babylon hook claude`, the command Claude Code's hook entries run.
     Claude,
     /// `babylon hook codex`, the command Codex's hook entries run.
     Codex,
@@ -108,7 +108,7 @@ impl Case {
     /// The arguments the provider's hook entry passes.
     fn args(self) -> &'static [&'static str] {
         match self {
-            Case::Claude => &["hook"],
+            Case::Claude => &["hook", "claude"],
             Case::Codex => &["hook", "codex"],
         }
     }
@@ -531,7 +531,7 @@ fn report_work(hook: &Work, codex: &Work, empty: &Work) {
         "Work done (gated). The smallest of {WORK_RUNS} runs: other programs can add instructions to a run, never remove them"
     );
     println!(
-        "  instructions   {:>12}   hook, smallest run (gated); median of the runs {}",
+        "  instructions   {:>12}   `hook claude`, smallest run (gated); median of the runs {}",
         hook.instructions, hook.median_instructions
     );
     println!(
@@ -546,7 +546,7 @@ fn report_work(hook: &Work, codex: &Work, empty: &Work) {
         "                 {:>12}   `hook codex`, smallest run (gated); median of the runs {}",
         codex.instructions, codex.median_instructions
     );
-    for (case, work) in [("hook", hook), ("`hook codex`", codex)] {
+    for (case, work) in [("`hook claude`", hook), ("`hook codex`", codex)] {
         println!(
             "  peak memory    {:>12}   bytes ({:.2} MiB), {case}, cap {} bytes",
             work.peak_memory,

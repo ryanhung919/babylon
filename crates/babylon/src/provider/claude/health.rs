@@ -44,10 +44,10 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
                 ),
                 install_fix(context),
             ),
-            Finding::OtherRelease { event, command } => problem(
+            Finding::Former { event, command } => problem(
                 format!(
-                    "the managed hook entry for `{event}` in {user} runs `{command}`, as \
-                     another release of Babylon writes it; this one writes `{}`",
+                    "the managed hook entry for `{event}` in {user} runs `{command}`, the \
+                     command an older release wrote; it should run `{}`",
                     settings::MANAGED_COMMAND
                 ),
                 install_fix(context),
@@ -107,9 +107,9 @@ fn other_form(path: &str, event: &str, command: &str) -> Problem {
         ),
         format!(
             "delete that handler from {path}; Babylon only ever changes a handler whose \
-             command is exactly `{}` or `{}`",
+             command is exactly `{}`, or `{}` as an older release wrote it",
             settings::MANAGED_COMMAND,
-            settings::NAMED_COMMAND
+            settings::FORMER_COMMAND
         ),
     )
 }

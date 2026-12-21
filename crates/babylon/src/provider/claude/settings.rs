@@ -8,8 +8,8 @@
 //! per row of the hook table, in a group of its own.
 //!
 //! A handler is Babylon's only if its `command` is exactly the managed
-//! command string, or exactly the one the next release writes
-//! ([`NAMED_COMMAND`]). Nothing else marks it, so nothing else is ever
+//! command string, or exactly the one an older release wrote
+//! ([`FORMER_COMMAND`]). Nothing else marks it, so nothing else is ever
 //! added, changed or removed here. The statusline is the `statusLine` setting of
 //! the user-level file, which has rules of its own (see `statusline`).
 //!
@@ -61,45 +61,41 @@ pub fn user_settings(home: &Path) -> PathBuf {
 /// home directory is renamed or the file is copied to another machine, and
 /// a space in that path cannot split the command, because the shell keeps
 /// what it puts in place of `~` as one word.
-pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook";
-
-/// The managed command string the next release writes, which names its
-/// provider (ADR 0021). This release already answers it, and owns it: it
-/// is a second exact string that makes a handler Babylon's. Install
-/// rewrites it to [`MANAGED_COMMAND`] where it stands and uninstall
-/// removes it.
 ///
-/// A managed command string changes over two releases, and this is the
-/// first of the two. Rollback moves the symlinks and leaves the settings
-/// alone (ADR 0008), so after a rollback from the next release this one
-/// runs over settings that hold the named string. If it did not own it,
-/// its uninstall would remove the program and leave the entries, and
-/// Claude Code would then block every tool call.
+/// It names its provider, as every provider's does (ADR 0021): `babylon
+/// hook` answers a payload as the provider named, and guesses none.
+pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook claude";
+
+/// The managed command string of the releases before ADR 0021, which named
+/// no provider. Settings written by one of them still hold it, so it is a
+/// second exact string that makes a handler Babylon's: install rewrites it
+/// to [`MANAGED_COMMAND`] where it stands, uninstall removes it, and
+/// `babylon hook` with no provider still answers it as Claude Code's.
 ///
 /// It is matched whole, like the managed command string, never as the
 /// start of a longer command (ADR 0008).
-pub const NAMED_COMMAND: &str = "~/.local/bin/babylon hook claude";
+pub const FORMER_COMMAND: &str = "~/.local/bin/babylon hook";
 
 /// Which handlers in a settings file are Babylon's (ADR 0008): those whose
 /// command is exactly one of these strings.
 pub(super) struct Owned {
     /// The managed command string: what install writes.
     pub(super) command: &'static str,
-    /// The exact strings other releases write. A handler holding one is
+    /// The exact strings older releases wrote. A handler holding one is
     /// Babylon's, and is never what install leaves behind.
-    pub(super) others: &'static [&'static str],
+    pub(super) former: &'static [&'static str],
 }
 
 /// The handlers that are Babylon's in Claude Code's settings.
 const OWNED: Owned = Owned {
     command: MANAGED_COMMAND,
-    others: &[NAMED_COMMAND],
+    former: &[FORMER_COMMAND],
 };
 
 impl Owned {
     /// Whether a handler that runs `command` is Babylon's.
     fn owns(&self, command: &str) -> bool {
-        command == self.command || self.others.contains(&command)
+        command == self.command || self.former.contains(&command)
     }
 
     /// Whether `handler` is Babylon's: an object whose `command` is
@@ -226,7 +222,7 @@ fn stripped(mut settings: Value, owned: &Owned) -> Value {
 /// apart from Babylon's handlers, `planned` must say exactly what
 /// `original` says, and its handlers of Babylon's must be exactly the hook
 /// table's, each running the managed command string (`registered`), or
-/// none. A handler left running another of the owned strings fails it.
+/// none. A handler left running a former command fails it.
 fn check(original: &str, planned: &str, owned: &Owned, registered: bool) -> Result<(), String> {
     const UNSAFE: &str = "Babylon's edit of it did not pass its own check, so it was not changed";
     let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| UNSAFE.to_string());
@@ -514,7 +510,7 @@ pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> 
 
 /// The project settings files in `folders` that hold a managed hook entry,
 /// for `babylon uninstall`, which takes the entries out: a handler whose
-/// command is exactly the managed one, or the named one, is Babylon's
+/// command is exactly the managed one, or the former one, is Babylon's
 /// wherever it stands (ADR 0008).
 ///
 /// Unlike [`registered_elsewhere`] this never guesses. A file that cannot

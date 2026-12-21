@@ -32,9 +32,9 @@ pub enum Finding {
     /// The event's managed hook entry is not written as the hook table
     /// says: another matcher, timeout or failure rule.
     Misshapen { event: &'static str },
-    /// The event's one entry of Babylon's runs `command`: an owned string
-    /// that another release writes, and install replaces with this one's.
-    OtherRelease {
+    /// The event's one entry of Babylon's runs `command`, a former managed
+    /// command, which an older release wrote and install replaces.
+    Former {
         event: &'static str,
         command: String,
     },
@@ -50,7 +50,7 @@ pub enum Finding {
 }
 
 /// Whether `command` runs `babylon hook` under a spelling that is neither
-/// the managed command string nor the named one: `babylon hook` found on
+/// the managed command string nor a former one: `babylon hook` found on
 /// `PATH`, an absolute path, extra spaces, a redirection after it,
 /// `babylon-previous hook`, a release's own binary, another provider's
 /// command, or any of these inside `bash -c "..."`.
@@ -167,7 +167,7 @@ fn read_settings(path: &Path) -> Result<Option<Value>, String> {
 /// written as the table says, and nothing else may run `babylon hook`. The
 /// error says why the file cannot be read.
 ///
-/// An entry that runs the named command is Babylon's. Alone under its
+/// An entry that runs a former command is Babylon's. Alone under its
 /// event it is the event's one entry, written another way; beside the
 /// managed one Claude Code runs both, which is a duplicate like any other.
 pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
@@ -182,7 +182,7 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
         let wanted = as_value(&wanted_group(hook, MANAGED_COMMAND));
         match mine.as_slice() {
             [] => findings.push(Finding::Missing { event: hook.event }),
-            [found] if found.command != MANAGED_COMMAND => findings.push(Finding::OtherRelease {
+            [found] if found.command != MANAGED_COMMAND => findings.push(Finding::Former {
                 event: hook.event,
                 command: found.command.to_string(),
             }),
@@ -214,7 +214,7 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
 
 /// The handlers in the user-level settings, then in the project settings
 /// files in `folders`, that run `babylon hook` under another spelling of
-/// the managed command or the named one. Such a handler is not Babylon's
+/// the managed command or a former one. Such a handler is not Babylon's
 /// (ADR 0008), so uninstall leaves it, and it names a program that is gone once
 /// Babylon is. A file that cannot be read as JSON is left out.
 pub fn other_forms(home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {

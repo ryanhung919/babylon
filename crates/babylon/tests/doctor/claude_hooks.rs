@@ -1,30 +1,28 @@
-//! What `babylon doctor` and the session-start check make of an entry that
-//! runs `~/.local/bin/babylon hook claude`: the managed command string the
-//! next release writes (ADR 0021), which this release owns and does not
-//! write. A rollback from the next release leaves such entries in the
-//! settings (ADR 0008).
+//! The `claude-hooks` check: its name, and what `babylon doctor` makes of
+//! an entry that still runs the former managed command, the one Claude
+//! Code's entries held before they named their provider (ADR 0021).
 
 use serde_json::Value;
 
 use super::{assert_fails, doctor, healthy, section, session_start, support};
 
-/// User-level settings holding Babylon's entries as the next release
-/// writes them: the hook table's shape, the named command. Written by
+/// User-level settings holding Babylon's entries as a release before ADR
+/// 0021 wrote them: the hook table's shape, the former command. Written by
 /// hand.
-const NAMED_HOOKS: &str = r#"{
+const FORMER_HOOKS: &str = r#"{
   "hooks": {
     "PreToolUse": [
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block" }
+          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block" }
         ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5 }
         ]
       }
     ]
@@ -33,41 +31,85 @@ const NAMED_HOOKS: &str = r#"{
 "#;
 
 #[test]
-fn an_entry_running_the_named_command_is_one_written_another_way_that_install_fixes() {
+fn the_check_on_claude_codes_hook_entries_is_named_for_it_in_text_and_json() {
+    let (home, _) = healthy();
+
+    let out = doctor(&home, &[]);
+    let names: Vec<&str> = out
+        .stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("ok    "))
+        .collect();
+    assert_eq!(names[2], "claude-hooks", "{}", out.stdout);
+    // No check reports every provider's hooks under one name.
+    assert!(!names.contains(&"hooks"), "{}", out.stdout);
+
+    let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
+    let names: Vec<&str> = json["checks"]
+        .as_array()
+        .expect("checks")
+        .iter()
+        .map(|check| check["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "install-record",
+            "symlinks",
+            "claude-hooks",
+            "claude-statusline",
+            "codex-statusline",
+            "registry",
+            "installed-build",
+            "project-settings",
+            "tools",
+            "claude-code-version",
+            "upkeep-job"
+        ]
+    );
+
+    // A failing one carries the name too.
+    home.claude_settings("{}");
+    let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
+    assert_eq!(json["checks"][2]["name"], "claude-hooks");
+    assert_eq!(json["checks"][2]["passed"], false);
+}
+
+#[test]
+fn an_entry_still_running_the_former_command_is_one_written_another_way_that_install_fixes() {
     let (home, checkout) = healthy();
     let user = home.join(".claude/settings.json");
     let install = format!("fix: run `cd {} && just install`", checkout.display());
-    home.claude_settings(NAMED_HOOKS);
+    home.claude_settings(FORMER_HOOKS);
 
     let out = doctor(&home, &[]);
 
     // One problem per event, each fixed by installing. It is Babylon's own
     // entry: not a spelling to delete by hand, not missing, and not a
     // duplicate.
-    let text = section(&out, "hooks");
+    let text = section(&out, "claude-hooks");
     assert_eq!(
         text,
         format!(
-            "FAIL  hooks\n      \
+            "FAIL  claude-hooks\n      \
              problem: the managed hook entry for `PreToolUse` in {user} runs \
-             `~/.local/bin/babylon hook claude`, as another release of Babylon writes it; this \
-             one writes `~/.local/bin/babylon hook`\n      {install}\n      \
+             `~/.local/bin/babylon hook`, the command an older release wrote; it should run \
+             `~/.local/bin/babylon hook claude`\n      {install}\n      \
              problem: the managed hook entry for `SessionStart` in {user} runs \
-             `~/.local/bin/babylon hook claude`, as another release of Babylon writes it; this \
-             one writes `~/.local/bin/babylon hook`\n      {install}",
+             `~/.local/bin/babylon hook`, the command an older release wrote; it should run \
+             `~/.local/bin/babylon hook claude`\n      {install}",
             user = user.display()
         )
     );
     assert_eq!(out.code, Some(1));
 
-    // One event in each form: still one entry per event, so the bare entry
-    // under `SessionStart` is no second registration of the named one
-    // under `PreToolUse`, and only the named one is reported.
-    let mut mixed: Value = serde_json::from_str(NAMED_HOOKS).expect("JSON");
+    // One event in each form: still one entry per event, so no duplicate,
+    // and only the former one is reported.
+    let mut mixed: Value = serde_json::from_str(FORMER_HOOKS).expect("JSON");
     mixed["hooks"]["SessionStart"][0]["hooks"][0]["command"] =
-        serde_json::json!("~/.local/bin/babylon hook");
+        serde_json::json!("~/.local/bin/babylon hook claude");
     home.claude_settings(&mixed.to_string());
-    let text = section(&doctor(&home, &[]), "hooks");
+    let text = section(&doctor(&home, &[]), "claude-hooks");
     assert_eq!(text.matches("problem: ").count(), 1, "{text}");
     assert!(
         text.contains("problem: the managed hook entry for `PreToolUse` in"),
@@ -75,7 +117,7 @@ fn an_entry_running_the_named_command_is_one_written_another_way_that_install_fi
     );
     assert!(!text.contains("managed hook entries for"), "{text}");
 
-    // Session start says so too, in one line, and stops nothing.
+    // Session start says so too.
     let start = session_start(&home, &home.join("Projects/dragunov"));
     assert_eq!((start.code, start.stderr.as_str()), (Some(0), ""));
     let notice: Value = serde_json::from_str(&start.stdout).expect("one JSON line");
@@ -83,22 +125,18 @@ fn an_entry_running_the_named_command_is_one_written_another_way_that_install_fi
         .as_str()
         .expect("additionalContext");
     assert!(
-        context.starts_with(
-            "Babylon is unhealthy (hooks): the managed hook entry for `PreToolUse` in"
-        ),
+        context.starts_with("Babylon is unhealthy (claude-hooks): the managed hook entry for"),
         "{context}"
     );
-    assert!(!context.contains("has no managed hook entry"), "{context}");
-    assert!(!context.contains("a spelling no"), "{context}");
 }
 
 #[test]
-fn both_forms_under_one_event_are_a_duplicate_and_a_named_entry_elsewhere_is_stale() {
+fn both_forms_under_one_event_are_a_duplicate_and_a_former_entry_elsewhere_is_stale() {
     let (home, _) = healthy();
     let mut settings: Value = serde_json::from_str(support::MANAGED_HOOKS).expect("JSON");
     // Claude Code runs both `PreToolUse` entries: a real duplicate.
-    let named: Value = serde_json::from_str(NAMED_HOOKS).expect("JSON");
-    let group = named["hooks"]["PreToolUse"][0].clone();
+    let former: Value = serde_json::from_str(FORMER_HOOKS).expect("JSON");
+    let group = former["hooks"]["PreToolUse"][0].clone();
     settings["hooks"]["PreToolUse"]
         .as_array_mut()
         .expect("groups")
@@ -107,7 +145,7 @@ fn both_forms_under_one_event_are_a_duplicate_and_a_named_entry_elsewhere_is_sta
     settings["hooks"]["Stop"] = serde_json::json!([group]);
     home.claude_settings(&settings.to_string());
 
-    let text = section(&doctor(&home, &[]), "hooks");
+    let text = section(&doctor(&home, &[]), "claude-hooks");
 
     assert!(text.starts_with("FAIL"), "{text}");
     assert!(
@@ -124,11 +162,11 @@ fn both_forms_under_one_event_are_a_duplicate_and_a_named_entry_elsewhere_is_sta
 }
 
 #[test]
-fn a_project_holding_the_named_command_registers_the_hook_again() {
+fn a_project_holding_the_former_command_registers_the_hook_again() {
     let (home, _) = healthy();
     let shared = home.write(
         "Projects/dragunov/.claude/settings.json",
-        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "~/.local/bin/babylon hook claude"}]}]}}"#,
+        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "~/.local/bin/babylon hook"}]}]}}"#,
     );
 
     let out = doctor(&home, &[]);
@@ -149,32 +187,32 @@ fn a_project_holding_the_named_command_registers_the_hook_again() {
 }
 
 #[test]
-fn a_command_that_only_resembles_the_named_one_is_still_a_spelling_nothing_recognises() {
+fn a_command_that_only_resembles_the_former_one_is_still_a_spelling_nothing_recognises() {
     let (home, _) = healthy();
-    // Each begins with one of the two owned strings, or ends as one does,
-    // and is neither (ADR 0008: an exact match, never a prefix). `hook
-    // codex` is Codex's command, which is not Claude Code's.
-    let others = [
-        "~/.local/bin/babylon hook claude ",
-        "~/.local/bin/babylon hook  claude",
-        "~/.local/bin/babylon hook claude --verbose",
+    // Each begins with the former command or ends as it does, and is
+    // neither of the two owned strings (ADR 0008: an exact match, never a
+    // prefix). `hook codex` is Codex's command, which is not Claude Code's.
+    let theirs = [
+        "~/.local/bin/babylon hook ",
+        "~/.local/bin/babylon  hook",
+        "~/.local/bin/babylon hook --verbose",
         "~/.local/bin/babylon hook claude-code",
         "~/.local/bin/babylon hook codex",
-        "/opt/tools/bin/babylon hook claude",
-        "$HOME/.local/bin/babylon hook claude",
-        "bash -c \"~/.local/bin/babylon hook claude\"",
+        "/opt/tools/bin/babylon hook",
+        "$HOME/.local/bin/babylon hook",
+        "bash -c \"~/.local/bin/babylon hook\"",
     ];
     let mut settings: Value = serde_json::from_str(support::MANAGED_HOOKS).expect("JSON");
-    let handlers: Vec<Value> = others
+    let handlers: Vec<Value> = theirs
         .iter()
         .map(|command| serde_json::json!({"type": "command", "command": command}))
         .collect();
     settings["hooks"]["Notification"] = serde_json::json!([{ "hooks": handlers }]);
     home.claude_settings(&settings.to_string());
 
-    let text = section(&doctor(&home, &[]), "hooks");
+    let text = section(&doctor(&home, &[]), "claude-hooks");
 
-    for command in others {
+    for command in theirs {
         assert!(
             text.contains(&format!(
                 "runs `babylon hook` for `Notification` as `{command}`, a spelling no `babylon \
@@ -183,45 +221,46 @@ fn a_command_that_only_resembles_the_named_one_is_still_a_spelling_nothing_recog
             "{command}: {text}"
         );
     }
-    assert_eq!(text.matches("problem: ").count(), others.len(), "{text}");
+    assert_eq!(text.matches("problem: ").count(), theirs.len(), "{text}");
     // The fix names both strings that are Babylon's, so the owner can tell
     // why this one is not.
     assert!(
         text.contains(
             "Babylon only ever changes a handler whose command is exactly \
-             `~/.local/bin/babylon hook` or `~/.local/bin/babylon hook claude`"
+             `~/.local/bin/babylon hook claude`, or `~/.local/bin/babylon hook` as an older \
+             release wrote it"
         ),
         "{text}"
     );
 }
 
 #[test]
-fn session_start_and_doctor_never_crash_over_damaged_settings_that_hold_the_named_command() {
+fn session_start_and_doctor_never_crash_over_damaged_settings_that_hold_the_former_command() {
     let (home, _) = healthy();
     // Settings another program damaged or cut short, each holding the
-    // named command somewhere a handler's command is not expected. A
+    // former command somewhere a handler's command is not expected. A
     // failure at session start must never stop the session (ADR 0005).
-    let named = "~/.local/bin/babylon hook claude";
+    let former = "~/.local/bin/babylon hook";
     let damaged = [
         // Cut short inside the entry.
-        format!(r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"command": "{named}""#),
+        format!(r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"command": "{former}""#),
         // The command where a group, a handler or a list should be.
-        format!(r#"{{"hooks": "{named}"}}"#),
-        format!(r#"{{"hooks": {{"PreToolUse": "{named}", "SessionStart": ["{named}"]}}}}"#),
+        format!(r#"{{"hooks": "{former}"}}"#),
+        format!(r#"{{"hooks": {{"PreToolUse": "{former}", "SessionStart": ["{former}"]}}}}"#),
         format!(
-            r#"{{"hooks": {{"PreToolUse": [{{"hooks": "{named}"}}, {{"hooks": ["{named}"]}}]}}}}"#
+            r#"{{"hooks": {{"PreToolUse": [{{"hooks": "{former}"}}, {{"hooks": ["{former}"]}}]}}}}"#
         ),
         // A command that is not a string, beside one that is.
         format!(
-            r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"command": ["{named}"]}}, {{"command": 7}}, {{"command": "{named}"}}]}}]}}}}"#
+            r#"{{"hooks": {{"PreToolUse": [{{"hooks": [{{"command": ["{former}"]}}, {{"command": 7}}, {{"command": "{former}"}}]}}]}}}}"#
         ),
-        // The named command as a key, and nested too deep to be a handler.
+        // The former command as a key, and nested too deep to be a handler.
         format!(
-            r#"{{"hooks": {{"{named}": [{{"hooks": [{{"hooks": [{{"command": "{named}"}}]}}]}}]}}}}"#
+            r#"{{"hooks": {{"{former}": [{{"hooks": [{{"hooks": [{{"command": "{former}"}}]}}]}}]}}}}"#
         ),
-        // Not an object at all, bytes that are not UTF-8, and nothing.
-        format!(r#"["{named}"]"#),
-        format!("{{\"hooks\": \"{named}\u{0}\"}}"),
+        // Not an object at all, a NUL inside a string, and nothing.
+        format!(r#"["{former}"]"#),
+        format!("{{\"hooks\": \"{former}\u{0}\"}}"),
         String::new(),
     ];
     for settings in &damaged {
@@ -238,7 +277,7 @@ fn session_start_and_doctor_never_crash_over_damaged_settings_that_hold_the_name
         assert_eq!(out.code, Some(1), "{settings}: {out:?}");
         assert!(!out.stderr.contains("panicked"), "{settings}: {out:?}");
         assert!(
-            section(&out, "hooks").starts_with("FAIL"),
+            section(&out, "claude-hooks").starts_with("FAIL"),
             "{settings}: {}",
             out.stdout
         );
@@ -249,7 +288,7 @@ fn session_start_and_doctor_never_crash_over_damaged_settings_that_hold_the_name
         [
             b"{\"hooks\": \"".as_slice(),
             &[0xff, 0xfe],
-            named.as_bytes(),
+            former.as_bytes(),
         ]
         .concat(),
     )

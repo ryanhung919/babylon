@@ -105,7 +105,7 @@ pub struct Baseline {
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookBaseline {
-    /// One `babylon hook` answering Claude Code's recorded `PreToolUse`.
+    /// One `babylon hook claude` answering Claude Code's recorded `PreToolUse`.
     pub claude: Baseline,
     /// One `babylon hook codex` answering Codex's recorded `PreToolUse`.
     pub codex: WorkBaseline,
@@ -126,7 +126,7 @@ impl HookBaseline {
              # Instructions and peak memory are measured with `/usr/bin/time -l`,\n\
              # the smallest of several runs.\n\
              \n\
-             # One `babylon hook` answering Claude Code's recorded `PreToolUse`:\n\
+             # One `babylon hook claude` answering Claude Code's recorded `PreToolUse`:\n\
              # CPU instructions, peak memory in bytes, and its median run time\n\
              # divided by an empty program's, from runs interleaved in one session.\n\
              [claude]\n\

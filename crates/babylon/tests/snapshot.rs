@@ -144,7 +144,7 @@ fn fixture(home: &Home, name: &str, cwd: &Path) -> String {
 }
 
 fn hook(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
-    home.installed_babylon(["hook"])
+    home.installed_babylon(["hook", "claude"])
         .stdin(payload)
         .run_within(DEADLINE)
 }
@@ -357,7 +357,7 @@ fn a_hook_does_not_wait_for_the_lock_and_leaves_the_snapshot_to_a_later_hook() {
     folder.lock().expect("hold the lock");
 
     let out = home
-        .installed_babylon(["hook"])
+        .installed_babylon(["hook", "claude"])
         .stdin(fixture(
             &home,
             "pre-tool-use-read",

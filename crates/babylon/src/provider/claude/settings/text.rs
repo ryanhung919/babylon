@@ -286,9 +286,8 @@ pub(super) struct Plan {
 /// managed hook entry, as the table says, and no other handler of
 /// Babylon's exists.
 ///
-/// A handler that runs another of the owned strings is Babylon's, and not
-/// as the table says: it is rewritten where it stands, like one with
-/// another timeout.
+/// A handler that runs a former command is Babylon's, and not as the table
+/// says: it is rewritten where it stands, like one with another timeout.
 pub(super) fn plan_register(original: &str, owned: &Owned) -> Result<Plan, String> {
     let mut text = original.to_string();
     let unit = json_edit::indent_unit(&text);

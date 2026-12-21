@@ -204,7 +204,7 @@ fn a_failing_lifecycle_hook_does_not_block_the_session() {
 // The managed command.
 // ---------------------------------------------------------------------------
 
-/// The managed command is the literal `~/.local/bin/babylon hook`, so it
+/// The managed command is the literal `~/.local/bin/babylon hook claude`, so it
 /// only works if Claude Code runs hook commands through something that
 /// expands a leading `~`. The stand-in sits outside the home directory and
 /// is reached as `~/../..`-style path from it, so nothing is written to
@@ -223,7 +223,7 @@ fn claude_code_expands_a_leading_tilde_in_a_hook_command() {
         ),
     );
     let relative = from_home(Path::new(&probe));
-    let command = format!("~/{relative} hook");
+    let command = format!("~/{relative} hook claude");
     let session = case.run(&enforcement_settings(&case, &command), TOUCH);
 
     // The shell puts the value of `HOME` in place of `~`; the hook gets
@@ -233,7 +233,7 @@ fn claude_code_expands_a_leading_tilde_in_a_hook_command() {
     let call = session.bash_result();
     let ran = fs::read_to_string(&log).unwrap_or_default();
     assert!(
-        ran.trim() == format!("{expanded} hook"),
+        ran.trim() == format!("{expanded} hook claude"),
         "the hook command `{command}` did not run as {expanded}; what the stand-in logged: \
          {ran:?}; what the model was told: {}",
         call.text
@@ -876,7 +876,7 @@ fn release_binary() -> PathBuf {
 /// as written, `~` and all.
 fn scratch_install_command(home: &Path) -> String {
     format!(
-        "export HOME='{}'; ~/.local/bin/babylon hook",
+        "export HOME='{}'; ~/.local/bin/babylon hook claude",
         home.display()
     )
 }
@@ -892,13 +892,13 @@ fn managed_group(settings: &Value, event: &str) -> Value {
     let expected = match event {
         "PreToolUse" => json!({"matcher": "*", "hooks": [{
             "type": "command",
-            "command": "~/.local/bin/babylon hook",
+            "command": "~/.local/bin/babylon hook claude",
             "timeout": 5,
             "onFailure": "block",
         }]}),
         _ => json!({"hooks": [{
             "type": "command",
-            "command": "~/.local/bin/babylon hook",
+            "command": "~/.local/bin/babylon hook claude",
             "timeout": 5,
         }]}),
     };

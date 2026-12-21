@@ -25,8 +25,9 @@ pub mod version;
 
 pub use fixtures::RECORDED;
 
-/// The arguments after `babylon` that Claude's managed hook entries run.
-pub const HOOK_ARGUMENTS: &[&str] = &["hook"];
+/// The arguments after `babylon` that Claude's managed hook entries run:
+/// the provider is named, as every provider is (ADR 0021).
+pub const HOOK_ARGUMENTS: &[&str] = &["hook", "claude"];
 
 /// The hook table: every hook Babylon registers with Claude, in one place.
 /// A later event is added here and nowhere else in this adapter: the
@@ -193,6 +194,24 @@ mod tests {
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
             ]
         );
+    }
+
+    /// Claude Code's command is stated twice: the string install writes
+    /// into the settings, and the arguments the self-test runs a candidate
+    /// with before install activates it. If the two drifted, the self-test
+    /// would pass a release on a command the settings do not hold.
+    #[test]
+    fn the_managed_command_is_the_stable_symlink_followed_by_exactly_the_hook_arguments() {
+        // Each written by hand.
+        assert_eq!(
+            settings::MANAGED_COMMAND,
+            "~/.local/bin/babylon hook claude"
+        );
+        assert_eq!(HOOK_ARGUMENTS, ["hook", "claude"]);
+        // And the one in terms of the other, so neither is changed alone.
+        let mut words = settings::MANAGED_COMMAND.split(' ');
+        assert_eq!(words.next(), Some("~/.local/bin/babylon"));
+        assert_eq!(words.collect::<Vec<_>>(), HOOK_ARGUMENTS);
     }
 
     /// The exact bytes a session start's notice is written as, by hand:

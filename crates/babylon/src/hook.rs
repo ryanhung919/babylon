@@ -1,7 +1,8 @@
 //! `babylon hook`: the one command every hook registration runs.
 //!
-//! The provider is named on the command line, `babylon hook <provider>`;
-//! `babylon hook` alone is Claude Code's (ADR 0021). The provider writes a
+//! The provider is named on the command line, `babylon hook <provider>`,
+//! and none is the default. `babylon hook` alone is the string Claude
+//! Code's entries held before ADR 0021, still answered as Claude Code's. The provider writes a
 //! payload to standard input, and the event is read from it. Its adapter,
 //! reached only through [`Provider`], turns the payload into Babylon's own
 //! [`Event`], the dispatcher decides scope before any other fallible work,
@@ -164,12 +165,22 @@ pub fn main(args: &[OsString]) -> ExitCode {
     provider.answer(&decide(&event, installation), hook)
 }
 
-/// The provider the arguments after `hook` name: Claude Code's when there
-/// are none, since its managed command string is `babylon hook` (ADR 0008,
-/// 0021). A provider Babylon registers no hook with has nothing to answer,
-/// so naming it is a usage error too.
+/// The provider the arguments after `hook` name. Every managed command
+/// string names one (ADR 0021).
+///
+/// With no argument it is Claude Code. That is no default provider: it is
+/// the former managed command string, which Claude Code's entries held
+/// before ADR 0021. Settings written by an older release hold it until
+/// install replaces it, a session started before that install keeps
+/// running it, and a rollback leaves the settings as they are (ADR 0008).
+/// A usage error there would block every tool call of that session, so it
+/// stays answered.
+///
+/// A provider Babylon registers no hook with has nothing to answer, so
+/// naming it is a usage error too.
 fn provider(args: &[OsString]) -> Result<Provider, String> {
     let provider = match args {
+        // The former managed command string of Claude Code's entries.
         [] => Provider::Claude,
         [name] => name
             .to_str()

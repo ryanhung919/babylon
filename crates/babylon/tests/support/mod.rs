@@ -48,14 +48,14 @@ pub const MANAGED_HOOKS: &str = r#"{
       {
         "matcher": "*",
         "hooks": [
-          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block" }
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block" }
         ]
       }
     ],
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5 }
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
         ]
       }
     ]

@@ -40,7 +40,7 @@ const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 /// The output of `doctor` when every check passes.
-const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    hooks\n\
+const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    claude-hooks\n\
                       ok    claude-statusline\nok    codex-statusline\nok    registry\n\
                       ok    installed-build\nok    project-settings\nok    tools\n\
                       ok    claude-code-version\nok    upkeep-job\n\
@@ -159,7 +159,7 @@ fn session_start(home: &Home, cwd: &Path) -> Outcome {
     .expect("read fixture")
     .replace("{CWD}", cwd.to_str().expect("UTF-8"))
     .replace("{HOME}", home.path().to_str().expect("UTF-8"));
-    home.babylon(["hook"])
+    home.babylon(["hook", "claude"])
         .env("PATH", home.join("stubs"))
         .stdin(payload)
         .run_within(DEADLINE)
@@ -237,7 +237,7 @@ fn not_installed_is_reported_once_and_nothing_else_fails_for_it() {
             "FAIL  install-record\n      \
              problem: Babylon is not installed: there is no install record at {}\n      \
              fix: run `just install` in the Babylon checkout\n\
-             ok    symlinks\nok    hooks\nok    claude-statusline\nok    codex-statusline\n\
+             ok    symlinks\nok    claude-hooks\nok    claude-statusline\nok    codex-statusline\n\
              ok    registry\n\
              ok    installed-build\nok    project-settings\nok    tools\n\
              ok    claude-code-version\nok    upkeep-job\n\
@@ -409,14 +409,14 @@ fn a_checkout_that_no_longer_exists_is_said_once_and_no_fix_points_into_it() {
 }
 
 #[test]
-fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hooks() {
+fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_claude_hooks() {
     let (home, checkout) = healthy();
     let absolute = format!("{}/.local/bin/babylon hook", home.path().display());
     home.claude_settings(&format!(
         r#"{{"hooks": {{
           "PreToolUse": [
-            {{"matcher": "*", "hooks": [{{"type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block"}}]}},
-            {{"matcher": "*", "hooks": [{{"type": "command", "command": "~/.local/bin/babylon hook", "timeout": 5, "onFailure": "block"}}]}}
+            {{"matcher": "*", "hooks": [{{"type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block"}}]}},
+            {{"matcher": "*", "hooks": [{{"type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block"}}]}}
           ],
           "Stop": [{{"hooks": [{{"type": "command", "command": "{absolute}"}}]}}]
         }}}}"#
@@ -426,7 +426,7 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hoo
 
     assert_fails(
         &out,
-        "hooks",
+        "claude-hooks",
         &[
             "holds 2 managed hook entries for `PreToolUse`",
             "has no managed hook entry for `SessionStart`",
@@ -440,7 +440,7 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hoo
     home.claude_settings(&support::MANAGED_HOOKS.replace(", \"onFailure\": \"block\"", ""));
     assert_fails(
         &doctor(&home, &[]),
-        "hooks",
+        "claude-hooks",
         &["the managed hook entry for `PreToolUse` in"],
     );
 
@@ -452,7 +452,7 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_hoo
         .as_str()
         .expect("additionalContext");
     assert!(
-        context.starts_with("Babylon is unhealthy (hooks): ")
+        context.starts_with("Babylon is unhealthy (claude-hooks): ")
             && context
                 .ends_with("`~/.local/bin/babylon doctor` says what is wrong and what fixes it."),
         "{context}"
@@ -469,7 +469,7 @@ fn a_project_registering_the_hook_again_fails_doctor_but_not_session_start() {
     let (home, _) = healthy();
     let shared = home.write(
         "Projects/dragunov/.claude/settings.json",
-        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "~/.local/bin/babylon hook"}]}]}}"#,
+        r#"{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "~/.local/bin/babylon hook claude"}]}]}}"#,
     );
 
     assert_fails(
@@ -547,7 +547,7 @@ fn degraded_mode_fails_registry() {
     )
     .replace("{HOME}", home.path().to_str().expect("UTF-8"));
     let first = home
-        .installed_babylon(["hook"])
+        .installed_babylon(["hook", "claude"])
         .stdin(read)
         .run_within(DEADLINE);
     assert_eq!(first.code, Some(0), "{first:?}");
@@ -798,6 +798,13 @@ fn every_spelling_of_babylons_hook_command_is_found() {
         "~/.local/share/babylon/releases/0.1.0-00000000000000ab/babylon hook",
         "$HOME/.local/bin/babylon hook",
         "bash -c \"~/.local/bin/babylon hook\"",
+        // The same with the provider named, and another provider's command:
+        // only the exact managed command string is a managed hook entry.
+        "babylon hook claude",
+        "~/.local/bin/babylon  hook claude",
+        "$HOME/.local/bin/babylon hook claude",
+        "~/.local/bin/babylon hook claude 2>/dev/null",
+        "~/.local/bin/babylon hook codex",
     ];
     // Commands that only mention Babylon: not its hook.
     let not_hooks = [
@@ -816,7 +823,7 @@ fn every_spelling_of_babylons_hook_command_is_found() {
 
     let out = doctor(&home, &[]);
 
-    let text = section(&out, "hooks");
+    let text = section(&out, "claude-hooks");
     for command in others {
         assert!(
             text.contains(&format!(
