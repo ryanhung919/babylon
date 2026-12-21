@@ -138,7 +138,7 @@ The model-facing snapshot of projects (ID, path, one-line description) emitted a
 _Avoid_: Manifest, project list
 
 **Managed hook entry**:
-A hook registration in provider configuration whose command exactly matches one in Babylon's canonical hook table. Only managed entries are added, updated or removed by install and uninstall.
+A hook registration in provider configuration whose command exactly matches one in Babylon's canonical hook table. Only managed entries are added, updated or removed by install and uninstall. An entry holding a command an earlier release wrote is still Babylon's, and install rewrites it.
 _Avoid_: Babylon hook, owned hook
 
 **Hook trust**:
