@@ -1,49 +1,24 @@
-//! The Claude Code adapter (ADR 0011): the only module that knows Claude's
-//! hook formats.
+//! The Claude Code adapter (ADR 0011, 0021): the only module that knows
+//! Claude's hook formats.
 //!
-//! It holds the hook table, turns the JSON payload Claude writes to a hook's
-//! standard input into Babylon's own [`Event`], and turns Babylon's
-//! [`Decision`] back into what Claude reads from the hook's standard output.
-//! The payloads it was checked against are recorded in
+//! It holds the hook table, turns the tools named in the JSON payload Claude
+//! writes to a hook's standard input into Babylon's own [`Tool`], and turns
+//! Babylon's [`Decision`] back into what Claude reads from the hook's
+//! standard output. Reading the payload's envelope, the exit statuses and
+//! writing the response are the mechanics every provider shares
+//! ([`protocol`]). The payloads it was checked against are recorded in
 //! `tests/fixtures/claude-code/`.
-//!
-//! It also knows how a hook ends in Claude's protocol. Exit status 0 with
-//! nothing written is "no objection". Exit status 2 blocks the operation an
-//! enforcement hook guards, whatever the registration says, and Claude
-//! hands what the hook wrote to standard error to the agent as the reason.
-//! Any other non-zero status is a failure that never blocks by itself.
 
-use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
+use super::protocol::{self, Envelope, Hook, Parsed, field, tool_input};
 use crate::hook::{Decision, Event, HookKind, Tool};
 
 pub mod settings;
-
-/// One hook registration in Claude's settings. Every registration runs the
-/// same command, `babylon hook`; the event is read from the payload.
-pub struct Hook {
-    /// Claude's name for the event.
-    pub event: &'static str,
-    /// Which tools (or, for `SessionStart`, which ways of starting) it fires
-    /// for. `"*"` means all of them; `None` writes no matcher, which also
-    /// means all.
-    pub matcher: Option<&'static str>,
-    /// An enforcement hook is registered with `"onFailure": "block"`, so
-    /// that Claude blocks the operation when the hook fails (ADR 0005).
-    pub kind: HookKind,
-    /// How long Claude waits before treating the hook as failed. `None`
-    /// keeps Claude's default.
-    pub timeout_seconds: Option<u32>,
-    /// Builds Babylon's event from the payload, given its working
-    /// directory, already read.
-    read: fn(PathBuf, &Envelope) -> Result<Event, String>,
-}
 
 /// The hook table: every hook Babylon registers with Claude, in one place.
 /// A later event is added here and nowhere else in this adapter: the
@@ -68,166 +43,15 @@ pub const HOOKS: &[Hook] = &[
     },
 ];
 
-/// The exit status Claude reads as "block this operation".
-const BLOCK: u8 = 2;
-
-/// Ends the hook by blocking the operation, with `reason` for the agent.
-pub fn block(reason: &str) -> ExitCode {
-    eprintln!("babylon hook: {reason}");
-    ExitCode::from(BLOCK)
-}
-
-/// Ends the hook with no objection and nothing to say. Used for an
-/// operation outside Babylon's scope, an unregistered event, and a
-/// lifecycle hook failing open.
-pub fn silent() -> ExitCode {
-    ExitCode::SUCCESS
-}
-
-/// Ends the hook with `decision`. The whole response exists before its
-/// first byte is written, so a failure part-way through can never leave
-/// half of it on standard output. A response that cannot be written blocks
-/// an enforcement event; on a lifecycle event it exits 1, which is non-zero
-/// (so whatever did reach standard output is not taken as an answer) but
-/// never blocks.
-pub fn answer(decision: &Decision, hook: &Hook) -> ExitCode {
-    let response = response(decision, hook);
-    // With nothing to say, exit status 0 alone is the answer, and standard
-    // output is not touched.
-    let written = if response.is_empty() {
-        Ok(())
-    } else {
-        write_whole(&response)
-    };
-    match (written, hook.kind) {
-        (Ok(()), _) => ExitCode::SUCCESS,
-        (Err(error), HookKind::Enforcement) => block(&format!(
-            "Babylon blocked this operation because it cannot write its answer: {error}"
-        )),
-        (Err(error), HookKind::Lifecycle) => {
-            eprintln!("babylon hook: cannot write the answer to standard output: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// Writes all of `response` to standard output, or says why it could not.
-fn write_whole(response: &[u8]) -> io::Result<()> {
-    if stdout_was_closed() {
-        return Err(io::Error::other("it was closed when the hook started"));
-    }
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(response)?;
-    stdout.flush()
-}
-
-/// Whether this program was started with standard output closed, so that
-/// nobody can receive what is written to it.
-///
-/// A write would not show it. When a standard stream is closed at startup,
-/// Rust's runtime opens the null device in its place, for reading and
-/// writing, so that a file opened later cannot land on the stream's number
-/// and be written to by mistake. Every write then succeeds and reaches
-/// nobody. So this looks at what standard output is: the null device, open
-/// for reading too, is the runtime's stand-in. A shell's `> /dev/null`
-/// opens it for writing only, which is someone's choice to discard the
-/// answer and no failure. When it cannot tell, it says no, and the write
-/// decides.
-fn stdout_was_closed() -> bool {
-    use std::fs::{self, File};
-    use std::io::Read;
-    use std::os::fd::AsFd;
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-
-    // A second handle on the same open file, so that dropping it does not
-    // close standard output itself.
-    let Ok(copy) = io::stdout().as_fd().try_clone_to_owned() else {
-        return false;
-    };
-    let mut copy = File::from(copy);
-    let (Ok(stdout), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
-        return false;
-    };
-    stdout.file_type().is_char_device()
-        && stdout.rdev() == null.rdev()
-        // Reading the null device gives end-of-file at once; a stream open
-        // for writing only refuses the read.
-        && copy.read(&mut [0u8; 1]).is_ok()
-}
-
-/// What a payload turned out to be.
-pub enum Parsed {
-    /// An event in the hook table, fully read, with its row.
-    Event { event: Event, hook: &'static Hook },
-    /// A readable payload for an event Babylon does not register. Claude
-    /// only sends one if the settings hold a registration the table no
-    /// longer has, so it is ignored.
-    Unregistered,
-    /// A payload that could not be read. `kind` is the event's kind when the
-    /// payload still said which event it was, and `None` when it did not.
-    Malformed {
-        kind: Option<HookKind>,
-        problem: String,
-    },
-}
-
-/// The fields every event shares, plus `PreToolUse`'s two. Each is kept as
-/// the raw JSON text it was sent as (borrowed from the input, not copied),
-/// so that a field of the wrong type does not hide which event this is, and
-/// a large `tool_input` (a `Write` of a big file) is never copied. Other
-/// fields are skipped.
-#[derive(Deserialize)]
-struct Envelope<'a> {
-    #[serde(borrow)]
-    hook_event_name: Option<&'a RawValue>,
-    #[serde(borrow)]
-    cwd: Option<&'a RawValue>,
-    #[serde(borrow)]
-    tool_name: Option<&'a RawValue>,
-    #[serde(borrow)]
-    tool_input: Option<&'a RawValue>,
-}
-
-/// Reads a hook payload: the complete standard input Claude gave the hook.
-/// Never panics, whatever the input.
+/// Reads a hook payload against Claude's hook table: the complete standard
+/// input Claude gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    // Serde would also read the envelope from a JSON array, taking its
-    // items as the fields in order. A payload is always an object.
-    let first = input.iter().find(|byte| !b" \t\n\r".contains(byte));
-    if first != Some(&b'{') {
-        return Parsed::Malformed {
-            kind: None,
-            problem: "it is not a JSON object".to_string(),
-        };
-    }
-    let envelope: Envelope = match serde_json::from_slice(input) {
-        Ok(envelope) => envelope,
-        Err(error) => {
-            return Parsed::Malformed {
-                kind: None,
-                problem: format!("it is not a JSON object: {error}"),
-            };
-        }
-    };
-    let name: String = match field(envelope.hook_event_name, "hook_event_name") {
-        Ok(name) => name,
-        Err(problem) => {
-            return Parsed::Malformed {
-                kind: None,
-                problem,
-            };
-        }
-    };
-    let Some(hook) = HOOKS.iter().find(|hook| hook.event == name) else {
-        return Parsed::Unregistered;
-    };
-    match event(hook, &envelope) {
-        Ok(event) => Parsed::Event { event, hook },
-        Err(problem) => Parsed::Malformed {
-            kind: Some(hook.kind),
-            problem,
-        },
-    }
+    protocol::parse(input, HOOKS)
+}
+
+/// Ends the hook with `decision`, written as Claude reads it.
+pub fn answer(decision: &Decision, hook: &Hook) -> ExitCode {
+    protocol::write_answer(&response(decision, hook), hook.kind)
 }
 
 /// The complete response to `hook`'s event for `decision`, ready to write
@@ -276,17 +100,6 @@ struct SpecificOutput<'a> {
     /// Text the model sees, wrapped by Claude Code in a system reminder.
     additional_context: &'a str,
     hook_event_name: &'static str,
-}
-
-/// Builds `hook`'s event from the payload's fields: the working directory
-/// every event has, then what the row reads.
-fn event(hook: &Hook, envelope: &Envelope) -> Result<Event, String> {
-    let cwd: String = field(envelope.cwd, "cwd")?;
-    let cwd = PathBuf::from(cwd);
-    if !cwd.is_absolute() {
-        return Err(format!("cwd `{}` is not an absolute path", cwd.display()));
-    }
-    (hook.read)(cwd, envelope)
 }
 
 /// Reads a `PreToolUse` payload: which tool is about to run, and on what.
@@ -361,21 +174,6 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
 fn mcp_parts(name: &str) -> Option<(&str, &str)> {
     let (server, tool) = name.strip_prefix("mcp__")?.split_once("__")?;
     (!server.is_empty() && !tool.is_empty()).then_some((server, tool))
-}
-
-/// Reads a tool's `tool_input` as `T`. Fields `T` does not name are
-/// skipped without being copied.
-fn tool_input<T: DeserializeOwned>(raw: Option<&RawValue>, tool: &str) -> Result<T, String> {
-    let raw = raw.ok_or_else(|| format!("the {tool} call has no tool_input"))?;
-    serde_json::from_str(raw.get())
-        .map_err(|error| format!("the {tool} call's tool_input is invalid: {error}"))
-}
-
-/// Reads one top-level field as `T`. A missing field and a `null` are both
-/// "missing".
-fn field<T: DeserializeOwned>(raw: Option<&RawValue>, name: &str) -> Result<T, String> {
-    let raw = raw.ok_or_else(|| format!("it has no {name}"))?;
-    serde_json::from_str(raw.get()).map_err(|error| format!("its {name} is invalid: {error}"))
 }
 
 #[cfg(test)]
