@@ -50,7 +50,7 @@ commands:
   upkeep [--now]                             run the live suite when the installed release or
                                              Claude Code changed, and record the result
   --version                                  print the version
-  hook [claude|codex]                        (internal) answer a Claude Code or Codex hook;
+  hook <claude|codex>                        (internal) answer a Claude Code or Codex hook;
                                              the payload comes on standard input";
 
 /// A command line that parsed.
