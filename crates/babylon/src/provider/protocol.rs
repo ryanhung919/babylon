@@ -321,12 +321,44 @@ pub(super) fn response<'a>(
     })
 }
 
-/// Ends the hook of kind `kind` with `response`.
-pub(super) fn end(response: Response, kind: HookKind) -> ExitCode {
+/// How the hook of kind `kind` ends with `response`.
+pub(super) fn end(response: Response, kind: HookKind) -> Ending {
     match response {
         Response::Silent => silent(),
-        Response::Write(bytes) => write_answer(&bytes, kind),
+        Response::Write(bytes) => Ending::Answer {
+            stdout: bytes,
+            kind,
+        },
         Response::Block(reason) => block(reason),
+    }
+}
+
+/// How a hook ends, as it will be written: its exit status and what it
+/// writes to each stream. [`Ending::exit`] writes it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Exits with `status`, after writing `stderr`, if any. Nothing is
+    /// written to standard output.
+    Status { status: u8, stderr: String },
+    /// Writes `stdout`, a complete response, and exits with status 0. One
+    /// that cannot be written blocks an enforcement hook, and exits 1 from
+    /// a lifecycle hook, as `kind` says.
+    Answer { stdout: Vec<u8>, kind: HookKind },
+}
+
+impl Ending {
+    /// Ends the hook: writes what it says and gives the exit status. The
+    /// one place a hook's ending is written.
+    pub fn exit(self) -> ExitCode {
+        match self {
+            Ending::Status { status, stderr } => {
+                if !stderr.is_empty() {
+                    eprint!("{stderr}");
+                }
+                ExitCode::from(status)
+            }
+            Ending::Answer { stdout, kind } => write_answer(&stdout, kind),
+        }
     }
 }
 
@@ -398,14 +430,19 @@ fn mcp_parts(name: &str) -> Option<(&str, &str)> {
 const BLOCK: u8 = 2;
 
 /// Ends the hook by blocking the operation, with `reason` for the agent.
-pub(super) fn block(reason: &str) -> ExitCode {
-    eprintln!("babylon hook: {reason}");
-    ExitCode::from(BLOCK)
+pub(super) fn block(reason: &str) -> Ending {
+    Ending::Status {
+        status: BLOCK,
+        stderr: format!("babylon hook: {reason}\n"),
+    }
 }
 
 /// Ends the hook with no objection and nothing to say.
-pub(super) fn silent() -> ExitCode {
-    ExitCode::SUCCESS
+pub(super) fn silent() -> Ending {
+    Ending::Status {
+        status: 0,
+        stderr: String::new(),
+    }
 }
 
 /// Ends the hook of kind `kind` by writing `response`, the whole response
@@ -414,7 +451,7 @@ pub(super) fn silent() -> ExitCode {
 /// enforcement event; on a lifecycle event it exits 1, which is non-zero
 /// (so whatever did reach standard output is not taken as an answer) but
 /// never blocks.
-pub(super) fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
+fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
     // With nothing to say, exit status 0 alone is the answer, and standard
     // output is not touched.
     let written = if response.is_empty() {
@@ -426,11 +463,13 @@ pub(super) fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
         (Ok(()), _) => ExitCode::SUCCESS,
         (Err(error), HookKind::Enforcement) => block(&format!(
             "Babylon blocked this operation because it cannot write its answer: {error}"
-        )),
-        (Err(error), HookKind::Lifecycle) => {
-            eprintln!("babylon hook: cannot write the answer to standard output: {error}");
-            ExitCode::FAILURE
+        ))
+        .exit(),
+        (Err(error), HookKind::Lifecycle) => Ending::Status {
+            status: 1,
+            stderr: format!("babylon hook: cannot write the answer to standard output: {error}\n"),
         }
+        .exit(),
     }
 }
 

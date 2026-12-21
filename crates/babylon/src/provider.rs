@@ -12,7 +12,6 @@
 //! thing so far, the other's arm answers that it has none.
 
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::time::SystemTime;
 
 use crate::health::{Context, Problem};
@@ -31,7 +30,7 @@ mod registration;
 mod tests;
 mod version;
 
-pub use protocol::{Hook, Parsed, Reading};
+pub use protocol::{Ending, Hook, Parsed, Reading};
 pub use registration::{Elsewhere, OtherForm, Registered, Unregistered};
 
 /// A coding agent Babylon works with.
@@ -112,7 +111,7 @@ impl Provider {
         decision: &Decision,
         event: EventClass,
         reading: &Reading,
-    ) -> Result<ExitCode, String> {
+    ) -> Result<Ending, String> {
         match self {
             Provider::Claude => claude::answer(decision, event, reading),
             Provider::Codex => codex::answer(decision, event, reading),
@@ -142,7 +141,7 @@ impl Provider {
     }
 
     /// Ends the hook by blocking the operation, with `reason` for the agent.
-    pub fn block(self, reason: &str) -> ExitCode {
+    pub fn block(self, reason: &str) -> Ending {
         match self {
             Provider::Claude | Provider::Codex => protocol::block(reason),
         }
@@ -151,7 +150,7 @@ impl Provider {
     /// Ends the hook with no objection and nothing to say. Used for an
     /// operation outside Babylon's scope, an unregistered event, and a
     /// lifecycle hook failing open.
-    pub fn silent(self) -> ExitCode {
+    pub fn silent(self) -> Ending {
         match self {
             Provider::Claude | Provider::Codex => protocol::silent(),
         }

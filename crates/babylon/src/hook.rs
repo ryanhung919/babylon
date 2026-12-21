@@ -25,7 +25,7 @@ use std::process::ExitCode;
 use crate::checkout::{self, Located};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
-use crate::provider::{Parsed, Provider, Reading};
+use crate::provider::{Ending, Parsed, Provider, Reading};
 use crate::resolver::{Decision, Event, EventKind};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
@@ -41,12 +41,19 @@ pub enum HookKind {
 /// Runs `babylon hook` with the arguments after `hook`, and returns the exit
 /// status.
 pub fn main(args: &[OsString]) -> ExitCode {
+    run(args).exit()
+}
+
+/// How `babylon hook` with the arguments after `hook` ends.
+fn run(args: &[OsString]) -> Ending {
     let provider = match provider(args) {
         Ok(provider) => provider,
+        // A usage error, as for every command.
         Err(problem) => {
-            eprintln!("babylon: {problem}\n{}", crate::USAGE);
-            // A usage error, as for every command.
-            return ExitCode::from(2);
+            return Ending::Status {
+                status: 2,
+                stderr: format!("babylon: {problem}\n{}\n", crate::USAGE),
+            };
         }
     };
 
@@ -103,9 +110,9 @@ pub fn main(args: &[OsString]) -> ExitCode {
 
 /// Ends the hook with `decision` on `event`, read by `reading`. A decision
 /// the event cannot carry is a failure, as any other (ADR 0022).
-fn answer(provider: Provider, decision: &Decision, event: &Event, reading: &Reading) -> ExitCode {
+fn answer(provider: Provider, decision: &Decision, event: &Event, reading: &Reading) -> Ending {
     match provider.answer(decision, event.kind.class(), reading) {
-        Ok(exit) => exit,
+        Ok(ending) => ending,
         Err(problem) => fail(
             provider,
             Some(reading.kind),
@@ -237,11 +244,88 @@ fn decide(event: &Event, installation: Installation) -> Decision {
 /// The outcome of a failure: an enforcement event, or one whose kind is
 /// unknown, is blocked with `problem` as the reason; a lifecycle event is
 /// let through in silence.
-fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> ExitCode {
+fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> Ending {
     match kind {
         Some(HookKind::Lifecycle) => provider.silent(),
         Some(HookKind::Enforcement) | None => provider.block(&format!(
             "Babylon blocked this operation because its hook failed: {problem}"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The event and reading `provider` reads from `payload`.
+    fn read(provider: Provider, payload: &str) -> (Event, &'static Reading) {
+        match provider.parse(payload.as_bytes()) {
+            Parsed::Event { event, reading } => (event, reading),
+            _ => panic!("{provider:?} does not read {payload}"),
+        }
+    }
+
+    /// A tool call, which every provider reads the same way: an MCP tool,
+    /// whose input is not read.
+    const TOOL_CALL: &str =
+        r#"{"hook_event_name":"PreToolUse","cwd":"/","tool_name":"mcp__s__t","tool_input":{}}"#;
+
+    const SESSION_START: &str = r#"{"hook_event_name":"SessionStart","cwd":"/"}"#;
+
+    #[test]
+    fn a_refused_tool_call_exits_2_with_the_reason_on_standard_error() {
+        for provider in Provider::ALL {
+            let (event, reading) = read(provider, TOOL_CALL);
+            let decision = Decision::Refuse("not in this project".to_string());
+            assert_eq!(
+                answer(provider, &decision, &event, reading),
+                Ending::Status {
+                    status: 2,
+                    stderr: "babylon hook: not in this project\n".to_string(),
+                },
+                "{provider:?}"
+            );
+        }
+    }
+
+    /// A decision the event cannot carry is a hook failure: on a tool call,
+    /// an enforcement event, it blocks; on a session start, a lifecycle
+    /// event, it is silent.
+    #[test]
+    fn a_decision_the_event_cannot_carry_blocks_a_tool_call_and_is_silent_on_a_session_start() {
+        for provider in Provider::ALL {
+            let (event, reading) = read(provider, TOOL_CALL);
+            assert_eq!(
+                answer(
+                    provider,
+                    &Decision::Notice("hi".to_string()),
+                    &event,
+                    reading
+                ),
+                Ending::Status {
+                    status: 2,
+                    stderr: "babylon hook: Babylon blocked this operation because its hook \
+                             failed: cannot write its answer: it was asked to answer a tool \
+                             call with a notice, which that event cannot carry\n"
+                        .to_string(),
+                },
+                "{provider:?}: a notice on a tool call"
+            );
+
+            let (event, reading) = read(provider, SESSION_START);
+            assert_eq!(
+                answer(
+                    provider,
+                    &Decision::Refuse("no".to_string()),
+                    &event,
+                    reading
+                ),
+                Ending::Status {
+                    status: 0,
+                    stderr: String::new(),
+                },
+                "{provider:?}: a refusal on a session start"
+            );
+        }
     }
 }

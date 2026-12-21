@@ -12,13 +12,12 @@
 //! `tests/fixtures/claude-code/`.
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::protocol::{
-    self, Envelope, Hook, Parsed, Reading, Response, field, mcp_or_other, session_started,
+    self, Ending, Envelope, Hook, Parsed, Reading, Response, field, mcp_or_other, session_started,
     tool_input,
 };
 use crate::hook::HookKind;
@@ -85,11 +84,7 @@ pub fn parse(input: &[u8]) -> Parsed {
 /// Ends the hook with `decision` on an event of class `event`, read by
 /// `reading`, written as Claude reads it. Refuses, writing nothing, a
 /// decision [`CAPABILITIES`] says the event cannot carry.
-pub fn answer(
-    decision: &Decision,
-    event: EventClass,
-    reading: &Reading,
-) -> Result<ExitCode, String> {
+pub fn answer(decision: &Decision, event: EventClass, reading: &Reading) -> Result<Ending, String> {
     let response = response(decision, event, reading)?;
     Ok(protocol::end(response, reading.kind))
 }
