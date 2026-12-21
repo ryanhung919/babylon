@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Fails when a tracked Rust file under crates/babylon/src/ outside provider/
+# names a provider's module, naming the file and the line. Run it through
+# `just lint`.
+#
+# Everything that knows one provider's formats, files or programs is under
+# crates/babylon/src/provider/<name>/, and the rest of `babylon` reaches it
+# only through `Provider` (ADR 0021). The modules are private, so the
+# compiler refuses such a line too; this check says the same thing sooner
+# and names the rule, and it still holds if a module is made `pub`.
+#
+# The providers are read from the folders under provider/, so one added
+# there is checked from then on without changing this script. provider.rs
+# is the boundary: it declares the modules, and is the one file left out.
+#
+# A line is reported when it has, for a provider module `name`:
+#   - a path through the boundary:        provider::name
+#   - a path that starts at the module:   name::item
+#     (not other_crate::name::item, which is another crate's module)
+#   - the module in a `use` list:         provider::{Parsed, name}
+#     on one line or spread over several
+# Comments are checked like code: prose names the folder, provider/name/.
+#
+# Written for the bash 3.2 and awk macOS ship.
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+source_root=crates/babylon/src
+boundary="${source_root}/provider"
+
+# The provider modules, joined for a regular expression: claude|codex.
+names="$(
+    git ls-files -- "${boundary}/*/*" |
+        awk -F / -v depth="$(awk -F / '{ print NF }' <<<"${boundary}")" '
+            !seen[$(depth + 1)]++ { printf "%s%s", (count++ ? "|" : ""), $(depth + 1) }
+        '
+)"
+if [[ -z "${names}" ]]; then
+    echo "error: no provider module found under ${boundary}/, so the provider boundary cannot be checked" >&2
+    exit 1
+fi
+
+# Prints each offending line. A function, called as `$(violations)`: bash
+# 3.2 misreads quotes and `)` in comments and `case` patterns written
+# directly inside `$( )`.
+violations() {
+    # A pipe, not `< <(git ls-files ...)`: with pipefail a failing git fails
+    # the script, where a process substitution's failure goes unseen.
+    git ls-files -- "${source_root}/*.rs" | {
+        files=()
+        while IFS= read -r file; do
+            case "${file}" in
+            "${boundary}"/* | "${boundary}.rs") continue ;;
+            esac
+            # A tracked file deleted in the working tree has nothing to check.
+            [[ -f "${file}" ]] || continue
+            files+=("${file}")
+        done
+        (( ${#files[@]} > 0 )) || return 0
+        awk -v names="${names}" '
+            BEGIN {
+                word = "[A-Za-z0-9_]"
+                through = "provider::(" names ")([^A-Za-z0-9_]|$)"
+                from = "(^|[^A-Za-z0-9_:])(" names ")::"
+                listed = "(^|[^A-Za-z0-9_:])(" names ")([^A-Za-z0-9_]|$)"
+            }
+            FNR == 1 { depth = 0 }
+            {
+                hit = ($0 ~ through) || ($0 ~ from)
+                # A `provider::{ ... }` list: `depth` counts its open braces,
+                # and carries over to the next line while it is open.
+                rest = $0
+                if (depth == 0) {
+                    start = index(rest, "provider::{")
+                    if (start > 0) {
+                        rest = substr(rest, start + length("provider::{"))
+                        depth = 1
+                    } else {
+                        rest = ""
+                    }
+                }
+                inside = ""
+                for (i = 1; depth > 0 && i <= length(rest); i++) {
+                    c = substr(rest, i, 1)
+                    if (c == "{") depth++
+                    else if (c == "}") depth--
+                    else if (c == ";") depth = 0
+                    if (depth > 0) inside = inside c
+                }
+                if (inside ~ listed) hit = 1
+                if (hit) printf "  %s:%d: %s\n", FILENAME, FNR, $0
+            }
+        ' "${files[@]}"
+    }
+}
+
+found="$(violations)"
+
+if [[ -n "${found}" ]]; then
+    echo "error: these lines name a provider's module outside ${boundary}/:" >&2
+    printf '%s\n' "${found}" >&2
+    echo "Provider-specific code goes under ${boundary}/<name>/, and the rest of babylon reaches it through \`Provider\` in ${boundary}.rs (ADR 0021)." >&2
+    exit 1
+fi
