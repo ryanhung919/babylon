@@ -107,7 +107,7 @@ pub(super) fn codex_session_start(home: &Home) -> Outcome {
 }
 
 /// The one-line context of the session-start notice in a Codex session.
-fn codex_notice(home: &Home) -> String {
+pub(super) fn codex_notice(home: &Home) -> String {
     let out = codex_session_start(home);
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
     assert_eq!(out.stdout.lines().count(), 1, "{out:?}");

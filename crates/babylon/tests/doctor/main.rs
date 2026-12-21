@@ -12,6 +12,7 @@ mod support;
 mod claude_hooks;
 mod codex_asked;
 mod codex_hooks;
+mod codex_recorded;
 mod statusline;
 
 use std::fs;

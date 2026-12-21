@@ -1,10 +1,12 @@
 //! The upkeep record (ADR 0019): what upkeep found, kept under
 //! `~/.local/state/babylon/` as machine state.
 //!
-//! It holds two answers. For each installed provider, the last live suite
-//! result, for one pair of installed release and that provider's version.
-//! And, for the checkout's commit, whether it builds the same as the
-//! installed commit. The session-start checks read it, so reading it is one
+//! It holds three answers. For each installed provider, the last live
+//! suite result, for one pair of installed release and that provider's
+//! version. For each provider that runs a hook entry only once the owner
+//! has approved it, what its own program last answered when asked whether
+//! it runs Babylon's managed hook entries. And, for the checkout's commit,
+//! whether it builds the same as the installed commit. The session-start checks read it, so reading it is one
 //! small file and no program; only `babylon upkeep` writes it, while
 //! holding its lock.
 //!
@@ -27,6 +29,22 @@
 //! summary = "one line"
 //! log = "/Users/me/.local/state/babylon/upkeep/live-codex.log"
 //!
+//! [hooks.codex]
+//! asked_at = 1766000000
+//! answer = "not trusted"
+//!
+//! [[hooks.codex.files]]
+//! path = "/Users/me/.codex/hooks.json"
+//! modified = 1766000000123456789
+//!
+//! [[hooks.codex.files]]
+//! path = "/Users/me/.codex/config.toml"
+//! modified = 1765000000123456789
+//!
+//! [[hooks.codex.problems]]
+//! problem = "one line"
+//! fix = "one line"
+//!
 //! [build]
 //! installed = "<commit>"
 //! checkout = "<commit>"
@@ -40,19 +58,29 @@
 //! failed on, `first_failure`, and where that run's output was copied to,
 //! `retried_log`.
 //!
-//! Each provider's result is read by itself: one that cannot be read, as
+//! A hook answer is `trusted`, `not trusted` with the problems the program
+//! reported, or `not answered` with the `reason`. Its `files` are the
+//! files the answer is about, each with its modification time in
+//! nanoseconds since 1970 when it was asked, none for a file that was not
+//! there: a file whose time is no longer that has changed since, and the
+//! answer is not about it.
+//!
+//! Each provider's result and answer is read by itself: one that cannot be read, as
 //! from a newer Babylon, is no result for that provider and leaves the
 //! others. A record written before results were kept per provider has a
 //! single `[suite]` table, which is not read: no result, so upkeep runs the
 //! suite again.
 
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Deserializer};
 
 use crate::checkout::Located;
 use crate::files;
+use crate::health::Problem;
 use crate::provider::Provider;
 
 /// The record's path inside the home directory.
@@ -72,6 +100,9 @@ pub struct Record {
     /// Each provider's last result, by the provider's name.
     #[serde(default, deserialize_with = "each_readable")]
     suites: BTreeMap<String, Suite>,
+    /// Each provider's last hook answer, by the provider's name.
+    #[serde(default, deserialize_with = "each_readable")]
+    hooks: BTreeMap<String, HooksAsked>,
     pub build: Option<Build>,
 }
 
@@ -127,6 +158,75 @@ pub enum Verdict {
     Unreachable,
 }
 
+/// What a provider's own program answered upkeep when asked whether it
+/// runs Babylon's managed hook entries, and about which files.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct HooksAsked {
+    /// When it was asked, in seconds since 1970 (UTC).
+    pub asked_at: u64,
+    pub answer: HooksAnswer,
+    /// For `not answered`: why the program could not be asked.
+    pub reason: Option<String>,
+    /// For `not trusted`: what the program said against the entries, each
+    /// with its fix.
+    #[serde(default)]
+    pub problems: Vec<Problem>,
+    /// The files the answer is about, as they were just before asking.
+    #[serde(default)]
+    pub files: Vec<FileStamp>,
+}
+
+/// What the program answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum HooksAnswer {
+    /// It runs every managed hook entry.
+    #[serde(rename = "trusted")]
+    Trusted,
+    /// It does not run them all, for the recorded problems.
+    #[serde(rename = "not trusted")]
+    NotTrusted,
+    /// It could not be asked, or gave no answer in time.
+    #[serde(rename = "not answered")]
+    NotAnswered,
+}
+
+/// A file as it was when a hook answer was asked for.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FileStamp {
+    pub path: PathBuf,
+    /// When it was last modified, in nanoseconds since 1970; `None` when
+    /// there was no file.
+    pub modified: Option<u64>,
+}
+
+impl FileStamp {
+    /// The file at `path` as it is now.
+    pub fn of(path: &Path) -> FileStamp {
+        let modified = fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .and_then(|since| u64::try_from(since.as_nanos()).ok());
+        FileStamp {
+            path: path.to_path_buf(),
+            modified,
+        }
+    }
+}
+
+impl HooksAsked {
+    /// Whether the answer is about `files` as they are now: the same files,
+    /// none of them changed since it was asked.
+    pub fn is_about(&self, files: &[&Path]) -> bool {
+        self.files.len() == files.len()
+            && self
+                .files
+                .iter()
+                .zip(files)
+                .all(|(stamp, path)| *stamp == FileStamp::of(path))
+    }
+}
+
 /// Whether the checkout's commit differs from the installed one in any
 /// build input.
 #[derive(Deserialize)]
@@ -151,6 +251,18 @@ impl Record {
     /// before it.
     pub fn set_result(&mut self, provider: Provider, suite: Suite) {
         self.suites.insert(provider.name().to_string(), suite);
+    }
+
+    /// What `provider`'s own program last answered when asked whether it
+    /// runs Babylon's managed hook entries.
+    pub fn hooks_asked(&self, provider: Provider) -> Option<&HooksAsked> {
+        self.hooks.get(provider.name())
+    }
+
+    /// Keeps `asked` as `provider`'s last hook answer, in place of the one
+    /// before it.
+    pub fn set_hooks_asked(&mut self, provider: Provider, asked: HooksAsked) {
+        self.hooks.insert(provider.name().to_string(), asked);
     }
 
     /// Whether the record says the commit `checkout` builds the same as the
@@ -193,6 +305,40 @@ impl Record {
                 text.push_str(&format!(
                     "retried_log = {}\n",
                     quoted(&retried_log.to_string_lossy())
+                ));
+            }
+        }
+        for (name, asked) in &self.hooks {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let table = format!("hooks.{}", quoted(name));
+            text.push_str(&format!(
+                "[{table}]\nasked_at = {}\nanswer = \"{}\"\n",
+                asked.asked_at,
+                match asked.answer {
+                    HooksAnswer::Trusted => "trusted",
+                    HooksAnswer::NotTrusted => "not trusted",
+                    HooksAnswer::NotAnswered => "not answered",
+                }
+            ));
+            if let Some(reason) = &asked.reason {
+                text.push_str(&format!("reason = {}\n", quoted(reason)));
+            }
+            for file in &asked.files {
+                text.push_str(&format!(
+                    "\n[[{table}.files]]\npath = {}\n",
+                    quoted(&file.path.to_string_lossy())
+                ));
+                if let Some(modified) = file.modified {
+                    text.push_str(&format!("modified = {modified}\n"));
+                }
+            }
+            for problem in &asked.problems {
+                text.push_str(&format!(
+                    "\n[[{table}.problems]]\nproblem = {}\nfix = {}\n",
+                    quoted(&problem.problem),
+                    quoted(&problem.fix)
                 ));
             }
         }
@@ -421,6 +567,98 @@ mod tests {
             read.result_for(Provider::Claude, &pair("2.1.353"))
                 .is_some()
         );
+    }
+
+    #[test]
+    fn a_hook_answer_reads_back_the_same_beside_the_suite_results() {
+        let not_trusted = HooksAsked {
+            asked_at: 1_766_000_000,
+            answer: HooksAnswer::NotTrusted,
+            reason: None,
+            problems: vec![Problem {
+                problem: "an entry \"modified\"\non two lines".to_string(),
+                fix: "only the owner can act: choose \"Trust all and continue\"".to_string(),
+            }],
+            files: vec![
+                FileStamp {
+                    path: PathBuf::from("/h/.codex/hooks.json"),
+                    modified: Some(1_766_000_000_123_456_789),
+                },
+                FileStamp {
+                    path: PathBuf::from("/h/.codex/config.toml"),
+                    modified: None,
+                },
+            ],
+        };
+        let mut record = Record::default();
+        record.set_result(Provider::Codex, passed("0.179.0"));
+        record.set_hooks_asked(Provider::Codex, not_trusted.clone());
+
+        let read: Record = toml::from_str(&record.text()).expect("valid TOML");
+
+        assert_eq!(read.hooks_asked(Provider::Codex), Some(&not_trusted));
+        assert_eq!(read.hooks_asked(Provider::Claude), None);
+        assert!(read.result_for(Provider::Codex, &pair("0.179.0")).is_some());
+
+        let not_answered = HooksAsked {
+            answer: HooksAnswer::NotAnswered,
+            reason: Some("`codex` was not found".to_string()),
+            problems: Vec::new(),
+            ..not_trusted
+        };
+        record.set_hooks_asked(Provider::Codex, not_answered.clone());
+        let read: Record = toml::from_str(&record.text()).expect("valid TOML");
+        assert_eq!(read.hooks_asked(Provider::Codex), Some(&not_answered));
+    }
+
+    #[test]
+    fn a_hook_answer_that_cannot_be_read_is_no_answer_and_leaves_the_suite_results() {
+        // A newer Babylon's answer, one this one does not know.
+        let text = "[suites.codex]\nrelease = \"0.1.0-00000000000000ab\"\nversion = \"0.179.0\"\n\
+                    result = \"passed\"\nfinished_at = 1766000000\n\n\
+                    [hooks.codex]\nasked_at = 1766000000\nanswer = \"half trusted\"\n";
+
+        let read: Record = toml::from_str(text).expect("valid TOML");
+
+        assert_eq!(read.hooks_asked(Provider::Codex), None);
+        assert!(read.result_for(Provider::Codex, &pair("0.179.0")).is_some());
+    }
+
+    #[test]
+    fn a_hook_answer_is_about_its_files_only_while_none_has_changed() {
+        let temp = Temp::new();
+        let hooks = temp.write("hooks.json", "{}");
+        let missing = temp.join("config.toml");
+        let asked = HooksAsked {
+            asked_at: 0,
+            answer: HooksAnswer::NotTrusted,
+            reason: None,
+            problems: Vec::new(),
+            files: vec![FileStamp::of(&hooks), FileStamp::of(&missing)],
+        };
+        assert!(asked.files[1].modified.is_none());
+        assert!(asked.is_about(&[&hooks, &missing]));
+
+        // Other files, or fewer.
+        assert!(!asked.is_about(&[&missing, &hooks]));
+        assert!(!asked.is_about(&[&hooks]));
+
+        // The missing file appears.
+        temp.write("config.toml", "");
+        assert!(!asked.is_about(&[&hooks, &missing]));
+
+        // The file is written again: a new modification time.
+        let asked = HooksAsked {
+            files: vec![FileStamp::of(&hooks)],
+            ..asked
+        };
+        let earlier = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        fs::File::options()
+            .write(true)
+            .open(&hooks)
+            .and_then(|file| file.set_modified(earlier))
+            .expect("set the time");
+        assert!(!asked.is_about(&[&hooks]));
     }
 
     #[test]

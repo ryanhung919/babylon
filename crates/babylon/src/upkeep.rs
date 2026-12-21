@@ -3,10 +3,16 @@
 //! installed release or the provider's version changed, and records the
 //! result in the upkeep record, each provider's by itself.
 //!
+//! At each start it also asks each installed provider that runs a hook
+//! entry only once the owner has approved it whether it runs Babylon's
+//! managed hook entries, and records the answer, which the session-start
+//! check reads. A provider that cannot be asked is an answer it records,
+//! and leaves the suites to run.
+//!
 //! It never installs and never touches a provider's configuration. It may
 //! start programs: git, to clone the installed commit and to compare
-//! commits, a provider's program, to tell its version, and `just live
-//! <provider>` in that clone. A failed suite is a result it records, not an
+//! commits, a provider's program, to tell its version and to ask it about
+//! the hook entries, and `just live <provider>` in that clone. A failed suite is a result it records, not an
 //! error of its own: the session-start check reports it. So is a suite
 //! that got no answer (signed out, at a usage limit, offline), which it
 //! records as unreachable rather than failed, and runs again sooner.
@@ -29,7 +35,7 @@ use crate::health;
 use crate::provider::Provider;
 use log::{summary, unreachable};
 use process::{Ended, Limit, run_within};
-use record::{Build, Pair, Suite, Verdict};
+use record::{Build, HooksAnswer, HooksAsked, Pair, Suite, Verdict};
 
 /// The files that make up a build: a commit that changes none of them
 /// builds the same program as the commit before it.
@@ -206,6 +212,14 @@ fn upkeep_within(home: &Path, now: bool, times: Times) -> Result<String, String>
     let mut done: Vec<(Provider, Pair)> = Vec::new();
     let mut exported: Option<String> = None;
     let mut observed = observe(home, &folders)?;
+    for (provider, _) in &observed.versions {
+        if let Some(asked) = provider.ask_hooks(home, &folders) {
+            said.push(hooks_said(*provider, &asked));
+            let mut record = record::read(home);
+            record.set_hooks_asked(*provider, asked);
+            record::write(home, &record)?;
+        }
+    }
     for _ in 0..ROUNDS {
         for (provider, version) in &observed.versions {
             let provider = *provider;
@@ -259,6 +273,28 @@ fn upkeep_within(home: &Path, now: bool, times: Times) -> Result<String, String>
         said.push("no provider is installed, so there was nothing to verify".to_string());
     }
     Ok(format!("upkeep: {}\n", said.join("; then ")))
+}
+
+/// What `provider` answered when asked whether it runs Babylon's managed
+/// hook entries, as upkeep's line says it.
+fn hooks_said(provider: Provider, asked: &HooksAsked) -> String {
+    let title = provider.title();
+    match asked.answer {
+        HooksAnswer::Trusted => format!("{title} runs Babylon's managed hook entries"),
+        HooksAnswer::NotTrusted => format!(
+            "{title} does not run every managed hook entry of Babylon's: {}",
+            asked
+                .problems
+                .iter()
+                .map(|found| found.problem.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ),
+        HooksAnswer::NotAnswered => format!(
+            "{title} could not be asked whether it runs Babylon's managed hook entries: {}",
+            asked.reason.as_deref().unwrap_or_default()
+        ),
+    }
 }
 
 /// Why `provider`'s `pair`, whose last result is `recorded`, is not run

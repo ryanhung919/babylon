@@ -18,6 +18,7 @@ use std::time::SystemTime;
 use crate::health::{Context, Problem};
 use crate::hook::Decision;
 use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
+use crate::upkeep::record::HooksAsked;
 
 mod claude;
 mod codex;
@@ -393,6 +394,20 @@ impl Provider {
         match self {
             Provider::Claude => claude::health::hooks(context),
             Provider::Codex => codex::health::hooks(context),
+        }
+    }
+
+    /// Asks the provider's own program, found in `folders`, whether it runs
+    /// Babylon's managed hook entries, for upkeep to record; the
+    /// session-start check of the provider's hooks reads the answer, since
+    /// it starts no program. `None` for a provider with nothing to ask: one
+    /// that runs every entry in its configuration. It starts that program,
+    /// with a deadline, and a program that cannot be asked is an answer of
+    /// its own, never an error.
+    pub fn ask_hooks(self, home: &Path, folders: &[PathBuf]) -> Option<HooksAsked> {
+        match self {
+            Provider::Claude => None,
+            Provider::Codex => Some(codex::health::asked_for_upkeep(home, folders)),
         }
     }
 

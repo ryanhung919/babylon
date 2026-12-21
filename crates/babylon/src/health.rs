@@ -17,7 +17,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::checkout::{self, Located};
 use crate::install::{self, SymlinkFix};
@@ -49,7 +49,7 @@ const TOOLS: &[&str] = &[
 const OWNER_TOOLS: &[&str] = &["git", "just"];
 
 /// One thing wrong, and what fixes it.
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
     pub problem: String,
     pub fix: String,

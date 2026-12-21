@@ -160,8 +160,8 @@ impl Machine {
 
     /// Installs Codex `version` as its standalone installer does: a release
     /// folder whose `codex-package.json` names it, `current` pointing at
-    /// it, and `~/.local/bin/codex` leading through `current` to a script
-    /// that prints the version.
+    /// it, and `~/.local/bin/codex` leading through `current` to
+    /// [`codex_stand_in`].
     fn codex(&self, version: &str) {
         let standalone = ".codex/packages/standalone";
         let release = format!("{standalone}/releases/{version}-aarch64-apple-darwin");
@@ -172,10 +172,8 @@ impl Machine {
                  \"target\": \"aarch64-apple-darwin\",\n  \"entrypoint\": \"bin/codex\"\n}}\n"
             ),
         );
-        self.home.write(
-            &format!("{release}/bin/codex"),
-            &format!("#!/bin/sh\necho 'codex-cli {version}'\n"),
-        );
+        self.home
+            .write(&format!("{release}/bin/codex"), &codex_stand_in(version));
         self.home.set_mode(&format!("{release}/bin/codex"), 0o755);
         let current = self.home.join(&format!("{standalone}/current"));
         let _ = fs::remove_file(&current);
@@ -257,6 +255,59 @@ impl Machine {
                 .to_string(),
         )
     }
+}
+
+/// A stand-in `codex` that prints `version`. Started as an app server, it
+/// answers `initialize`, reads `initialized` and `hooks/list`, and prints
+/// `~/codex-answer`, the folder beside the `CODEX_HOME` it was given; with
+/// no such file it ends before it answers.
+fn codex_stand_in(version: &str) -> String {
+    format!(
+        "#!/bin/sh\n\
+         if [ \"$1\" = app-server ]; then\n\
+         answer=\"$CODEX_HOME/../codex-answer\"\n\
+         [ -e \"$answer\" ] || exit 1\n\
+         IFS= read -r line\n\
+         printf '%s\\n' '{{\"id\":1,\"result\":{{\"userAgent\":\"stand-in\"}}}}'\n\
+         IFS= read -r line; IFS= read -r line\n\
+         cat \"$answer\"; exit 0\n\
+         fi\n\
+         echo 'codex-cli {version}'\n"
+    )
+}
+
+/// What Codex answers `hooks/list` with when it lists Babylon's two
+/// managed hook entries in `hooks`, the first one with `pre_tool_use` as
+/// its trust, the second trusted. In the shape Codex 0.179.0 answers.
+fn hooks_answer(hooks: &std::path::Path, pre_tool_use: &str) -> String {
+    let entry = |event: &str, trust: &str| {
+        serde_json::json!({
+            "eventName": event,
+            "handlerType": "command",
+            "command": "~/.local/bin/babylon hook codex",
+            "sourcePath": hooks,
+            "enabled": true,
+            "trustStatus": trust
+        })
+    };
+    let answer = serde_json::json!({
+        "id": 2,
+        "result": {"data": [{"cwd": "/somewhere", "hooks": [
+            entry("preToolUse", pre_tool_use),
+            entry("sessionStart", "trusted")
+        ], "warnings": [], "errors": []}]}
+    });
+    format!("{answer}\n")
+}
+
+/// When `path` was last modified, in nanoseconds since 1970.
+fn modified_nanos(path: &std::path::Path) -> u128 {
+    fs::metadata(path)
+        .and_then(|meta| meta.modified())
+        .expect("read the modification time")
+        .duration_since(UNIX_EPOCH)
+        .expect("after 1970")
+        .as_nanos()
 }
 
 /// The program `name` as the test's own `PATH` finds it.
@@ -417,6 +468,106 @@ fn codex_getting_no_answer_leaves_claude_code_s_pass_untouched_and_neither_is_ru
 }
 
 #[test]
+fn upkeep_asks_codex_whether_it_runs_babylon_s_hook_entries_and_records_the_answer() {
+    let machine = Machine::new();
+    machine.codex("0.179.0");
+    let hooks = machine.home.write(".codex/hooks.json", "{}\n");
+    let config = machine.home.write(".codex/config.toml", "\n");
+    machine
+        .home
+        .write("codex-answer", &hooks_answer(&hooks, "modified"));
+    let problem = format!(
+        "Codex reports the managed hook entry for `PreToolUse` in {} as `modified`, not \
+         `trusted`, and skips it",
+        hooks.display()
+    );
+
+    let first = machine.upkeep(&[]);
+
+    assert_succeeds(
+        &first,
+        &format!(
+            "upkeep: Codex does not run every managed hook entry of Babylon's: {problem}; then \
+             the live suite passed on Claude Code 2.1.353"
+        ),
+    );
+    let record = machine.home.read(RECORD);
+    for part in [
+        "\n[hooks.\"codex\"]\nasked_at = ".to_string(),
+        "\nanswer = \"not trusted\"\n".to_string(),
+        format!(
+            "\n[[hooks.\"codex\".files]]\npath = \"{}\"\nmodified = {}\n",
+            hooks.display(),
+            modified_nanos(&hooks)
+        ),
+        format!(
+            "\n[[hooks.\"codex\".files]]\npath = \"{}\"\nmodified = {}\n",
+            config.display(),
+            modified_nanos(&config)
+        ),
+        format!(
+            "\n[[hooks.\"codex\".problems]]\nproblem = \"{problem}\"\nfix = \"only the owner can \
+             act: start Codex and choose \\\"Trust all and continue\\\"\"\n"
+        ),
+        "[suites.\"codex\"]\nrelease = \"0.1.0-00000000000000ab\"\nversion = \"0.179.0\"\nresult = \"passed\"\n"
+            .to_string(),
+    ] {
+        assert!(record.contains(&part), "{part:?} not in {record}");
+    }
+    // Claude Code runs every entry in its settings: nothing to ask.
+    assert!(!record.contains("[hooks.\"claude\"]"), "{record}");
+
+    // The owner approved it: the next upkeep asks again, though no suite
+    // runs.
+    machine
+        .home
+        .write("codex-answer", &hooks_answer(&hooks, "trusted"));
+    let second = machine.upkeep(&[]);
+    assert_succeeds(
+        &second,
+        "upkeep: Codex runs Babylon's managed hook entries; then Claude Code 2.1.353",
+    );
+    let record = machine.home.read(RECORD);
+    assert!(
+        record.contains("\nanswer = \"trusted\"\n") && !record.contains("problems"),
+        "{record}"
+    );
+}
+
+#[test]
+fn a_codex_that_cannot_be_asked_is_recorded_as_not_answered_and_the_suites_still_run() {
+    let machine = Machine::new();
+    machine.codex("0.179.0");
+    let codex = machine.home.join(".local/bin/codex");
+
+    let out = machine.upkeep(&[]);
+
+    let why = format!(
+        "`{} app-server` stopped before it answered `initialize`",
+        codex.display()
+    );
+    assert_succeeds(
+        &out,
+        &format!(
+            "upkeep: Codex could not be asked whether it runs Babylon's managed hook entries: \
+             {why}; then the live suite passed on Claude Code 2.1.353 with release {RELEASE}; \
+             then the live suite passed on Codex 0.179.0"
+        ),
+    );
+    let record = machine.home.read(RECORD);
+    for part in [
+        format!("\nanswer = \"not answered\"\nreason = \"{why}\"\n"),
+        format!(
+            "\n[[hooks.\"codex\".files]]\npath = \"{}\"\n\n",
+            machine.home.join(".codex/hooks.json").display()
+        ),
+        "version = \"0.179.0\"\nresult = \"passed\"\n".to_string(),
+    ] {
+        assert!(record.contains(&part), "{part:?} not in {record}");
+    }
+}
+
+#[test]
 fn a_provider_installed_after_the_record_was_written_is_run_alone() {
     let machine = Machine::new();
     assert_succeeds(&machine.upkeep(&[]), "passed on Claude Code 2.1.353");
@@ -457,7 +608,12 @@ fn a_provider_whose_program_is_missing_is_named_and_the_others_still_run() {
         "{out:?}"
     );
     assert_eq!(machine.lines("live-provider"), ["claude"]);
-    assert!(!machine.home.read(RECORD).contains("codex"));
+    let record = machine.home.read(RECORD);
+    assert!(
+        !record.contains("[suites.\"codex\"]")
+            && record.contains("answer = \"not answered\"\nreason = \"`codex` was not found\"\n"),
+        "{record}"
+    );
 
     // With no `current` either, its version cannot be told.
     fs::remove_file(machine.home.join(".codex/packages/standalone/current"))
