@@ -295,11 +295,18 @@ fn claude_code(home: &Path, version: &str) {
     let link = home.join(".local/bin/claude");
     let _ = fs::remove_file(&link);
     fs::create_dir_all(home.join(".local/bin")).expect("the bin folder");
-    std::os::unix::fs::symlink(
-        home.join(".local/share/claude/versions").join(version),
-        &link,
+    // The link leads to a program, as on a machine with Claude Code: upkeep
+    // looks for one before it runs the suite, and the machine the tests
+    // run on may have none.
+    let program = home.join(".local/share/claude/versions").join(version);
+    fs::create_dir_all(program.parent().expect("the versions folder")).expect("the folder");
+    fs::write(&program, "#!/bin/sh\n").expect("the stand-in program");
+    fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
     )
-    .expect("the claude symlink");
+    .expect("make it executable");
+    std::os::unix::fs::symlink(&program, &link).expect("the claude symlink");
 }
 
 /// A scratch home with release 0.1.0-00000000000000ab installed from the
