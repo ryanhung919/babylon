@@ -13,16 +13,27 @@ use super::{config_file, config_in, found, is_present};
 use crate::health::{Context, Problem, install_fix, problem};
 use crate::statusline_slot::OnInstall;
 
+mod asked;
+
+/// What only the owner can do about an entry of `~/.codex/hooks.json` that
+/// Codex does not trust.
+const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust all and continue\"";
+
 /// Where Codex is installed, its hooks file holds one managed hook entry
 /// for each row of the hook table, as the table says, nothing else in it
 /// runs `babylon hook`, and Codex's configuration lets each entry run: a
 /// trust record stands at its position, and hooks are not turned off.
 /// Not installed, nothing is missing.
 ///
-/// It reads the two files and starts nothing, so it may run at session
-/// start. It computes no hash: a record left at the position of an entry
-/// that has changed since passes here (`docs/hooks.md`, "Trust").
-pub fn hooks(context: &Context) -> Vec<Problem> {
+/// At session start it reads the two files and starts nothing. It computes
+/// no hash, so a record left at the position of an entry that has changed
+/// since passes there (`docs/hooks.md`, "Trust").
+///
+/// For `doctor`, which may start a program, files that give nothing to
+/// report are not the end of it: Codex itself is asked which of the
+/// entries it runs (see `asked`), in `~/.codex` and then in the folder
+/// `CODEX_HOME` names (`codex_home`), if that is another.
+pub fn hooks(context: &Context, codex_home: Option<&Path>) -> Vec<Problem> {
     if context.not_installed || !is_present(&context.home) {
         return Vec::new();
     }
@@ -46,6 +57,9 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
         ),
     };
     problems.extend(trust_problems(context, &path, &sound));
+    if problems.is_empty() && context.starts_programs {
+        return asked::problems(context, codex_home);
+    }
     problems
 }
 
@@ -150,7 +164,7 @@ fn trust_problems(context: &Context, hooks: &Path, sound: &[Placed]) -> Vec<Prob
                 skipped(&untrusted),
                 if untrusted.len() == 1 { "it" } else { "them" }
             ),
-            "only the owner can act: start Codex and choose \"Trust all and continue\"".to_string(),
+            APPROVE.to_string(),
         ));
     }
     if !off.is_empty() {

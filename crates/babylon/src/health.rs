@@ -29,7 +29,7 @@ mod upkeep_job;
 
 /// The command that shows the detail, named in the session-start notice. It
 /// runs the stable symlink, which needs nothing on `PATH`.
-const DOCTOR: &str = "~/.local/bin/babylon doctor";
+pub(crate) const DOCTOR: &str = "~/.local/bin/babylon doctor";
 
 /// The tools working on Babylon needs, besides Claude Code: the ones `just
 /// setup` installs, and the two it needs already there. `just setup` also

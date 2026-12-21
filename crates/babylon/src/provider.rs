@@ -123,7 +123,7 @@ impl Provider {
     pub fn program(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
-            Provider::Codex => "codex",
+            Provider::Codex => codex::PROGRAM,
         }
     }
 
@@ -323,11 +323,12 @@ impl Provider {
     /// The provider's managed hook entries are as its hook table says,
     /// nothing else in its user-level configuration runs `babylon hook`,
     /// and, where the provider runs an entry only once the owner has
-    /// approved it, each is approved. It reads files only.
+    /// approved it, each is approved. At session start it reads files
+    /// only; for `doctor` it may also ask the provider's own program.
     pub fn hook_problems(self, context: &Context) -> Vec<Problem> {
         match self {
             Provider::Claude => claude::health::hooks(context),
-            Provider::Codex => codex::health::hooks(context),
+            Provider::Codex => codex::health::hooks(context, codex::home_override().as_deref()),
         }
     }
 

@@ -63,7 +63,7 @@ pub(super) fn approved_codex_hooks(home: &Home) -> String {
 
 /// The section `doctor` printed for `codex-hooks` when it fails with these
 /// problems, each with its fix.
-fn failure(problems: &[(&str, &str)]) -> String {
+pub(super) fn failure(problems: &[(&str, &str)]) -> String {
     let mut text = "FAIL  codex-hooks".to_string();
     for (problem, fix) in problems {
         text.push_str(&format!("\n      problem: {problem}\n      fix: {fix}"));
@@ -91,7 +91,7 @@ fn untrusted(home: &Home, events: &str, plural: bool) -> String {
 }
 
 /// The session-start hook as Codex runs it, in `Projects/dragunov`.
-fn codex_session_start(home: &Home) -> Outcome {
+pub(super) fn codex_session_start(home: &Home) -> Outcome {
     let cwd = home.join("Projects/dragunov");
     let payload = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),

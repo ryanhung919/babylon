@@ -10,6 +10,7 @@
 mod support;
 
 mod claude_hooks;
+mod codex_asked;
 mod codex_hooks;
 mod statusline;
 
@@ -113,8 +114,9 @@ fn assert_healthy(home: &Home) {
 /// A healthy home: Babylon installed, its hooks registered, the registry
 /// valid, the upkeep record saying the live suite passed on the installed
 /// release with Claude Code 2.1.352, and a stand-in folder holding every
-/// tool, a `claude` that is 2.1.352 and a `launchctl` that says every job
-/// is loaded.
+/// tool, a `claude` that is 2.1.352, a `launchctl` that says every job is
+/// loaded, and a `codex` that trusts both of Babylon's entries, which
+/// `doctor` asks only where the home has a `~/.codex`.
 fn healthy() -> (Home, PathBuf) {
     let home = Home::new();
     let checkout = home.git_repo("Projects/babylon");
@@ -133,6 +135,7 @@ fn healthy() -> (Home, PathBuf) {
     }
     stub(&home, "claude", "echo '2.1.352 (Claude Code)'");
     stub(&home, "launchctl", "exit 0");
+    codex_asked::trusting_codex(&home);
     (home, checkout)
 }
 

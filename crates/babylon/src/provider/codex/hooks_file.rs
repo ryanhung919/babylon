@@ -62,7 +62,12 @@ pub(super) const ENTRIES: Entries = Entries {
 
 /// Codex's user-level hooks file.
 pub fn hooks_file(home: &Path) -> PathBuf {
-    home.join(FOLDER).join(HOOKS_FILE)
+    hooks_file_in(&home.join(FOLDER))
+}
+
+/// The hooks file in a Codex home folder.
+pub fn hooks_file_in(folder: &Path) -> PathBuf {
+    folder.join(HOOKS_FILE)
 }
 
 /// The hooks file's text with the managed hook entries registered.

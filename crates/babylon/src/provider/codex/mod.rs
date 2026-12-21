@@ -19,6 +19,7 @@ use crate::files::{self, NotWhole, Updated, when_whole};
 use crate::install;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, StatuslineSlot};
 
+mod app_server;
 mod config;
 mod fixtures;
 pub mod health;
@@ -32,6 +33,15 @@ pub use hooks::{HOOK_ARGUMENTS, HOOKS, answer, parse};
 
 /// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";
+
+/// The name of Codex's program, as it is found on `PATH`.
+pub const PROGRAM: &str = "codex";
+
+/// Codex's own folder: the one it reads when `CODEX_HOME` names no other,
+/// and the only one Babylon registers in.
+pub fn folder(home: &Path) -> PathBuf {
+    home.join(FOLDER)
+}
 
 /// Codex's configuration file.
 pub fn config_file(home: &Path) -> PathBuf {
