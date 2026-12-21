@@ -58,6 +58,10 @@ pub fn is_present(home: &Path) -> bool {
     home.join(FOLDER).is_dir()
 }
 
+/// The line install prints on a machine without Codex.
+pub const NOT_INSTALLED: &str = "Codex is not installed (there is no ~/.codex), so Babylon's hooks \
+                                 and statusline were not registered with it\n";
+
 /// The server entry for this home directory, to look for and never to
 /// write: a path that is not text was never written into the file, so
 /// its nearest text finds nothing.
