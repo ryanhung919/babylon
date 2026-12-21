@@ -161,6 +161,7 @@ pub fn dialect(files: InstructionFiles) -> Dialect {
             InstructionFiles::ClaudeMdOrAgentsMd => OR_AGENTS_MD,
             InstructionFiles::ClaudeMdAndAgentsMd => AND_AGENTS_MD,
             InstructionFiles::ClaudeMd => ONLY_CLAUDE_MD,
+            // No root candidates. Rules are read by #26.
             InstructionFiles::ManagedOnly => &[],
         },
         // The glossary's Instruction chain: the versions that apply to a

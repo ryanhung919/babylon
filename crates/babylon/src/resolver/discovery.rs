@@ -113,7 +113,9 @@ fn top(root: &Root, place: &Place) -> PathBuf {
                 place.target.parent().unwrap_or(place.target)
             };
             // A marker counts when it is there at all, a file or a folder,
-            // and a symlink by what it leads to.
+            // and a symlink by what it leads to. The search stops at the
+            // worktree's top folder, as a chain is the worktree's: a marker
+            // above it is never the top.
             start
                 .ancestors()
                 .take_while(|folder| folder.starts_with(place.worktree))
