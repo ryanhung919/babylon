@@ -86,8 +86,8 @@ pub fn median_f64(values: &mut [f64]) -> f64 {
     values[values.len() / 2]
 }
 
-/// The committed baseline: what a no-op hook measured when it was last
-/// deliberately recorded (`just bench-baseline`).
+/// Claude Code's hook run in the committed baseline: what a no-op hook
+/// measured when it was last deliberately recorded (`just bench-baseline`).
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
@@ -99,28 +99,51 @@ pub struct Baseline {
     pub time_ratio: f64,
 }
 
-impl Baseline {
-    /// Reads a baseline file's text.
-    pub fn parse(text: &str) -> Result<Baseline, String> {
+/// The committed hook baseline (ADR 0017), one case per provider: Claude
+/// Code's run, gated on work done and the time ratio, and Codex's, gated
+/// on work done alone, as `just install` gates both.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookBaseline {
+    /// One `babylon hook` answering Claude Code's recorded `PreToolUse`.
+    pub claude: Baseline,
+    /// One `babylon hook codex` answering Codex's recorded `PreToolUse`.
+    pub codex: WorkBaseline,
+}
+
+impl HookBaseline {
+    /// Reads a hook baseline file's text.
+    pub fn parse(text: &str) -> Result<HookBaseline, String> {
         toml::from_str(text).map_err(|error| error.to_string())
     }
 
-    /// The baseline file's text.
+    /// The hook baseline file's text.
     pub fn render(&self) -> String {
         format!(
             "# The performance baseline for a no-op hook (ADR 0017).\n\
              # Written by `just bench-baseline`; change it only by running that\n\
              # recipe and committing the result, so a change shows up in review.\n\
+             # Instructions and peak memory are measured with `/usr/bin/time -l`,\n\
+             # the smallest of several runs.\n\
              \n\
-             # CPU instructions executed by one `babylon hook`, measured with\n\
-             # `/usr/bin/time -l` (smallest of several runs).\n\
+             # One `babylon hook` answering Claude Code's recorded `PreToolUse`:\n\
+             # CPU instructions, peak memory in bytes, and its median run time\n\
+             # divided by an empty program's, from runs interleaved in one session.\n\
+             [claude]\n\
              instructions = {}\n\
-             # Peak memory of one hook run, in bytes.\n\
              peak_memory = {}\n\
-             # The hook's median run time divided by an empty program's, from\n\
-             # runs interleaved in one session.\n\
-             time_ratio = {:.3}\n",
-            self.instructions, self.peak_memory, self.time_ratio
+             time_ratio = {:.3}\n\
+             \n\
+             # One `babylon hook codex` answering Codex's recorded `PreToolUse`:\n\
+             # CPU instructions, and peak memory in bytes.\n\
+             [codex]\n\
+             instructions = {}\n\
+             peak_memory = {}\n",
+            self.claude.instructions,
+            self.claude.peak_memory,
+            self.claude.time_ratio,
+            self.codex.instructions,
+            self.codex.peak_memory
         )
     }
 }
@@ -282,8 +305,8 @@ pub fn per_read(many: u64, none: u64, reads: u64) -> u64 {
     many.saturating_sub(none) / reads
 }
 
-/// One statusline case's baseline: work done, without a time ratio, which
-/// the statusline is not gated on.
+/// One case's baseline gated on work done alone, without a time ratio: a
+/// statusline case, or Codex's hook run.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkBaseline {

@@ -46,10 +46,12 @@ pub enum Event {
 
 /// The kinds of tool call Babylon tells apart.
 pub enum Tool {
-    /// A tool that reads, writes or searches one file or folder. `path` is
-    /// as the tool was given it, possibly relative to the working
-    /// directory; `None` means the working directory itself.
-    File { path: Option<PathBuf> },
+    /// A tool that reads, writes or searches files or folders: one for
+    /// Claude Code's file tools, every file a patch names for Codex's
+    /// `apply_patch`. Each path is as the tool was given it, possibly
+    /// relative to the working directory; none means the working directory
+    /// itself.
+    File { paths: Vec<PathBuf> },
     /// A shell command.
     Bash {
         #[expect(
@@ -83,17 +85,17 @@ pub enum Decision {
 
 impl Event {
     /// The paths the event touches, which its targets are taken from: the
-    /// working directory, and the path a file tool names, taken from the
+    /// working directory, and every path a file tool names, taken from the
     /// working directory when it is relative.
     fn touched_paths(&self) -> Vec<PathBuf> {
         match self {
             Event::ToolUse { cwd, tool } => {
-                let mut paths = vec![cwd.clone()];
-                if let Tool::File { path: Some(path) } = tool {
-                    // `join` keeps an absolute `path` as it is.
-                    paths.push(cwd.join(path));
+                let mut touched = vec![cwd.clone()];
+                if let Tool::File { paths } = tool {
+                    // `join` keeps an absolute path as it is.
+                    touched.extend(paths.iter().map(|path| cwd.join(path)));
                 }
-                paths
+                touched
             }
             Event::SessionStart { cwd } => vec![cwd.clone()],
         }
@@ -281,5 +283,41 @@ fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> ExitCode {
         Some(HookKind::Enforcement) | None => provider.block(&format!(
             "Babylon blocked this operation because its hook failed: {problem}"
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tool that names several files, as a patch does, touches each of
+    /// them as well as the working directory: a relative one taken from
+    /// it, an absolute one as it is. Scope is decided over all of them.
+    #[test]
+    fn every_file_a_tool_names_is_touched() {
+        let event = Event::ToolUse {
+            cwd: PathBuf::from("/outside"),
+            tool: Tool::File {
+                paths: ["notes.txt", "/projects/a/b.rs", "../c.txt"]
+                    .map(PathBuf::from)
+                    .to_vec(),
+            },
+        };
+        assert_eq!(
+            event.touched_paths(),
+            [
+                "/outside",
+                "/outside/notes.txt",
+                "/projects/a/b.rs",
+                "/outside/../c.txt"
+            ]
+            .map(PathBuf::from)
+        );
+
+        let search = Event::ToolUse {
+            cwd: PathBuf::from("/outside"),
+            tool: Tool::File { paths: Vec::new() },
+        };
+        assert_eq!(search.touched_paths(), [PathBuf::from("/outside")]);
     }
 }

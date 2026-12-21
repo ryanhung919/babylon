@@ -17,9 +17,13 @@ use crate::install;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, StatuslineSlot};
 
 mod config;
+mod fixtures;
 pub mod health;
+mod hooks;
 
 use config::{SERVER, Wanted};
+pub use fixtures::RECORDED;
+pub use hooks::{HOOK_ARGUMENTS, HOOKS, answer, parse};
 
 /// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";

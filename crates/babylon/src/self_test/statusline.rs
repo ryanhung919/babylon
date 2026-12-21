@@ -104,7 +104,7 @@ fn exercise(candidate: &Path, scratch: &Path, deadline: Duration) -> Result<(), 
 fn claude(candidate: &Path, scratch: &Path, home: &Path, deadline: Duration) -> Result<(), String> {
     let ended = answer(
         candidate,
-        "claude",
+        &["claude"],
         scratch,
         home,
         CLAUDE_FULL.as_bytes(),
@@ -271,7 +271,7 @@ fn talk(
     let stderr = scratch.join("stderr");
     let error = fs::File::create(&stderr)
         .map_err(|error| format!("cannot write under {}: {error}", scratch.display()))?;
-    let mut child = candidate_command(candidate, "codex", home)
+    let mut child = candidate_command(candidate, &["codex"], home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(error)

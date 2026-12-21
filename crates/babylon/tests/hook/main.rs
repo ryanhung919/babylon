@@ -5,8 +5,15 @@
 //! Payloads come from `tests/fixtures/claude-code/`, recorded from a real
 //! Claude Code session. Every run has a deadline, so a hang fails the test
 //! instead of stalling the suite.
+//!
+//! This file holds the shared helpers and Claude Code's tests; `codex.rs`
+//! holds `babylon hook codex`'s, on Codex's recorded payloads.
 
+// The shared harness lives beside this folder, in tests/support/.
+#[path = "../support/mod.rs"]
 mod support;
+
+mod codex;
 
 use std::fs;
 use std::io::Write;
@@ -497,15 +504,20 @@ fn an_unknown_event_exits_0_silently() {
 // Output (ADR 0005: the whole response or nothing, and an output failure
 // exits non-zero).
 
-/// Starts `babylon hook` in `home` with `payload` on standard input and
-/// `stdout` as its standard output, and returns its exit status and what
-/// it wrote to standard error.
-fn hook_writing_to(home: &Home, payload: &str, stdout: Stdio) -> (Option<i32>, String) {
+/// Starts `babylon` with `args` in `home`, with `payload` on standard input
+/// and `stdout` as its standard output, and returns its exit status and
+/// what it wrote to standard error.
+fn hook_writing_to(
+    home: &Home,
+    args: &[&str],
+    payload: &str,
+    stdout: Stdio,
+) -> (Option<i32>, String) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_babylon"))
         .env_clear()
         .env("HOME", home.path())
         .current_dir(home.path())
-        .arg("hook")
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(stdout)
         .stderr(Stdio::piped())
@@ -581,7 +593,7 @@ fn a_notice_written_into_a_broken_pipe_exits_1() {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
 
-    let (code, stderr) = hook_writing_to(&home, &payload, Stdio::from(writer));
+    let (code, stderr) = hook_writing_to(&home, &["hook"], &payload, Stdio::from(writer));
 
     assert_eq!(code, Some(1), "{stderr}");
     assert_eq!(
@@ -749,29 +761,6 @@ fn hook_claude_answers_as_hook_alone_does() {
             support::BROKEN_UNINSTALL
         )
     );
-}
-
-/// No managed hook entry runs `babylon hook codex` yet; until one does, the
-/// command is refused like any wrong argument.
-#[test]
-fn hook_codex_is_a_usage_error_for_now() {
-    let (home, _) = installed();
-    let cwd = home.join("Projects/dragunov");
-
-    for name in ["pre-tool-use-bash", "session-start"] {
-        let out = home
-            .babylon(["hook", "codex"])
-            .stdin(fixture(&home, name, &cwd))
-            .run_within(DEADLINE);
-
-        assert_eq!(out.stdout, "", "{name}");
-        assert!(
-            out.stderr.starts_with("babylon: ") && out.stderr.contains("usage"),
-            "{name}: {}",
-            out.stderr
-        );
-        assert_eq!(out.code, Some(2), "{name}");
-    }
 }
 
 #[test]

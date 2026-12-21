@@ -8,10 +8,12 @@
 //! the stable symlink `~/.local/bin/babylon` leading to it, an install
 //! record whose installation identity names that release, a registry, and
 //! the registry snapshot an earlier hook wrote. It runs the stable symlink,
-//! as Claude Code does, feeding it a recorded `PreToolUse` payload from a
-//! project directory, so the hook takes the real in-scope path: it trusts
-//! the identity, compares the live registry with the snapshot, writes
-//! nothing and decides "allow, no output".
+//! as each provider does, feeding it that provider's recorded `PreToolUse`
+//! payload from a project directory, so the hook takes the real in-scope
+//! path: it trusts the identity, compares the live registry with the
+//! snapshot, writes nothing and decides "allow, no output". There is one
+//! case per provider: `babylon hook` with Claude Code's payload, and
+//! `babylon hook codex` with Codex's.
 //!
 //! Three things are measured, because load on the machine moves them very
 //! differently:
@@ -21,8 +23,11 @@
 //!   instructions to a run (interrupts and page faults handled on the
 //!   process's behalf), never remove them, so the gate takes the smallest
 //!   count of the runs and compares it with the baseline file.
+//!   Each case has its own baseline.
 //! - **Relative time**: the hook and an empty program are run alternately,
 //!   so load slows both alike, and the ratio of their median times is gated.
+//!   Claude Code's case only: what the two cases share is starting the
+//!   process and reading the registry, which this already times.
 //! - **Absolute time**: the hook's p95 and p99, printed with the load average
 //!   and never gated.
 //!
@@ -48,7 +53,7 @@ use perf_gate::deadline::{RUN_DEADLINE, output_within, status_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
-use perf_gate::{Baseline, Measured};
+use perf_gate::{Baseline, HookBaseline, Measured, Usage, WorkBaseline};
 
 /// Runs of the hook and of the empty program, each, taken alternately.
 const TIMED_PAIRS: usize = 300;
@@ -61,10 +66,15 @@ const WARMUP_PAIRS: usize = 20;
 /// hook must find for the run to take the in-scope path.
 const PROJECT: &str = "dragunov";
 
-/// The recorded payload to feed the hook, and the registry its home holds.
-const PAYLOAD: &str = concat!(
+/// The recorded payloads to feed the hook, one per provider, and the
+/// registry its home holds.
+const CLAUDE_PAYLOAD: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/claude-code/2.1.352/pre-tool-use-bash.json"
+);
+const CODEX_PAYLOAD: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/codex/0.179.0/pre-tool-use-bash.json"
 );
 const REGISTRY: &str = "projects_root = \"~/Projects\"\nignore = []\n";
 
@@ -85,9 +95,35 @@ fn main() -> ExitCode {
     harness::main("hook", "babylon", run)
 }
 
+/// Which provider a hook run answers, as the provider runs it.
+#[derive(Clone, Copy)]
+enum Case {
+    /// `babylon hook`, the command Claude Code's hook entries run.
+    Claude,
+    /// `babylon hook codex`, the command Codex's hook entries run.
+    Codex,
+}
+
+impl Case {
+    /// The arguments the provider's hook entry passes.
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Case::Claude => &["hook"],
+            Case::Codex => &["hook", "codex"],
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Case::Claude => "Claude Code hook",
+            Case::Codex => "Codex hook",
+        }
+    }
+}
+
 /// Takes the measurements and reports. `Ok(true)` means the gate passed.
 fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
-    let baseline = harness::start(mode, binary, BASELINE, Baseline::parse)?;
+    let baseline = harness::start(mode, binary, BASELINE, HookBaseline::parse)?;
 
     let fixture = Fixture::new(binary)?;
     // What is measured from here on: the stable symlink, which leads to the
@@ -99,8 +135,9 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     println!("`babylon hook` performance, {}\n", binary.display());
 
     // Work done.
-    let hook_work = measure_work(&fixture, &hook)?;
-    let empty_work = measure_work(&fixture, &empty)?;
+    let hook_work = measure_work(&fixture, &hook, Case::Claude)?;
+    let codex_work = measure_work(&fixture, &hook, Case::Codex)?;
+    let empty_work = measure_work(&fixture, &empty, Case::Claude)?;
 
     // Time. Not needed for the install gate (work done only).
     let timing = match mode {
@@ -114,32 +151,39 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
         time_ratio: timing.as_ref().map_or(0.0, |timing| timing.ratio),
     };
 
-    report_work(&hook_work, &empty_work);
+    report_work(&hook_work, &codex_work, &empty_work);
     if let Some(timing) = &timing {
         report_time(timing);
     }
 
     match baseline {
         None => {
-            let recorded = Baseline {
-                instructions: measured.instructions,
-                peak_memory: measured.peak_memory,
-                time_ratio: measured.time_ratio,
+            let recorded = HookBaseline {
+                claude: Baseline {
+                    instructions: measured.instructions,
+                    peak_memory: measured.peak_memory,
+                    time_ratio: measured.time_ratio,
+                },
+                codex: gated(codex_work.usage()),
             };
             harness::record(BASELINE, &recorded.render())?;
             Ok(true)
         }
         Some(baseline) => {
-            let verdict = perf_gate::judge_with_remeasure(
-                &baseline,
+            let remeasured = |case: Case| {
+                println!(
+                    "\n{}: the first attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)",
+                    case.label()
+                );
+                harness::wait_to_remeasure();
+            };
+            let claude_verdict = perf_gate::judge_with_remeasure(
+                &baseline.claude,
                 &measured,
                 timing.is_some(),
                 || {
-                    println!(
-                        "\nFirst attempt exceeded the limit; re-measured (after {REMEASURE_WAIT_SECONDS} s, so a passing disturbance can end)"
-                    );
-                    harness::wait_to_remeasure();
-                    let again = measure_work(&fixture, &hook)?;
+                    remeasured(Case::Claude);
+                    let again = measure_work(&fixture, &hook, Case::Claude)?;
                     println!(
                         "  second attempt: instructions {} (median {}), peak memory {} bytes",
                         again.instructions, again.median_instructions, again.peak_memory
@@ -151,16 +195,32 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                     })
                 },
             )?;
+            let codex_verdict =
+                perf_gate::judge_work_with_remeasure(&baseline.codex, &codex_work.usage(), || {
+                    remeasured(Case::Codex);
+                    Ok(measure_work(&fixture, &hook, Case::Codex)?.usage())
+                })?;
             println!(
                 "\nPerformance gate against the committed baseline (a regression beyond 10% fails)"
             );
             let mut passed = true;
-            for outcome in &verdict.outcomes {
-                let label = if outcome.passed { "pass" } else { "FAIL" };
-                println!("  {label}  {:<13} {}", outcome.name, outcome.detail);
-                passed &= outcome.passed;
+            for (case, verdict) in [
+                (Case::Claude, &claude_verdict),
+                (Case::Codex, &codex_verdict),
+            ] {
+                let attempt = if verdict.remeasured {
+                    ", on the second attempt"
+                } else {
+                    ""
+                };
+                println!("  {}{attempt}", case.label());
+                for outcome in &verdict.outcomes {
+                    let label = if outcome.passed { "pass" } else { "FAIL" };
+                    println!("    {label}  {:<13} {}", outcome.name, outcome.detail);
+                    passed &= outcome.passed;
+                }
             }
-            harness::report_result(passed, verdict.remeasured);
+            harness::report_result(passed, false);
             Ok(passed)
         }
     }
@@ -171,12 +231,14 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
 /// A temporary home directory holding what a hook run needs, deleted when
 /// the run ends: an installed release and its stable symlink, a Babylon
 /// checkout with a registry, the install record that names both, and a
-/// project directory the payload's `cwd` points at. The registry snapshot
+/// project directory the payloads' `cwd` points at. The registry snapshot
 /// is written by the first hook run ([`Fixture::check_snapshot`]).
 struct Fixture {
     home: PathBuf,
-    /// The recorded payload with the home and project folder filled in.
-    payload: PathBuf,
+    /// Each provider's recorded payload with the home and project folder
+    /// filled in.
+    claude_payload: PathBuf,
+    codex_payload: PathBuf,
 }
 
 impl Fixture {
@@ -195,15 +257,16 @@ impl Fixture {
         let home = home.canonicalize().map_err(|error| error.to_string())?;
         // From here the guard's `Drop` removes the folder, whatever fails.
         let fixture = Fixture {
-            payload: home.join("payload.json"),
+            claude_payload: home.join("claude-payload.json"),
+            codex_payload: home.join("codex-payload.json"),
             home,
         };
         fixture.populate(binary)?;
         Ok(fixture)
     }
 
-    /// `~/.local/bin/babylon`, the stable symlink Claude Code's hook entry
-    /// runs.
+    /// `~/.local/bin/babylon`, the stable symlink every provider's hook
+    /// entry runs.
     fn stable_symlink(&self) -> PathBuf {
         self.home.join(".local/bin/babylon")
     }
@@ -247,12 +310,27 @@ impl Fixture {
                 checkout.display()
             ),
         )?;
-        let recorded = fs::read_to_string(PAYLOAD)
-            .map_err(|error| format!("cannot read the recorded payload {PAYLOAD}: {error}"))?;
-        let payload = recorded
-            .replace("{CWD}", &project.display().to_string())
-            .replace("{HOME}", &self.home.display().to_string());
-        write(&self.payload, &payload)
+        for case in [Case::Claude, Case::Codex] {
+            let (recorded, filled) = match case {
+                Case::Claude => (CLAUDE_PAYLOAD, &self.claude_payload),
+                Case::Codex => (CODEX_PAYLOAD, &self.codex_payload),
+            };
+            let text = fs::read_to_string(recorded)
+                .map_err(|error| format!("cannot read the recorded payload {recorded}: {error}"))?;
+            let payload = text
+                .replace("{CWD}", &project.display().to_string())
+                .replace("{HOME}", &self.home.display().to_string());
+            write(filled, &payload)?;
+        }
+        Ok(())
+    }
+
+    /// The payload `case`'s provider gives the hook.
+    fn payload(&self, case: Case) -> &Path {
+        match case {
+            Case::Claude => &self.claude_payload,
+            Case::Codex => &self.codex_payload,
+        }
     }
 
     /// Fails unless `binary` says the payload's working directory is in the
@@ -294,7 +372,7 @@ impl Fixture {
     /// the real one. With the snapshot in place, the runs measured compare
     /// it and write nothing.
     fn check_snapshot(&self, hook: &Path) -> Result<(), String> {
-        let output = output_within(&mut self.command(hook)?, RUN_DEADLINE)?;
+        let output = output_within(&mut self.command(hook, Case::Claude)?, RUN_DEADLINE)?;
         if !output.status.success() || !output.stdout.is_empty() {
             return Err(format!(
                 "the first hook run was not a silent success (exit {:?}):\nstdout: {}\nstderr: {}",
@@ -381,17 +459,17 @@ impl Fixture {
         }
     }
 
-    /// A run of `program hook` the way Claude Code starts a hook: an empty
-    /// environment but for `HOME`, the payload on standard input, and the
-    /// answer thrown away.
-    fn command(&self, program: &Path) -> Result<Command, String> {
-        let payload = File::open(&self.payload).map_err(|error| error.to_string())?;
+    /// A run of `program` the way `case`'s provider starts a hook: an empty
+    /// environment but for `HOME`, the provider's arguments, its payload on
+    /// standard input, and the answer thrown away.
+    fn command(&self, program: &Path, case: Case) -> Result<Command, String> {
+        let payload = File::open(self.payload(case)).map_err(|error| error.to_string())?;
         let mut command = Command::new(program);
         command
             .env_clear()
             .env("HOME", &self.home)
             .current_dir(&self.home)
-            .arg("hook")
+            .args(case.args())
             .stdin(Stdio::from(payload));
         Ok(command)
     }
@@ -405,14 +483,15 @@ impl Drop for Fixture {
 
 // Work done.
 
-/// Runs `program hook` [`WORK_RUNS`] times under `/usr/bin/time -l`.
-fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
+/// Runs `program` as `case`'s provider runs a hook, [`WORK_RUNS`] times
+/// under `/usr/bin/time -l`.
+fn measure_work(fixture: &Fixture, program: &Path, case: Case) -> Result<Work, String> {
     Work::of_runs(|| {
         let mut command = Command::new("/usr/bin/time");
-        command.arg("-l").arg(program).arg("hook");
+        command.arg("-l").arg(program).args(case.args());
         // `time` takes over the run; give it the same home, directory and
         // standard input.
-        let payload = File::open(&fixture.payload).map_err(|error| error.to_string())?;
+        let payload = File::open(fixture.payload(case)).map_err(|error| error.to_string())?;
         command
             .env_clear()
             .env("HOME", &fixture.home)
@@ -428,8 +507,9 @@ fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
             .is_some_and(|line| line.trim_end().ends_with(" sys"));
         if !output.status.success() || !output.stdout.is_empty() || !timing_starts_first {
             return Err(format!(
-                "{} hook was not a silent success (exit {:?}), so it is not the no-op path:\nstdout: {}\nstderr: {stderr}",
+                "{} {} was not a silent success (exit {:?}), so it is not the no-op path:\nstdout: {}\nstderr: {stderr}",
                 program.display(),
+                case.args().join(" "),
                 output.status.code(),
                 String::from_utf8_lossy(&output.stdout)
             ));
@@ -438,7 +518,15 @@ fn measure_work(fixture: &Fixture, program: &Path) -> Result<Work, String> {
     })
 }
 
-fn report_work(hook: &Work, empty: &Work) {
+/// One case's baseline from what it measured.
+fn gated(usage: Usage) -> WorkBaseline {
+    WorkBaseline {
+        instructions: usage.instructions,
+        peak_memory: usage.peak_memory,
+    }
+}
+
+fn report_work(hook: &Work, codex: &Work, empty: &Work) {
     println!(
         "Work done (gated). The smallest of {WORK_RUNS} runs: other programs can add instructions to a run, never remove them"
     );
@@ -455,11 +543,17 @@ fn report_work(hook: &Work, empty: &Work) {
         hook.instructions.saturating_sub(empty.instructions)
     );
     println!(
-        "  peak memory    {:>12}   bytes ({:.2} MiB), cap {} bytes",
-        hook.peak_memory,
-        hook.peak_memory as f64 / (1024.0 * 1024.0),
-        perf_gate::MEMORY_CAP
+        "                 {:>12}   `hook codex`, smallest run (gated); median of the runs {}",
+        codex.instructions, codex.median_instructions
     );
+    for (case, work) in [("hook", hook), ("`hook codex`", codex)] {
+        println!(
+            "  peak memory    {:>12}   bytes ({:.2} MiB), {case}, cap {} bytes",
+            work.peak_memory,
+            work.peak_memory as f64 / (1024.0 * 1024.0),
+            perf_gate::MEMORY_CAP
+        );
+    }
 }
 
 // Time.
@@ -479,7 +573,7 @@ struct Timing {
 /// comes and goes slows both alike.
 fn measure_time(fixture: &Fixture, hook: &Path, empty: &Path) -> Result<Timing, String> {
     let time_once = |program: &Path| -> Result<f64, String> {
-        let mut command = fixture.command(program)?;
+        let mut command = fixture.command(program, Case::Claude)?;
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let start = Instant::now();
         let status = status_within(&mut command, RUN_DEADLINE)?;
