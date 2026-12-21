@@ -19,6 +19,10 @@ You review one implemented Babylon ticket. You did not write the code and you ch
 
 When the change touches install, uninstall, rollback or `crates/babylon/src/files.rs`, run `just stress installs_racing` on the branch and report the failures out of the runs. A single `just check` passes most races; epic 2's install race failed 2 runs in 150.
 
+A test that fails intermittently on the branch is a finding, whether or not the ticket touched it: reproduce it under `just stress <test>` and name its cause.
+
+A command whose exit code is recorded as a verdict (an upkeep result, a CI step, a recipe another one gates on) must fail when it ran no case; run it with nothing to run and check that it does.
+
 Probe in a scratch home directory, never the real one. Before reporting, stop every process you started (stress runs, load generators, hung tests) and say so.
 
 Report a verdict of **pass** or **changes needed**, then the findings, most severe first, each with file and line and the concrete failure. Leave out style preferences and anything `just check` already enforces. If you could not verify something, say so plainly.

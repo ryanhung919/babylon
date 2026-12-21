@@ -16,4 +16,6 @@ On top of that procedure:
 - Before coding, write down the failure cases the ADRs imply: a crash mid-write, two agents racing, a malformed payload, a missing or corrupt state file, a timeout. Each gets a test.
 - A hook that crashes blocks the operation it guards (ADR 0005), so no input may crash one. Show this with tests, not by inspection.
 - If you are retaking a ticket after failed reviews, read the review findings first and say in your report what the earlier attempt got wrong.
+- Before reporting, delete every scratch home and scratch folder you made.
+- Report a test that failed even once with its name and its panic message (the assertion, `left` and `right`), even when a rerun passed.
 """
