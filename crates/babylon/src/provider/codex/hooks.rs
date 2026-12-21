@@ -107,11 +107,17 @@ fn read_tool_use(cwd: PathBuf, envelope: &Envelope) -> Result<Event, String> {
     Ok(Event::ToolUse { cwd, tool })
 }
 
-/// `tool_input` for `Bash`, the shell command, and for `apply_patch`, the
-/// patch text: both are `command`.
+/// `tool_input` for `Bash`: the shell command.
 #[derive(Deserialize)]
 struct CommandInput {
     command: String,
+}
+
+/// `tool_input` for `apply_patch`: the patch text is `command`, read
+/// straight into the files it touches.
+#[derive(Deserialize)]
+struct PatchInput {
+    command: PatchedFiles,
 }
 
 /// Sorts a tool call by kind and reads the arguments Babylon needs. Codex
@@ -126,9 +132,9 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
             }
         }
         "apply_patch" => {
-            let input: CommandInput = tool_input(input, &name)?;
+            let input: PatchInput = tool_input(input, &name)?;
             Tool::File {
-                paths: patched_files(&input.command),
+                paths: input.command.0,
             }
         }
         _ => mcp_or_other(name),
@@ -136,30 +142,72 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
     Ok(tool)
 }
 
-/// The lines of a patch that name a file it touches: one it adds, changes
-/// or deletes, and the new name of one it moves.
-const FILE_LINES: [&str; 4] = [
-    "*** Add File: ",
-    "*** Update File: ",
-    "*** Delete File: ",
-    "*** Move to: ",
-];
+/// The files a patch touches, read from its text where the JSON parser
+/// holds it. A patch can be tens of megabytes, and its text always has
+/// escapes (`\n`), so it cannot be borrowed from the payload: the parser
+/// decodes it once, and this reads that copy instead of taking another.
+struct PatchedFiles(Vec<PathBuf>);
+
+impl<'de> Deserialize<'de> for PatchedFiles {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_str(PatchedFiles(Vec::new()))
+    }
+}
+
+impl serde::de::Visitor<'_> for PatchedFiles {
+    type Value = PatchedFiles;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+        formatter.write_str("the patch text")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, patch: &str) -> Result<Self::Value, E> {
+        Ok(PatchedFiles(patched_files(patch)))
+    }
+}
+
+/// The line that starts a change to a file.
+const UPDATE_FILE: &str = "*** Update File: ";
+
+/// The line that gives a changed file its new name.
+const MOVE_TO: &str = "*** Move to: ";
+
+/// The lines that start adding a file and deleting one.
+const ADD_OR_DELETE_FILE: [&str; 2] = ["*** Add File: ", "*** Delete File: "];
 
 /// Every file the patch text names, as it names them: relative to the
-/// working directory or absolute. Space around a line is not part of it,
-/// so a file is found even where Codex would be more particular; finding
-/// one too many can only bring a call into scope.
+/// working directory or absolute. A line is read as Codex 0.179.0's parser
+/// reads it (`streaming_parser.rs`): inside a change, a line starting with
+/// a space is the file's own text, so there a marker counts only at the
+/// start of the line; elsewhere space before it is ignored. Space after a
+/// line is never part of it, and the path is the rest of the line after
+/// the marker, kept as it is. A `*** Move to: ` line counts wherever it
+/// stands, though Codex refuses a patch with one anywhere but straight
+/// after `*** Update File: `: one file too many only brings a call into
+/// scope.
 fn patched_files(patch: &str) -> Vec<PathBuf> {
-    patch
-        .lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            FILE_LINES.iter().find_map(|start| line.strip_prefix(start))
-        })
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .collect()
+    let mut files = Vec::new();
+    let mut in_change = false;
+    for line in patch.lines() {
+        let line = if in_change {
+            line.trim_end()
+        } else {
+            line.trim()
+        };
+        if let Some(path) = line.strip_prefix(UPDATE_FILE) {
+            files.push(PathBuf::from(path));
+            in_change = true;
+        } else if let Some(path) = line.strip_prefix(MOVE_TO) {
+            files.push(PathBuf::from(path));
+        } else if let Some(path) = ADD_OR_DELETE_FILE
+            .iter()
+            .find_map(|marker| line.strip_prefix(marker))
+        {
+            files.push(PathBuf::from(path));
+            in_change = false;
+        }
+    }
+    files
 }
 
 #[cfg(test)]
@@ -230,24 +278,57 @@ mod tests {
     }
 
     /// Every file a patch names, by each of the four lines that name one,
-    /// relative or absolute, and nothing from its other lines.
+    /// relative or absolute, and nothing from its other lines: an added
+    /// line, or a context line (one space, then the file's own text) inside
+    /// a change, as Codex reads them.
     #[test]
     fn a_patch_touches_every_file_its_text_names() {
         let patch = "*** Begin Patch\\n\
                      *** Add File: notes.txt\\n+ok\\n\
-                     *** Update File: src/a.rs\\n*** Move to: /elsewhere/b.rs\\n@@\\n-x\\n+y\\n\
+                     *** Update File: src/a.rs\\n*** Move to: /elsewhere/b.rs\\n@@\\n-x\\n+y\\n \
+                     *** Update File: context.rs\\n\
+                     *** Update File: d.rs\\n *** Move to: context-move.rs\\n@@\\n-x\\n+y\\n\
                      *** Delete File: ../other/c.txt\\n\
                      +*** Add File: not-a-file.txt\\n\
                      *** End Patch";
         assert_eq!(
             files(patch),
-            ["notes.txt", "src/a.rs", "/elsewhere/b.rs", "../other/c.txt"].map(PathBuf::from)
+            [
+                "notes.txt",
+                "src/a.rs",
+                "/elsewhere/b.rs",
+                "d.rs",
+                "../other/c.txt"
+            ]
+            .map(PathBuf::from)
         );
-        // Codex's own lines end in a line feed; a carriage return or
-        // indentation does not hide a file.
+        // Codex's own lines end in a line feed; a carriage return or space
+        // after a line does not hide a file, nor indentation outside a
+        // change.
         assert_eq!(
-            files(r"*** Begin Patch\r\n  *** Add File: a.txt\r\n*** End Patch"),
-            [PathBuf::from("a.txt")]
+            files(concat!(
+                r"*** Begin Patch\r\n  *** Add File: a.txt\r\n+x\r\n",
+                r"*** Update File: b.txt\r\n@@\r\n-x\r\n+y\r\n*** Delete File: c.txt \r\n",
+                r"*** End Patch"
+            )),
+            ["a.txt", "b.txt", "c.txt"].map(PathBuf::from)
+        );
+        // The path is the rest of the line after the marker's one space, as
+        // Codex keeps it: a second space is part of the file's name.
+        assert_eq!(
+            files(r"*** Begin Patch\n*** Add File:  spaced.txt\n+x\n*** End Patch"),
+            [PathBuf::from(" spaced.txt")]
+        );
+        // A change ends at the next file that is added or deleted, so an
+        // indented marker after one names a file again.
+        assert_eq!(
+            files(concat!(
+                r"*** Begin Patch\n*** Update File: a.txt\n@@\n-x\n+y\n",
+                r"*** Delete File: b.txt\n  *** Add File: c.txt\n+x\n",
+                r"*** Update File: d.txt\n@@\n-x\n+y\n",
+                r"*** Add File: e.txt\n+x\n  *** Delete File: f.txt\n*** End Patch"
+            )),
+            ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"].map(PathBuf::from)
         );
         // A patch naming no file touches only the working directory.
         assert_eq!(files(r"*** Begin Patch\n*** End Patch"), [] as [PathBuf; 0]);

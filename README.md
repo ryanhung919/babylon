@@ -254,7 +254,7 @@ Performance gate against the committed baseline (a regression beyond 10% fails)
 
 The *baseline* is `crates/babylon/benches/baseline.toml`: the numbers a no-op hook measured when it was last recorded, under `[claude]` and `[codex]`, one table per provider. It changes only through `just bench-baseline`, so a change to it is a deliberate commit that a reviewer sees. Run that recipe when the hook has genuinely become more expensive for a reason you accept, not to make a failing performance gate pass.
 
-A busy machine can disturb a run for a while, so a failing instructions or peak-memory check is measured once more, from scratch, after a 10 second wait, and the performance gate fails only if the second attempt fails too. When that happens the output says which provider's run `exceeded the limit; re-measured`, and that provider's group ends `, on the second attempt`. A real regression fails both attempts. The time ratio is never re-measured.
+A busy machine can disturb a run for a while, so a failing instructions or peak-memory check is measured once more, from scratch, after a 10 second wait, and the performance gate fails only if the second attempt fails too. When that happens the output says which provider's run `exceeded the limit; re-measured`, and the heading line of that provider's group in the verdict ends `, on the second attempt`. A real regression fails both attempts. The time ratio is never re-measured.
 
 `just install` runs only the instructions-and-memory half of the performance gate (`work` in the benchmark program), so installing while other agents are working does not fail on timing.
 
