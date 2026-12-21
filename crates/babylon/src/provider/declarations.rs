@@ -25,12 +25,22 @@ fn each_provider_declares_the_capabilities_adr_0022_lists() {
     assert!(claude.intercepts_tools);
     assert!(codex.intercepts_tools);
 
-    let characters = Limit {
-        size: 10_000,
-        unit: Unit::Characters,
-    };
-    assert_eq!(claude.context_limit, characters);
-    assert_eq!(claude.refusal_limit, characters);
+    assert_eq!(
+        claude.context_limit,
+        Limit {
+            size: 10_000,
+            unit: Unit::Characters
+        }
+    );
+    // Not verified: the context channel's cap, less 1,000 for Claude
+    // Code's wrapper and Babylon's prefix.
+    assert_eq!(
+        claude.refusal_limit,
+        Limit {
+            size: 9_000,
+            unit: Unit::Characters
+        }
+    );
     assert_eq!(
         codex.context_limit,
         Limit {

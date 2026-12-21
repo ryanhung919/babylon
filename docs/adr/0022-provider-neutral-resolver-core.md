@@ -64,7 +64,7 @@ Adapters never discover instructions, hash them or govern delivery. This replace
 | Attaches context to an allowed tool call | yes, read beside the result | yes, read with the call's output |
 | Refusal text reaches the model | yes | yes, as the call's output |
 | Context channel limit | 10,000 characters | 10,000 bytes (the default `additionalContextLimit` of 2,500 tokens, at 4 bytes each); Babylon's entry does not raise it, because changing the entry would cost the owner a re-approval |
-| Refusal channel limit | 10,000 characters | 11,000 bytes for the reason: the call's output is cut as a whole at 12,000 bytes for a model Codex does not know, and 1,000 bytes are left for Codex's wrapper and Babylon's `babylon hook: ` prefix; bundled models allow more |
+| Refusal channel limit | 9,000 characters for the reason, not verified: no cap on a blocking hook's standard error is documented, so it is the context channel's 10,000 less 1,000 left for Claude Code's wrapper (`PreToolUse:<tool> hook error: [<command>]: `) and Babylon's `babylon hook: ` prefix | 11,000 bytes for the reason: the call's output is cut as a whole at 12,000 bytes for a model Codex does not know, and 1,000 bytes are left for Codex's wrapper and Babylon's `babylon hook: ` prefix; bundled models allow more |
 | Structured read and search tools | yes | none |
 | Subagent identity | `agent_id` | `agent_id`; `session_id` is the root's |
 | Session start sources | startup, resume, clear, compact, fork | the same for the main agent; a subagent gets `SubagentStart` only |

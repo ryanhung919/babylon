@@ -31,12 +31,14 @@ pub const CAPABILITIES: Capabilities = Capabilities {
         size: 10_000,
         unit: Unit::Characters,
     },
-    // Not verified: the hooks reference states no cap on the reason a
-    // hook blocks with on standard error, which the model reads after
-    // Claude Code's own prefix (`PreToolUse:<tool> hook error:
-    // [<command>]: `). Declared as the context channel's cap.
+    // Not verified: the hooks reference states no cap on what a hook
+    // writes to standard error when it blocks with exit status 2. The model
+    // reads the reason after Claude Code's wrapper, `PreToolUse:<tool> hook
+    // error: [<command>]: `, and Babylon's `babylon hook: ` prefix. So the
+    // reason itself gets the context channel's 10,000 characters less
+    // 1,000 left for both, as on Codex.
     refusal_limit: Limit {
-        size: 10_000,
+        size: 9_000,
         unit: Unit::Characters,
     },
     // The recorded payloads: `Read` names a `file_path`; `Glob` and `Grep`
