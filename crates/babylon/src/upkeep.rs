@@ -23,6 +23,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::checkout;
 use crate::files::{self, Lock};
 use crate::health;
+use crate::provider::Provider;
 use record::{Build, Pair, Record, Suite, Verdict};
 
 /// The files that make up a build: a commit that changes none of them
@@ -281,10 +282,13 @@ fn observe(home: &Path, folders: &[PathBuf]) -> Result<Observed, String> {
     let claude_code = match record::claude_code_link(home) {
         Some((version, _)) => version,
         None => {
-            let claude = health::find_program(folders, "claude").ok_or_else(|| {
-                "Claude Code (`claude`) was not found, so its version cannot be told".to_string()
-            })?;
-            health::version_of(&claude)
+            let claude =
+                health::find_program(folders, Provider::Claude.program()).ok_or_else(|| {
+                    "Claude Code (`claude`) was not found, so its version cannot be told"
+                        .to_string()
+                })?;
+            Provider::Claude
+                .version(&claude)
                 .map_err(|text| format!("cannot tell the Claude Code version: {text}"))?
         }
     };

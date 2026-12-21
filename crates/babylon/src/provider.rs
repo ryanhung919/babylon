@@ -6,18 +6,27 @@
 //! are a closed set, and each method is one `match`, so adding a variant
 //! makes the compiler name every place the new provider must fill.
 //!
-//! So far the hook path goes through [`Provider`]; registration, health and
-//! the self-test still call `claude` and `codex` directly.
+//! The provider modules are private to this one, so the compiler keeps the
+//! rest of `babylon` out of them, and `just lint` says so by file and line
+//! (`scripts/check-provider-boundary.sh`). Where only one provider has a
+//! thing so far, the other's arm answers that it has none.
 
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use crate::health::{Context, Problem};
 use crate::hook::Decision;
+use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 
-pub mod claude;
-pub mod codex;
+mod claude;
+mod codex;
 mod protocol;
+mod registration;
+#[cfg(test)]
+mod tests;
 
 pub use protocol::{Hook, Parsed};
+pub use registration::{Elsewhere, OtherForm, Registered, Unregistered};
 
 /// A coding agent Babylon works with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +41,9 @@ pub enum Provider {
 const NO_CODEX_ADAPTER: &str = "Babylon cannot read Codex's hook payloads yet";
 
 impl Provider {
-    /// Every provider.
-    const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
+    /// Every provider, in the order install, uninstall and health take
+    /// them.
+    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
     /// The provider's name on the command line, as in `babylon hook codex`.
     pub fn name(self) -> &'static str {
@@ -98,6 +108,244 @@ impl Provider {
     pub fn silent(self) -> ExitCode {
         match self {
             Provider::Claude | Provider::Codex => protocol::silent(),
+        }
+    }
+
+    // What the provider is, and where.
+
+    /// The provider's name in a message to the owner.
+    pub fn title(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Codex => "Codex",
+        }
+    }
+
+    /// The name of the provider's program, as it is found on `PATH`.
+    pub fn program(self) -> &'static str {
+        match self {
+            Provider::Claude => "claude",
+            Provider::Codex => "codex",
+        }
+    }
+
+    /// The version the provider's program at `program` reports. It starts
+    /// that program, with a deadline. The error says what went wrong.
+    pub fn version(self, program: &Path) -> Result<String, String> {
+        match self {
+            Provider::Claude => claude::version::of(program),
+            // Nothing asks yet: upkeep verifies Claude Code only.
+            Provider::Codex => Err("Babylon cannot tell Codex's version yet".to_string()),
+        }
+    }
+
+    /// Whether install registers Babylon with the provider on this machine.
+    pub fn is_installed(self, home: &Path) -> bool {
+        match self {
+            // Always: install writes Claude Code's settings even where
+            // Claude Code has never run.
+            Provider::Claude => true,
+            Provider::Codex => codex::is_present(home),
+        }
+    }
+
+    /// The provider's user-level configuration file, the one Babylon
+    /// registers in.
+    pub fn configuration_file(self, home: &Path) -> PathBuf {
+        match self {
+            Provider::Claude => claude::settings::user_settings(home),
+            Provider::Codex => codex::config_file(home),
+        }
+    }
+
+    /// The payloads recorded from the provider, one per event and kind of
+    /// tool: each one's name and text. They are its contract fixtures.
+    pub fn fixtures(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Provider::Claude => claude::RECORDED,
+            // None yet: recorded with Codex's adapter.
+            Provider::Codex => &[],
+        }
+    }
+
+    // Registering, for install.
+
+    /// Checks, without changing anything, that [`Provider::register`] would
+    /// be able to edit the provider's configuration and to save the
+    /// statusline it replaces.
+    pub fn check_registrable(self, home: &Path, slot: &StatuslineSlot) -> Result<(), String> {
+        match self {
+            Provider::Claude => claude::settings::check_registrable(home, slot),
+            Provider::Codex => codex::check_registrable(home, slot),
+        }
+    }
+
+    /// Registers Babylon in the provider's configuration, in one rewrite:
+    /// its managed hook entries, where the provider has a hook table, and
+    /// its statusline. `backup` receives the configuration as it was, if it
+    /// is rewritten. The caller holds Babylon's lock.
+    pub fn register(
+        self,
+        home: &Path,
+        backup: &Path,
+        slot: &StatuslineSlot,
+    ) -> Result<Registered, String> {
+        match self {
+            Provider::Claude => claude::settings::register(home, backup, slot),
+            Provider::Codex => codex::register(home, backup, slot),
+        }
+    }
+
+    /// The project-level configuration files in `folders` that hold a
+    /// managed hook entry: a second registration of the same hook, which
+    /// install warns about.
+    pub fn registered_elsewhere(self, home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> {
+        match self {
+            Provider::Claude => claude::settings::registered_elsewhere(home, folders),
+            // Babylon looks for no Codex entry in a project.
+            Provider::Codex => Vec::new(),
+        }
+    }
+
+    // What is registered now.
+
+    /// Whether the provider's configuration holds anything Babylon
+    /// registered: a managed hook entry or its statusline. A file that is
+    /// missing or cannot be read holds nothing.
+    pub fn is_registered(self, home: &Path) -> bool {
+        match self {
+            Provider::Claude => {
+                self.hooks_registered(home) || claude::settings::statusline_registered(home)
+            }
+            Provider::Codex => codex::is_registered(home),
+        }
+    }
+
+    /// Whether the provider's user-level configuration holds a managed hook
+    /// entry at all.
+    pub fn hooks_registered(self, home: &Path) -> bool {
+        match self {
+            Provider::Claude => {
+                let settings = claude::settings::user_settings(home);
+                !claude::settings::registered_events(&settings).is_empty()
+            }
+            // Babylon registers no Codex hook yet.
+            Provider::Codex => false,
+        }
+    }
+
+    // Unregistering, for uninstall.
+
+    /// Checks, without changing anything, that [`Provider::unregister`]
+    /// would be able to edit the provider's configuration, if it would edit
+    /// it at all.
+    pub fn check_unregistrable(self, home: &Path, saved: &SavedOriginal) -> Result<(), String> {
+        match self {
+            Provider::Claude => claude::settings::check_unregistrable(home, saved),
+            Provider::Codex => codex::check_unregistrable(home, saved),
+        }
+    }
+
+    /// Takes everything Babylon registered out of the provider's
+    /// configuration, and puts the statusline saved in `saved` back in its
+    /// place. `backup` receives the configuration as it was, if it is
+    /// rewritten. The caller holds Babylon's lock.
+    pub fn unregister(
+        self,
+        home: &Path,
+        backup: &Path,
+        saved: &SavedOriginal,
+    ) -> Result<Unregistered, String> {
+        match self {
+            Provider::Claude => claude::settings::unregister(home, backup, saved),
+            Provider::Codex => codex::unregister(home, backup, saved),
+        }
+    }
+
+    /// The project-level configuration files in `folders` that hold a
+    /// managed hook entry, for uninstall, which takes the entries out. It
+    /// never guesses: a file that cannot be read, or could not be edited
+    /// safely, is an error naming it.
+    pub fn removable_elsewhere(
+        self,
+        home: &Path,
+        folders: &[PathBuf],
+    ) -> Result<Vec<Elsewhere>, String> {
+        match self {
+            Provider::Claude => claude::settings::removable_elsewhere(home, folders),
+            // Babylon looks for no Codex entry in a project.
+            Provider::Codex => Ok(Vec::new()),
+        }
+    }
+
+    /// Removes every managed hook entry from the project-level file at
+    /// `path`, one that [`Provider::removable_elsewhere`] found, and says
+    /// whether the file was rewritten. `backup` receives the file as it
+    /// was. The caller holds Babylon's lock.
+    pub fn unregister_at(self, path: &Path, backup: &Path) -> Result<bool, String> {
+        match self {
+            Provider::Claude => claude::settings::unregister_at(path, backup),
+            // `removable_elsewhere` finds no such file for Codex.
+            Provider::Codex => Ok(false),
+        }
+    }
+
+    /// What the owner does about a managed hook entry in a project-level
+    /// file that uninstall could not search for.
+    pub fn by_hand_in_projects(self) -> String {
+        match self {
+            Provider::Claude => format!(
+                "if a project's .claude/settings.json or .claude/settings.local.json runs `{}`, \
+                 remove that entry by hand",
+                claude::settings::MANAGED_COMMAND
+            ),
+            // Babylon registers nothing with Codex in a project.
+            Provider::Codex => String::new(),
+        }
+    }
+
+    /// The handlers in the provider's user-level configuration, then in
+    /// the project-level files in `folders`, that run `babylon hook` under
+    /// another spelling of the managed command. Such a handler is not a
+    /// managed hook entry (ADR 0008), so uninstall leaves it.
+    pub fn other_forms(self, home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
+        match self {
+            Provider::Claude => claude::settings::other_forms(home, folders),
+            // Babylon registers no Codex hook yet, so nothing to misspell.
+            Provider::Codex => Vec::new(),
+        }
+    }
+
+    // Health: what is wrong with what is registered, and what fixes it.
+
+    /// The provider's managed hook entries are as its hook table says, and
+    /// nothing else in its user-level configuration runs `babylon hook`.
+    pub fn hook_problems(self, context: &Context) -> Vec<Problem> {
+        match self {
+            Provider::Claude => claude::health::hooks(context),
+            // Babylon registers no Codex hook yet.
+            Provider::Codex => Vec::new(),
+        }
+    }
+
+    /// The provider's configuration holds Babylon's statusline as install
+    /// writes it, where the provider is installed.
+    pub fn statusline_problems(self, context: &Context) -> Vec<Problem> {
+        match self {
+            Provider::Claude => claude::health::statusline(context),
+            Provider::Codex => {
+                codex::health::statusline(context, codex::home_override().as_deref())
+            }
+        }
+    }
+
+    /// No project's own configuration holds a managed hook entry as well.
+    /// Reads the configuration of the checkout and of every project.
+    pub fn project_settings_problems(self, context: &Context) -> Vec<Problem> {
+        match self {
+            Provider::Claude => claude::health::project_settings(context),
+            // Babylon looks for no Codex entry in a project.
+            Provider::Codex => Vec::new(),
         }
     }
 }

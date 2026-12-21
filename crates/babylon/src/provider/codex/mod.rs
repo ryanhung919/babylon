@@ -11,14 +11,15 @@
 
 use std::path::{Path, PathBuf};
 
+use super::registration::{Registered, Unregistered};
 use crate::files::{self, NotWhole, Updated, when_whole};
 use crate::install;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, Settled, StatuslineSlot};
 
 mod config;
+pub mod health;
 
-pub use config::SERVER;
-use config::Wanted;
+use config::{SERVER, Wanted};
 
 /// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";
@@ -128,14 +129,6 @@ pub fn check_registrable(home: &Path, slot: &StatuslineSlot) -> Result<(), Strin
     .map_err(|problem| about(&path, problem))
 }
 
-/// What [`register`] did.
-pub struct Registered {
-    /// Whether the configuration was rewritten.
-    pub rewritten: bool,
-    /// What was done about the selection.
-    pub statusline: OnInstall,
-}
-
 /// Adds Babylon's server entry to Codex's configuration and selects it,
 /// in one rewrite. A selection that is replaced is saved first, in
 /// `slot.saved`: if that fails, the configuration is not written. The
@@ -152,34 +145,25 @@ pub fn register(home: &Path, backup: &Path, slot: &StatuslineSlot) -> Result<Reg
     })?;
     Ok(Registered {
         rewritten,
+        // Babylon registers no hook entry with Codex yet.
+        duplicates: 0,
         statusline: decided,
     })
 }
 
-/// What [`unregister`] did.
-pub struct Unregistered {
-    /// What was done about the selection.
-    pub statusline: OnUninstall,
-    /// What became of the saved original.
-    pub original: Settled,
-    /// Whether a `babylon-statusline` server entry that is not Babylon's
-    /// was left in the configuration.
-    pub foreign_entry: bool,
-    /// Why the configuration was left as it is although Babylon's entries
-    /// may be in it: it could not be read, or it names Babylon's server
-    /// and is not whole TOML. The saved original is then left too.
-    pub unsearched: Option<String>,
-}
-
-impl Unregistered {
-    /// The configuration was left alone, because of `problem`.
-    fn unsearched(problem: String) -> Unregistered {
-        Unregistered {
-            statusline: OnUninstall::Leave,
-            original: Settled::default(),
-            foreign_entry: false,
-            unsearched: Some(problem),
-        }
+/// What [`unregister`] reports for a configuration left alone because of
+/// `problem`: it could not be read, or it names Babylon's server and is
+/// not whole TOML. The saved original is then left too.
+fn unsearched(problem: String) -> Unregistered {
+    Unregistered {
+        statusline: OnUninstall::Leave,
+        original: Settled::default(),
+        foreign_entry: None,
+        unsearched: Some(format!(
+            "{problem}; Babylon's entries may still be in that file, where they name a \
+             `statusline` that is now gone: delete its `[mcp_servers.{SERVER}]` table and a \
+             `status_line_provider` that names `{SERVER}` by hand"
+        )),
     }
 }
 
@@ -195,7 +179,7 @@ impl Unregistered {
 /// - one that stays so and does not name Babylon's server holds nothing
 ///   of Babylon's, and is passed over;
 /// - one that stays so and does name it is left with the reason in
-///   [`Unregistered::unsearched`];
+///   [`Unregistered::unsearched`], as a warning for the owner;
 /// - so is one that cannot be read at all.
 ///
 /// An error is left for a file that was read and understood but could not
@@ -215,7 +199,7 @@ pub fn unregister(
     let path = config_file(home);
     let readable = files::follow_symlinks(&path).and_then(|target| files::read(&target));
     if let Err(problem) = readable {
-        return Ok(Unregistered::unsearched(problem));
+        return Ok(unsearched(problem));
     }
     let restorable = saved.to_restore(check_restorable);
     let wanted = sought(home);
@@ -233,7 +217,7 @@ pub fn unregister(
     });
     match (edited, unwhole) {
         (Err(problem), Some(Unwhole::NamesServer)) => {
-            return Ok(Unregistered::unsearched(problem));
+            return Ok(unsearched(problem));
         }
         // Waited for, and still not whole: passed over, as it holds
         // nothing of Babylon's.
@@ -245,7 +229,15 @@ pub fn unregister(
     Ok(Unregistered {
         original: saved.settle(restorable, &decided),
         statusline: decided,
-        foreign_entry,
+        // A `babylon-statusline` server entry that is not Babylon's.
+        foreign_entry: foreign_entry.then(|| {
+            format!(
+                "{} has an MCP server named `{SERVER}` that is not the entry Babylon registers, \
+                 so it was left in place; if it runs Babylon's statusline it will fail now that \
+                 Babylon is gone, so delete it by hand",
+                path.display()
+            )
+        }),
         unsearched: None,
     })
 }
@@ -301,7 +293,8 @@ fn searchable<'a>(
 /// Babylon's, and one that cannot be read or is not whole, which
 /// [`unregister`] leaves with a warning. The error is for a file that
 /// holds Babylon's entries and cannot be rewritten, so that uninstall can
-/// stop before its first change and not after Claude Code's settings.
+/// stop before its first change and not after Claude Code's settings. It
+/// tells the owner what to put right, or to delete by hand.
 pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), String> {
     let path = config_file(home);
     let restorable = saved.to_restore(check_restorable);
@@ -325,7 +318,14 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
     });
     match checked {
         Err(_) if unwhole.is_some() => Ok(()),
-        checked => checked.map_err(|problem| about(&path, problem)),
+        checked => checked.map_err(|problem| {
+            format!(
+                "{}; nothing was uninstalled. Put that right, or take Babylon's entries out of \
+                 that file by hand (its `[mcp_servers.{SERVER}]` table and a \
+                 `status_line_provider` that names `{SERVER}`), then run `babylon uninstall` again",
+                about(&path, problem)
+            )
+        }),
     }
 }
 

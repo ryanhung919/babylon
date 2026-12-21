@@ -358,11 +358,7 @@ fn doctor(json: bool) -> ExitCode {
     };
     // Like `ls`, `doctor` honours the development override when Babylon
     // is not installed, to find the checkout.
-    let context = health::doctor_context(
-        home,
-        dev_override().as_deref(),
-        provider::codex::home_override(),
-    );
+    let context = health::doctor_context(home, dev_override().as_deref());
     let outcomes = health::run(&context, health::Checks::All);
     let report = if json {
         health::render_json(&outcomes)

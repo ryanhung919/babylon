@@ -18,6 +18,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 - Work test-first with the `mattpocock-skills:tdd` skill. Test at the seam the spec names: the built binary run against a temporary home directory, or the pure render function for the statusline. Write expected results by hand, never derive them from the code under test.
 - Build only what the acceptance criteria ask for. A decision the ticket and spec leave open is the orchestrator's: stop and ask, do not guess.
 - An acceptance criterion that contradicts an ADR or the spec is a finding. Report it; do not pick a side silently.
+- Provider-specific code goes under `crates/babylon/src/provider/<name>/` and is reached through `Provider` (ADR 0021); `just lint` fails on a line outside that folder that names a provider's module.
 - No new dependency without a reason stated in the report. Hook paths have a performance gate (ADR 0017).
 - Never touch the real `~/.claude`, `~/.local` or `~/.codex`. Tests use a temporary home directory.
 - Keep temporary files in the scratch directory the orchestrator names, in a folder of your own, and stop every process you started before you report.

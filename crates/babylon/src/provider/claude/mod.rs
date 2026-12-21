@@ -18,7 +18,12 @@ use serde_json::value::RawValue;
 use super::protocol::{self, Envelope, Hook, Parsed, field, tool_input};
 use crate::hook::{Decision, Event, HookKind, Tool};
 
+mod fixtures;
+pub mod health;
 pub mod settings;
+pub mod version;
+
+pub use fixtures::RECORDED;
 
 /// The hook table: every hook Babylon registers with Claude, in one place.
 /// A later event is added here and nowhere else in this adapter: the

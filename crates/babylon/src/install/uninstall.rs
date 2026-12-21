@@ -10,20 +10,18 @@ use super::{RELEASE_RECORD, STABLE_SYMLINKS, check_settings_location, upkeep_job
 use crate::checkout;
 use crate::files::{self, Lock};
 use crate::projects::{self, Projects, Roots, SnapshotUse};
-use crate::provider::claude::settings;
-use crate::provider::codex;
+use crate::provider::{Provider, Unregistered};
 use crate::self_test;
 use crate::statusline_slot;
 use crate::upkeep::job;
 
 /// Whether anything is left under `home` that uninstall removes.
 fn anything_installed(home: &Path, layout: &Layout) -> Result<bool, String> {
-    let mut installed = !settings::registered_events(&settings::user_settings(home)).is_empty()
-        // Babylon's statusline alone counts: left behind, Claude Code would
-        // go on running a `statusline` that is gone.
-        || settings::statusline_registered(home)
-        // So does what Babylon put in Codex's configuration.
-        || codex::is_registered(home)
+    // A provider's statusline alone counts: left behind, the provider would
+    // go on running a `statusline` that is gone.
+    let mut installed = Provider::ALL
+        .into_iter()
+        .any(|provider| provider.is_registered(home))
         || fs::symlink_metadata(&layout.share).is_ok()
         || fs::symlink_metadata(checkout::record_path(home)).is_ok()
         || fs::symlink_metadata(projects::snapshot_path(home)).is_ok()
@@ -70,22 +68,17 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     // cannot stops uninstall here, before anything is changed. So does
     // Codex's configuration, where it holds Babylon's entries.
     let search = Search::run(home, &layout);
-    settings::check_unregistrable(home, &layout.claude_statusline)?;
-    codex::check_unregistrable(home, &layout.codex_statusline).map_err(|problem| {
-        format!(
-            "{problem}; nothing was uninstalled. Put that right, or take Babylon's entries out \
-             of that file by hand (its `[mcp_servers.{server}]` table and a \
-             `status_line_provider` that names `{server}`), then run `babylon uninstall` again",
-            server = codex::SERVER
-        )
-    })?;
-    let elsewhere = settings::removable_elsewhere(home, &search.folders).map_err(|problem| {
-        format!(
-            "{problem}; nothing was uninstalled. That file may hold a managed hook entry, and \
+    Provider::Claude.check_unregistrable(home, &layout.claude_statusline)?;
+    Provider::Codex.check_unregistrable(home, &layout.codex_statusline)?;
+    let elsewhere = Provider::Claude
+        .removable_elsewhere(home, &search.folders)
+        .map_err(|problem| {
+            format!(
+                "{problem}; nothing was uninstalled. That file may hold a managed hook entry, and \
              Claude Code blocks tool calls on a hook entry whose program is gone: put the file \
              right or delete it, then run `babylon uninstall` again"
-        )
-    })?;
+            )
+        })?;
     for warning in &search.unsearched {
         eprintln!("babylon: warning: {warning}");
     }
@@ -97,10 +90,11 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     let mut report = String::new();
     for file in &elsewhere {
         let backup = layout.project_settings_backup(&file.path);
-        let outcome = settings::unregister_at(&file.path, &backup)
+        let rewritten = Provider::Claude
+            .unregister_at(&file.path, &backup)
             .map_err(|problem| stopped_after(problem, &report))?;
         // Another program may have taken the entry out since the check.
-        if outcome.rewritten {
+        if rewritten {
             report.push_str(&format!(
                 "removed the managed hook entry from {} ({}); the file as it was is kept at {}\n",
                 file.path.display(),
@@ -111,14 +105,10 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     }
     // The statusline goes in the same rewrite as the user-level hook
     // entries, so it too is out before the program it runs.
-    let unregistered =
-        settings::unregister(home, &layout.settings_backup, &layout.claude_statusline)
-            .map_err(|problem| stopped_after(problem, &report))?;
-    report.push_str(&statusline_slot::uninstall_report(
-        &unregistered.statusline,
-        &settings::user_settings(home),
-    ));
-    warn_about_saved_original(&unregistered.original, &settings::user_settings(home));
+    let unregistered = Provider::Claude
+        .unregister(home, &layout.settings_backup, &layout.claude_statusline)
+        .map_err(|problem| stopped_after(problem, &report))?;
+    report_unregistered(Provider::Claude, home, &unregistered, &mut report);
     unregister_codex(home, &layout, &mut report)?;
     // The hook entries are out, so nothing below can leave a tool call
     // blocked. The upkeep job goes before the stable symlinks: it watches
@@ -142,7 +132,7 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     remove_with_leftovers(&projects::snapshot_path(home))?;
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
-    for handler in settings::other_forms(home, &search.folders) {
+    for handler in Provider::Claude.other_forms(home, &search.folders) {
         eprintln!(
             "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is not \
              Babylon's managed hook entry and was left in place; it will fail now that Babylon \
@@ -160,46 +150,46 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
 /// parsed is left with a warning, and uninstall goes on. An error, which
 /// stops uninstall with the executables still in place, is for one that
 /// holds Babylon's entries and could not be rewritten, although
-/// [`codex::check_unregistrable`] found that it could.
+/// the check before uninstall's first change found that it could.
 fn unregister_codex(home: &Path, layout: &Layout, report: &mut String) -> Result<(), String> {
     // Codex's configuration next, while the `statusline` it runs is still
     // there. The check before the first change found that it can be
     // rewritten, so an error here is rare: the file changed in between.
     // The hook entries are out by then, and stay out.
-    let config = codex::config_file(home);
-    let codex = codex::unregister(home, &layout.codex_backup, &layout.codex_statusline).map_err(
-        |problem| {
+    let codex = Provider::Codex
+        .unregister(home, &layout.codex_backup, &layout.codex_statusline)
+        .map_err(|problem| {
             let problem = format!(
                 "{problem}; Babylon's hook entries are out of Claude Code's settings, and \
                  everything else is still installed, so Codex's statusline still runs. Put \
                  that file right and run `babylon uninstall` again"
             );
             stopped_after(problem, report)
-        },
-    )?;
-    report.push_str(&statusline_slot::uninstall_report(
-        &codex.statusline,
-        &config,
-    ));
-    if let Some(problem) = &codex.unsearched {
-        eprintln!(
-            "babylon: warning: {problem}; Babylon's entries may still be in that file, where \
-             they name a `statusline` that is now gone: delete its `[mcp_servers.{server}]` \
-             table and a `status_line_provider` that names `{server}` by hand",
-            server = codex::SERVER
-        );
-    }
-    warn_about_saved_original(&codex.original, &config);
-    if codex.foreign_entry {
-        eprintln!(
-            "babylon: warning: {} has an MCP server named `{}` that is not the entry Babylon \
-             registers, so it was left in place; if it runs Babylon's statusline it will fail \
-             now that Babylon is gone, so delete it by hand",
-            config.display(),
-            codex::SERVER
-        );
-    }
+        })?;
+    report_unregistered(Provider::Codex, home, &codex, report);
     Ok(())
+}
+
+/// Adds to `report` what taking Babylon out of `provider`'s configuration
+/// did about the statusline, and prints the warnings it left the owner.
+fn report_unregistered(
+    provider: Provider,
+    home: &Path,
+    unregistered: &Unregistered,
+    report: &mut String,
+) {
+    let configuration = provider.configuration_file(home);
+    report.push_str(&statusline_slot::uninstall_report(
+        &unregistered.statusline,
+        &configuration,
+    ));
+    if let Some(warning) = &unregistered.unsearched {
+        eprintln!("babylon: warning: {warning}");
+    }
+    warn_about_saved_original(&unregistered.original, &configuration);
+    if let Some(warning) = &unregistered.foreign_entry {
+        eprintln!("babylon: warning: {warning}");
+    }
 }
 
 /// Prints what the owner needs to know about a saved original that
@@ -242,11 +232,7 @@ impl Search {
     /// when it cannot be used, the last-known-good snapshot does (ADR
     /// 0009).
     fn run(home: &Path, layout: &Layout) -> Search {
-        let by_hand = format!(
-            "if a project's .claude/settings.json or .claude/settings.local.json runs `{}`, \
-             remove that entry by hand",
-            settings::MANAGED_COMMAND
-        );
+        let by_hand = Provider::Claude.by_hand_in_projects();
         let record = checkout::record_path(home);
         let mut checkouts: Vec<PathBuf> = checkout::recorded_in(&record).into_iter().collect();
         if checkouts.is_empty() {

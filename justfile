@@ -34,8 +34,8 @@ fmt-check:
 fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
-# Lint with clippy, any warning failing, and check file sizes and glossary terms
-lint: file-size glossary
+# Lint with clippy, any warning failing, and check file sizes, glossary terms and the provider boundary
+lint: file-size glossary provider-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Fails when a tracked Rust file under crates/ is over 40,000 bytes, naming
@@ -73,6 +73,13 @@ file-size:
 [private]
 glossary:
     scripts/check-glossary.sh
+
+# Fails when a tracked Rust file under crates/babylon/src/ outside provider/
+# names a provider's module, naming each line. Provider-specific code lives
+# under provider/<name>/ and is reached through `Provider` (ADR 0021).
+[private]
+provider-boundary:
+    scripts/check-provider-boundary.sh
 
 # Run all tests with cargo-nextest
 test:
