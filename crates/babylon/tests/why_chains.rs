@@ -757,6 +757,42 @@ fn a_root_marker_from_the_system_configuration_moves_codexs_top_and_a_projects_c
 }
 
 #[test]
+fn a_trusted_projects_own_codex_layer_sets_its_fallback_names_and_budget() {
+    let (home, checkout) = babylon_home();
+    let h = home.path().display().to_string();
+    codex_config(
+        &home,
+        &format!("[projects.\"{h}/Projects/own-layer\"]\ntrust_level = \"trusted\"\n"),
+    );
+    project(&home, "own-layer");
+    home.write(
+        "Projects/own-layer/.codex/config.toml",
+        "project_doc_fallback_filenames = [\"TEAM.md\"]\n\
+         project_doc_max_bytes = 5\n\
+         project_root_markers = [\".codex-root\"]\n",
+    );
+    home.write("Projects/own-layer/TEAM.md", "Team rules.\n");
+    home.write("Projects/own-layer/sub/.codex-root", "");
+    home.write("Projects/own-layer/sub/AGENTS.md", "Sub rules.\n");
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/own-layer/sub"));
+
+    // The top stays at `.git`, so `TEAM.md` is read; its twelve bytes
+    // cross the five-byte budget.
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 32bb3783b6a9008a8e00b4eca88a859a  sub/AGENTS.md\n\
+             codex chain:\n\
+             \x20 1. 693ee0c4462305f7247bd634a7c0d9f9  TEAM.md  (the provider cuts it short)\n\
+             \x20 2. 32bb3783b6a9008a8e00b4eca88a859a  sub/AGENTS.md  (the provider skips it)\n",
+            in_main_checkout(&h, "own-layer", "sub")
+        ),
+    );
+}
+
+#[test]
 fn an_untrusted_codex_project_has_no_codex_chain() {
     let (home, checkout) = babylon_home();
     let h = home.path().display().to_string();

@@ -73,18 +73,24 @@ pub fn read(home: &Path, place: &Place) -> DiscoveryConfig {
         .iter()
         .filter_map(|folder| table(&folder.join("config.toml")))
         .collect();
+    resolve(&layers, place)
+}
+
+/// The configuration Codex resolves from the system and user `layers`,
+/// lowest first, and the project layers they let it read at `place`.
+fn resolve(layers: &[Table], place: &Place) -> DiscoveryConfig {
     let mut config = DiscoveryConfig::default();
-    for layer in &layers {
+    for layer in layers {
         apply_shared(layer, &mut config);
         apply_markers(layer, &mut config);
     }
-    if let Some(name) = selected_profile(&layers) {
+    if let Some(name) = selected_profile(layers) {
         for profile in layers.iter().filter_map(|layer| profile(layer, &name)) {
             apply_shared(profile, &mut config);
             apply_markers(profile, &mut config);
         }
     }
-    let trust = trust(&layers, place);
+    let trust = trust(layers, place);
     config.untrusted = trust == Some(Trust::Untrusted);
     // Facts A8: a project's own layers count only when it is trusted.
     if trust == Some(Trust::Trusted) {
@@ -204,4 +210,83 @@ fn codex_home(home: &Path) -> PathBuf {
     std::env::var_os("CODEX_HOME")
         .filter(|value| !value.is_empty())
         .map_or_else(|| super::folder(home), PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use toml::Table;
+
+    use super::{DEFAULT_MARKERS, DiscoveryConfig, resolve};
+    use crate::resolver::Place;
+    use crate::testing::Temp;
+
+    /// A project at `project` in `temp` with a `.git` folder, whose own
+    /// layer sets the fallback names, the budget and the root markers.
+    fn project_with_its_own_layer() -> Temp {
+        let temp = Temp::new();
+        temp.write("project/.git/HEAD", "ref: refs/heads/main\n");
+        temp.write(
+            "project/.codex/config.toml",
+            "project_doc_fallback_filenames = [\"TEAM.md\"]\n\
+             project_doc_max_bytes = 5\n\
+             project_root_markers = [\".codex-root\"]\n",
+        );
+        temp
+    }
+
+    /// What Codex resolves at the project's top with `user` as the user's
+    /// configuration.
+    fn resolved(temp: &Temp, user: &str) -> DiscoveryConfig {
+        let project = temp.join("project");
+        let user: Table = user.parse().expect("TOML");
+        resolve(
+            &[user],
+            &Place {
+                worktree: &project,
+                target: &project,
+                home: temp.path(),
+            },
+        )
+    }
+
+    fn trust_level(temp: &Temp, level: &str) -> String {
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"{level}\"\n",
+            temp.join("project").display()
+        )
+    }
+
+    #[test]
+    fn a_trusted_projects_layer_sets_the_names_and_budget_but_never_the_markers() {
+        let temp = project_with_its_own_layer();
+        let config = resolved(&temp, &trust_level(&temp, "trusted"));
+        assert_eq!(
+            config,
+            DiscoveryConfig {
+                fallbacks: vec!["TEAM.md".to_string()],
+                markers: vec![DEFAULT_MARKERS[0].to_string()],
+                max_bytes: 5,
+                untrusted: false,
+            }
+        );
+    }
+
+    #[test]
+    fn an_untrusted_projects_layer_sets_nothing() {
+        let temp = project_with_its_own_layer();
+        let config = resolved(&temp, &trust_level(&temp, "untrusted"));
+        assert_eq!(
+            config,
+            DiscoveryConfig {
+                untrusted: true,
+                ..DiscoveryConfig::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_projects_layer_with_no_trust_record_sets_nothing() {
+        let temp = project_with_its_own_layer();
+        assert_eq!(resolved(&temp, ""), DiscoveryConfig::default());
+    }
 }
