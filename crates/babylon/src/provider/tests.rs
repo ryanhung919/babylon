@@ -294,7 +294,7 @@ fn each_provider_has_its_recorded_payloads_a_hook_table_and_its_hook_arguments()
 }
 
 #[test]
-fn the_version_is_the_first_word_claude_prints_and_codex_starts_no_program() {
+fn the_version_is_the_first_word_claude_prints_and_the_last_codex_prints() {
     let temp = Temp::new();
     let program = temp.join("claude");
     executable(&program, &script("echo '2.1.352 (Claude Code)'"));
@@ -307,17 +307,8 @@ fn the_version_is_the_first_word_claude_prints_and_codex_starts_no_program() {
     let problem = Provider::Claude.version(&program).expect_err("it failed");
     assert!(problem.contains("--version` failed"), "{problem}");
 
-    // Were it started, this stand-in would leave a file behind.
-    let marker = temp.join("started");
-    executable(
-        &program,
-        &script(&format!("touch '{}'; echo 0.179.0", marker.display())),
-    );
-    assert_eq!(
-        Provider::Codex.version(&program),
-        Err("Babylon cannot tell Codex's version yet".to_string())
-    );
-    assert!(!marker.exists());
+    executable(&program, &script("echo 'codex-cli 0.179.0'"));
+    assert_eq!(Provider::Codex.version(&program), Ok("0.179.0".to_string()));
 }
 
 /// Codex's hook check says of each file it cannot read that it cannot,

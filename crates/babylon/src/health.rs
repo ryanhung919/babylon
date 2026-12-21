@@ -6,8 +6,8 @@
 //! read a few small files and look at a few symlinks, and never start a
 //! program or walk a folder. The others (missing tools and the settings of
 //! every project) are `doctor`'s alone. Two checks run in both and start a
-//! program only for `doctor`: the Claude Code version check (`claude
-//! --version`) and the check on Codex's hook entries (`codex app-server`).
+//! program only for `doctor`: the provider version checks (`claude
+//! --version`, `codex --version`) and the check on Codex's hook entries (`codex app-server`).
 //!
 //! A failing check gives one or more problems, each with its fix: a
 //! command an agent can run without being asked anything, or a plain
@@ -17,7 +17,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::checkout::{self, Located};
 use crate::install::{self, SymlinkFix};
@@ -25,7 +25,7 @@ use crate::projects::{self, Resolver, Roots, SnapshotUse, Source};
 use crate::provider::Provider;
 use crate::upkeep;
 
-mod claude_code;
+mod provider_version;
 mod upkeep_job;
 
 /// The command that shows the detail, named in the session-start notice. It
@@ -49,7 +49,7 @@ const TOOLS: &[&str] = &[
 const OWNER_TOOLS: &[&str] = &["git", "just"];
 
 /// One thing wrong, and what fixes it.
-#[derive(Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Problem {
     pub problem: String,
     pub fix: String,
@@ -171,7 +171,12 @@ pub const CHECKS: &[Check] = &[
     Check {
         name: "claude-code-version",
         at_session_start: true,
-        run: claude_code::claude_code_version,
+        run: |context| provider_version::verified(Provider::Claude, context),
+    },
+    Check {
+        name: "codex-version",
+        at_session_start: true,
+        run: |context| provider_version::verified(Provider::Codex, context),
     },
     Check {
         name: "upkeep-job",
@@ -670,6 +675,7 @@ mod tests {
                 "registry",
                 "installed-build",
                 "claude-code-version",
+                "codex-version",
                 "upkeep-job"
             ]
         );

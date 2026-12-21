@@ -1,7 +1,8 @@
 //! The half of the `codex-hooks` check that asks Codex itself (ADR 0021):
 //! which of Babylon's managed hook entries it lists, and whether it would
 //! run each. `babylon doctor` runs it once the files give nothing to
-//! report; session start never does, since it starts a program.
+//! report, and upkeep runs it for the upkeep record; session start never
+//! does, since it starts a program, and reads upkeep's answer instead.
 //!
 //! The files can show that a trust record stands where an entry is. Only
 //! Codex can say whether the record still matches the entry: it reports
@@ -31,14 +32,40 @@ pub(super) fn problems(context: &Context) -> Vec<Problem> {
         )];
     };
     let own = folder(&context.home);
-    let found = problems_in(context, &codex, &Asked::Own(own.clone()));
+    let found = reported(&context.home, &codex, &Asked::Own(own.clone()));
     if !found.is_empty() {
         return found;
     }
     match context.codex_home.as_deref().map(absolute) {
-        Some(copy) if !same_folder(&copy, &own) => problems_in(context, &codex, &Asked::Copy(copy)),
+        Some(copy) if !same_folder(&copy, &own) => {
+            reported(&context.home, &codex, &Asked::Copy(copy))
+        }
         _ => Vec::new(),
     }
+}
+
+/// What the Codex at `codex` says against the managed hook entries in
+/// `~/.codex`, for upkeep, which records it: the error is why Codex could
+/// not be asked.
+pub(super) fn own_problems(home: &Path, codex: &Path) -> Result<Vec<Problem>, String> {
+    problems_in(home, codex, &Asked::Own(folder(home)))
+}
+
+/// [`problems_in`], with a Codex that could not be asked as one problem.
+fn reported(home: &Path, codex: &Path, asked: &Asked) -> Vec<Problem> {
+    problems_in(home, codex, asked).unwrap_or_else(|why| {
+        vec![problem(
+            format!(
+                "could not ask Codex which hook entries it runs with `CODEX_HOME` set to {}: \
+                 {why}",
+                asked.folder().display()
+            ),
+            format!(
+                "run `{DOCTOR}` again; if it says the same, start Codex and open `/hooks`, \
+                 which lists each hook entry and whether Codex trusts it"
+            ),
+        )]
+    })
 }
 
 /// A Codex home folder Codex is asked about.
@@ -82,15 +109,15 @@ impl Asked {
     }
 
     /// What the owner does about an entry Codex does not list.
-    fn list(&self, context: &Context) -> String {
-        let registered = hooks_file(&context.home);
+    fn list(&self, home: &Path) -> String {
+        let registered = hooks_file(home);
         match self {
             Asked::Own(_) => format!(
                 "only the owner can act: {} holds the entry and Codex does not read it from \
                  there; start Codex and open `/hooks` to see the hooks it reads",
                 registered.display()
             ),
-            Asked::Copy(folder) if folder.starts_with(context.home.join(ORCA_CODEX_ACCOUNTS)) => {
+            Asked::Copy(folder) if folder.starts_with(home.join(ORCA_CODEX_ACCOUNTS)) => {
                 format!(
                     "only the owner can act: open a new Codex session in Orca, which copies \
                      the entries in from {}; Babylon does not edit {}",
@@ -110,25 +137,11 @@ impl Asked {
 }
 
 /// What the Codex at `codex` says against the managed hook entries when
-/// its home folder is the `asked` one.
-fn problems_in(context: &Context, codex: &Path, asked: &Asked) -> Vec<Problem> {
+/// its home folder is the `asked` one. The error is one line saying why
+/// Codex could not be asked.
+fn problems_in(home: &Path, codex: &Path, asked: &Asked) -> Result<Vec<Problem>, String> {
     let folder = asked.folder();
-    let listed = match app_server::hooks_listed(codex, folder, MANAGED_COMMAND) {
-        Ok(listed) => listed,
-        Err(why) => {
-            return vec![problem(
-                format!(
-                    "could not ask Codex which hook entries it runs with `CODEX_HOME` set to \
-                     {}: {why}",
-                    folder.display()
-                ),
-                format!(
-                    "run `{DOCTOR}` again; if it says the same, start Codex and open `/hooks`, \
-                     which lists each hook entry and whether Codex trusts it"
-                ),
-            )];
-        }
-    };
+    let listed = app_server::hooks_listed(codex, folder, MANAGED_COMMAND)?;
     let who = asked.codex();
     let mut problems = Vec::new();
     for hook in ENTRIES.hooks {
@@ -141,7 +154,7 @@ fn problems_in(context: &Context, codex: &Path, asked: &Asked) -> Vec<Problem> {
                     "{who} does not list a managed hook entry for `{}`, so it runs none",
                     hook.event
                 ),
-                asked.list(context),
+                asked.list(home),
             ));
         }
     }
@@ -176,7 +189,7 @@ fn problems_in(context: &Context, codex: &Path, asked: &Asked) -> Vec<Problem> {
             ));
         }
     }
-    problems
+    Ok(problems)
 }
 
 /// The event `listed`, which is as Codex lists it (`preToolUse`), as the

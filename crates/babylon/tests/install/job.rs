@@ -128,6 +128,7 @@ pub fn assert_job_file(machine: &Machine) {
             "StartInterval": 21600,
             "WatchPaths": [
                 format!("{home}/.local/bin"),
+                format!("{home}/.codex/packages/standalone"),
                 format!("{checkout}/.git/logs/HEAD"),
             ],
         })

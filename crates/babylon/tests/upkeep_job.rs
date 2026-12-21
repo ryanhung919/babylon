@@ -149,7 +149,7 @@ fn assert_doctor_fails(home: &Home, checkout: &Path, problem: &str) {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 12 checks failed (upkeep-job)\n"),
+            .ends_with("unhealthy: 1 of 13 checks failed (upkeep-job)\n"),
         "{out:?}"
     );
     assert_eq!(out.code, Some(1));
@@ -209,6 +209,17 @@ fn a_changed_job_file_fails_at_session_start_and_in_doctor() {
         &job_file(&home),
         &written.replace("<integer>21600</integer>", "<integer>21601</integer>"),
     );
+    assert_session_start_names(&home, &problem);
+    assert_doctor_fails(&home, &checkout, &problem);
+
+    // Written before upkeep watched for a Codex update: `just install`
+    // writes it again.
+    let codex = format!(
+        "\t\t<string>{}</string>\n",
+        home.join(".codex/packages/standalone").display()
+    );
+    assert!(written.contains(&codex));
+    home.write(&job_file(&home), &written.replace(&codex, ""));
     assert_session_start_names(&home, &problem);
     assert_doctor_fails(&home, &checkout, &problem);
 

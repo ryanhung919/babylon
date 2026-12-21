@@ -30,6 +30,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use crate::files;
+use crate::provider::Provider;
 
 /// What every upkeep job's label starts with. The home directory follows.
 const LABEL_PREFIX: &str = "dev.babylon.upkeep";
@@ -113,6 +114,26 @@ pub fn remove(home: &Path) -> Result<bool, String> {
     }
 }
 
+/// The paths launchd starts upkeep on a change to, each as a line of the
+/// job file's `WatchPaths`: `~/.local/bin`, where Babylon's own symlink
+/// changes on an install; the folder each provider's update changes, every
+/// provider's, so that one installed after Babylon is watched too, each
+/// folder once; and the checkout's `HEAD` log, which a commit changes.
+fn watched(home: &Path, checkout: &Path) -> Result<String, String> {
+    let mut paths = vec![home.join(".local/bin")];
+    for provider in Provider::ALL {
+        let folder = provider.updated_in(home);
+        if !paths.contains(&folder) {
+            paths.push(folder);
+        }
+    }
+    paths.push(checkout.join(".git/logs/HEAD"));
+    paths
+        .iter()
+        .map(|path| Ok(format!("\t\t<string>{}</string>\n", xml_text(path)?)))
+        .collect()
+}
+
 impl Job {
     /// The job for `home` whose installed build came from `checkout`. Errs
     /// when a path cannot be written into a job file, and for a home of
@@ -167,16 +188,14 @@ impl Job {
              \t<integer>{INTERVAL_SECONDS}</integer>\n\
              \t<key>WatchPaths</key>\n\
              \t<array>\n\
-             \t\t<string>{bin}</string>\n\
-             \t\t<string>{head_log}</string>\n\
+             {watched}\
              \t</array>\n\
              </dict>\n\
              </plist>\n",
             home = xml_text(&home)?,
             program = xml_text(&bin.join("babylon"))?,
-            bin = xml_text(&bin)?,
             output = xml_text(&output)?,
-            head_log = xml_text(&checkout.join(".git/logs/HEAD"))?,
+            watched = watched(&home, checkout)?,
         );
         Ok(Job {
             file: file(&home),

@@ -2,16 +2,19 @@
 //! Babylon registered in Codex's configuration, and what fixes it.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
+use super::super::Provider;
 use super::super::hook_entries::{self, Finding};
 use super::hooks_file::{ENTRIES, hooks_file};
 use super::trust::{self, Standing, Trust};
-use super::{config_file, config_in, found, is_present};
-use crate::health::{Context, Problem, install_fix, problem};
+use super::{PROGRAM, config_file, config_in, found, is_present};
+use crate::health::{Context, Problem, find_program, install_fix, problem};
 use crate::statusline_slot::OnInstall;
+use crate::upkeep::record::{self, FileStamp, HooksAnswer, HooksAsked};
 
 mod asked;
 
@@ -27,7 +30,10 @@ const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust al
 ///
 /// At session start it reads the two files and starts nothing. It computes
 /// no hash, so a record left at the position of an entry that has changed
-/// since passes there (`docs/hooks.md`, "Trust").
+/// since passes there (`docs/hooks.md`, "Trust"). Files that give nothing
+/// to report leave what Codex last answered upkeep, which asks it, read
+/// from the upkeep record: reported only while neither file has changed
+/// since.
 ///
 /// For `doctor`, which may start a program, files that give nothing to
 /// report are not the end of it: Codex itself is asked which of the
@@ -56,10 +62,70 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
         ),
     };
     problems.extend(trust_problems(context, &path, &sound));
-    if problems.is_empty() && context.starts_programs {
-        return asked::problems(context);
+    if !problems.is_empty() {
+        return problems;
     }
-    problems
+    if context.starts_programs {
+        asked::problems(context)
+    } else {
+        recorded(&context.home)
+    }
+}
+
+/// What Codex answered upkeep, when it was asked about `~/.codex/hooks.json`
+/// and `~/.codex/config.toml` as they are now and did not answer
+/// "trusted": each problem as it was recorded, said to be upkeep's. An
+/// answer older than either file, or none, says nothing.
+fn recorded(home: &Path) -> Vec<Problem> {
+    let record = record::read(home);
+    let Some(asked) = record.hooks_asked(Provider::Codex) else {
+        return Vec::new();
+    };
+    if asked.answer != HooksAnswer::NotTrusted
+        || !asked.is_about(&[&hooks_file(home), &config_file(home)])
+    {
+        return Vec::new();
+    }
+    asked
+        .problems
+        .iter()
+        .map(|found| {
+            problem(
+                format!("when upkeep last asked, {}", found.problem),
+                found.fix.clone(),
+            )
+        })
+        .collect()
+}
+
+/// Asks the Codex found in `folders` whether it runs the managed hook
+/// entries in `~/.codex`, for upkeep to record, with the two files the
+/// answer is about as they were just before it asked. Whatever Codex does,
+/// it ends within the exchange's deadline.
+pub fn asked_for_upkeep(home: &Path, folders: &[PathBuf]) -> HooksAsked {
+    let files = vec![
+        FileStamp::of(&hooks_file(home)),
+        FileStamp::of(&config_file(home)),
+    ];
+    let asked_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let answered = match find_program(folders, PROGRAM) {
+        Some(codex) => asked::own_problems(home, &codex),
+        None => Err(format!("`{PROGRAM}` was not found")),
+    };
+    let (answer, reason, problems) = match answered {
+        Ok(problems) if problems.is_empty() => (HooksAnswer::Trusted, None, problems),
+        Ok(problems) => (HooksAnswer::NotTrusted, None, problems),
+        Err(why) => (HooksAnswer::NotAnswered, Some(why), Vec::new()),
+    };
+    HooksAsked {
+        asked_at,
+        answer,
+        reason,
+        problems,
+        files,
+    }
 }
 
 /// The top-level keys Codex knows in a hooks file.

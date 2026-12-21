@@ -24,8 +24,10 @@ use super::{doctor, healthy, section, session_start, stub};
 /// `initialized` and `hooks/list`, and prints the answer kept for the
 /// folder `CODEX_HOME` names (by the folder's own name, or `default`).
 /// Where `stubs/codex.asked` exists it notes there how it was started and
-/// each line it was sent. It ends once it has answered.
-const STAND_IN: &str = r#"log="${0%/*}/codex.asked"
+/// each line it was sent. It ends once it has answered. Asked for its
+/// version, by the `codex-version` check, it answers and notes nothing.
+const STAND_IN: &str = r#"[ "$1" = --version ] && { echo 'codex-cli 0.179.0'; exit 0; }
+log="${0%/*}/codex.asked"
 say() { [ -e "$log" ] && printf '%s\n' "$1" >> "$log"; }
 say "started: CODEX_HOME=$CODEX_HOME cwd=$(pwd -P) arguments=$*"
 [ "$1" = app-server ] || exit 64
@@ -871,7 +873,10 @@ fn a_codex_that_prints_without_end_is_read_only_so_far_and_killed() {
         stub(
             &home,
             "codex",
-            &format!("echo $$ > \"${{0%/*}}/codex.pid\"\n{endless}"),
+            &format!(
+                "[ \"$1\" = --version ] && {{ echo 'codex-cli 0.179.0'; exit 0; }}\n\
+                 echo $$ > \"${{0%/*}}/codex.pid\"\n{endless}"
+            ),
         );
 
         let started = Instant::now();

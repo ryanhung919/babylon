@@ -100,7 +100,10 @@ pub fn upkeep_job_file(home: &Path) -> String {
 }
 
 /// The upkeep job file `babylon install` writes for `home` and `checkout`,
-/// written out by hand. Both paths must hold nothing XML would escape.
+/// written out by hand. Both paths must hold nothing XML would escape. It
+/// watches `~/.local/bin`, where Babylon's and Claude Code's symlinks
+/// change on an update, the folder of Codex's `current` symlink, and the
+/// checkout's `HEAD` log.
 pub fn upkeep_job_text(home: &Path, checkout: &Path) -> String {
     let home_text = home.to_str().expect("UTF-8");
     let checkout_text = checkout.to_str().expect("UTF-8");
@@ -137,6 +140,7 @@ pub fn upkeep_job_text(home: &Path, checkout: &Path) -> String {
 	<key>WatchPaths</key>
 	<array>
 		<string>{home_text}/.local/bin</string>
+		<string>{home_text}/.codex/packages/standalone</string>
 		<string>{checkout_text}/.git/logs/HEAD</string>
 	</array>
 </dict>

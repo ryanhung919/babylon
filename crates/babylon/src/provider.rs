@@ -13,10 +13,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use crate::health::{Context, Problem};
 use crate::hook::Decision;
 use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
+use crate::upkeep::record::HooksAsked;
 
 mod claude;
 mod codex;
@@ -25,6 +27,7 @@ mod protocol;
 mod registration;
 #[cfg(test)]
 mod tests;
+mod version;
 
 pub use protocol::{Hook, Parsed};
 pub use registration::{Elsewhere, OtherForm, Registered, Unregistered};
@@ -132,8 +135,40 @@ impl Provider {
     pub fn version(self, program: &Path) -> Result<String, String> {
         match self {
             Provider::Claude => claude::version::of(program),
-            // Nothing asks yet: upkeep verifies Claude Code only.
-            Provider::Codex => Err("Babylon cannot tell Codex's version yet".to_string()),
+            Provider::Codex => codex::version::of(program),
+        }
+    }
+
+    /// The installed version as the provider's installer names it in a
+    /// symlink, and when that symlink last changed, which an update does.
+    /// `None` when the installer left no such symlink; then only
+    /// [`Provider::version`] can tell. It starts no program, so a hook may
+    /// call it.
+    pub fn linked_version(self, home: &Path) -> Option<(String, SystemTime)> {
+        match self {
+            Provider::Claude => claude::version::linked(home),
+            Provider::Codex => codex::version::linked(home),
+        }
+    }
+
+    /// The folder whose entries change when the provider updates: its
+    /// installer replaces, in this folder, the symlink
+    /// [`Provider::linked_version`] reads. The upkeep job watches it, so
+    /// that an update starts upkeep. A folder, not the symlink: a watch on
+    /// a symlink would follow it to the release it named before the update.
+    pub fn updated_in(self, home: &Path) -> PathBuf {
+        match self {
+            Provider::Claude => claude::version::updated_in(home),
+            Provider::Codex => codex::version::updated_in(home),
+        }
+    }
+
+    /// Who answers the provider's sessions, in a message that says they
+    /// got no answer.
+    pub fn service(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude",
+            Provider::Codex => "OpenAI",
         }
     }
 
@@ -371,6 +406,20 @@ impl Provider {
         match self {
             Provider::Claude => claude::health::hooks(context),
             Provider::Codex => codex::health::hooks(context),
+        }
+    }
+
+    /// Asks the provider's own program, found in `folders`, whether it runs
+    /// Babylon's managed hook entries, for upkeep to record; the
+    /// session-start check of the provider's hooks reads the answer, since
+    /// it starts no program. `None` for a provider with nothing to ask: one
+    /// that runs every entry in its configuration. It starts that program,
+    /// with a deadline, and a program that cannot be asked is an answer of
+    /// its own, never an error.
+    pub fn ask_hooks(self, home: &Path, folders: &[PathBuf]) -> Option<HooksAsked> {
+        match self {
+            Provider::Claude => None,
+            Provider::Codex => Some(codex::health::asked_for_upkeep(home, folders)),
         }
     }
 

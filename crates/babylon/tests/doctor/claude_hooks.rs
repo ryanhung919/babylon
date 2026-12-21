@@ -65,6 +65,7 @@ fn the_check_on_claude_codes_hook_entries_is_named_for_it_in_text_and_json() {
             "project-settings",
             "tools",
             "claude-code-version",
+            "codex-version",
             "upkeep-job"
         ]
     );
