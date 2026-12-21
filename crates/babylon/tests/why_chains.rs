@@ -637,6 +637,37 @@ fn claude_md_excludes_from_the_user_project_local_and_managed_settings_all_count
 }
 
 #[test]
+fn a_symlinked_rule_or_claude_md_is_excluded_by_a_pattern_matching_its_target() {
+    let (home, checkout) = babylon_home();
+    project(&home, "linked-out");
+    home.write("Projects/linked-out/CLAUDE.md", "Top rules.\n");
+    home.write("Projects/linked-out/docs/rules/shared.md", "Shared rule.\n");
+    home.write("Projects/linked-out/docs/rules/sub.md", "Sub rules.\n");
+    home.symlink(
+        Path::new("../../docs/rules/shared.md"),
+        "Projects/linked-out/.claude/rules/shared.md",
+    );
+    home.symlink(
+        Path::new("../docs/rules/sub.md"),
+        "Projects/linked-out/sub/CLAUDE.md",
+    );
+    home.claude_settings(r#"{"claudeMdExcludes": ["**/docs/rules/**"]}"#);
+    let h = home.path().display().to_string();
+
+    let out = why(&home, &checkout, &format!("{h}/Projects/linked-out/sub"));
+
+    // Neither spelt path is under `docs/rules`; both targets are.
+    assert_prints(
+        &out,
+        &format!(
+            "{}claude chain:\n\
+             \x20 1. 810d81645c67008f84c0ddceffcb7556  CLAUDE.md\n",
+            in_main_checkout(&h, "linked-out", "sub")
+        ),
+    );
+}
+
+#[test]
 fn codex_takes_a_configured_fallback_name_where_no_agents_md_is() {
     let (home, checkout) = babylon_home();
     codex_config(&home, "project_doc_fallback_filenames = [\"TEAM.md\"]\n");

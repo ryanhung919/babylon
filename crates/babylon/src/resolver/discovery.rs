@@ -178,15 +178,19 @@ fn turned_off(dialect: &Dialect) -> bool {
     })
 }
 
-/// Whether a pattern in `exclusions` matches `file`'s absolute path.
+/// Whether a pattern in `exclusions` matches `file`'s absolute path, as it
+/// is spelt or with symlinks resolved: a pattern that matches either path
+/// excludes the file.
 fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
-    let Some(path) = file.to_str() else {
-        return false;
-    };
+    let resolved = real_path(file);
+    let paths: Vec<&str> = [file, resolved.as_path()]
+        .into_iter()
+        .filter_map(Path::to_str)
+        .collect();
     exclusions.iter().any(|exclusion| match exclusion {
-        Exclusion::Patterns { patterns, .. } => {
-            patterns.iter().any(|pattern| glob::matches(pattern, path))
-        }
+        Exclusion::Patterns { patterns, .. } => patterns
+            .iter()
+            .any(|pattern| paths.iter().any(|path| glob::matches(pattern, path))),
         _ => false,
     })
 }
