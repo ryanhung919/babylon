@@ -20,6 +20,7 @@ use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 
 mod claude;
 mod codex;
+mod hook_entries;
 mod protocol;
 mod registration;
 #[cfg(test)]
@@ -221,10 +222,7 @@ impl Provider {
     /// entry at all.
     pub fn hooks_registered(self, home: &Path) -> bool {
         match self {
-            Provider::Claude => {
-                let settings = claude::settings::user_settings(home);
-                !claude::settings::registered_events(&settings).is_empty()
-            }
+            Provider::Claude => claude::settings::hooks_registered(home),
             // Babylon registers no Codex hook yet.
             Provider::Codex => false,
         }

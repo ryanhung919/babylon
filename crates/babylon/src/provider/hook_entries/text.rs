@@ -1,40 +1,40 @@
-//! The settings text as Babylon edits it: the hooks structure located in
-//! it, and the planned splices that register or unregister Babylon's hook.
+//! The text of a file that holds a `hooks` object, as Babylon edits it:
+//! the hooks structure located in it, and the planned splices that register
+//! or unregister Babylon's hook entries.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{Owned, STEP_LIMIT, check};
+use super::{Entries, Owned, STEP_LIMIT, check};
 use crate::hook::HookKind;
 use crate::json_edit::{self, Lookup, Span};
 use crate::provider::Hook;
-use crate::provider::claude::HOOKS;
 
-/// A handler as Claude Code's settings spell it. Fields are written in this
-/// order; one that is `None` is left out.
+/// A handler as Claude Code's settings and Codex's hooks file both spell
+/// it. Fields are written in this order; one that is `None` is left out.
 #[derive(Serialize)]
 struct Handler<'a> {
     r#type: &'static str,
     command: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     timeout: Option<u32>,
-    /// `"block"` makes Claude Code block the operation when the hook
+    /// `"block"` makes the provider block the operation when the hook
     /// crashes, times out, is missing or answers with invalid output (ADR
-    /// 0005). Needs Claude Code 2.1.295 or later.
+    /// 0005). Claude Code needs 2.1.295 or later for it.
     #[serde(rename = "onFailure", skip_serializing_if = "Option::is_none")]
     on_failure: Option<&'static str>,
 }
 
 /// A group holding one handler.
 #[derive(Serialize)]
-pub(super) struct Group<'a> {
+pub struct Group<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     matcher: Option<&'static str>,
     hooks: [Handler<'a>; 1],
 }
 
 /// The managed hook entry for one row of the hook table.
-pub(super) fn wanted_group<'a>(hook: &Hook, command: &'a str) -> Group<'a> {
+pub fn wanted_group<'a>(hook: &Hook, command: &'a str) -> Group<'a> {
     Group {
         matcher: hook.matcher,
         hooks: [Handler {
@@ -51,7 +51,7 @@ pub(super) fn wanted_group<'a>(hook: &Hook, command: &'a str) -> Group<'a> {
 
 /// `value` as indented JSON, `unit` per level, with every line after the
 /// first starting with `indent`.
-pub(super) fn render<T: Serialize>(value: &T, unit: &str, indent: &str) -> String {
+pub fn render<T: Serialize>(value: &T, unit: &str, indent: &str) -> String {
     let mut out = Vec::new();
     let formatter = serde_json::ser::PrettyFormatter::with_indent(unit.as_bytes());
     let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
@@ -64,7 +64,7 @@ pub(super) fn render<T: Serialize>(value: &T, unit: &str, indent: &str) -> Strin
     String::from_utf8_lossy(&out).replace('\n', &format!("\n{indent}"))
 }
 
-pub(super) fn as_value<T: Serialize>(value: &T) -> Value {
+pub fn as_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
@@ -124,7 +124,7 @@ struct Place {
 
 /// What the scanner says when it loses its way in text `serde_json`
 /// accepted. It should never happen.
-pub(super) const LOST: &str = "Babylon could not follow its structure";
+pub const LOST: &str = "Babylon could not follow its structure";
 
 impl<'a> Document<'a> {
     fn read(text: &'a str, owned: &Owned) -> Result<Document<'a>, String> {
@@ -274,12 +274,13 @@ impl GroupView {
         }))
     }
 }
+
 /// What a planned edit comes to.
-pub(super) struct Plan {
+pub struct Plan {
     /// The text the file should hold.
-    pub(super) text: String,
+    pub text: String,
     /// How many surplus copies of a managed hook entry were taken out.
-    pub(super) duplicates: usize,
+    pub duplicates: usize,
 }
 
 /// Plans the text in which every row of the hook table has exactly one
@@ -288,14 +289,14 @@ pub(super) struct Plan {
 ///
 /// A handler that runs a former command is Babylon's, and not as the table
 /// says: it is rewritten where it stands, like one with another timeout.
-pub(super) fn plan_register(original: &str, owned: &Owned) -> Result<Plan, String> {
+pub fn plan_register(original: &str, entries: &Entries) -> Result<Plan, String> {
     let mut text = original.to_string();
     let unit = json_edit::indent_unit(&text);
     let mut duplicates = 0;
     for _ in 0..STEP_LIMIT {
-        let document = Document::read(&text, owned)?;
-        let Some(next) = register_step(&document, owned.command, &unit, &mut duplicates)? else {
-            check(original, &text, owned, true)?;
+        let document = Document::read(&text, &entries.owned)?;
+        let Some(next) = register_step(&document, entries, &unit, &mut duplicates)? else {
+            check(original, &text, entries, true)?;
             return Ok(Plan { text, duplicates });
         };
         text = next.ok_or(LOST)?;
@@ -307,11 +308,13 @@ pub(super) fn plan_register(original: &str, owned: &Owned) -> Result<Plan, Strin
 /// is there. The inner `Option` is `None` if the splice could not be made.
 fn register_step(
     document: &Document,
-    command: &str,
+    entries: &Entries,
     unit: &str,
     duplicates: &mut usize,
 ) -> Result<Option<Option<String>>, String> {
     let text = document.text;
+    let table = entries.hooks;
+    let command = entries.owned.command;
     let Some(hooks) = &document.hooks else {
         return Ok(Some(json_edit::append(
             text,
@@ -325,12 +328,12 @@ fn register_step(
     // A managed hook entry under an event the table no longer has.
     let stale = places.iter().find(|place| {
         let name = &hooks.events[place.event].name;
-        HOOKS.iter().all(|hook| hook.event != name)
+        table.iter().all(|hook| hook.event != name)
     });
     if let Some(place) = stale {
         return Ok(Some(document.without(*place)));
     }
-    for hook in HOOKS {
+    for hook in table {
         let Some(index) = hooks
             .events
             .iter()
@@ -400,12 +403,12 @@ fn register_step(
 
 /// Plans the text with every handler of Babylon's taken out, whichever of
 /// its command strings it runs.
-pub(super) fn plan_unregister(original: &str, owned: &Owned) -> Result<Plan, String> {
+pub fn plan_unregister(original: &str, entries: &Entries) -> Result<Plan, String> {
     let mut text = original.to_string();
     for _ in 0..STEP_LIMIT {
-        let document = Document::read(&text, owned)?;
+        let document = Document::read(&text, &entries.owned)?;
         let Some(place) = document.places().first().copied() else {
-            check(original, &text, owned, false)?;
+            check(original, &text, entries, false)?;
             return Ok(Plan {
                 text,
                 duplicates: 0,

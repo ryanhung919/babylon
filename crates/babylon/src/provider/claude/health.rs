@@ -2,7 +2,8 @@
 //! `SessionStart` hook find wrong with what Babylon registered in Claude
 //! Code's settings, and what fixes it.
 
-use super::settings::{self, Finding};
+use super::super::hook_entries::{self, Finding};
+use super::settings;
 use crate::health::{Context, Problem, install_fix, problem};
 use crate::install;
 use crate::projects::Roots;
@@ -24,45 +25,12 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
             )];
         }
     };
-    findings
-        .into_iter()
-        // Not installed, no hook entry is missing: install adds them all.
-        .filter(|finding| !(context.not_installed && matches!(finding, Finding::Missing { .. })))
-        .map(|finding| match finding {
-            Finding::Missing { event } => problem(
-                format!("{user} has no managed hook entry for `{event}`"),
-                install_fix(context),
-            ),
-            Finding::Repeated { event, count } => problem(
-                format!("{user} holds {count} managed hook entries for `{event}`"),
-                format!("{}, which keeps one", install_fix(context)),
-            ),
-            Finding::Misshapen { event } => problem(
-                format!(
-                    "the managed hook entry for `{event}` in {user} has another matcher, timeout \
-                     or failure rule than Babylon's hook table"
-                ),
-                install_fix(context),
-            ),
-            Finding::Former { event, command } => problem(
-                format!(
-                    "the managed hook entry for `{event}` in {user} runs `{command}`, the \
-                     command an older release wrote; it should run `{}`",
-                    settings::MANAGED_COMMAND
-                ),
-                install_fix(context),
-            ),
-            Finding::Stale { event } => problem(
-                format!(
-                    "{user} holds a managed hook entry for `{event}`, which Babylon no longer handles"
-                ),
-                install_fix(context),
-            ),
-            Finding::OtherForm { event, command } | Finding::Elsewhere { event, command } => {
-                other_form(&user.to_string(), &event, &command)
-            }
-        })
-        .collect()
+    hook_entries::problems(
+        &settings::ENTRIES,
+        &settings::user_settings(&context.home),
+        findings,
+        context,
+    )
 }
 
 /// The user-level settings hold Babylon's statusline as install writes it.
@@ -97,23 +65,6 @@ pub fn statusline(context: &Context) -> Vec<Problem> {
     vec![problem(text, install_fix(context))]
 }
 
-/// A handler that runs `babylon hook` under another spelling: no managed
-/// hook entry.
-fn other_form(path: &str, event: &str, command: &str) -> Problem {
-    problem(
-        format!(
-            "{path} runs `babylon hook` for `{event}` as `{command}`, a spelling no `babylon \
-             install` or `uninstall` recognises as a managed hook entry, so it outlives both"
-        ),
-        format!(
-            "delete that handler from {path}; Babylon only ever changes a handler whose \
-             command is exactly `{}`, or `{}` as an older release wrote it",
-            settings::MANAGED_COMMAND,
-            settings::FORMER_COMMAND
-        ),
-    )
-}
-
 /// No project's own settings hold a managed hook entry as well. Reads
 /// the settings of the checkout and of every project.
 pub fn project_settings(context: &Context) -> Vec<Problem> {
@@ -133,7 +84,12 @@ pub fn project_settings(context: &Context) -> Vec<Problem> {
             match finding {
                 Finding::Elsewhere { event, .. } => events.push(event),
                 Finding::OtherForm { event, command } => {
-                    problems.push(other_form(&shown, &event, &command));
+                    problems.push(hook_entries::other_form(
+                        &settings::ENTRIES,
+                        &shown,
+                        &event,
+                        &command,
+                    ));
                 }
                 _ => {}
             }
