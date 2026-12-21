@@ -9,6 +9,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod claude_hooks;
 mod statusline;
 
 use std::fs;

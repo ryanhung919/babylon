@@ -22,6 +22,7 @@ mod identity;
 mod job;
 mod job_failures;
 mod locked;
+mod named_command;
 mod project_settings;
 mod refusals;
 mod rollback;

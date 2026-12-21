@@ -44,6 +44,14 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
                 ),
                 install_fix(context),
             ),
+            Finding::OtherRelease { event, command } => problem(
+                format!(
+                    "the managed hook entry for `{event}` in {user} runs `{command}`, as \
+                     another release of Babylon writes it; this one writes `{}`",
+                    settings::MANAGED_COMMAND
+                ),
+                install_fix(context),
+            ),
             Finding::Stale { event } => problem(
                 format!(
                     "{user} holds a managed hook entry for `{event}`, which Babylon no longer handles"
@@ -99,8 +107,9 @@ fn other_form(path: &str, event: &str, command: &str) -> Problem {
         ),
         format!(
             "delete that handler from {path}; Babylon only ever changes a handler whose \
-             command is exactly `{}`",
-            settings::MANAGED_COMMAND
+             command is exactly `{}` or `{}`",
+            settings::MANAGED_COMMAND,
+            settings::NAMED_COMMAND
         ),
     )
 }
