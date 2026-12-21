@@ -5,8 +5,9 @@
 //! that do must stay within the hook's performance budget (ADR 0017): they
 //! read a few small files and look at a few symlinks, and never start a
 //! program or walk a folder. The others (missing tools and the settings of
-//! every project) are `doctor`'s alone. The Claude Code version check runs
-//! in both, and starts `claude --version` only for `doctor`.
+//! every project) are `doctor`'s alone. Two checks run in both and start a
+//! program only for `doctor`: the Claude Code version check (`claude
+//! --version`) and the check on Codex's hook entries (`codex app-server`).
 //!
 //! A failing check gives one or more problems, each with its fix: a
 //! command an agent can run without being asked anything, or a plain
