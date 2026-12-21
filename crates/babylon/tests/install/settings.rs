@@ -256,7 +256,7 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
 
 /// The warning uninstall prints for a handler in the settings file `path`
 /// that runs Babylon as `command`, which is not the managed command.
-fn left_in_place(path: &Path, event: &str, command: &str) -> String {
+pub(super) fn left_in_place(path: &Path, event: &str, command: &str) -> String {
     format!(
         "babylon: warning: {} has a {event} handler that runs Babylon as `{command}`, which is \
          not Babylon's managed hook entry and was left in place; it will fail now that Babylon \

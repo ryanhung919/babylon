@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::text::{as_value, wanted_group};
-use super::{MANAGED_COMMAND, handlers, project_files, user_settings};
+use super::{MANAGED_COMMAND, OWNED, handlers, project_files, user_settings};
 use crate::files;
 use crate::provider::claude::HOOKS;
 use crate::provider::registration::OtherForm;
@@ -32,6 +32,12 @@ pub enum Finding {
     /// The event's managed hook entry is not written as the hook table
     /// says: another matcher, timeout or failure rule.
     Misshapen { event: &'static str },
+    /// The event's one entry of Babylon's runs `command`, a former managed
+    /// command, which an older release wrote and install replaces.
+    Former {
+        event: &'static str,
+        command: String,
+    },
     /// A managed hook entry under an event the hook table does not have.
     Stale { event: String },
     /// A handler that runs `babylon hook` under another spelling of the
@@ -43,12 +49,13 @@ pub enum Finding {
     Elsewhere { event: String, command: String },
 }
 
-/// Whether `command` runs `babylon hook` under a spelling other than the
-/// managed command string: `babylon hook` found on `PATH`, an absolute
-/// path, extra spaces, a redirection after it, `babylon-previous hook`, a
-/// release's own binary, or any of these inside `bash -c "..."`.
+/// Whether `command` runs `babylon hook` under a spelling that is neither
+/// the managed command string nor a former one: `babylon hook` found on
+/// `PATH`, an absolute path, extra spaces, a redirection after it,
+/// `babylon-previous hook`, a release's own binary, another provider's
+/// command, or any of these inside `bash -c "..."`.
 fn is_other_form(command: &str, home: &Path) -> bool {
-    command != MANAGED_COMMAND && runs_hook(command, home, 0)
+    !OWNED.owns(command) && runs_hook(command, home, 0)
 }
 
 /// Whether one of the simple commands in `command` has a program word that
@@ -159,6 +166,10 @@ fn read_settings(path: &Path) -> Result<Option<Value>, String> {
 /// every row of the hook table must have exactly one managed hook entry,
 /// written as the table says, and nothing else may run `babylon hook`. The
 /// error says why the file cannot be read.
+///
+/// An entry that runs a former command is Babylon's. Alone under its
+/// event it is the event's one entry, written another way; beside the
+/// managed one Claude Code runs both, which is a duplicate like any other.
 pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     let settings = read_settings(&user_settings(home))?.unwrap_or(Value::Null);
     let all = handlers(&settings);
@@ -166,11 +177,15 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
     for hook in HOOKS {
         let mine: Vec<_> = all
             .iter()
-            .filter(|found| found.event == hook.event && found.command == MANAGED_COMMAND)
+            .filter(|found| found.event == hook.event && OWNED.owns(found.command))
             .collect();
         let wanted = as_value(&wanted_group(hook, MANAGED_COMMAND));
         match mine.as_slice() {
             [] => findings.push(Finding::Missing { event: hook.event }),
+            [found] if found.command != MANAGED_COMMAND => findings.push(Finding::Former {
+                event: hook.event,
+                command: found.command.to_string(),
+            }),
             [found] => {
                 if !found.is_written_as(&wanted) {
                     findings.push(Finding::Misshapen { event: hook.event });
@@ -183,7 +198,7 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
         }
     }
     for found in &all {
-        if found.command == MANAGED_COMMAND && HOOKS.iter().all(|hook| hook.event != found.event) {
+        if OWNED.owns(found.command) && HOOKS.iter().all(|hook| hook.event != found.event) {
             findings.push(Finding::Stale {
                 event: found.event.to_string(),
             });
@@ -199,8 +214,8 @@ pub fn inspect_user(home: &Path) -> Result<Vec<Finding>, String> {
 
 /// The handlers in the user-level settings, then in the project settings
 /// files in `folders`, that run `babylon hook` under another spelling of
-/// the managed command. Such a handler is not a managed hook entry (ADR
-/// 0008), so uninstall leaves it, and it names a program that is gone once
+/// the managed command or a former one. Such a handler is not Babylon's
+/// (ADR 0008), so uninstall leaves it, and it names a program that is gone once
 /// Babylon is. A file that cannot be read as JSON is left out.
 pub fn other_forms(home: &Path, folders: &[PathBuf]) -> Vec<OtherForm> {
     let user = user_settings(home);
@@ -236,7 +251,7 @@ pub fn inspect_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<(PathBuf, Vec<
             .into_iter()
             .filter_map(|found| {
                 let (event, command) = (found.event.to_string(), found.command.to_string());
-                if command == MANAGED_COMMAND {
+                if OWNED.owns(&command) {
                     Some(Finding::Elsewhere { event, command })
                 } else if is_other_form(&command, home) {
                     Some(Finding::OtherForm { event, command })

@@ -4,7 +4,7 @@
 # Instructions and peak memory are measured with `/usr/bin/time -l`,
 # the smallest of several runs.
 
-# One `babylon hook` answering Claude Code's recorded `PreToolUse`:
+# One `babylon hook claude` answering Claude Code's recorded `PreToolUse`:
 # CPU instructions, peak memory in bytes, and its median run time
 # divided by an empty program's, from runs interleaved in one session.
 [claude]

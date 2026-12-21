@@ -205,7 +205,7 @@ impl Machine {
         .replace("{HOME}", self.home.path().to_str().expect("UTF-8"));
         let out = self
             .home
-            .babylon(["hook"])
+            .babylon(["hook", "claude"])
             .env("PATH", self.home.join("stubs"))
             .stdin(payload)
             .run_within(DEADLINE);

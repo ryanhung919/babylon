@@ -25,8 +25,9 @@ pub mod version;
 
 pub use fixtures::RECORDED;
 
-/// The arguments after `babylon` that Claude's managed hook entries run.
-pub const HOOK_ARGUMENTS: &[&str] = &["hook"];
+/// The arguments after `babylon` that Claude's managed hook entries run:
+/// the provider is named, as every provider is (ADR 0021).
+pub const HOOK_ARGUMENTS: &[&str] = &["hook", "claude"];
 
 /// The hook table: every hook Babylon registers with Claude, in one place.
 /// A later event is added here and nowhere else in this adapter: the

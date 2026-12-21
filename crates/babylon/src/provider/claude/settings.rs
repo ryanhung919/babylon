@@ -8,8 +8,9 @@
 //! per row of the hook table, in a group of its own.
 //!
 //! A handler is Babylon's only if its `command` is exactly the managed
-//! command string. Nothing else marks it, so nothing else is ever added,
-//! changed or removed here. The statusline is the `statusLine` setting of
+//! command string, or exactly the one an older release wrote
+//! ([`FORMER_COMMAND`]). Nothing else marks it, so nothing else is ever
+//! added, changed or removed here. The statusline is the `statusLine` setting of
 //! the user-level file, which has rules of its own (see `statusline`).
 //!
 //! The file is edited as text ([`crate::json_edit`]), one small splice at a
@@ -34,7 +35,7 @@ mod statusline;
 mod text;
 
 pub use inspect::{Finding, inspect_elsewhere, inspect_user, other_forms};
-use text::{as_value, is_managed, plan_register, plan_unregister, wanted_group};
+use text::{as_value, plan_register, plan_unregister, wanted_group};
 
 /// The user-level settings file's path inside the home directory.
 const USER_SETTINGS: &str = ".claude/settings.json";
@@ -60,7 +61,52 @@ pub fn user_settings(home: &Path) -> PathBuf {
 /// home directory is renamed or the file is copied to another machine, and
 /// a space in that path cannot split the command, because the shell keeps
 /// what it puts in place of `~` as one word.
-pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook";
+///
+/// It names its provider, as every provider's does (ADR 0021): `babylon
+/// hook` answers a payload as the provider named, and guesses none.
+pub const MANAGED_COMMAND: &str = "~/.local/bin/babylon hook claude";
+
+/// The managed command string of the releases before ADR 0021, which named
+/// no provider. Settings written by one of them still hold it, so it is a
+/// second exact string that makes a handler Babylon's: install rewrites it
+/// to [`MANAGED_COMMAND`] where it stands, uninstall removes it, and
+/// `babylon hook` with no provider still answers it as Claude Code's.
+///
+/// It is matched whole, like the managed command string, never as the
+/// start of a longer command (ADR 0008).
+pub const FORMER_COMMAND: &str = "~/.local/bin/babylon hook";
+
+/// Which handlers in a settings file are Babylon's (ADR 0008): those whose
+/// command is exactly one of these strings.
+pub(super) struct Owned {
+    /// The managed command string: what install writes.
+    pub(super) command: &'static str,
+    /// The exact strings older releases wrote. A handler holding one is
+    /// Babylon's, and is never what install leaves behind.
+    pub(super) former: &'static [&'static str],
+}
+
+/// The handlers that are Babylon's in Claude Code's settings.
+const OWNED: Owned = Owned {
+    command: MANAGED_COMMAND,
+    former: &[FORMER_COMMAND],
+};
+
+impl Owned {
+    /// Whether a handler that runs `command` is Babylon's.
+    fn owns(&self, command: &str) -> bool {
+        command == self.command || self.former.contains(&command)
+    }
+
+    /// Whether `handler` is Babylon's: an object whose `command` is
+    /// exactly one of the owned strings.
+    fn owns_handler(&self, handler: &Value) -> bool {
+        handler
+            .get("command")
+            .and_then(Value::as_str)
+            .is_some_and(|command| self.owns(command))
+    }
+}
 
 /// The text a missing settings file is treated as.
 const EMPTY: &str = "{}\n";
@@ -136,17 +182,17 @@ fn handlers(settings: &Value) -> Vec<FoundHandler<'_>> {
     found
 }
 
-/// Every managed handler in parsed settings, in the order written.
-fn managed_in<'a>(settings: &'a Value, command: &str) -> Vec<FoundHandler<'a>> {
+/// Every handler of Babylon's in parsed settings, in the order written.
+fn managed_in<'a>(settings: &'a Value, owned: &Owned) -> Vec<FoundHandler<'a>> {
     handlers(settings)
         .into_iter()
-        .filter(|found| found.command == command)
+        .filter(|found| owned.owns(found.command))
         .collect()
 }
 
-/// Parsed settings with every managed handler taken out, and with them
-/// every group, event and `hooks` left empty.
-fn stripped(mut settings: Value, command: &str) -> Value {
+/// Parsed settings with every handler of Babylon's taken out, and with
+/// them every group, event and `hooks` left empty.
+fn stripped(mut settings: Value, owned: &Owned) -> Value {
     let Some(root) = settings.as_object_mut() else {
         return settings;
     };
@@ -154,7 +200,7 @@ fn stripped(mut settings: Value, command: &str) -> Value {
         for groups in events.values_mut().filter_map(Value::as_array_mut) {
             for group in groups.iter_mut() {
                 if let Some(handlers) = group.get_mut("hooks").and_then(Value::as_array_mut) {
-                    handlers.retain(|handler| !is_managed(handler, command));
+                    handlers.retain(|handler| !owned.owns_handler(handler));
                 }
             }
             groups.retain(|group| {
@@ -173,19 +219,20 @@ fn stripped(mut settings: Value, command: &str) -> Value {
 }
 
 /// The second opinion on a planned edit, by parsing instead of by position:
-/// apart from managed hook entries, `planned` must say exactly what
-/// `original` says, and its managed hook entries must be exactly the hook
-/// table's (`registered`) or none.
-fn check(original: &str, planned: &str, command: &str, registered: bool) -> Result<(), String> {
+/// apart from Babylon's handlers, `planned` must say exactly what
+/// `original` says, and its handlers of Babylon's must be exactly the hook
+/// table's, each running the managed command string (`registered`), or
+/// none. A handler left running a former command fails it.
+fn check(original: &str, planned: &str, owned: &Owned, registered: bool) -> Result<(), String> {
     const UNSAFE: &str = "Babylon's edit of it did not pass its own check, so it was not changed";
     let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| UNSAFE.to_string());
     let before = parse(original)?;
     let after = parse(planned)?;
-    let found = managed_in(&after, command);
+    let found = managed_in(&after, owned);
     let as_wanted = if registered {
         found.len() == HOOKS.len()
             && HOOKS.iter().all(|hook| {
-                let wanted = as_value(&wanted_group(hook, command));
+                let wanted = as_value(&wanted_group(hook, owned.command));
                 found
                     .iter()
                     .any(|found| found.event == hook.event && found.is_written_as(&wanted))
@@ -193,7 +240,7 @@ fn check(original: &str, planned: &str, command: &str, registered: bool) -> Resu
     } else {
         found.is_empty()
     };
-    if as_wanted && stripped(before, command) == stripped(after, command) {
+    if as_wanted && stripped(before, owned) == stripped(after, owned) {
         Ok(())
     } else {
         Err(UNSAFE.to_string())
@@ -212,7 +259,7 @@ fn about(path: &Path, problem: String) -> String {
 /// registered, then the statusline. Also returns how many surplus hook
 /// entries went and what was decided about the statusline.
 fn plan_registered(original: &str, replace: bool) -> Result<(String, usize, OnInstall), String> {
-    let hooks = plan_register(original, MANAGED_COMMAND)?;
+    let hooks = plan_register(original, &OWNED)?;
     let planned = statusline::plan_install(&hooks.text, replace)?;
     Ok((planned.text, hooks.duplicates, planned.step))
 }
@@ -221,7 +268,7 @@ fn plan_registered(original: &str, replace: bool) -> Result<(String, usize, OnIn
 /// out, then the statusline restored or taken out if it is Babylon's.
 /// `saved` is the saved original, if a usable one exists.
 fn plan_unregistered(original: &str, saved: Option<&str>) -> Result<(String, OnUninstall), String> {
-    let hooks = plan_unregister(original, MANAGED_COMMAND)?;
+    let hooks = plan_unregister(original, &OWNED)?;
     let planned = statusline::plan_uninstall(&hooks.text, saved)?;
     Ok((planned.text, planned.step))
 }
@@ -308,7 +355,7 @@ pub fn unregister(
 /// statusline in the user-level settings only.
 pub fn unregister_at(path: &Path, backup: &Path) -> Result<bool, String> {
     edit(path, backup, |original| {
-        plan_unregister(original, MANAGED_COMMAND).map(|plan| plan.text)
+        plan_unregister(original, &OWNED).map(|plan| plan.text)
     })
 }
 
@@ -332,7 +379,7 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
 /// for a file without one.
 fn removable_at(path: &Path) -> Result<Vec<String>, String> {
     let original = editable(path, |original| {
-        plan_unregister(original, MANAGED_COMMAND).map(|plan| plan.text)
+        plan_unregister(original, &OWNED).map(|plan| plan.text)
     })?;
     // `editable` has parsed this text once already.
     let settings = serde_json::from_str::<Value>(&original).unwrap_or(Value::Null);
@@ -438,7 +485,7 @@ pub fn registered_events(path: &Path) -> Vec<String> {
 /// once, in the order written.
 fn events_in(settings: &Value) -> Vec<String> {
     let mut events: Vec<String> = Vec::new();
-    for found in managed_in(settings, MANAGED_COMMAND) {
+    for found in managed_in(settings, &OWNED) {
         if !events.iter().any(|known| known == found.event) {
             events.push(found.event.to_string());
         }
@@ -463,8 +510,8 @@ pub fn registered_elsewhere(home: &Path, folders: &[PathBuf]) -> Vec<Elsewhere> 
 
 /// The project settings files in `folders` that hold a managed hook entry,
 /// for `babylon uninstall`, which takes the entries out: a handler whose
-/// command is exactly the managed one is Babylon's wherever it stands
-/// (ADR 0008).
+/// command is exactly the managed one, or the former one, is Babylon's
+/// wherever it stands (ADR 0008).
 ///
 /// Unlike [`registered_elsewhere`] this never guesses. A file that cannot
 /// be read as settings, or could not be edited safely, is an error naming

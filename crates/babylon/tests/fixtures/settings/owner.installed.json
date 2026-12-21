@@ -71,7 +71,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "~/.local/bin/babylon hook",
+            "command": "~/.local/bin/babylon hook claude",
             "timeout": 5,
             "onFailure": "block"
           }
@@ -123,7 +123,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "~/.local/bin/babylon hook",
+            "command": "~/.local/bin/babylon hook claude",
             "timeout": 5
           }
         ]

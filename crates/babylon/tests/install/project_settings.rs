@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{
-    BACKUP, COMMAND, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, assert_unchanged,
-    break_registry, failed, ok,
+    BACKUP, Machine, OWNER, OWNER_INSTALLED, RECORD, SETTINGS, assert_unchanged, break_registry,
+    failed, ok,
 };
 use crate::support::Home;
 
 /// A project settings file that holds one managed hook entry, in a group
 /// it shares with the project's own hook, and the same file without it.
-const PROJECT_REGISTERED: &str = r#"{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"},{"type":"command","command":"~/.local/bin/babylon hook"}]}]}}"#;
+const PROJECT_REGISTERED: &str = r#"{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"},{"type":"command","command":"~/.local/bin/babylon hook claude"}]}]}}"#;
 const PROJECT_UNREGISTERED: &str = r#"{"permissions":{"allow":["Bash(ls:*)"]},"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"lint"}]}]}}"#;
 
 /// The copy uninstall kept of a project settings file that held `original`.
@@ -131,7 +131,7 @@ fn uninstall_refuses_with_nothing_changed_when_a_projects_settings_cannot_be_edi
     // entry cannot be told.
     let damaged = home.write(
         "Projects/zeta/.claude/settings.local.json",
-        "{ \"hooks\": { \"PreToolUse\": [ { \"hooks\": [ { \"command\": \"~/.local/bin/babylon hook\"",
+        "{ \"hooks\": { \"PreToolUse\": [ { \"hooks\": [ { \"command\": \"~/.local/bin/babylon hook claude\"",
     );
     let before = home.files();
     let stderr = failed(machine.uninstall());
@@ -237,8 +237,9 @@ fn uninstall_with_an_unreadable_install_record_still_searches_and_says_what_it_c
     );
     let end = format!(
         "), so only {} was searched for settings files that hold a managed hook entry; if a \
-         project's .claude/settings.json or .claude/settings.local.json runs `{COMMAND}`, \
-         remove that entry by hand\n",
+         project's .claude/settings.json or .claude/settings.local.json runs \
+         `~/.local/bin/babylon hook claude` or `~/.local/bin/babylon hook`, remove that entry \
+         by hand\n",
         machine.checkout.display()
     );
     assert!(
@@ -325,7 +326,8 @@ fn uninstall_finds_the_projects_through_the_releases_record_or_the_snapshot() {
             "babylon: warning: Babylon's checkout could not be found (there is no usable \
              install record at {record}, and no release holds a copy of one), so no project's \
              settings file was searched for a managed hook entry; if a project's \
-             .claude/settings.json or .claude/settings.local.json runs `{COMMAND}`, remove that \
+             .claude/settings.json or .claude/settings.local.json runs \
+             `~/.local/bin/babylon hook claude` or `~/.local/bin/babylon hook`, remove that \
              entry by hand\n",
             record = home.join(RECORD).display(),
         )

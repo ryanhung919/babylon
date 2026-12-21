@@ -30,7 +30,7 @@ const PLAIN_INSTALLED: &str = r#"{
         "hooks": [
           {
             "type": "command",
-            "command": "~/.local/bin/babylon hook",
+            "command": "~/.local/bin/babylon hook claude",
             "timeout": 5,
             "onFailure": "block"
           }
@@ -42,7 +42,7 @@ const PLAIN_INSTALLED: &str = r#"{
         "hooks": [
           {
             "type": "command",
-            "command": "~/.local/bin/babylon hook",
+            "command": "~/.local/bin/babylon hook claude",
             "timeout": 5
           }
         ]

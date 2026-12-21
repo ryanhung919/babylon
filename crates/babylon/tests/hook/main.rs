@@ -1,4 +1,4 @@
-//! `babylon hook`: Claude Code's payload in on standard input, a silent
+//! `babylon hook claude`: Claude Code's payload in on standard input, a silent
 //! answer out, with scope decided first and failures closed for enforcement
 //! events and open for lifecycle events (ADR 0005, 0011).
 //!
@@ -101,9 +101,12 @@ fn fixture_json(home: &Home, name: &str, cwd: &Path) -> Value {
     serde_json::from_str(&fixture(home, name, cwd)).expect("fixture is JSON")
 }
 
-/// Runs `babylon hook` with `payload` on standard input.
+/// Runs `babylon hook claude`, the command Claude Code's managed hook
+/// entries run, with `payload` on standard input.
 fn hook(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
-    home.babylon(["hook"]).stdin(payload).run_within(DEADLINE)
+    home.babylon(["hook", "claude"])
+        .stdin(payload)
+        .run_within(DEADLINE)
 }
 
 /// Exit status 0 with nothing on standard output or standard error: no
@@ -247,7 +250,7 @@ fn without_an_install_record_the_development_override_changes_nothing() {
         let payload = fixture(&home, name, &cwd);
         let plain = hook(&home, payload.clone());
         let overridden = home
-            .babylon(["hook"])
+            .babylon(["hook", "claude"])
             .dev_override(&checkout)
             .stdin(payload)
             .run_within(DEADLINE);
@@ -267,7 +270,7 @@ fn the_install_record_is_followed_when_the_override_names_a_checkout_with_an_inv
 
     for name in ALL_FIXTURES {
         let out = home
-            .babylon(["hook"])
+            .babylon(["hook", "claude"])
             .dev_override(&other)
             .stdin(fixture(&home, name, &cwd))
             .run_within(DEADLINE);
@@ -284,7 +287,7 @@ fn the_install_record_is_followed_when_its_registry_is_invalid_and_the_override_
     let cwd = home.join("Projects/dragunov");
 
     let out = home
-        .babylon(["hook"])
+        .babylon(["hook", "claude"])
         .dev_override(&other)
         .stdin(fixture(&home, "pre-tool-use-read", &cwd))
         .run_within(DEADLINE);
@@ -563,7 +566,7 @@ fn a_notice_that_cannot_be_written_because_standard_output_is_closed_exits_1() {
     // `exec >&-` closes the shell's standard output, and the hook the
     // shell then turns into starts without one.
     let out = home
-        .babylon_after("exec >&-", ["hook"])
+        .babylon_after("exec >&-", ["hook", "claude"])
         .stdin(payload.clone())
         .run_within(DEADLINE);
 
@@ -579,7 +582,7 @@ fn a_notice_that_cannot_be_written_because_standard_output_is_closed_exits_1() {
 
     // Discarding the answer on purpose is not a failure: the write works.
     let out = home
-        .babylon_after("exec >/dev/null", ["hook"])
+        .babylon_after("exec >/dev/null", ["hook", "claude"])
         .stdin(payload)
         .run_within(DEADLINE);
     assert_silent(&out, "standard output sent to /dev/null");
@@ -593,7 +596,7 @@ fn a_notice_written_into_a_broken_pipe_exits_1() {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
 
-    let (code, stderr) = hook_writing_to(&home, &["hook"], &payload, Stdio::from(writer));
+    let (code, stderr) = hook_writing_to(&home, &["hook", "claude"], &payload, Stdio::from(writer));
 
     assert_eq!(code, Some(1), "{stderr}");
     assert_eq!(
@@ -609,7 +612,7 @@ fn a_hook_with_nothing_to_say_does_not_mind_a_closed_standard_output() {
 
     for name in ALL_FIXTURES {
         let out = home
-            .babylon_after("exec >&-", ["hook"])
+            .babylon_after("exec >&-", ["hook", "claude"])
             .stdin(fixture(&home, name, &cwd))
             .run_within(DEADLINE);
         assert_silent(&out, name);
@@ -718,22 +721,80 @@ fn hook_refuses_an_argument_that_names_no_provider() {
 
 // The provider is named on the command line (ADR 0021).
 
-/// Runs `babylon hook claude` with `payload` on standard input.
-fn hook_claude(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
-    home.babylon(["hook", "claude"])
-        .stdin(payload)
-        .run_within(DEADLINE)
+/// Runs `babylon hook` with no provider, the former managed command, with
+/// `payload` on standard input.
+fn hook_alone(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {
+    home.babylon(["hook"]).stdin(payload).run_within(DEADLINE)
 }
 
+/// `babylon hook` with no provider is not a default provider: it is the
+/// exact string Claude Code's managed hook entries held before ADR 0021,
+/// and it must stay answered as Claude Code's for as long as a settings
+/// file can hold it:
+///
+/// - settings written by an older release hold it until `babylon install`
+///   replaces it, and a Claude Code session started before that install
+///   keeps running it;
+/// - a rollback moves the symlinks and leaves the settings alone (ADR
+///   0008), so after going back to a release that wrote the former string,
+///   or restoring the settings it wrote, the entries name it again.
+///
+/// Refusing it would end each of those as a usage error on every tool
+/// call, which Claude Code's `"onFailure": "block"` turns into a blocked
+/// session. So it gets the same answer as `babylon hook claude`, byte for
+/// byte, on whatever arrives.
 #[test]
-fn hook_claude_answers_as_hook_alone_does() {
+fn hook_with_no_provider_is_still_answered_as_claude_codes() {
     let (home, _) = installed();
     for dir in ["Projects/dragunov", "Elsewhere/unrelated"] {
         let cwd = home.join(dir);
         for name in ALL_FIXTURES {
-            let out = hook_claude(&home, fixture(&home, name, &cwd));
+            let out = hook_alone(&home, fixture(&home, name, &cwd));
             assert_silent(&out, &format!("{name} in {dir}"));
         }
+    }
+
+    // An enforcement event it cannot read is blocked, as Claude Code's
+    // adapter blocks it, and no input ends it any other way: never a usage
+    // error, never a crash.
+    let cwd = home.join("Projects/dragunov");
+    let out = hook_alone(&home, "not JSON");
+    assert_blocks(&out, "not JSON");
+    assert!(
+        out.stderr.starts_with(
+            "babylon hook: Babylon blocked this operation because its hook failed: \
+             cannot read the hook payload: "
+        ),
+        "{}",
+        out.stderr
+    );
+    let mut wrong_type = fixture_json(&home, "pre-tool-use-bash", &cwd);
+    wrong_type["tool_input"] = json!(7);
+    let inputs: [Vec<u8>; 8] = [
+        Vec::new(),
+        b"not JSON".to_vec(),
+        b"{".to_vec(),
+        b"null".to_vec(),
+        b"[]".to_vec(),
+        vec![0xff, 0xfe, 0x00],
+        br#"{"hook_event_name":"PreToolUse"}"#.to_vec(),
+        wrong_type.to_string().into_bytes(),
+    ];
+    for input in inputs {
+        let case = String::from_utf8_lossy(&input).into_owned();
+        let alone = hook_alone(&home, input.clone());
+        assert_blocks(&alone, &case);
+        assert!(
+            alone.stderr.starts_with("babylon hook: Babylon blocked"),
+            "{case}: {}",
+            alone.stderr
+        );
+        let named = hook(&home, input);
+        assert_eq!(
+            (alone.code, alone.stdout, alone.stderr),
+            (named.code, named.stdout, named.stderr),
+            "{case}"
+        );
     }
 
     // Without an install record: an enforcement event blocks with the same
@@ -741,7 +802,7 @@ fn hook_claude_answers_as_hook_alone_does() {
     let home = Home::new();
     let cwd = home.folder("anywhere");
     let h = home.path().display();
-    let out = hook_claude(&home, fixture(&home, "pre-tool-use-bash", &cwd));
+    let out = hook_alone(&home, fixture(&home, "pre-tool-use-bash", &cwd));
     assert_blocks(&out, "pre-tool-use-bash");
     assert_eq!(
         out.stderr,
@@ -752,7 +813,7 @@ fn hook_claude_answers_as_hook_alone_does() {
              {h}/.local/state/babylon/install.toml.\n"
         )
     );
-    let out = hook_claude(&home, fixture(&home, "session-start", &cwd));
+    let out = hook_alone(&home, fixture(&home, "session-start", &cwd));
     assert_eq!(
         support::assert_broken_notice(&out, support::BROKEN_UNINSTALL),
         format!(

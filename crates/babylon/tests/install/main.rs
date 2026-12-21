@@ -22,6 +22,7 @@ mod identity;
 mod job;
 mod job_failures;
 mod locked;
+mod named_command;
 mod project_settings;
 mod refusals;
 mod rollback;
@@ -40,10 +41,16 @@ use support::{Entry, Home, Outcome};
 /// are written by hand.
 const OWNER: &str = include_str!("../fixtures/settings/owner.json");
 const OWNER_INSTALLED: &str = include_str!("../fixtures/settings/owner.installed.json");
+/// The owner-shaped settings file as a release before ADR 0021 left it:
+/// the managed hook entries run the former command. Written by hand.
+const OWNER_FORMER: &str = include_str!("../fixtures/settings/owner.former.json");
 
 /// The managed command string, the same on every machine. Claude Code hands
 /// it to a shell, which reads the leading `~` as the home directory.
-const COMMAND: &str = "~/.local/bin/babylon hook";
+const COMMAND: &str = "~/.local/bin/babylon hook claude";
+/// The former managed command string, which named no provider: what
+/// Claude Code's managed hook entries held before ADR 0021.
+const FORMER_COMMAND: &str = "~/.local/bin/babylon hook";
 
 const SETTINGS: &str = ".claude/settings.json";
 const RECORD: &str = ".local/state/babylon/install.toml";

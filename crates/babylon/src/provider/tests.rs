@@ -11,7 +11,11 @@ use crate::health::{Context, RegistryState};
 use crate::testing::{Temp, executable, script};
 
 /// Claude Code settings that hold one managed hook entry and nothing else.
-const MANAGED_HOOK_ENTRY: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"~/.local/bin/babylon hook","timeout":5}]}]}}"#;
+const MANAGED_HOOK_ENTRY: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"~/.local/bin/babylon hook claude","timeout":5}]}]}}"#;
+
+/// The same entry as a release before ADR 0021 wrote it: the former
+/// managed command, which named no provider.
+const FORMER_HOOK_ENTRY: &str = r#"{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":"~/.local/bin/babylon hook","timeout":5}]}]}}"#;
 
 /// Claude Code settings that hold Babylon's statusline and nothing else.
 const MANAGED_STATUSLINE: &str = r#"{"statusLine":{"type":"command","command":"~/.local/bin/statusline claude","refreshInterval":60}}"#;
@@ -114,6 +118,84 @@ fn a_managed_hook_entry_or_the_statusline_alone_counts_as_registered() {
     assert_eq!(registered(home.path()), [(false, false), (true, false)]);
 }
 
+/// The former managed command is a second exact string Babylon owns in
+/// Claude Code's settings (ADR 0008, 0021): an entry holding it is found,
+/// reported and removed like one holding the managed command string. A
+/// command that only begins with either is not, and Codex's is not Claude
+/// Code's.
+#[test]
+fn claude_codes_former_command_is_babylons_and_a_command_that_begins_with_one_is_not() {
+    let home = Temp::new();
+    home.write(".claude/settings.json", FORMER_HOOK_ENTRY);
+    assert_eq!(registered(home.path()), [(true, true), (false, false)]);
+
+    let project = home.join("project");
+    let settings = home.write("project/.claude/settings.json", FORMER_HOOK_ENTRY);
+    let folders = [project];
+    let backup = home.join("backup.json");
+    for found in [
+        Provider::Claude.registered_elsewhere(home.path(), &folders),
+        Provider::Claude
+            .removable_elsewhere(home.path(), &folders)
+            .expect("the file can be edited"),
+    ] {
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].path, settings);
+        assert_eq!(found[0].events, ["PreToolUse"]);
+    }
+    assert!(
+        Provider::Claude
+            .other_forms(home.path(), &folders)
+            .is_empty()
+    );
+    assert_eq!(Provider::Claude.unregister_at(&settings, &backup), Ok(true));
+    assert_eq!(fs::read_to_string(&settings).expect("read"), "{}");
+    assert_eq!(
+        fs::read_to_string(&backup).expect("read the backup"),
+        FORMER_HOOK_ENTRY
+    );
+
+    for theirs in [
+        "~/.local/bin/babylon hook ",
+        "~/.local/bin/babylon hook claude ",
+        "~/.local/bin/babylon hook claude --verbose",
+        "~/.local/bin/babylon hook codex",
+        "~/.local/bin/babylon hook cl",
+    ] {
+        let text = FORMER_HOOK_ENTRY.replace("~/.local/bin/babylon hook", theirs);
+        home.write(".claude/settings.json", &text);
+        let settings = home.write("project/.claude/settings.json", &text);
+        assert_eq!(
+            registered(home.path()),
+            [(false, false), (false, false)],
+            "{theirs:?}"
+        );
+        assert!(
+            Provider::Claude
+                .registered_elsewhere(home.path(), &folders)
+                .is_empty(),
+            "{theirs:?}"
+        );
+        assert_eq!(
+            Provider::Claude
+                .removable_elsewhere(home.path(), &folders)
+                .map(|found| found.len()),
+            Ok(0),
+            "{theirs:?}"
+        );
+        assert_eq!(
+            Provider::Claude.unregister_at(&settings, &backup),
+            Ok(false),
+            "{theirs:?}"
+        );
+        // Each still runs Babylon's hook, so each is reported as another
+        // spelling: once in the user-level file, once in the project's.
+        let others = Provider::Claude.other_forms(home.path(), &folders);
+        assert_eq!(others.len(), 2, "{theirs:?}");
+        assert!(others.iter().all(|other| other.command == theirs));
+    }
+}
+
 /// Babylon registers nothing with Codex in a project. Its arms for
 /// project-level files must find nothing there and change nothing, even in
 /// a file that holds Claude Code's managed hook entry.
@@ -206,8 +288,8 @@ fn each_provider_has_its_recorded_payloads_a_hook_table_and_its_hook_arguments()
         let events: Vec<&str> = provider.hooks().iter().map(|hook| hook.event).collect();
         assert_eq!(events, ["PreToolUse", "SessionStart"]);
     }
-    // Claude Code's entries run `babylon hook` alone until #63.
-    assert_eq!(Provider::Claude.hook_arguments(), ["hook"]);
+    // Every provider is named: none is the default (ADR 0021).
+    assert_eq!(Provider::Claude.hook_arguments(), ["hook", "claude"]);
     assert_eq!(Provider::Codex.hook_arguments(), ["hook", "codex"]);
 }
 
