@@ -61,6 +61,19 @@ impl Provider {
             .find(|provider| provider.name() == name)
     }
 
+    /// The command strings that make a handler in the provider's file
+    /// Babylon's: the managed command and every former one (ADR 0008,
+    /// 0021). The tests read the table here to drive each string through
+    /// install and uninstall, so a rename added to it is covered with no
+    /// new test.
+    #[cfg(test)]
+    fn owned_commands(self) -> &'static hook_entries::Owned {
+        match self {
+            Provider::Claude => &claude::settings::ENTRIES.owned,
+            Provider::Codex => &codex::hooks_file::ENTRIES.owned,
+        }
+    }
+
     /// The provider's hook table: every hook Babylon registers with it.
     pub fn hooks(self) -> &'static [Hook] {
         match self {

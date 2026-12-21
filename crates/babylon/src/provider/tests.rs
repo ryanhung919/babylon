@@ -6,8 +6,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::Provider;
+use serde_json::{Value, json};
+
+use super::{Provider, hook_entries};
 use crate::health::{Context, RegistryState};
+use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 use crate::testing::{Temp, executable, script};
 
 /// Claude Code settings that hold one managed hook entry and nothing else.
@@ -405,4 +408,106 @@ fn a_provider_with_no_project_entries_has_no_by_hand_advice() {
         )
     );
     assert_eq!(Provider::Codex.by_hand_in_projects(), None);
+}
+
+/// What a provider's file holds before an upgrade: the first row of its
+/// hook table registered running `command`, as a release that wrote it
+/// would have, in a group after another program's handler; another
+/// program's group before it; and a member of the owner's.
+fn holding(provider: Provider, command: &str) -> Value {
+    let hook = &provider.hooks()[0];
+    let mut group = hook_entries::as_value(&hook_entries::wanted_group(hook, command));
+    group["hooks"]
+        .as_array_mut()
+        .expect("a group's handlers")
+        .insert(0, json!({"type": "command", "command": "theirs, beside"}));
+    json!({
+        "model": "kept",
+        "hooks": {hook.event: [
+            {"hooks": [{"type": "command", "command": "theirs, before"}]},
+            group
+        ]}
+    })
+}
+
+/// Every command in a parsed file, in the order written.
+fn commands(file: &Value) -> Vec<&str> {
+    hook_entries::handlers(file)
+        .into_iter()
+        .map(|found| found.command)
+        .collect()
+}
+
+/// A managed command string changes over two releases (ADR 0021): the
+/// renamed string stays in the provider's table of owned commands, and
+/// install rewrites it where it stands. Driven from that table, for every
+/// provider and every string in it, so the next rename is covered by the
+/// line that adds it there. Uninstall then leaves no handler holding any
+/// owned command, and every handler of another program's where it was.
+#[test]
+fn every_owned_command_is_adopted_in_place_by_install_and_removed_by_uninstall() {
+    for provider in Provider::ALL {
+        let owned = provider.owned_commands();
+        let event = provider.hooks()[0].event;
+        for command in owned.former.iter().chain([&owned.command]) {
+            let home = Temp::new();
+            let file = provider.hook_entries_file(home.path());
+            fs::create_dir_all(file.parent().expect("the file's folder")).expect("the folder");
+            fs::write(&file, holding(provider, command).to_string()).expect("write the file");
+            // Install makes Babylon's state folder before it registers.
+            fs::create_dir_all(home.join(".local/state/babylon")).expect("the state folder");
+            let saved = SavedOriginal::at(home.join("saved-statusline"));
+            let slot = StatuslineSlot {
+                replace: false,
+                saved: &saved,
+            };
+            let read = || -> Value {
+                serde_json::from_str(&fs::read_to_string(&file).expect("read the file"))
+                    .expect("JSON")
+            };
+
+            provider
+                .register(home.path(), &home.join("backup"), &slot)
+                .unwrap_or_else(|error| panic!("{provider:?} {command:?}: {error}"));
+
+            let installed = read();
+            let groups = &installed["hooks"][event];
+            assert_eq!(
+                (
+                    groups[0]["hooks"][0]["command"].as_str(),
+                    groups[1]["hooks"][0]["command"].as_str(),
+                    groups[1]["hooks"][1]["command"].as_str(),
+                    installed["model"].as_str(),
+                ),
+                (
+                    Some("theirs, before"),
+                    Some("theirs, beside"),
+                    Some(owned.command),
+                    Some("kept"),
+                ),
+                "{provider:?} {command:?}: {installed:#}"
+            );
+            let all = commands(&installed);
+            assert!(
+                !all.iter().any(|found| owned.former.contains(found)),
+                "{provider:?} {command:?}: a former command is left: {all:?}"
+            );
+            let managed = hook_entries::handlers(&installed)
+                .into_iter()
+                .filter(|found| found.event == event && found.command == owned.command)
+                .count();
+            assert_eq!(managed, 1, "{provider:?} {command:?}: {all:?}");
+
+            provider
+                .unregister(home.path(), &home.join("backup"), &saved)
+                .unwrap_or_else(|error| panic!("{provider:?} {command:?}: {error}"));
+
+            let left = read();
+            assert_eq!(
+                commands(&left),
+                ["theirs, before", "theirs, beside"],
+                "{provider:?} {command:?}: {left:#}"
+            );
+        }
+    }
 }
