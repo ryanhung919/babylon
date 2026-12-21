@@ -9,7 +9,7 @@
 //! through `current`, so it never changes itself. Seen on Codex 0.179.0.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::Deserialize;
@@ -17,8 +17,11 @@ use serde::Deserialize;
 use super::super::version;
 use super::folder;
 
-/// The symlink to the release in use, inside Codex's folder.
-const CURRENT: &str = "packages/standalone/current";
+/// The installer's folder, inside Codex's folder.
+const STANDALONE: &str = "packages/standalone";
+
+/// The symlink to the release in use, inside [`STANDALONE`].
+const CURRENT: &str = "current";
 
 /// The file in a release folder that names its version.
 const PACKAGE: &str = "codex-package.json";
@@ -32,6 +35,12 @@ pub fn of(codex: &Path) -> Result<String, String> {
     version::printed(codex, |text| text.split_whitespace().last())
 }
 
+/// The folder that holds the installer's `current` symlink, which an
+/// update replaces.
+pub fn updated_in(home: &Path) -> PathBuf {
+    folder(home).join(STANDALONE)
+}
+
 #[derive(Deserialize)]
 struct Package {
     version: String,
@@ -43,7 +52,7 @@ struct Package {
 /// can tell. One `lstat` and one small file read, so a hook may call it.
 pub fn linked(home: &Path) -> Option<(String, SystemTime)> {
     use std::io::Read;
-    let current = folder(home).join(CURRENT);
+    let current = updated_in(home).join(CURRENT);
     let metadata = fs::symlink_metadata(&current).ok()?;
     if !metadata.file_type().is_symlink() {
         return None;

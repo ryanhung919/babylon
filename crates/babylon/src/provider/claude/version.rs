@@ -2,13 +2,20 @@
 //! `~/.local/bin` names it, or as `claude --version` says.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::super::version;
 
 /// Where the Claude Code launcher stands, as its installer puts it.
 const LINK: &str = ".local/bin/claude";
+
+/// The folder that holds the launcher symlink, which an update replaces.
+pub fn updated_in(home: &Path) -> PathBuf {
+    let link = home.join(LINK);
+    link.parent()
+        .map_or_else(|| home.to_path_buf(), Path::to_path_buf)
+}
 
 /// The version `claude --version` prints, the first word of its output:
 /// `2.1.353 (Claude Code)`.

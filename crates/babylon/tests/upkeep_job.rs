@@ -212,6 +212,17 @@ fn a_changed_job_file_fails_at_session_start_and_in_doctor() {
     assert_session_start_names(&home, &problem);
     assert_doctor_fails(&home, &checkout, &problem);
 
+    // Written before upkeep watched for a Codex update: `just install`
+    // writes it again.
+    let codex = format!(
+        "\t\t<string>{}</string>\n",
+        home.join(".codex/packages/standalone").display()
+    );
+    assert!(written.contains(&codex));
+    home.write(&job_file(&home), &written.replace(&codex, ""));
+    assert_session_start_names(&home, &problem);
+    assert_doctor_fails(&home, &checkout, &problem);
+
     // Written for another checkout.
     home.write(
         &job_file(&home),

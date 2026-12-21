@@ -151,6 +151,18 @@ impl Provider {
         }
     }
 
+    /// The folder whose entries change when the provider updates: its
+    /// installer replaces, in this folder, the symlink
+    /// [`Provider::linked_version`] reads. The upkeep job watches it, so
+    /// that an update starts upkeep. A folder, not the symlink: a watch on
+    /// a symlink would follow it to the release it named before the update.
+    pub fn updated_in(self, home: &Path) -> PathBuf {
+        match self {
+            Provider::Claude => claude::version::updated_in(home),
+            Provider::Codex => codex::version::updated_in(home),
+        }
+    }
+
     /// Who answers the provider's sessions, in a message that says they
     /// got no answer.
     pub fn service(self) -> &'static str {
