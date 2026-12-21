@@ -180,10 +180,62 @@ pub(super) fn session_started(envelope: &Envelope) -> Result<EventKind, String> 
     Ok(EventKind::SessionStarted { source })
 }
 
+/// How a hook ends, decided whole before anything is written.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Response<'a> {
+    /// Exit status 0 with nothing written: no objection.
+    Silent,
+    /// Exit status 0 with this complete response on standard output.
+    Write(Vec<u8>),
+    /// Exit status 2 with this reason on standard error: the operation is
+    /// blocked.
+    Block(&'a str),
+}
+
+/// The response to `decision` on an event of class `event`, read by
+/// `reading`. `context` writes text the model sees, in the adapter's
+/// format; everything else is the same for every provider.
+///
+/// A refusal blocks through exit status 2 with its reason on standard
+/// error, never through JSON on standard output: both providers block on
+/// it (`docs/hooks.md`), and Claude Code lets a call run when its JSON
+/// output fails to parse.
+///
+/// An error, with nothing written, when the adapter's `capabilities` say
+/// the event cannot carry `decision`.
+pub(super) fn response<'a>(
+    capabilities: &Capabilities,
+    decision: &'a Decision,
+    event: EventClass,
+    reading: &Reading,
+    context: fn(&str, &Reading) -> Vec<u8>,
+) -> Result<Response<'a>, String> {
+    check_carried(capabilities, event, decision)?;
+    Ok(match decision {
+        // Exit status 0 with nothing on standard output is "no objection".
+        // It is not an approval: the call still goes through the
+        // provider's own permission prompts.
+        Decision::Allow => Response::Silent,
+        Decision::AllowWithContext(text) | Decision::Notice(text) => {
+            Response::Write(context(text, reading))
+        }
+        Decision::Refuse(reason) => Response::Block(reason),
+    })
+}
+
+/// Ends the hook of kind `kind` with `response`.
+pub(super) fn end(response: Response, kind: HookKind) -> ExitCode {
+    match response {
+        Response::Silent => silent(),
+        Response::Write(bytes) => write_answer(&bytes, kind),
+        Response::Block(reason) => block(reason),
+    }
+}
+
 /// Refuses `decision` on an event of class `event` when the adapter's
 /// `capabilities` say that event cannot carry it. The core never asks for
 /// one; if it did, the hook fails as any hook failure does (ADR 0022).
-pub(super) fn check_carried(
+fn check_carried(
     capabilities: &Capabilities,
     event: EventClass,
     decision: &Decision,

@@ -3,8 +3,8 @@
 //!
 //! It holds the hook table and the reading table, turns the tools named
 //! in the JSON payload Codex writes to a hook's standard input into
-//! Babylon's own [`Tool`], and writes Babylon's [`Decision`] as Codex reads
-//! it from the hook's standard output. Reading the payload's envelope, the
+//! Babylon's own [`Tool`], and writes text for the model as Codex reads it
+//! from the hook's standard output. Reading the payload's envelope, the
 //! exit statuses and writing the response are the mechanics every provider
 //! shares ([`protocol`]). The payloads it was checked against are recorded
 //! in `tests/fixtures/codex/`, and what Codex does with a hook's answer is
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::super::protocol::{
-    self, Envelope, Hook, Parsed, Reading, check_carried, field, mcp_or_other, session_started,
+    self, Envelope, Hook, Parsed, Reading, Response, field, mcp_or_other, session_started,
     tool_input,
 };
 use super::declaration::CAPABILITIES;
@@ -82,78 +82,56 @@ pub fn answer(
     reading: &Reading,
 ) -> Result<ExitCode, String> {
     let response = response(decision, event, reading)?;
-    Ok(protocol::write_answer(&response, reading.kind))
+    Ok(protocol::end(response, reading.kind))
 }
 
-/// The complete response to `reading`'s event for `decision`, ready to
-/// write to standard output in one go.
-fn response(decision: &Decision, event: EventClass, reading: &Reading) -> Result<Vec<u8>, String> {
-    check_carried(&CAPABILITIES, event, decision)?;
-    let output = match decision {
-        // Exit status 0 with nothing on standard output is Codex's "no
-        // objection", as it is Claude Code's.
-        Decision::Allow => return Ok(Vec::new()),
-        // Text the model sees as a developer message: on a tool call,
-        // before the call's output (facts B2).
-        Decision::AllowWithContext(text) | Decision::Notice(text) => SpecificOutput {
-            additional_context: Some(text),
-            ..SpecificOutput::of(reading)
-        },
-        // A denial with its reason, which the model reads as the call's
-        // output (facts B2). Without a reason Codex reads it as a failure.
-        Decision::Refuse(reason) => SpecificOutput {
-            permission_decision: Some("deny"),
-            permission_decision_reason: Some(reason),
-            ..SpecificOutput::of(reading)
-        },
+/// How the hook ends on `reading`'s event for `decision`: the mechanics
+/// every provider shares, with Codex's format for text the model sees.
+fn response<'a>(
+    decision: &'a Decision,
+    event: EventClass,
+    reading: &Reading,
+) -> Result<Response<'a>, String> {
+    protocol::response(&CAPABILITIES, decision, event, reading, context)
+}
+
+/// The complete response that gives the model `text` on `reading`'s
+/// event, ready to write to standard output in one go: a developer
+/// message, on a tool call before the call's output (facts B2).
+fn context(text: &str, reading: &Reading) -> Vec<u8> {
+    let output = SpecificOutput {
+        hook_event_name: reading.event,
+        additional_context: text,
     };
     // Codex reads a hook's JSON strictly: a key it does not know makes the
-    // answer a failure. So the response carries only the keys the decision
-    // needs, as one line of compact JSON. Writing these plain structs into
-    // memory cannot fail.
-    let Ok(mut bytes) = serde_json::to_vec(&Response {
+    // answer a failure. So the response carries only these keys, as one
+    // line of compact JSON. Writing these plain structs into memory cannot
+    // fail.
+    let Ok(mut bytes) = serde_json::to_vec(&Output {
         hook_specific_output: output,
     }) else {
-        return Ok(Vec::new());
+        return Vec::new();
     };
     bytes.push(b'\n');
-    Ok(bytes)
+    bytes
 }
 
 /// A response as Codex reads it from a hook's standard output. Fields are
 /// written in this order.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Response<'a> {
+struct Output<'a> {
     hook_specific_output: SpecificOutput<'a>,
 }
 
 /// The part of a response only one event reads, named by `hookEventName`.
-/// A key with no value is left out.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SpecificOutput<'a> {
     /// The row's event name, never written out here.
     hook_event_name: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    permission_decision: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    permission_decision_reason: Option<&'a str>,
     /// Text the model sees, as a developer message.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    additional_context: Option<&'a str>,
-}
-
-impl SpecificOutput<'_> {
-    /// An output for `reading`'s event that says nothing yet.
-    fn of(reading: &Reading) -> Self {
-        SpecificOutput {
-            hook_event_name: reading.event,
-            permission_decision: None,
-            permission_decision_reason: None,
-            additional_context: None,
-        }
-    }
+    additional_context: &'a str,
 }
 
 /// Reads a `PreToolUse` payload: which tool is about to run, and on what.
@@ -299,7 +277,10 @@ mod tests {
     /// `decision`'s response on an event of `class`, read by the row of
     /// `event`, as text.
     fn written(decision: &Decision, class: EventClass, event: &str) -> Result<String, String> {
-        response(decision, class, row(event)).map(|bytes| String::from_utf8(bytes).expect("UTF-8"))
+        match response(decision, class, row(event))? {
+            Response::Write(bytes) => Ok(String::from_utf8(bytes).expect("UTF-8")),
+            other => panic!("{decision:?} on {event} is not written: {other:?}"),
+        }
     }
 
     /// The exact bytes a session start's notice is written as, by hand:
@@ -318,11 +299,11 @@ mod tests {
         );
     }
 
-    /// Context on a tool call is `additionalContext` alone; a refusal is a
-    /// denial with its reason (facts B2). Each written out by hand, with
-    /// no key Codex does not read.
+    /// Context on a tool call is `additionalContext` alone (facts B2),
+    /// written out by hand, with no key Codex does not read. A refusal
+    /// blocks through exit status 2 with its reason on standard error.
     #[test]
-    fn context_and_a_refusal_on_a_tool_call_are_written_as_codex_reads_them() {
+    fn context_on_a_tool_call_is_written_as_codex_reads_it_and_a_refusal_blocks() {
         assert_eq!(
             written(
                 &Decision::AllowWithContext("chain \"a\"".to_string()),
@@ -333,16 +314,10 @@ mod tests {
                 \"additionalContext\":\"chain \\\"a\\\"\"}}\n"
                 .to_string())
         );
+        let refusal = Decision::Refuse("read the chain\nfirst".to_string());
         assert_eq!(
-            written(
-                &Decision::Refuse("read the chain\nfirst".to_string()),
-                EventClass::ToolUse,
-                "PreToolUse"
-            ),
-            Ok("{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\
-                \"permissionDecision\":\"deny\",\
-                \"permissionDecisionReason\":\"read the chain\\nfirst\"}}\n"
-                .to_string())
+            response(&refusal, EventClass::ToolUse, row("PreToolUse")),
+            Ok(Response::Block("read the chain\nfirst"))
         );
     }
 
@@ -352,7 +327,10 @@ mod tests {
             (EventClass::ToolUse, "PreToolUse"),
             (EventClass::SessionStarted, "SessionStart"),
         ] {
-            assert_eq!(written(&Decision::Allow, class, event), Ok(String::new()));
+            assert_eq!(
+                response(&Decision::Allow, class, row(event)),
+                Ok(Response::Silent)
+            );
         }
     }
 
