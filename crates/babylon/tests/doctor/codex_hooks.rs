@@ -721,3 +721,59 @@ fn no_shape_of_hooks_file_or_configuration_crashes_the_check() {
         "ok    codex-hooks"
     );
 }
+
+#[test]
+fn a_hooks_file_with_a_top_level_key_codex_does_not_know_fails_since_codex_drops_the_file() {
+    let (home, _) = healthy();
+    approved_codex_hooks(&home);
+    let file = home.join(HOOKS);
+    let entries = MANAGED.trim().strip_prefix('{').expect("an object");
+
+    // The two keys Codex knows.
+    home.write(HOOKS, &format!("{{\"description\": \"mine\",{entries}"));
+    assert_passes(&home);
+    assert_both_session_starts_silent(&home);
+
+    // One it does not: the entries are there and approved, and none runs.
+    home.write(HOOKS, &format!("{{\"version\": 1,{entries}"));
+    assert_eq!(
+        section(&doctor(&home, &[]), "codex-hooks"),
+        failure(&[(
+            &format!(
+                "{} has the top-level key `version`, and Codex drops a hooks file with any \
+                 top-level key but `description` and `hooks`, so it runs no hook entry in it",
+                file.display()
+            ),
+            &format!("only the owner can act: take it out of {}", file.display())
+        )])
+    );
+    // Session start says so too, in either provider's session.
+    for notice in [notice(&home), codex_notice(&home)] {
+        assert!(
+            notice.starts_with("Babylon is unhealthy (codex-hooks): ")
+                && notice.contains("has the top-level key `version`"),
+            "{notice}"
+        );
+    }
+
+    // Several, one of them with a line break in its name.
+    home.write(
+        HOOKS,
+        &format!("{{\"$schema\": \"x\", \"a\\nb\": null, \"description\": \"\",{entries}"),
+    );
+    assert_eq!(
+        section(&doctor(&home, &[]), "codex-hooks"),
+        failure(&[(
+            &format!(
+                "{} has the top-level keys `$schema` and `a b`, and Codex drops a hooks file \
+                 with any top-level key but `description` and `hooks`, so it runs no hook \
+                 entry in it",
+                file.display()
+            ),
+            &format!(
+                "only the owner can act: take them out of {}",
+                file.display()
+            )
+        )])
+    );
+}

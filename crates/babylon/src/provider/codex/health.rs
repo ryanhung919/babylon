@@ -43,10 +43,9 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
             let file = file.unwrap_or(Value::Null);
             let findings = hook_entries::findings_in(&file, &ENTRIES, &context.home);
             let sound = sound_entries(&file, &findings);
-            (
-                hook_entries::problems(&ENTRIES, &path, findings, context),
-                sound,
-            )
+            let mut problems = hook_entries::problems(&ENTRIES, &path, findings, context);
+            problems.extend(dropped_by_codex(&file, &path));
+            (problems, sound)
         }
         Err(text) => (
             vec![problem(
@@ -61,6 +60,43 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
         return asked::problems(context);
     }
     problems
+}
+
+/// The top-level keys Codex knows in a hooks file.
+const KNOWN_KEYS: [&str; 2] = ["description", "hooks"];
+
+/// The problem with a hooks file that has a top-level key Codex does not
+/// know: Codex then drops the whole file, and runs no entry in it
+/// (`docs/hooks.md`, "Where hooks are read"). A key is the owner's text,
+/// so it is shown on one line.
+fn dropped_by_codex(file: &Value, path: &Path) -> Option<Problem> {
+    let unknown: Vec<String> = file
+        .as_object()?
+        .keys()
+        .filter(|key| !KNOWN_KEYS.contains(&key.as_str()))
+        .map(|key| key.replace(char::is_control, " "))
+        .collect();
+    if unknown.is_empty() {
+        return None;
+    }
+    let keys: Vec<&str> = unknown.iter().map(String::as_str).collect();
+    let (key, it) = if keys.len() == 1 {
+        ("key", "it")
+    } else {
+        ("keys", "them")
+    };
+    Some(problem(
+        format!(
+            "{} has the top-level {key} {}, and Codex drops a hooks file with any top-level \
+             key but `description` and `hooks`, so it runs no hook entry in it",
+            path.display(),
+            listed(&keys)
+        ),
+        format!(
+            "only the owner can act: take {it} out of {}",
+            path.display()
+        ),
+    ))
 }
 
 /// A managed hook entry that is as install writes it, and where it stands
