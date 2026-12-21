@@ -237,8 +237,8 @@ fn uninstall_with_an_unreadable_install_record_still_searches_and_says_what_it_c
     );
     let end = format!(
         "), so only {} was searched for settings files that hold a managed hook entry; if a \
-         project's .claude/settings.json or .claude/settings.local.json runs `{COMMAND}`, \
-         remove that entry by hand\n",
+         project's .claude/settings.json or .claude/settings.local.json runs `{COMMAND}` \
+         or `{COMMAND} claude`, remove that entry by hand\n",
         machine.checkout.display()
     );
     assert!(
@@ -325,8 +325,8 @@ fn uninstall_finds_the_projects_through_the_releases_record_or_the_snapshot() {
             "babylon: warning: Babylon's checkout could not be found (there is no usable \
              install record at {record}, and no release holds a copy of one), so no project's \
              settings file was searched for a managed hook entry; if a project's \
-             .claude/settings.json or .claude/settings.local.json runs `{COMMAND}`, remove that \
-             entry by hand\n",
+             .claude/settings.json or .claude/settings.local.json runs `{COMMAND}` or \
+             `{COMMAND} claude`, remove that entry by hand\n",
             record = home.join(RECORD).display(),
         )
     );

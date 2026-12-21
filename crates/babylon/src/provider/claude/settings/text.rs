@@ -4,7 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::{STEP_LIMIT, check};
+use super::{Owned, STEP_LIMIT, check};
 use crate::hook::HookKind;
 use crate::json_edit::{self, Lookup, Span};
 use crate::provider::Hook;
@@ -68,12 +68,6 @@ pub(super) fn as_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
-/// Whether a handler is a managed hook entry's: an object whose `command`
-/// is exactly the managed command string.
-pub(super) fn is_managed(handler: &Value, command: &str) -> bool {
-    handler.get("command").and_then(Value::as_str) == Some(command)
-}
-
 /// One group of an event, as found in the text.
 struct GroupView {
     /// The group as a value.
@@ -82,7 +76,8 @@ struct GroupView {
     hooks: Span,
     /// Every item of that array.
     handlers: Vec<Span>,
-    /// The positions in `handlers` of managed handlers.
+    /// The positions in `handlers` of Babylon's handlers, whichever of
+    /// its command strings each runs.
     managed: Vec<usize>,
 }
 
@@ -132,7 +127,7 @@ struct Place {
 pub(super) const LOST: &str = "Babylon could not follow its structure";
 
 impl<'a> Document<'a> {
-    fn read(text: &'a str, command: &str) -> Result<Document<'a>, String> {
+    fn read(text: &'a str, owned: &Owned) -> Result<Document<'a>, String> {
         let root = json_edit::root(text).ok_or(LOST)?;
         if json_edit::kind(text, &root) != Some(b'{') {
             return Err("it does not hold a JSON object".to_string());
@@ -147,7 +142,7 @@ impl<'a> Document<'a> {
                 if json_edit::kind(text, &object) != Some(b'{') {
                     return Err("its `hooks` is not an object".to_string());
                 }
-                Some(HooksView::read(text, index, object, command)?)
+                Some(HooksView::read(text, index, object, owned)?)
             }
         };
         Ok(Document {
@@ -208,7 +203,7 @@ impl<'a> Document<'a> {
 }
 
 impl HooksView {
-    fn read(text: &str, member: usize, object: Span, command: &str) -> Result<HooksView, String> {
+    fn read(text: &str, member: usize, object: Span, owned: &Owned) -> Result<HooksView, String> {
         let members = json_edit::members(text, &object).ok_or(LOST)?;
         let mut events = Vec::new();
         for (index, event) in members.iter().enumerate() {
@@ -230,7 +225,7 @@ impl HooksView {
                 view.items = json_edit::items(text, &event.value).ok_or(LOST)?;
                 view.array = Some(event.value.clone());
                 for item in &view.items {
-                    view.groups.push(GroupView::read(text, item, command)?);
+                    view.groups.push(GroupView::read(text, item, owned)?);
                 }
             }
             events.push(view);
@@ -246,7 +241,7 @@ impl HooksView {
 
 impl GroupView {
     /// `None` for an item that is not an object with a `hooks` array.
-    fn read(text: &str, item: &Span, command: &str) -> Result<Option<GroupView>, String> {
+    fn read(text: &str, item: &Span, owned: &Owned) -> Result<Option<GroupView>, String> {
         if json_edit::kind(text, item) != Some(b'{') {
             return Ok(None);
         }
@@ -263,7 +258,7 @@ impl GroupView {
                 .get(handler.clone())
                 .and_then(|text| serde_json::from_str(text).ok())
                 .ok_or(LOST)?;
-            if is_managed(&value, command) {
+            if owned.owns_handler(&value) {
                 managed.push(index);
             }
         }
@@ -288,16 +283,20 @@ pub(super) struct Plan {
 }
 
 /// Plans the text in which every row of the hook table has exactly one
-/// managed hook entry, as the table says, and no other managed hook entry
-/// exists.
-pub(super) fn plan_register(original: &str, command: &str) -> Result<Plan, String> {
+/// managed hook entry, as the table says, and no other handler of
+/// Babylon's exists.
+///
+/// A handler that runs another of the owned strings is Babylon's, and not
+/// as the table says: it is rewritten where it stands, like one with
+/// another timeout.
+pub(super) fn plan_register(original: &str, owned: &Owned) -> Result<Plan, String> {
     let mut text = original.to_string();
     let unit = json_edit::indent_unit(&text);
     let mut duplicates = 0;
     for _ in 0..STEP_LIMIT {
-        let document = Document::read(&text, command)?;
-        let Some(next) = register_step(&document, command, &unit, &mut duplicates)? else {
-            check(original, &text, command, true)?;
+        let document = Document::read(&text, owned)?;
+        let Some(next) = register_step(&document, owned.command, &unit, &mut duplicates)? else {
+            check(original, &text, owned, true)?;
             return Ok(Plan { text, duplicates });
         };
         text = next.ok_or(LOST)?;
@@ -400,13 +399,14 @@ fn register_step(
     Ok(None)
 }
 
-/// Plans the text with every managed hook entry taken out.
-pub(super) fn plan_unregister(original: &str, command: &str) -> Result<Plan, String> {
+/// Plans the text with every handler of Babylon's taken out, whichever of
+/// its command strings it runs.
+pub(super) fn plan_unregister(original: &str, owned: &Owned) -> Result<Plan, String> {
     let mut text = original.to_string();
     for _ in 0..STEP_LIMIT {
-        let document = Document::read(&text, command)?;
+        let document = Document::read(&text, owned)?;
         let Some(place) = document.places().first().copied() else {
-            check(original, &text, command, false)?;
+            check(original, &text, owned, false)?;
             return Ok(Plan {
                 text,
                 duplicates: 0,
