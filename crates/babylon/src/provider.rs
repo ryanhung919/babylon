@@ -132,13 +132,12 @@ impl Provider {
         }
     }
 
-    /// Which instruction files the provider loads by itself, as its
-    /// defaults, for the resolver core (ADR 0022).
-    #[cfg_attr(not(test), expect(dead_code, reason = "discovery (#25, #26) reads it"))]
-    pub fn dialect(self) -> &'static Dialect {
+    /// Which instruction files the provider loads by itself, for the
+    /// resolver core (ADR 0022), as its configuration in `home` sets them.
+    pub fn dialect(self, home: &Path) -> Dialect {
         match self {
-            Provider::Claude => &claude::DIALECT,
-            Provider::Codex => &codex::DIALECT,
+            Provider::Claude => claude::dialect(claude::settings::project_instructions(home)),
+            Provider::Codex => codex::dialect(),
         }
     }
 

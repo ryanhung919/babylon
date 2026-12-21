@@ -36,6 +36,11 @@ jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-sys
 # as the terminal shows it. No dependencies of its own; the East Asian
 # context's wider measure (`cjk`) is left out.
 unicode-width = { version = "0.2.3", default-features = false }
+# XXH3-128, the content hash of an instruction version (the resolver's
+# discovery engine): fast on the hook path (ADR 0017), wide enough that two
+# versions never share a hash by chance, and no dependencies of its own.
+# Only the `xxh3` algorithm is built.
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
 
 # Lints every crate inherits through `[lints] workspace = true`.
 [workspace.lints.rust]

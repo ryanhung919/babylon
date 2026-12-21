@@ -32,7 +32,7 @@ mod trust;
 pub mod version;
 
 use config::{SERVER, Wanted};
-pub use declaration::{CAPABILITIES, DIALECT};
+pub use declaration::{CAPABILITIES, dialect};
 pub use fixtures::RECORDED;
 pub use hooks::{HOOK_ARGUMENTS, HOOKS, NAMESPACE, answer, parse};
 

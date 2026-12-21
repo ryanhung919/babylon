@@ -78,40 +78,44 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     ],
 };
 
-pub const DIALECT: Dialect = Dialect {
-    // Facts A1: in each directory, the first present of `AGENTS.override.md`,
-    // `AGENTS.md` and `project_doc_fallback_filenames`, which defaults to
-    // none. Reading the fallbacks from the configuration is #26.
-    candidates: &[Group {
-        names: &["AGENTS.override.md", "AGENTS.md"],
-        take: Take::FirstPresent,
-        when: When::Always,
-    }],
-    // Facts A2: the nearest `project_root_markers` entry, `.git` by
-    // default, a file or a folder; the working directory alone when none.
-    root: Root::NearestMarker(&[".git"]),
-    // Facts A5: no imports and no rules.
-    imports: None,
-    rules: None,
-    // Facts A8: an untrusted project has no chain. Facts A4:
-    // `project_doc_max_bytes = 0` turns project instructions off.
-    exclusions: &[Exclusion::UntrustedProject, Exclusion::ZeroBudget],
-    // Facts A4: 32 KiB shared by the chain, consumed root first, so the
-    // deepest files are cut or skipped first.
-    budget: Some(Budget {
-        bytes: 32 * 1024,
-        over: OverBudget::CutDeepestFirst,
-    }),
-    native_held: NativeHeld {
-        // Facts A6: the chain for the session's working directory, held
-        // whole where the budget allows.
-        at_start: Held::CwdChain,
-        // Facts B7, "Summary for the contract", After compaction: Codex
-        // re-sends the chain it cached when the epoch began.
-        after_compaction: Held::EpochStart,
-        // Facts B9 and ADR 0022: a subagent and a clear are credited
-        // nothing until a fixture proves otherwise.
-        subagent: Held::Nothing,
-        after_clear: Held::Nothing,
-    },
-};
+/// Codex's dialect, as its defaults: reading its configuration into it is
+/// #26.
+pub fn dialect() -> Dialect {
+    Dialect {
+        // Facts A1: in each directory, the first present of `AGENTS.override.md`,
+        // `AGENTS.md` and `project_doc_fallback_filenames`, which defaults to
+        // none. Reading the fallbacks from the configuration is #26.
+        candidates: &[Group {
+            names: &["AGENTS.override.md", "AGENTS.md"],
+            take: Take::FirstPresent,
+            when: When::Always,
+        }],
+        // Facts A2: the nearest `project_root_markers` entry, `.git` by
+        // default, a file or a folder; the working directory alone when none.
+        root: Root::NearestMarker(&[".git"]),
+        // Facts A5: no imports and no rules.
+        imports: None,
+        rules: None,
+        // Facts A8: an untrusted project has no chain. Facts A4:
+        // `project_doc_max_bytes = 0` turns project instructions off.
+        exclusions: &[Exclusion::UntrustedProject, Exclusion::ZeroBudget],
+        // Facts A4: 32 KiB shared by the chain, consumed root first, so the
+        // deepest files are cut or skipped first.
+        budget: Some(Budget {
+            bytes: 32 * 1024,
+            over: OverBudget::CutDeepestFirst,
+        }),
+        native_held: NativeHeld {
+            // Facts A6: the chain for the session's working directory, held
+            // whole where the budget allows.
+            at_start: Held::CwdChain,
+            // Facts B7, "Summary for the contract", After compaction: Codex
+            // re-sends the chain it cached when the epoch began.
+            after_compaction: Held::EpochStart,
+            // Facts B9 and ADR 0022: a subagent and a clear are credited
+            // nothing until a fixture proves otherwise.
+            subagent: Held::Nothing,
+            after_clear: Held::Nothing,
+        },
+    }
+}

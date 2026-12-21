@@ -32,7 +32,9 @@ pub mod health;
 pub mod settings;
 pub mod version;
 
-pub use declaration::{CAPABILITIES, DIALECT};
+#[cfg(test)]
+pub use declaration::InstructionFiles;
+pub use declaration::{CAPABILITIES, dialect};
 pub use fixtures::RECORDED;
 
 /// The provider's name: on the command line, and as the namespace of its

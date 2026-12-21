@@ -248,8 +248,10 @@ core="${source_root}/resolver"
 
 # The provider modules: the folders under provider/ named for a variant of
 # `Provider`, in snake case, joined for a regular expression: claude|codex.
+# A variant with no such folder fails the check: its module would go
+# unchecked, so the core could name it and pass.
 provider_modules="$(
-    awk -v names="${names}" -v variants="${variants}" '
+    awk -v names="${names}" -v variants="${variants}" -v boundary="${boundary}" '
         BEGIN {
             count = split(names, folder, "|")
             for (f = 1; f <= count; f++) is_folder[folder[f]] = 1
@@ -261,11 +263,17 @@ provider_modules="$(
                     if (c ~ /[A-Z]/ && i > 1) snake = snake "_"
                     snake = snake tolower(c)
                 }
-                if (snake in is_folder) printf "%s%s", (found++ ? "|" : ""), snake
+                if (snake in is_folder) {
+                    printf "%s%s", (found++ ? "|" : ""), snake
+                } else {
+                    printf "error: `Provider::%s` has no module folder %s/%s/, so the resolver core cannot be checked for its name; name the folder for the variant in snake case\n", variant[v], boundary, snake > "/dev/stderr"
+                    missing = 1
+                }
             }
+            exit missing
         }
     '
-)"
+)" || exit 1
 if [[ -z "${provider_modules}" ]]; then
     echo "error: no folder under ${boundary}/ is named for a variant of \`Provider\`, so the resolver core cannot be checked for a provider's name" >&2
     exit 1
