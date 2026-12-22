@@ -18,22 +18,24 @@
 //! events, such as a finished response, the provider acts on a block too,
 //! so once the event is known such a hook never blocks (`docs/hooks.md`).
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
 use crate::project_index;
-use crate::projects::{Resolution, Resolver, Roots, SnapshotUse, Source};
+use crate::projects::{Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
-use crate::resolver::{
-    self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Kept, Place, ProjectChain,
-    Record, Store, Tool, ToolClass, VersionId,
-};
+use crate::resolver::{Decision, DecisionClass, Event, EventKind, Record, Tool};
+
+mod agent_state;
+mod call_paths;
+
+use agent_state::AgentState;
+use call_paths::CallPaths;
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,16 +67,6 @@ pub fn main(args: &[OsString]) -> ExitCode {
 /// provider discards the answer of a hook that runs past its timeout of 5
 /// seconds, and one that ends close to that may have lost its answer.
 const RECORD_WITHIN: Duration = Duration::from_secs(4);
-
-/// How long the words of one call are looked up on disk. A word takes 2 to
-/// 60 microseconds, so this is some thousands of them; below a folder that
-/// macOS mounts on demand (`/home`) one lookup takes 18 ms.
-const WORDS_WITHIN: Duration = Duration::from_millis(200);
-
-/// How long the chains of what a call touches are worked out, at about 3 ms
-/// for each folder. With [`WORDS_WITHIN`] it stays far from
-/// [`RECORD_WITHIN`]. A file write is not bounded: 1,000 folders take 0.2 s.
-const CHAINS_WITHIN: Duration = Duration::from_secs(1);
 
 /// How a hook ends, and what to record once all of it is written.
 struct Ended {
@@ -138,12 +130,11 @@ fn run(args: &[OsString]) -> Ended {
     // epoch begins: what the last one held is not held in it.
     let started = agent_state
         .as_ref()
-        .filter(|state| state.begins_epoch(&event))
-        .map(|state| state.store.start_epoch(&state.agent));
+        .and_then(|state| state.start_epoch(&event));
     // Any hook run is activity of its session, wherever it is and whatever
     // comes of it.
     if let Some(agent_state) = &agent_state {
-        agent_state.store.seen(&agent_state.agent);
+        agent_state.seen();
     }
     let (epoch, mut unrecorded) = match started {
         Some(Ok(epoch)) => (Some(epoch), None),
@@ -223,7 +214,7 @@ fn only_recorded(event: &Event, agent_state: Option<&AgentState>) -> bool {
     match event.kind {
         EventKind::SessionEnded => {
             if let Some(agent_state) = agent_state {
-                let _ = agent_state.store.end_session(&agent_state.agent);
+                agent_state.end_session();
             }
         }
         EventKind::ResponseBoundary | EventKind::ResponseFinished => {
@@ -301,288 +292,6 @@ fn with_index(
     match project_index::after(notice, &resolver.projects(), capabilities.context_limit) {
         Some(text) => Decision::Notice(text),
         None => decision,
-    }
-}
-
-/// Where the state of an event's agent is kept.
-///
-/// A state that is missing, or of an epoch before the one its agent
-/// is in, holds nothing, so all a problem with writing one can cost is an
-/// instruction delivered again. An epoch start that cannot be marked could
-/// cost more, an instruction withheld on credit from before it, so
-/// [`Store::read`] trusts no state while that lasts. A start says in its
-/// notice when it could not be recorded.
-struct AgentState {
-    store: Store,
-    home: PathBuf,
-    agent: Agent,
-}
-
-impl AgentState {
-    /// `None` when `event` does not say its agent, or there is no home
-    /// directory to keep state in.
-    fn of(event: &Event) -> Option<AgentState> {
-        let agent = event.agent.clone()?;
-        let home = crate::home().ok()?;
-        Some(AgentState {
-            store: Store::new(&home),
-            home,
-            agent,
-        })
-    }
-
-    /// Records `event`, a response boundary or a finished response. Best
-    /// effort: a lost one costs up to two more refusals.
-    fn advance(&self, event: &Event) {
-        let _ = match event.kind {
-            EventKind::ResponseBoundary => self.store.boundary(&self.agent, &event.receipts),
-            _ => self.store.finished(&self.agent),
-        };
-        self.store.seen(&self.agent);
-    }
-
-    /// Whether `event` begins a context epoch of the agent. A subagent's
-    /// start that does not name the subagent does not: the agent it seems to
-    /// come from is the main agent, whose epoch goes on.
-    fn begins_epoch(&self, event: &Event) -> bool {
-        match event.kind {
-            EventKind::SessionStarted { .. } => true,
-            EventKind::SubagentStarted => self.agent.subagent().is_some(),
-            _ => false,
-        }
-    }
-
-    /// Brings the agent's state up to date with `event`, which is in scope.
-    /// An event that started `epoch` credits what `provider` loaded by
-    /// itself. State is
-    /// tagged with the installation's identity, so without a trusted one
-    /// none is written. The error says why the start of an epoch could not
-    /// be recorded.
-    fn track(
-        &self,
-        provider: Provider,
-        event: &Event,
-        installation: &Installation,
-        epoch: Option<Epoch>,
-    ) -> Result<(), String> {
-        let Some(id) = &installation.installed.installation_id else {
-            return Ok(());
-        };
-        if let Some(epoch) = epoch {
-            let held = self.native_held(provider, event, &installation.resolver);
-            let credited = self.store.credit(id, &self.agent, epoch, held);
-            self.store.prune(&self.agent);
-            return credited;
-        }
-        Ok(())
-    }
-
-    /// Decides `event`, a call of `tool` at `paths`, which is in scope, where
-    /// the provider is governed. A call that no instructions apply to
-    /// only brings the agent's state up to date, and the next one tries
-    /// again if that fails.
-    fn gate(
-        &self,
-        provider: Provider,
-        (event, tool): (&Event, &Tool),
-        paths: CallPaths,
-        installation: &Installation,
-    ) -> (Decision, Option<Record>) {
-        let id = installation.installed.installation_id.as_ref();
-        let chains = if provider.capabilities().governed() {
-            let started = Instant::now();
-            let resolver = &installation.resolver;
-            self.project_chains(provider, tool, paths, resolver, || started.elapsed())
-        } else {
-            Vec::new()
-        };
-        if chains.iter().all(|project| project.chain.is_empty()) {
-            if let Some(id) = id {
-                let _ = self.store.ensure(id, &self.agent);
-            }
-            return (Decision::Allow, None);
-        }
-        let kept = match id {
-            Some(installation) => Ok(Kept {
-                store: &self.store,
-                installation,
-                agent: &self.agent,
-                receipt: event.receipts.first().map(String::as_str),
-            }),
-            None => Err(format!(
-                "the install record {} {}",
-                checkout::record_path(&self.home).display(),
-                checkout::why_untrusted(&installation.installed)
-            )),
-        };
-        resolver::decide(provider.capabilities(), tool.class(), &chains, kept)
-    }
-
-    /// The chain of each project a call of `tool` at `paths` touches, in
-    /// order, each chain of a worktree once. A search takes the chain of
-    /// the worktree's top folder alone. The first is always worked out, and
-    /// the rest while `elapsed` is within [`CHAINS_WITHIN`], except that a
-    /// file write waits for all of them: one left out would let it through.
-    fn project_chains(
-        &self,
-        provider: Provider,
-        tool: &Tool,
-        paths: CallPaths,
-        resolver: &Resolver,
-        elapsed: impl Fn() -> Duration,
-    ) -> Vec<ProjectChain> {
-        let mut chains = Chains {
-            provider,
-            home: &self.home,
-            folders: HashMap::new(),
-            found: Vec::new(),
-        };
-        let at_top = tool.class() == ToolClass::Search;
-        let cwd = paths.works_in_cwd.then_some(paths.cwd);
-        let mut there = cwd.into_iter().chain(paths.named);
-        for first in there.by_ref().take(1) {
-            chains.add(first, at_top);
-        }
-        let go_on = || tool.class() == ToolClass::Write || elapsed() < CHAINS_WITHIN;
-        for there in there.take_while(|_| go_on()) {
-            chains.add(there, at_top);
-        }
-        // They are new places in the folder the call works in, so its chain
-        // is theirs unless instructions there apply by path.
-        if chains.folders.values().any(|by_path| *by_path) {
-            for path in paths.new.iter().take_while(|_| go_on()) {
-                chains.add(resolver.resolve(path), at_top);
-            }
-        }
-        chains.found
-    }
-
-    /// The versions the agent holds natively in the epoch `event` begins in
-    /// its working directory. None when that is in no project.
-    fn native_held(
-        &self,
-        provider: Provider,
-        event: &Event,
-        resolver: &Resolver,
-    ) -> Vec<VersionId> {
-        let here = resolver.resolve(&event.cwd);
-        let Some(project) = &here.project else {
-            return Vec::new();
-        };
-        let place = Place {
-            worktree: &project.worktree,
-            path: &here.path,
-            home: &self.home,
-        };
-        let dialect = provider.dialect(&self.home, &place);
-        resolver::native_held(
-            &event.kind,
-            &self.agent,
-            &dialect,
-            &place,
-            &project.repository,
-        )
-    }
-}
-
-/// Where an event happened and the paths its tool call names.
-struct CallPaths {
-    cwd: Resolution,
-    works_in_cwd: bool,
-    named: Vec<Resolution>,
-    /// Paths in the working directory that name nothing yet.
-    new: Vec<PathBuf>,
-}
-
-impl CallPaths {
-    /// The working directory comes first and is always looked at; the words
-    /// of the call are while `elapsed` is within [`WORDS_WITHIN`].
-    fn of(
-        event: &Event,
-        home: &Path,
-        resolver: &Resolver,
-        elapsed: impl Fn() -> Duration,
-    ) -> CallPaths {
-        let cwd = resolver.resolve(&event.cwd);
-        let mut named = Vec::new();
-        let new = event.paths(
-            home,
-            |path| named.push(resolver.resolve(&path)),
-            || elapsed() < WORDS_WITHIN,
-        );
-        CallPaths {
-            cwd,
-            works_in_cwd: event.works_in_cwd(),
-            named,
-            new,
-        }
-    }
-
-    /// Whether any of it is in a project or a greenfield directory, or in
-    /// the Babylon checkout.
-    fn in_scope(&self, resolver: &Resolver) -> bool {
-        std::iter::once(&self.cwd).chain(&self.named).any(|there| {
-            there.project.is_some()
-                || resolver.greenfield_of(there).is_some()
-                || resolver.in_checkout(there)
-        })
-    }
-}
-
-/// The chains of the targets of one call, worked out as they are met.
-struct Chains<'a> {
-    provider: Provider,
-    home: &'a Path,
-    /// Each folder whose chain is known, with whether instructions there
-    /// apply by path. Where none do, one chain is right for the folder and
-    /// everything directly in it: a command that names a thousand files of
-    /// one folder reads its instructions once.
-    folders: HashMap<PathBuf, bool>,
-    found: Vec<ProjectChain>,
-}
-
-impl Chains<'_> {
-    /// Adds the chain that applies at `there`, or at the top of its
-    /// worktree, unless it is there already or `there` is in no project.
-    fn add(&mut self, there: Resolution, at_top: bool) {
-        let Some(project) = there.project else {
-            return;
-        };
-        let path = if at_top {
-            project.worktree.clone()
-        } else {
-            there.path
-        };
-        let folder = match path.parent() {
-            Some(parent) if !path.is_dir() => parent,
-            _ => &path,
-        };
-        if self.folders.get(folder) == Some(&false) {
-            return;
-        }
-        let place = Place {
-            worktree: &project.worktree,
-            path: &path,
-            home: self.home,
-        };
-        let found = resolver::find(&self.provider.dialect(self.home, &place), &place);
-        self.folders.insert(folder.to_path_buf(), found.by_path);
-        let chain: Vec<_> = found
-            .chain
-            .into_iter()
-            .map(|version| (VersionId::new(&project.repository, &version), version))
-            .collect();
-        let known = self.found.iter().any(|one| {
-            let ids = one.chain.iter().map(|(id, _)| id);
-            one.worktree == project.worktree && ids.eq(chain.iter().map(|(id, _)| id))
-        });
-        if !known {
-            self.found.push(ProjectChain {
-                id: project.id,
-                worktree: project.worktree,
-                chain,
-            });
-        }
     }
 }
 
@@ -718,110 +427,7 @@ fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> Ending {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-
     use super::*;
-    use crate::testing::Temp;
-
-    /// A clock on which each look at the time finds that `step` has passed
-    /// since the last: a slow disk, as the bounds see one.
-    fn slow(step: Duration) -> impl Fn() -> Duration {
-        let now = Cell::new(Duration::ZERO);
-        move || now.replace(now.get() + step)
-    }
-
-    /// A home with a project `shop` that has `folders` folders, each with
-    /// instructions, and the paths of a shell command of `words` in `cwd`
-    /// when each word takes 20 ms.
-    fn looked_up_slowly(folders: usize, cwd: &str, words: &str) -> (Temp, Resolver, CallPaths) {
-        let temp = Temp::new();
-        temp.write(
-            "babylon/config/projects.toml",
-            "projects_root = \"~/Projects\"\n",
-        );
-        temp.write("Projects/shop/.git/HEAD", "ref: refs/heads/main\n");
-        temp.write("Elsewhere/a.txt", "");
-        for number in 0..folders {
-            temp.write(&format!("Projects/shop/f{number}/CLAUDE.md"), "Rule.\n");
-            temp.write(&format!("Projects/shop/f{number}/AGENTS.md"), "Rule.\n");
-        }
-        let checkout = temp.join("babylon");
-        let roots = Roots {
-            checkout: &checkout,
-            home: temp.path(),
-        };
-        let resolver = Resolver::load(roots, SnapshotUse::LiveOnly).expect("registry");
-        let event = Event {
-            agent: None,
-            receipts: Vec::new(),
-            cwd: temp.join(cwd),
-            kind: EventKind::ToolUse {
-                tool: Tool::Shell {
-                    command: words.to_string(),
-                },
-            },
-        };
-        let paths = CallPaths::of(
-            &event,
-            temp.path(),
-            &resolver,
-            slow(Duration::from_millis(20)),
-        );
-        (temp, resolver, paths)
-    }
-
-    /// Where every lookup is slow, the words are looked at for 200 ms, ten
-    /// of them here, and the call is judged on those and on its working
-    /// directory.
-    #[test]
-    fn words_are_looked_up_for_a_bounded_time_and_the_working_directory_always() {
-        let missing: String = (0..500).map(|n| format!(" /no-such/{n}")).collect();
-        let project = "~/Projects/shop/a";
-        let named = |cwd: &str, command: &str| {
-            let (_temp, resolver, paths) = looked_up_slowly(0, cwd, command);
-            let count = paths.named.len();
-            (count, paths.in_scope(&resolver))
-        };
-        assert_eq!(
-            named("Elsewhere", &format!("{project}{missing}")),
-            (10, true)
-        );
-        assert_eq!(
-            named("Elsewhere", &format!("{missing} {project}")),
-            (10, false)
-        );
-        assert_eq!(named("Projects/shop", &missing), (10, true));
-    }
-
-    /// A call that names nine folders of a project it works in: the chain of
-    /// the working directory is always worked out, and those of the folders
-    /// for a second, however long each takes. A file write is not cut short.
-    #[test]
-    fn chains_are_worked_out_for_a_bounded_time() {
-        let words: String = (0..9).map(|n| format!("f{n}/a ")).collect();
-        for provider in Provider::ALL {
-            for (step, expected) in [(100, 10), (300, 5), (5_000, 2)] {
-                let (temp, resolver, paths) = looked_up_slowly(9, "Projects/shop", &words);
-                let state = AgentState {
-                    store: Store::new(temp.path()),
-                    home: temp.path().to_path_buf(),
-                    agent: Agent::new(provider.name(), "s".to_string(), None).expect("an agent"),
-                };
-                let tool = Tool::Shell {
-                    command: String::new(),
-                };
-                let clock = slow(Duration::from_millis(step));
-                let chains = state.project_chains(provider, &tool, paths, &resolver, clock);
-                assert_eq!(chains.len(), expected, "{provider:?} {step}");
-
-                let (_same, resolver, paths) = looked_up_slowly(9, "Projects/shop", &words);
-                let tool = Tool::Write { paths: Vec::new() };
-                let clock = slow(Duration::from_millis(step));
-                let chains = state.project_chains(provider, &tool, paths, &resolver, clock);
-                assert_eq!(chains.len(), 10, "{provider:?} {step}: a write");
-            }
-        }
-    }
 
     /// The event and reading `provider` reads from `payload`.
     fn read(provider: Provider, payload: &str) -> (Event, &'static Reading) {
