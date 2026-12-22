@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::super::Provider;
 use super::super::hook_entries::{self, Finding};
 use super::hooks_file::{ENTRIES, hooks_file};
-use super::trust::{self, Standing, Trust};
+use super::trust::{Standing, Trust};
 use super::{PROGRAM, config_file, config_in, found, is_present};
 use crate::health::{Context, Problem, find_program, install_fix, problem};
 use crate::statusline_slot::OnInstall;
@@ -231,14 +231,7 @@ fn trust_problems(context: &Context, hooks: &Path, sound: &[Placed]) -> Vec<Prob
     let mut off = Vec::new();
     let mut off_records = Vec::new();
     for entry in sound {
-        let found = files.into_iter().flatten().find_map(|file| {
-            let key = trust::key(file, entry.event, entry.group, entry.handler);
-            match trust.standing(&key) {
-                Standing::Untrusted => None,
-                standing => Some((standing, key)),
-            }
-        });
-        match found {
+        match trust.standing_at(files, entry.event, entry.group, entry.handler) {
             None => untrusted.push(entry.event),
             Some((Standing::Off, key)) => {
                 off.push(entry.event);

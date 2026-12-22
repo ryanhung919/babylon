@@ -77,6 +77,28 @@ impl Trust {
     }
 }
 
+impl Trust {
+    /// How the configuration stands towards the handler at `handler` in the
+    /// group at `group` of `event`'s list, and the key of the record that
+    /// says so. `files` are the paths of the hooks file a record counts
+    /// under. `None` when there is no such record.
+    pub fn standing_at(
+        &self,
+        files: [Option<&Path>; 2],
+        event: &str,
+        group: usize,
+        handler: usize,
+    ) -> Option<(Standing, String)> {
+        files.into_iter().flatten().find_map(|file| {
+            let key = key(file, event, group, handler);
+            match self.standing(&key) {
+                Standing::Untrusted => None,
+                standing => Some((standing, key)),
+            }
+        })
+    }
+}
+
 /// The key of the trust record for the handler at `handler` in the group
 /// at `group` of `event`'s list, both counted from zero, in the hooks file
 /// at `file`. Codex writes the event in snake case.
