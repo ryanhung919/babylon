@@ -27,6 +27,14 @@ Added, modified, deleted and overridden files, changes in precedence and changed
 - Identifiers used in filesystem paths are validated before use. Malformed or corrupted state is treated conservatively: it is discarded, chains are re-delivered, and the file is replaced.
 - Cleanup stays out of the hot hook path and needs nobody to run it (ADR 0016). The session-end hook removes that session's state, and the session-start hook prunes a bounded number of stale files. Each removal takes the file's lock, and state belonging to an active session is never removed.
 
+### As built
+
+- The state of an agent is `~/.local/state/babylon/agents/sessions/<provider>/<session id>/main.json`, or `agent-<agent id>.json` for a subagent, so a subagent whose id is `main` is not the main agent.
+- A session's agents share one lock, one of 64 fixed files under `agents/locks/`, chosen by the session's id. Hooks never delete a lock file: two holders could then each lock a file of their own.
+- An event that begins an epoch first removes the agent's state, then works out what the new epoch holds. A hook killed in between leaves no credit from the epoch before.
+- State is written without waiting for the disk. After a power cut it may be old or damaged. No agent outlives one, and a resumed session begins a new epoch.
+- **An active session** is one with a hook run in the last 30 days. A hook that finds its agent's state file a day old brings its modification time up to date, without rewriting it. A session start looks at up to 64 sessions and removes those not seen for 30 days.
+
 ## Resume and fork
 
 State is preserved across a resume only where native identity and context retention are verified.

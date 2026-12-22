@@ -29,6 +29,6 @@ same on every machine. The `statusLine` is not Babylon's, and install was not gi
 `--replace-statusline`, so it stays.
 
 `owner.former.json` is `owner.installed.json` as a release before ADR 0021
-left it, written by hand: the two entries run the former command,
-`~/.local/bin/babylon hook`, which named no provider, and nothing else
-differs. It is the file an upgrade starts from.
+left it, written by hand: its two entries run the former command,
+`~/.local/bin/babylon hook`, which named no provider, it has no `SessionEnd`
+entry, which no such release registered, and nothing else differs. It is the file an upgrade starts from.

@@ -391,7 +391,7 @@ pub(super) fn replace(path: &Path, text: &str) {
 /// lock), so this test claims only what holds however they interleave:
 ///
 /// - whenever anyone looks, the settings are one whole JSON text;
-/// - an install that succeeds leaves exactly Babylon's two entries in the
+/// - an install that succeeds leaves exactly Babylon's entries in the
 ///   other program's settings, and one that gives up has not touched them;
 /// - an install that succeeds kept the other program's last change: it
 ///   counts its writes in the file, and the last count is still there.

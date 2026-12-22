@@ -70,6 +70,13 @@ pub const MANAGED_HOOKS: &str = r#"{
           { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+        ]
+      }
     ]
   }
 }

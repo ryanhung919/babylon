@@ -62,6 +62,14 @@ pub const HOOKS: &[Hook] = &[
         // Claude's default of 600 seconds.
         timeout_seconds: Some(5),
     },
+    Hook {
+        event: "SessionEnd",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        // Without one, Claude allows 1.5 seconds for a session's end, and
+        // the hook waits up to 1 for a lock.
+        timeout_seconds: Some(5),
+    },
 ];
 
 /// The reading table: every Claude event Babylon reads, and how. An event
@@ -256,7 +264,7 @@ mod tests {
     /// install writes into Claude's settings from them is in
     /// `tests/install/`.
     #[test]
-    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_session_start_as_lifecycle()
+    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_the_session_events_as_lifecycle()
      {
         let table: Vec<_> = HOOKS
             .iter()
@@ -267,6 +275,7 @@ mod tests {
             [
                 ("PreToolUse", Some("*"), HookKind::Enforcement, Some(5)),
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
+                ("SessionEnd", None, HookKind::Lifecycle, Some(5)),
             ]
         );
     }

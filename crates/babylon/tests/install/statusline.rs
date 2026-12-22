@@ -47,6 +47,17 @@ const PLAIN_INSTALLED: &str = r#"{
           }
         ]
       }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   },
   "statusLine": {
