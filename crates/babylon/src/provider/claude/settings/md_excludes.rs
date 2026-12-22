@@ -24,7 +24,7 @@ use super::PROJECT_SETTINGS;
 use super::project_instructions::{managed_files, managed_folder};
 
 /// The setting's name in a settings file.
-pub const SETTING: &str = "claudeMdExcludes";
+const SETTING: &str = "claudeMdExcludes";
 
 /// Every pattern the settings layers give for a project whose worktree's
 /// top folder is `worktree`, lowest layer first: user, project, local,

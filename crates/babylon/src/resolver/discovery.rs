@@ -232,7 +232,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> FoundChain {
 /// project, or a budget of zero where that turns discovery off.
 fn turned_off(dialect: &Dialect) -> bool {
     dialect.exclusions.iter().any(|exclusion| match exclusion {
-        Exclusion::UntrustedProject { untrusted } => *untrusted,
+        Exclusion::UntrustedProject => true,
         Exclusion::ZeroBudget => dialect
             .budget
             .as_ref()
@@ -246,7 +246,7 @@ fn turned_off(dialect: &Dialect) -> bool {
 /// excludes the file.
 fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
     let pattern_lists = exclusions.iter().any(
-        |exclusion| matches!(exclusion, Exclusion::Patterns { patterns, .. } if !patterns.is_empty()),
+        |exclusion| matches!(exclusion, Exclusion::Patterns { patterns } if !patterns.is_empty()),
     );
     if !pattern_lists {
         return false;
@@ -257,7 +257,7 @@ fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
         .filter_map(Path::to_str)
         .collect();
     exclusions.iter().any(|exclusion| match exclusion {
-        Exclusion::Patterns { patterns, .. } => patterns
+        Exclusion::Patterns { patterns } => patterns
             .iter()
             .any(|pattern| paths.iter().any(|path| glob::matches(pattern, path))),
         _ => false,

@@ -29,7 +29,6 @@ mod md_excludes;
 mod project_instructions;
 mod statusline;
 
-pub(super) use md_excludes::SETTING as MD_EXCLUDES_SETTING;
 pub use md_excludes::md_excludes;
 pub use project_instructions::project_instructions;
 

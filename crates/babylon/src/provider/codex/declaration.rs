@@ -98,6 +98,12 @@ pub fn dialect(config: DiscoveryConfig) -> Dialect {
             names.push(name);
         }
     }
+    // Facts A4: `project_doc_max_bytes = 0` turns project instructions off.
+    let mut exclusions = vec![Exclusion::ZeroBudget];
+    // Facts A8: a project marked `trust_level = "untrusted"` has no chain.
+    if config.untrusted {
+        exclusions.push(Exclusion::UntrustedProject);
+    }
     Dialect {
         // Facts A1: in each directory, the first present of
         // `AGENTS.override.md`, `AGENTS.md` and
@@ -114,15 +120,7 @@ pub fn dialect(config: DiscoveryConfig) -> Dialect {
         // Facts A5: no imports and no rules.
         imports: None,
         rules: None,
-        // Facts A8: a project marked `trust_level = "untrusted"` has no
-        // chain. Facts A4: `project_doc_max_bytes = 0` turns project
-        // instructions off.
-        exclusions: vec![
-            Exclusion::UntrustedProject {
-                untrusted: config.untrusted,
-            },
-            Exclusion::ZeroBudget,
-        ],
+        exclusions,
         // Facts A4: `project_doc_max_bytes`, 32 KiB by default, shared by
         // the chain and consumed root first: the file that crosses it is
         // cut, and deeper ones skipped. A file empty after trimming takes
