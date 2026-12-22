@@ -3,6 +3,8 @@
 //! YAML list (a line per item, or `[a, b]`) or as a comma-separated string.
 //! Only that field is read.
 
+use super::glob::split_outside_braces;
+
 /// The glob patterns the rule `text` names, or `None` when it names none
 /// and so applies everywhere.
 pub fn named_paths(text: &str) -> Option<Vec<String>> {
@@ -35,25 +37,12 @@ fn field(line: &str) -> Option<&str> {
     line.strip_prefix("paths")?.trim_start().strip_prefix(':')
 }
 
-/// The items of a comma-separated list, each unquoted. A comma inside
-/// braces is part of a pattern, not a separator.
+/// The items of a comma-separated list, each unquoted.
 fn split(list: &str) -> Vec<String> {
-    let mut items = Vec::new();
-    let mut depth = 0_usize;
-    let mut start = 0;
-    for (at, byte) in list.bytes().enumerate() {
-        match byte {
-            b'{' => depth += 1,
-            b'}' => depth = depth.saturating_sub(1),
-            b',' if depth == 0 => {
-                items.push(unquoted(list[start..at].trim()).to_string());
-                start = at + 1;
-            }
-            _ => {}
-        }
-    }
-    items.push(unquoted(list[start..].trim()).to_string());
-    items
+    split_outside_braces(list)
+        .into_iter()
+        .map(|item| unquoted(item.trim()).to_string())
+        .collect()
 }
 
 /// `value` without the quotes around it, if it has a pair.

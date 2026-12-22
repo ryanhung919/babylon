@@ -40,7 +40,8 @@ fn expand(pattern: &str) -> Vec<String> {
             Some((open, close)) => {
                 // Reversed onto the stack, so the first choice is expanded
                 // first.
-                for choice in choices(&one[open + 1..close]).into_iter().rev() {
+                let choices = split_outside_braces(&one[open + 1..close]);
+                for choice in choices.into_iter().rev() {
                     pending.push(format!("{}{choice}{}", &one[..open], &one[close + 1..]));
                 }
             }
@@ -79,24 +80,26 @@ fn braces(pattern: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// The comma-separated choices inside a brace, split at its own depth.
-fn choices(inside: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut depth = 0;
+/// The parts of `text` between its commas. A comma inside braces is part of
+/// a pattern, not a separator.
+pub fn split_outside_braces(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
     let mut start = 0;
-    for (at, byte) in inside.bytes().enumerate() {
+    for (at, byte) in text.bytes().enumerate() {
         match byte {
             b'{' => depth += 1,
-            b'}' => depth -= 1,
+            // A `}` that closes nothing leaves the depth at none.
+            b'}' => depth = depth.saturating_sub(1),
             b',' if depth == 0 => {
-                found.push(&inside[start..at]);
+                parts.push(&text[start..at]);
                 start = at + 1;
             }
             _ => {}
         }
     }
-    found.push(&inside[start..]);
-    found
+    parts.push(&text[start..]);
+    parts
 }
 
 /// Whether the folder names `path` match the pattern's `pattern`, filling
