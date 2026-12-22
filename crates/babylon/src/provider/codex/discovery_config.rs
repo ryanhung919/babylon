@@ -69,7 +69,8 @@ impl Default for DiscoveryConfig {
 /// missing or not TOML sets nothing, and neither does a value of the wrong
 /// type.
 pub fn read(home: &Path, place: &Place) -> DiscoveryConfig {
-    let layers: Vec<Table> = [system_folder(), codex_home(home)]
+    let codex_home = super::home_in_environment().unwrap_or_else(|| super::folder(home));
+    let layers: Vec<Table> = [system_folder(), codex_home]
         .iter()
         .filter_map(|folder| table(&folder.join("config.toml")))
         .collect();
@@ -197,14 +198,6 @@ fn system_folder() -> PathBuf {
         return PathBuf::from(folder);
     }
     PathBuf::from(SYSTEM_FOLDER)
-}
-
-/// Codex's home folder: the one `CODEX_HOME` names when it is set and not
-/// empty, else `~/.codex`. Babylon only reads it.
-fn codex_home(home: &Path) -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| super::folder(home), PathBuf::from)
 }
 
 #[cfg(test)]

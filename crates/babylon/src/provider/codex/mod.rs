@@ -49,6 +49,16 @@ pub fn folder(home: &Path) -> PathBuf {
     home.join(FOLDER)
 }
 
+/// The folder `CODEX_HOME` names, when it is set and not empty: Codex
+/// started with it reads its configuration there instead of in `~/.codex`.
+/// Orca sets it for each account, to a folder of its own that it rebuilds
+/// from `~/.codex` (`docs/statusline.md`).
+pub fn home_in_environment() -> Option<PathBuf> {
+    std::env::var_os("CODEX_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Codex's configuration file.
 pub fn config_file(home: &Path) -> PathBuf {
     config_in(&home.join(FOLDER))
