@@ -1,6 +1,6 @@
 # Babylon agent roles
 
-Edit role descriptions, prompts, and requirements in [the role catalog](roles.toml). Run `uv run scripts/sync_agents.py` and include the generated [Claude](../../.claude/agents/) and [Codex](../../.codex/agents/) role files in the same change. Run `uv run scripts/sync_agents.py --check` to detect missing, stale, or orphaned files.
+Edit role descriptions, prompts, and requirements in [the role catalog](roles.toml). Run `uv run scripts/sync_agents.py` and include the generated [Claude](../../.claude/agents/) and [Codex](../../.codex/agents/) role files in the same change. `just lint` fails on missing, stale, or orphaned files.
 
 Model tiers map to harness-specific model names in [the generator](../../scripts/sync_agents.py). Add a renderer there to support another harness.
 
