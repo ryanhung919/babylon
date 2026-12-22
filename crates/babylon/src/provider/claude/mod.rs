@@ -481,6 +481,57 @@ mod tests {
         }
     }
 
+    /// The receipts of `event` with `fields`. The payload is never
+    /// malformed because of them.
+    fn receipts_of(event: &str, fields: &str) -> Vec<String> {
+        let payload = format!(
+            r#"{{"session_id":"s","hook_event_name":"{event}","cwd":"/work","tool_name":"X"{fields}}}"#
+        );
+        match parse(payload.as_bytes()) {
+            Parsed::Event { event, .. } => event.receipts,
+            _ => panic!("{payload} was not read"),
+        }
+    }
+
+    /// A call's receipt is its id, and a batch's are the ids of all its
+    /// calls. Anything Babylon cannot read whole says nothing.
+    #[test]
+    fn receipts_are_the_ids_of_the_calls_or_nothing() {
+        assert_eq!(receipts_of("PreToolUse", r#","tool_use_id":"a""#), ["a"]);
+        let long = format!(r#","tool_use_id":"{}""#, "x".repeat(129));
+        for fields in [
+            "",
+            r#","tool_use_id":7"#,
+            r#","tool_use_id":"""#,
+            r#","tool_use_id":"a","tool_use_id":"b""#,
+            &long,
+        ] {
+            assert!(receipts_of("PreToolUse", fields).is_empty(), "{fields}");
+        }
+        let batch = |calls: &str| {
+            let calls = format!(r#","tool_use_id":"own","tool_calls":{calls}"#);
+            receipts_of("PostToolBatch", &calls)
+        };
+        assert_eq!(
+            batch(
+                r#"[{"tool_use_id":"a","tool_response":"x"},{"tool_name":"Y","tool_use_id":"b"}]"#
+            ),
+            ["a", "b"]
+        );
+        for calls in [
+            "[]",
+            "null",
+            "7",
+            r#"{"tool_use_id":"a"}"#,
+            r#"["a"]"#,
+            r#"[{"tool_use_id":"a"},{}]"#,
+            r#"[{"tool_use_id":"a"},{"tool_use_id":7}]"#,
+            r#"[{"tool_use_id":"a","tool_use_id":"b"}]"#,
+        ] {
+            assert!(batch(calls).is_empty(), "{calls}");
+        }
+    }
+
     /// The tool of a `PreToolUse` payload for `tool` with `input`.
     fn read(tool: &str, input: &str) -> Tool {
         let payload = format!(
