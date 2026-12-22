@@ -160,9 +160,14 @@ const PROGRAM_SYMLINK_LIMIT: usize = 8;
 /// An accepted race: the stable symlink is read when this runs, not when
 /// the program was started. A hook started under release A that gets here
 /// after an install of B has moved the symlink and rewritten the record
-/// finds B, and trusts B's identity. That is harmless: the only state
-/// tagged with an identity is the registry snapshot, which is registry text
-/// this program validates again before using it.
+/// finds B, and trusts B's identity. Two kinds of state are tagged with an
+/// identity, and it is harmless for both, for different reasons. The
+/// registry snapshot is registry text this program validates again before
+/// using it. An agent's state (ADR 0006) cannot be checked that way: A may
+/// read B's, or write its own under B's identity, which B then trusts until
+/// the agent's epoch ends. What keeps that harmless is the state's schema
+/// number, which each release writes and requires as its own, and which
+/// goes up whenever two releases would not mean the same by a state.
 pub fn running_release() -> Option<String> {
     let mut program = std::env::current_exe().ok()?;
     for _ in 0..PROGRAM_SYMLINK_LIMIT {
