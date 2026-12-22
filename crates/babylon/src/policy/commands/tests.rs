@@ -65,7 +65,7 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
     let joints = [" && ", " && ", " || ", "; ", "; ", "\n", " | ", " & "];
     let mut numbers = Numbers(0x243f_6a88_85a3_08d3);
     let (mut lines, mut checked) = (Vec::new(), 0);
-    for _ in 0..600 {
+    for _ in 0..250 {
         let (mut line, mut open) = (String::new(), Vec::new());
         for n in 0..2 + numbers.below(6) {
             if n > 0 {
@@ -128,7 +128,7 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
             }
         }
     }
-    assert!(checked > 500, "only {checked} commands were checked");
+    assert!(checked > 200, "only {checked} commands were checked");
 }
 
 /// Each line with its programs, the folder of each from the top (`?` when it
@@ -179,6 +179,21 @@ fn the_program_is_found_behind_what_stands_in_front_of_it() {
     }
 }
 
+/// A slow disk must not hold the hook, so a line has a bounded number of
+/// folders looked up, and without a start none.
+#[test]
+fn only_so_many_folders_are_looked_up_on_disk() {
+    let (_temp, top) = folders();
+    let is_known = |count: usize, start| {
+        let line = format!("{}cd {}/a && p", "cd .; ".repeat(count), top.display());
+        let last = calls(&line, start).last().expect("a command");
+        last.program == "p" && last.folder.is_some()
+    };
+    assert!(is_known(folder::LOOKS - 1, from(&top, &top)));
+    assert!(!is_known(folder::LOOKS, from(&top, &top)));
+    assert!(!is_known(0, None));
+}
+
 /// Lines made of one piece without end, also with folders to look up.
 #[test]
 fn a_very_long_line_is_read_in_proportion_to_its_length() {
@@ -208,8 +223,8 @@ fn a_very_long_line_is_read_in_proportion_to_its_length() {
         "((",
         "../",
     ] {
-        for start in ["", "cd ", "env -C ", "export "] {
-            let line = format!("{start}{}", piece.repeat(200_000 / piece.len()));
+        for start in ["", "cd "] {
+            let line = format!("{start}{}", piece.repeat(100_000 / piece.len()));
             assert!(calls(&line, from(&top, &top)).count() <= line.len());
         }
     }

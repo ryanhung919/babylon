@@ -18,7 +18,7 @@ use crate::resolver::{Operator, Word};
 
 /// How many folders one line has looked up on disk. The `cd`s after them
 /// lead nowhere that is known.
-const LOOKS: usize = 50;
+pub const LOOKS: usize = 50;
 
 /// What the shell that runs a line starts with.
 #[derive(Clone, Copy)]
@@ -234,7 +234,7 @@ impl<'a> Folders<'a> {
     /// Follows a `cd` with `arguments`.
     pub fn cd(&mut self, arguments: &[Word]) {
         let from = self.frame.pipeline.clone();
-        let folder = self.led_to(from.folder.as_deref(), arguments);
+        let folder = self.cd_folder(from.folder.as_deref(), arguments);
         let is_there = folder.is_some();
         self.frame.moves(Outcome {
             success: Place {
@@ -253,7 +253,7 @@ impl<'a> Folders<'a> {
         self.frame.moves(Outcome::stays(Place::unknown()));
     }
 
-    fn led_to(&mut self, from: Option<&Path>, arguments: &[Word]) -> Option<Rc<Path>> {
+    fn cd_folder(&mut self, from: Option<&Path>, arguments: &[Word]) -> Option<Rc<Path>> {
         let arguments = match arguments {
             [first, rest @ ..] if first.raw == "--" => rest,
             all => all,

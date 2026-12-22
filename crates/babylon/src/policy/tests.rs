@@ -196,6 +196,29 @@ fn a_rival_inside_quotes_is_never_refused() {
     }
 }
 
+/// A line that installs in very many folders has the evidence of a bounded
+/// number of them looked up; it passes for the others.
+#[test]
+fn only_so_many_folders_are_judged() {
+    let temp = crate::testing::Temp::new();
+    let mut line = String::new();
+    for folder in 0..JUDGED + 5 {
+        std::fs::create_dir(temp.join(&folder.to_string())).expect("a folder");
+        line += &format!("(cd {folder} && npm ci); ");
+    }
+    let start = Start {
+        cwd: temp.path(),
+        home: temp.path(),
+        has_cdpath: false,
+    };
+    let mut times = 0;
+    let refused = refusal(&line, start, |_, _| {
+        times += 1;
+        None
+    });
+    assert_eq!((refused, times), (None, JUDGED));
+}
+
 /// Looking at the disk is what costs time, so the evidence of an ecosystem
 /// is asked for once, and only for a command that could be refused.
 #[test]
