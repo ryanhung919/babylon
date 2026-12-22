@@ -10,7 +10,10 @@ use super::policy::{assert_refused, assert_verdicts};
 const RIVALS: [(&str, Option<&str>); 4] = [
     ("npm install axios", Some("pnpm add axios")),
     ("npm run dev", Some("pnpm run dev")),
-    ("pip install pandas", Some("uv add pandas")),
+    (
+        "pip install pandas",
+        Some("uv init --bare` and then `uv add pandas"),
+    ),
     ("make test", Some("just test")),
 ];
 
@@ -47,7 +50,7 @@ fn npm_pip_and_make_are_refused_in_a_greenfield_directory() {
             "npm install axios && pip install pandas && make test",
             "Babylon refused this command and nothing in it ran: run `pnpm add axios`, not `npm \
              install axios` (pnpm is declared here by Babylon's default in the greenfield \
-             directory ~/Projects/idea); run `uv add pandas`, not `pip install pandas` (uv is \
+             directory ~/Projects/idea); run `uv init --bare` and then `uv add pandas`, not `pip install pandas` (uv is \
              declared here by Babylon's default in the greenfield directory ~/Projects/idea); run \
              `just test`, not `make test` (just is declared here by Babylon's default in the \
              greenfield directory ~/Projects/idea).",

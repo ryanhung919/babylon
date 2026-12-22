@@ -96,7 +96,7 @@ fn a_listed_project_outside_the_root_and_an_override_inside_it_use_their_listed_
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("nodal")
+            "package managers: none\n"
         ),
     );
     // Base has no manifest, but it is listed, so it is not a greenfield
@@ -112,7 +112,7 @@ fn a_listed_project_outside_the_root_and_an_override_inside_it_use_their_listed_
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("omnis")
+            "package managers: none\n"
         ),
     );
 }
@@ -156,7 +156,7 @@ fn a_nested_directory_and_a_file_not_yet_created_belong_to_the_enclosing_worktre
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("nodal")
+            "package managers: none\n"
         ),
     );
 }
@@ -199,7 +199,7 @@ fn a_linked_worktree_anywhere_on_disk_belongs_to_its_project_without_running_git
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("dragunov")
+            "package managers: none\n"
         ),
     );
     // Inside an ignored folder, a worktree still belongs to its project.
@@ -214,7 +214,7 @@ fn a_linked_worktree_anywhere_on_disk_belongs_to_its_project_without_running_git
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("dragunov")
+            "package managers: none\n"
         ),
     );
     assert_prints(
@@ -228,7 +228,7 @@ fn a_linked_worktree_anywhere_on_disk_belongs_to_its_project_without_running_git
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("nodal")
+            "package managers: none\n"
         ),
     );
     assert!(!marker.exists(), "babylon ran git");
@@ -258,7 +258,7 @@ fn a_worktree_whose_links_git_wrote_as_relative_paths_belongs_to_its_project() {
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("dragunov")
+            "package managers: none\n"
         ),
     );
 }
@@ -323,7 +323,7 @@ fn a_symlinked_a_relative_and_an_absolute_path_to_one_place_give_one_answer() {
          greenfield directory: none\n\
          {}\
          claude chain: none\n",
-        support::project_default_lines("dragunov")
+        "package managers: none\n"
     );
 
     let absolute = why(
@@ -427,9 +427,7 @@ fn a_direct_child_with_a_manifest_is_not_a_greenfield_directory() {
             "path: {h}/Projects/rusty\n\
              project: none\n\
              greenfield directory: none\n\
-             package managers:\n\
-             \x20 javascript: pnpm (Babylon's default in the folder {h}/Projects/rusty)\n\
-             \x20 python: uv (Babylon's default in the folder {h}/Projects/rusty)\n"
+             package managers: none\n"
         ),
     );
     assert_prints(
@@ -439,7 +437,6 @@ fn a_direct_child_with_a_manifest_is_not_a_greenfield_directory() {
              project: none\n\
              greenfield directory: none\n\
              package managers:\n\
-             \x20 javascript: pnpm (Babylon's default in the folder {h}/Projects/snake)\n\
              \x20 python: uv (Babylon's default in the folder {h}/Projects/snake)\n"
         ),
     );
@@ -504,7 +501,7 @@ fn a_folder_whose_name_a_listed_project_already_uses_is_not_that_project() {
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("argus")
+            "package managers: none\n"
         ),
     );
     assert_prints(
@@ -551,10 +548,7 @@ fn json_prints_the_same_answers() {
                 "chains": {"claude": []},
             },
             "greenfield_directory": null,
-            "package_managers": [
-                {"ecosystem": "javascript", "manager": "pnpm", "evidence": "Babylon's default in project `dragunov`"},
-                {"ecosystem": "python", "manager": "uv", "evidence": "Babylon's default in project `dragunov`"},
-            ],
+            "package_managers": [],
         })
     );
     assert_eq!(
@@ -569,10 +563,7 @@ fn json_prints_the_same_answers() {
                 "chains": {"claude": []},
             },
             "greenfield_directory": null,
-            "package_managers": [
-                {"ecosystem": "javascript", "manager": "pnpm", "evidence": "Babylon's default in project `omnis`"},
-                {"ecosystem": "python", "manager": "uv", "evidence": "Babylon's default in project `omnis`"},
-            ],
+            "package_managers": [],
         })
     );
     let default = format!("Babylon's default in the greenfield directory {h}/Projects/idea");
@@ -701,7 +692,7 @@ fn a_symlinked_child_of_the_root_is_the_project_ls_lists_under_its_name() {
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("alias")
+            "package managers: none\n"
         ),
     );
 }
@@ -852,7 +843,7 @@ fn a_nested_repository_that_is_a_project_itself_wins_over_the_enclosing_one() {
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("inner")
+            "package managers: none\n"
         ),
     );
 }

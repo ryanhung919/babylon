@@ -289,11 +289,9 @@ impl Resolver {
         (self.is_open(&child) && !manifest::exists(&child)).then_some(child)
     }
 
-    /// The direct child of the projects root that `path` is in, when that
-    /// has a manifest and neither it nor the path is in any repository: what
-    /// a new folder is between its first manifest and `git init`. It is no
-    /// greenfield directory and no project, but command policy applies there
-    /// as in a project. Never one that is ignored or listed.
+    /// The unversioned folder `path` is in: the direct child of the projects
+    /// root that it is in, when that has a manifest and neither is in any
+    /// repository. Never one that is ignored or listed.
     fn unversioned_of(&self, resolution: &Resolution) -> Option<PathBuf> {
         let below = resolution.path.strip_prefix(&self.root).ok()?;
         let Some(Component::Normal(name)) = below.components().next() else {
@@ -316,8 +314,7 @@ impl Resolver {
     }
 
     /// Whether `resolution` is in one of the places Babylon governs: a
-    /// project, a greenfield directory, or a folder with a manifest that is
-    /// in no repository yet.
+    /// project, a greenfield directory or an unversioned folder.
     pub fn governs(&self, resolution: &Resolution) -> bool {
         resolution.project.is_some()
             || self.greenfield_of(resolution).is_some()
@@ -337,6 +334,16 @@ impl Resolver {
             || greenfield.is_some_and(|greenfield| !nearest.root.starts_with(greenfield))
     }
 
+    /// Whether `resolution` is the top of its project's worktree, or directly
+    /// under the projects root: a `git init` there makes no other repository
+    /// than the one that commands there are judged by.
+    pub fn is_top(&self, resolution: &Resolution) -> bool {
+        let path = &resolution.path;
+        let project = resolution.project.as_ref();
+        path.parent() == Some(self.root.as_path())
+            || project.is_some_and(|project| project.worktree == *path)
+    }
+
     /// The nearest repository `resolution` is in, even one that is no
     /// project.
     fn repository_of(&self, resolution: &Resolution) -> Option<Worktree> {
@@ -353,9 +360,9 @@ impl Resolver {
     /// the path up to the top of its repository, or to its greenfield
     /// directory when that is nearer. Where there is neither evidence nor a
     /// sign of other tooling, Babylon's default stands in: in a greenfield
-    /// directory, and in a project for the ecosystems that have a default
-    /// there, but not in another repository nested below either. A folder
-    /// with a manifest that is in no repository yet is treated as a project.
+    /// directory, and in a project or an unversioned folder for an ecosystem
+    /// whose manifest is found on the way up, but not in another repository
+    /// nested below one of these.
     pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
         // The nearest repository, even one that is no project: neither the
         // override nor the evidence around a submodule says what the
@@ -402,24 +409,30 @@ impl Resolver {
                 || self.worktree(greenfield).map(|main| main.common_dir)
                     == nearest.as_ref().map(|worktree| worktree.common_dir.clone())
         };
-        let (manager, evidence) = match greenfield.as_ref().filter(own) {
-            Some(greenfield) => (
-                ecosystem.default_manager(),
-                Evidence::Default(greenfield.clone()),
-            ),
-            None => {
-                let project = resolution.project.as_ref();
-                let project = project.filter(|project| Some(&project.worktree) == top);
-                let evidence = match (&unversioned, project) {
-                    (Some(folder), _) => Evidence::FolderDefault(folder.clone()),
-                    (None, project) => Evidence::ProjectDefault(project?.id.clone()),
-                };
-                (ecosystem.project_default()?, evidence)
-            }
+        let manifest = ecosystem.manifest();
+        let has_manifest =
+            manifest.is_some_and(|name| folders().any(|folder| folder.join(name).exists()));
+        let evidence = match greenfield.as_ref().filter(own) {
+            Some(folder) => Evidence::GreenfieldDefault {
+                folder: folder.clone(),
+                has_manifest,
+            },
+            None if !has_manifest => return None,
+            None => match &unversioned {
+                Some(folder) => Evidence::UnversionedDefault(folder.clone()),
+                None => {
+                    let project = resolution.project.as_ref();
+                    let project = project.filter(|project| Some(&project.worktree) == top)?;
+                    Evidence::ProjectDefault(project.id.clone())
+                }
+            },
         };
         // Lists each folder, so it is asked last.
         let has_other_tooling = folders().any(|folder| evidence::other_tooling(folder, ecosystem));
-        (!has_other_tooling).then_some(Declared { manager, evidence })
+        (!has_other_tooling).then(|| Declared {
+            manager: ecosystem.default_manager(),
+            evidence,
+        })
     }
 }
 

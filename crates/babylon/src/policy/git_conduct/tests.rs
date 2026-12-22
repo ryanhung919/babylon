@@ -14,6 +14,7 @@ fn asked(line: &str, cwd: &Path) -> (Option<String>, usize) {
         cwd,
         home: Path::new("/"),
         has_cdpath: false,
+        is_top: &|_| false,
     };
     let is_policed = |_: &Path| {
         times += 1;
@@ -159,7 +160,7 @@ fn a_line_that_breaks_no_rule_is_never_refused_and_looks_at_no_folder() {
 fn a_folder_is_asked_about_once_and_only_so_many_are() {
     let temp = Temp::new();
     let mut each = String::new();
-    for folder in 0..JUDGED + 5 {
+    for folder in 0..45 {
         std::fs::create_dir(temp.join(&folder.to_string())).expect("a folder");
         each += &format!("git -C {folder} commit --author=a; ");
     }
@@ -176,11 +177,12 @@ fn a_folder_is_asked_about_once_and_only_so_many_are() {
         cwd: temp.path(),
         home: temp.path(),
         has_cdpath: false,
+        is_top: &|_| false,
     };
     let is_policed = |_: &Path| {
         times += 1;
         false
     };
     let refused = refusal(&each, start, is_policed, |_, _| None);
-    assert_eq!((refused, times), (None, JUDGED));
+    assert_eq!((refused, times), (None, 40));
 }

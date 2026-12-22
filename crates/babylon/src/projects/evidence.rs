@@ -51,12 +51,13 @@ impl Ecosystem {
         }
     }
 
-    /// Babylon's own default for a project that declares none, or a folder
-    /// with a manifest that is not one yet, if there is one. A task runner is optional, so its absence there is no silence to
-    /// fill.
-    pub(super) fn project_default(self) -> Option<PackageManager> {
+    /// The manifest that a project needs for the default to stand in there.
+    /// `None`: it never does. A task runner is optional, so its absence there
+    /// is no silence to fill.
+    pub(super) fn manifest(self) -> Option<&'static str> {
         match self {
-            Ecosystem::JavaScript | Ecosystem::Python => Some(self.default_manager()),
+            Ecosystem::JavaScript => Some("package.json"),
+            Ecosystem::Python => Some("pyproject.toml"),
             Ecosystem::TaskRunner => None,
         }
     }
@@ -133,15 +134,26 @@ pub enum Evidence {
     PackageJson(PathBuf),
     /// This lockfile, requirements file or justfile, by being there.
     File(PathBuf),
-    /// Nothing in the repository: Babylon's default, in this greenfield
-    /// directory.
-    Default(PathBuf),
-    /// Nothing in the repository: Babylon's default, in the project with
-    /// this ID.
+    /// Nothing: Babylon's default in this greenfield directory.
+    GreenfieldDefault {
+        folder: PathBuf,
+        /// Whether the ecosystem's manifest is there all the same, in a
+        /// folder below the top.
+        has_manifest: bool,
+    },
+    /// Nothing: Babylon's default in the project with this ID.
     ProjectDefault(String),
-    /// Nothing in this folder, which has a manifest and is in no repository:
-    /// Babylon's default.
-    FolderDefault(PathBuf),
+    /// Nothing: Babylon's default in this unversioned folder.
+    UnversionedDefault(PathBuf),
+}
+
+impl Evidence {
+    pub fn is_default(&self) -> bool {
+        !matches!(
+            self,
+            Evidence::Registry | Evidence::PackageJson(_) | Evidence::File(_)
+        )
+    }
 }
 
 impl fmt::Display for Evidence {
@@ -150,13 +162,13 @@ impl fmt::Display for Evidence {
             Evidence::Registry => write!(f, "Babylon's registry"),
             Evidence::PackageJson(path) => write!(f, "packageManager in {}", path.display()),
             Evidence::File(path) => write!(f, "{}", path.display()),
-            Evidence::Default(folder) => write!(
+            Evidence::GreenfieldDefault { folder, .. } => write!(
                 f,
                 "Babylon's default in the greenfield directory {}",
                 folder.display()
             ),
             Evidence::ProjectDefault(id) => write!(f, "Babylon's default in project `{id}`"),
-            Evidence::FolderDefault(folder) => {
+            Evidence::UnversionedDefault(folder) => {
                 write!(f, "Babylon's default in the folder {}", folder.display())
             }
         }

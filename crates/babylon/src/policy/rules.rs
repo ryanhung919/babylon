@@ -8,7 +8,7 @@
 
 use std::borrow::Cow;
 
-use super::commands::unversioned;
+use super::commands::without_version;
 use crate::projects::PackageManager;
 use crate::resolver::Word;
 
@@ -54,7 +54,7 @@ pub struct Program {
     /// The flags that name the project's own groups and extras.
     groups: &'static [&'static str],
     /// Whether a flag that can stand alone takes this word as its value.
-    pub optional: fn(flag: &str, word: &str) -> bool,
+    optional: fn(flag: &str, word: &str) -> bool,
     /// The packages that belong to the environment, not to the project.
     pub tools: &'static [&'static str],
     /// Every command of its own, where any other word is the name of a
@@ -187,13 +187,6 @@ pub const OWN_EXTRAS: &str = ".[]";
 /// Stands there for the version in the rival's own name: `python3.12`.
 pub const OWN_VERSION: &str = "python3.12";
 
-/// Poetry's flag for all of the groups to install.
-pub const ONLY: &str = "--only";
-
-/// Stands there for `main` among those: the project's own dependencies, which
-/// are no group to another manager.
-pub const ONLY_MAIN: &str = "--only=main";
-
 type Flags = &'static [(&'static str, &'static str)];
 
 impl Equivalent {
@@ -266,7 +259,7 @@ const fn runs(
 
 /// What a word that starts with `-` says to a rival's command.
 #[derive(Clone, Copy)]
-pub struct Flag<'a> {
+pub struct Flag {
     /// Whether the table knows it, or each of several in one word.
     pub is_known: bool,
     /// Its name, where it is known to take a value.
@@ -275,15 +268,15 @@ pub struct Flag<'a> {
     pub adds: bool,
     /// Its name, where it names groups or extras of the project.
     pub group: Option<&'static str>,
-    pub value: Value<'a>,
+    pub value: Value,
 }
 
 /// Where the value of a flag is.
 #[derive(Clone, Copy)]
-pub enum Value<'a> {
-    /// In the same word: `--editable=.` or `-e.`. A flag that takes none, or
+pub enum Value {
+    /// In the same word, from this byte on: `--editable=.` or `-e.`. A flag that takes none, or
     /// that is not known, is not read as one with a value.
-    Joined(&'a str),
+    Joined(usize),
     /// In the next word.
     Next,
     /// It takes none.
@@ -292,10 +285,66 @@ pub enum Value<'a> {
     Unsure,
 }
 
-impl Flag<'_> {
+impl Flag {
     /// Whether `next`, the word after the flag, is its value.
-    pub fn takes(&self, next: &Word) -> bool {
+    fn takes(&self, next: &Word) -> bool {
         matches!(self.value, Value::Next) && !next.text().starts_with('-')
+    }
+}
+
+/// An argument of a rival's command.
+pub enum Argument<'w, 'a> {
+    Word(&'w Word<'a>),
+    Flag {
+        word: &'w Word<'a>,
+        flag: Flag,
+        /// The next word, where that is its value.
+        value: Option<&'w Word<'a>>,
+        /// Whether the flag can stand without that value. An equivalent may
+        /// not read one there, so the pair is not carried over.
+        is_optional: bool,
+    },
+}
+
+/// The arguments of a rival's command: those before its subcommand, whose
+/// last flag has no value after it, then those after it. `None` for a flag
+/// that exempts the command, or could.
+pub struct Arguments<'r, 'w, 'a> {
+    rival: &'r Rival,
+    pub before: &'w [Word<'a>],
+    pub rest: &'w [Word<'a>],
+}
+
+impl<'w, 'a> Iterator for Arguments<'_, 'w, 'a> {
+    type Item = Option<Argument<'w, 'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let words = match self.before {
+            [] => &mut self.rest,
+            _ => &mut self.before,
+        };
+        let (word, after) = words.split_first()?;
+        *words = after;
+        let text = word.text();
+        if !text.starts_with('-') {
+            return Some(Some(Argument::Word(word)));
+        }
+        let Some(flag) = self.rival.flag(&text) else {
+            return Some(None);
+        };
+        let is_optional = |next: &Word| {
+            let optional = self.rival.program.optional;
+            !matches!(flag.value, Value::Next) && optional(&text, &next.text())
+        };
+        let is_optional = after.first().is_some_and(is_optional);
+        let value = after.first().filter(|next| is_optional || flag.takes(next));
+        *words = &after[usize::from(value.is_some())..];
+        Some(Some(Argument::Flag {
+            word,
+            flag,
+            value,
+            is_optional,
+        }))
     }
 }
 
@@ -327,10 +376,10 @@ impl Program {
         program: &str,
         arguments: &'w [Word<'a>],
     ) -> Option<&'w [Word<'a>]> {
-        let unversioned = unversioned(program);
+        let plain = without_version(program);
         self.names.iter().find_map(|name| {
             let (first, rest) = name.split_first()?;
-            let is_first = *first == program || *first == unversioned;
+            let is_first = *first == program || *first == plain;
             let (own, after) = arguments.split_at_checked(rest.len())?;
             let is_own = own.iter().map(|word| word.raw).eq(rest.iter().copied());
             (is_first && is_own).then_some(after)
@@ -386,27 +435,39 @@ impl Rival {
     /// flags and values. `None` when a flag before it makes the command one
     /// that passes, or is not known: the word after it could be its value.
     fn subcommand(&self, arguments: &[Word]) -> Option<usize> {
-        let is_flag = |word: &&Word| word.text().starts_with('-');
-        if arguments.iter().all(|word| is_flag(&word)) {
+        if arguments.iter().all(|word| word.text().starts_with('-')) {
             return Some(arguments.len());
         }
-        let mut at = 0;
-        while let Some(word) = arguments.get(at).filter(is_flag) {
-            let text = word.text();
-            let flag = self.flag(&text).filter(|flag| flag.is_known)?;
-            let is_value =
-                |next: &&Word| flag.takes(next) || (self.program.optional)(&text, &next.text());
-            at += 1 + usize::from(arguments.get(at + 1).is_some_and(|next| is_value(&next)));
+        let mut each = self.arguments(&[], arguments);
+        loop {
+            let at = arguments.len() - each.rest.len();
+            match each.next() {
+                Some(Some(Argument::Flag { flag, .. })) if flag.is_known => {}
+                Some(Some(Argument::Word(_))) | None => return Some(at),
+                _ => return None,
+            }
         }
-        Some(at)
+    }
+
+    /// Goes over the arguments `before` the subcommand and the `rest`.
+    pub fn arguments<'w, 'a>(
+        &self,
+        before: &'w [Word<'a>],
+        rest: &'w [Word<'a>],
+    ) -> Arguments<'_, 'w, 'a> {
+        Arguments {
+            rival: self,
+            before,
+            rest,
+        }
     }
 
     /// Reads `word`, a flag as the command gets it. `None` when it exempts
     /// the command or could: a variable in its name can make it any flag.
-    pub fn flag<'a>(&self, word: &'a str) -> Option<Flag<'a>> {
+    fn flag(&self, word: &str) -> Option<Flag> {
         if word.starts_with("--") {
             let (name, joined) = match word.split_once('=') {
-                Some((name, value)) => (name, Some(value)),
+                Some((name, _)) => (name, Some(name.len() + 1)),
                 None => (word, None),
             };
             return self.named(&name[1..], joined);
@@ -425,24 +486,21 @@ impl Rival {
                 break;
             }
             let end = at + letter.len_utf8();
-            let joined = Some(&word[end..]).filter(|rest| !rest.is_empty());
             let is_known = last.is_known;
             last = self.named(&word[at..end], None)?;
             last.is_known &= is_known;
-            if let Some(joined) = joined {
-                let is_optional = || (self.program.optional)(&format!("-{letter}"), joined);
-                if matches!(last.value, Value::Next) || is_optional() {
-                    last.value = Value::Joined(joined);
-                    break;
-                }
+            let is_optional = || (self.program.optional)(&format!("-{letter}"), &word[end..]);
+            if end < word.len() && (matches!(last.value, Value::Next) || is_optional()) {
+                last.value = Value::Joined(end);
+                break;
             }
         }
         Some(last)
     }
 
-    /// The flag `name`, given without its first `-`, and the value `joined`
-    /// to it with a `=`. `None` as in [`Rival::flag`].
-    fn named<'a>(&self, name: &str, joined: Option<&'a str>) -> Option<Flag<'a>> {
+    /// The flag `name`, given without its first `-`, and where the value
+    /// `joined` to it with a `=` starts. `None` as in [`Rival::flag`].
+    fn named(&self, name: &str, joined: Option<usize>) -> Option<Flag> {
         let program = self.program;
         let find = |flags: &'static [&'static str]| flags.iter().find(|flag| flag[1..] == *name);
         let is_in = |flags| find(flags).is_some();

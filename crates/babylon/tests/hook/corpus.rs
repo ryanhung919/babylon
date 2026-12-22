@@ -91,7 +91,7 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (OUTSIDE, "npm install", PASSES),
     (PNPM, "cd ../../Elsewhere/lib && npm install", PASSES),
     (PNPM, "cd ../shop && npm install", PASSES),
-    (PNPM, "cd ../api && npm install && pip install pandas", &["pnpm install", "uv add pandas"]),
+    (PNPM, "cd ../api && npm install && pip install pandas", PANDAS),
     (PNPM, "cd src && npm install", INSTALL),
     (PNPM, "cd 'src' 2>/dev/null || exit 1; npm install", INSTALL),
     (PNPM, "cd ../shop || npm install", INSTALL),
@@ -146,7 +146,7 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (NPM, "npm install axios && npm ci", PASSES),
     (PNPM, "pnpm install && cd src && pnpm add axios", PASSES),
     (PNPM, "CI=1 npm install -g axios", PASSES),
-    (NEW, "npm install axios; pip install pandas", &["pnpm add axios", "uv add pandas"]),
+    (NEW, "npm install axios; pip install pandas", &["pnpm add axios", "uv init --bare` and then `uv add pandas"]),
     // Every manager, behind a wrapper, after a `cd` and with flags in front.
     (NPM, "env CI=1 pnpm --silent test", &["npm test --silent"]),
     (NPM, "NODE_ENV=production yarn build", &["npm run build` or `npx --no -- build"]),
@@ -157,7 +157,7 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (NPM, "cd ../web && CI=1 npx tsc -p .", &["pnpm exec tsc -p .` or `pnpm dlx tsc -p ."]),
     (NPM, "cd ../web && npm --prefix ../shop install axios", PASSES),
     (PNPM, "npx tsc@5; cd ../shop && npx tsc@5; pnpm dlx tsc", &["pnpm dlx tsc@5", "npx tsc"]),
-    (PNPM, "cd ../api && poetry -q install && npm ci", &["uv sync -q", "pnpm install --frozen-lockfile"]),
+    (PNPM, "cd ../api && poetry -q install && npm ci", &["uv sync -q"]),
     (PNPM, "env -C ../api python3.12 -m venv .venv", &["uv venv --python 3.12 .venv"]),
     (PIP, "UNRELATED=1 uv --offline sync", &["pip install -r requirements.txt"]),
     (PNPM, "cd ../flask && uv -q add pandas", &["pip install -q pandas"]),
@@ -191,9 +191,7 @@ fn every_command_of_the_corpus_gets_its_verdict() {
     each(|home, agent| {
         furnish(home);
         for (folder, evidence) in [NPM, PIP, POETRY, JUST, OUTSIDE] {
-            home.git_repo(folder);
-            home.write(&format!("{folder}/package.json"), "{}\n");
-            home.write(&format!("{folder}/{evidence}"), "");
+            home.project(folder, &["package.json", evidence]);
         }
         home.folder("Projects/web/src");
         for ((folder, _), command, instead) in CORPUS {

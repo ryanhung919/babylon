@@ -23,6 +23,7 @@ fn from<'a>(cwd: &'a Path, home: &'a Path) -> Option<Start<'a>> {
         cwd,
         home,
         has_cdpath: false,
+        is_top: &|_| false,
     })
 }
 
@@ -206,8 +207,8 @@ fn only_so_many_folders_are_looked_up_on_disk() {
         let last = calls(&line, start).last().expect("a command");
         last.program == "p" && last.folder.is_some()
     };
-    assert!(is_known(folder::LOOKS - 1, from(&top, &top)));
-    assert!(!is_known(folder::LOOKS, from(&top, &top)));
+    assert!(is_known(49, from(&top, &top)));
+    assert!(!is_known(50, from(&top, &top)));
     assert!(!is_known(0, None));
 }
 

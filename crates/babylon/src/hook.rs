@@ -252,10 +252,12 @@ impl Received {
                 let is_policed = resolver.polices(&there);
                 is_policed.then(|| resolver.declared(&there, ecosystem))?
             };
+            let is_top = |folder: &Path| resolver.is_top(&resolver.resolve(folder));
             let start = policy::Start {
                 cwd: &self.event.cwd,
                 home: &installation.home,
                 has_cdpath: env::var_os("CDPATH").is_some_and(|folders| !folders.is_empty()),
+                is_top: &is_top,
             };
             if let Some(reason) = policy::refusal(command, start, is_policed, declared) {
                 return self.answer(&Decision::Refuse(reason)).into();

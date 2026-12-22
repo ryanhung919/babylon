@@ -485,7 +485,7 @@ fn a_linked_worktree_gives_its_own_files_and_the_repository_is_the_common_direct
              {}\
              claude chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
              codex chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n",
-            support::project_default_lines("dragunov")
+            "package managers: none\n"
         ),
     );
 }
@@ -973,7 +973,7 @@ fn a_linked_worktree_walks_its_own_folders_and_codex_trusts_it_as_its_main_check
          repository: {h}/Projects/spiked/.git\n\
          greenfield directory: none\n\
          {}",
-        support::project_default_lines("spiked")
+        "package managers: none\n"
     );
 
     let trusted = why(&home, &checkout, &target);

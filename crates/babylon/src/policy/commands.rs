@@ -96,7 +96,7 @@ impl<'a> Call<'a> {
     /// Whether the line sets a variable that the program reads a setting
     /// from: for this command, or for all that follow.
     pub fn is_configured(&self) -> bool {
-        self.is_configured_for(unversioned(self.program))
+        self.is_configured_for(without_version(self.program))
     }
 
     /// The same for another `program` than its own, as [`SETTINGS`] names it.
@@ -109,7 +109,7 @@ impl<'a> Call<'a> {
 }
 
 /// `program` without the version in its name: `pip` for `pip3.12`.
-pub fn unversioned(program: &str) -> &str {
+pub fn without_version(program: &str) -> &str {
     program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
 }
 
@@ -119,6 +119,7 @@ pub fn unversioned(program: &str) -> &str {
 /// and the disk is not looked at.
 pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
     Calls {
+        start,
         steps: steps(line),
         folders: Folders::new(start),
         exported: [false; SETTINGS.len()],
@@ -127,6 +128,7 @@ pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
 }
 
 pub struct Calls<'a> {
+    start: Option<Start<'a>>,
     steps: Steps<'a>,
     folders: Folders<'a>,
     /// Which of [`SETTINGS`] the line set so far, for all that follow.
@@ -169,24 +171,24 @@ impl<'a> Calls<'a> {
     }
 
     /// Whether `call` is a `git init` that may make another repository than
-    /// the one the line starts in: one that names a folder, or that runs
-    /// after a `cd` to another.
-    fn makes_repository(&self, call: &Call) -> bool {
-        let [subcommand, rest @ ..] = call.arguments() else {
+    /// the one that commands there are judged by.
+    fn makes_repository(&mut self, call: &Call<'a>) -> bool {
+        let ([subcommand, rest @ ..], Some(start)) = (call.arguments(), self.start) else {
             return false;
         };
         if call.program != "git" || subcommand.raw != "init" {
             return false;
         }
-        let mut words = rest.iter().map(Word::text);
+        let mut folder = call.folder.clone();
+        let mut words = rest.iter();
         while let Some(word) = words.next() {
-            match &*word {
+            match &*word.text() {
                 "-b" | "--initial-branch" => drop(words.next()),
                 flag if flag.starts_with('-') => {}
-                _ => return true,
+                _ => folder = self.moved(folder, &[Named::of(word)]),
             }
         }
-        self.folders.is_away(call.folder.as_deref())
+        !folder.is_some_and(|folder| (start.is_top)(&folder))
     }
 
     /// The command of `words`, and what it does to the shell. `None` when it

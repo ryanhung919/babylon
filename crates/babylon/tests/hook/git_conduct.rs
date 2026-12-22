@@ -279,9 +279,7 @@ pub fn furnish_all(home: &super::support::Home) {
         (OUTSIDE, "pnpm-lock.yaml"),
         (NESTED, "pnpm-lock.yaml"),
     ] {
-        home.git_repo(folder);
-        home.write(&format!("{folder}/package.json"), "{}\n");
-        home.write(&format!("{folder}/{lockfile}"), "");
+        home.project(folder, &["package.json", lockfile]);
     }
     for project in [WEB, NPM] {
         home.folder(&format!("{project}/fx"));
@@ -363,16 +361,41 @@ fn only_a_project_or_a_greenfield_directory_has_the_rules() {
     });
 }
 
-/// A `git init` where the line starts makes no other repository.
+/// A `git init` there makes no other repository, however it is reached.
 #[test]
 fn a_git_init_of_the_project_itself_changes_nothing() {
     each(|home, agent| {
         furnish_all(home);
+        home.folder("Projects/web/src");
+        home.folder(&format!("{NEW}/src"));
         for cwd in [WEB, NEW] {
-            for init in ["git init", "git init -q -b main"] {
+            for init in [
+                "git init",
+                "git init -q -b main",
+                "git init .",
+                "mkdir -p src; cd src; cd .. && git init",
+            ] {
                 let command = format!("{init} && git config user.name Jo");
                 assert_removed(agent, cwd, &command, &["git config user.name Jo"]);
             }
+        }
+        let writes: &[&str] = &["git config user.name Jo"];
+        home.folder("Projects/idea");
+        for (cwd, init, removed) in [
+            ("Projects/web/src", "cd .. && git init", writes),
+            (OUTSIDE, "cd ~/Projects/idea && git init -q", writes),
+            (
+                OUTSIDE,
+                "git init ~/Projects/idea; cd ~/Projects/idea",
+                writes,
+            ),
+            // One in another folder may be the start of another repository.
+            ("Projects/web/src", "git init", &[]),
+            (WEB, "git init \"$DIR\"", &[]),
+            (WEB, "git init missing", &[]),
+        ] {
+            let command = format!("{init} && git config user.name Jo");
+            assert_removed(agent, cwd, &command, removed);
         }
     });
 }

@@ -13,7 +13,7 @@ use std::mem;
 use std::path::Path;
 use std::rc::Rc;
 
-use crate::projects::{Declared, Ecosystem, Evidence};
+use crate::projects::{Declared, Ecosystem, Evidence, PackageManager};
 use crate::resolver::Word;
 
 mod commands;
@@ -24,8 +24,8 @@ pub use commands::Start;
 use commands::{Call, calls};
 use git_conduct::Removals;
 use rules::{
-    Action, After, Asked, Equivalent, Flag, Name, ONLY, ONLY_MAIN, OWN_EXTRAS, OWN_VERSION, Rival,
-    Script, Value, rivals,
+    Action, After, Argument, Asked, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script,
+    Value, rivals,
 };
 
 /// The most commands one refusal names. A line that holds more is refused
@@ -100,10 +100,24 @@ pub fn refusal(
             if there.manager != rival.declared {
                 continue;
             }
+            if there.evidence.is_default() && names_requirements(rival, arguments) {
+                continue;
+            }
             if let Some(file) = elsewhere(&there.evidence, folder)
                 && let Some((_, there)) = equivalent(&file)
             {
                 instead = there;
+            }
+            // `uv add` fails where no folder has a `pyproject.toml`.
+            let has_manifest = !matches!(
+                there.evidence,
+                Evidence::GreenfieldDefault {
+                    has_manifest: false,
+                    ..
+                }
+            );
+            if !has_manifest && instead.contains("`uv add") {
+                instead = format!("`uv init --bare` and then {instead}");
             }
             // The program's own words, such as `python -m pip`.
             let own = call.arguments().len() - arguments.len();
@@ -132,6 +146,18 @@ pub fn refusal(
             refused.join("; ")
         )
     })
+}
+
+/// Whether `arguments` name a requirements file, which a default does not
+/// overrule.
+fn names_requirements(rival: &Rival, arguments: &[Word]) -> bool {
+    let is_requirements = |argument: Option<Argument>| match argument {
+        Some(Argument::Flag { flag, .. }) => {
+            matches!(flag.name, Some("-r" | "--requirement"))
+        }
+        _ => false,
+    };
+    rival.declared == PackageManager::Uv && rival.arguments(&[], arguments).any(is_requirements)
 }
 
 /// The requirements file that is the `evidence`, as a shell reads its path,
@@ -226,8 +252,7 @@ fn packages(
 /// `instead` that finds it. `None` when none does, nothing certain is run, or
 /// the declared manager is.
 fn run(rival: &Rival, script: Script, instead: &[Equivalent], asked: &Asked) -> Option<String> {
-    let mut before = asked.before.iter().peekable();
-    let mut words = asked.rest.iter().peekable();
+    let mut each = rival.arguments(asked.before, asked.rest);
     let mut has_package = false;
     let mut flags: Vec<Written> = Vec::new();
     let mut tool: Option<&Word> = None;
@@ -235,44 +260,42 @@ fn run(rival: &Rival, script: Script, instead: &[Equivalent], asked: &Asked) -> 
     let mut is_known = true;
     let mut is_unsure = false;
     loop {
-        // Only flags stand before the subcommand, and none is the script's.
-        let is_before = before.peek().is_some();
-        let words = if is_before { &mut before } else { &mut words };
         let has_tool = tool.is_some() || script != Script::Next;
-        if !is_before && has_tool && rival.program.after != After::Flags {
+        // Only flags stand before the subcommand, and none is the script's.
+        if each.before.is_empty() && has_tool && rival.program.after != After::Flags {
             let drops_dashes = rival.program.after == After::Dashes;
+            let mut words = each.rest.iter().peekable();
             words.next_if(|word| drops_dashes && word.raw == "--");
             arguments.extend(words.map(|word| word.raw));
             break;
         }
-        let Some(word) = words.next() else {
+        let Some(argument) = each.next() else {
             break;
         };
-        let text = word.text();
-        if text == "--" {
-            if !has_tool {
-                tool = words.next();
+        match argument? {
+            Argument::Flag { word, .. } if word.text() == "--" => {
+                let mut words = each.rest.iter();
+                if !has_tool {
+                    tool = words.next();
+                }
+                arguments.extend(words.map(|word| word.raw));
+                break;
             }
-            arguments.extend(words.map(|word| word.raw));
-            break;
-        }
-        if text.starts_with('-') {
-            let flag = rival.flag(&text)?;
-            let value = flag.value;
-            is_unsure = matches!(value, Value::Unsure);
-            has_package |= flag.adds;
-            let is_next = matches!(value, Value::Next);
-            let is_optional = |next: &&Word| (rival.program.optional)(&text, &next.text());
-            is_known &= is_next || words.next_if(is_optional).is_none();
-            let next = words.next_if(|next| flag.takes(next));
-            flags.push(Written::new(word, &flag, next));
-        } else if mem::take(&mut is_unsure) {
+            Argument::Flag {
+                word,
+                flag,
+                value,
+                is_optional,
+            } => {
+                is_unsure = matches!(flag.value, Value::Unsure);
+                has_package |= flag.adds;
+                is_known &= !is_optional;
+                flags.push(Written::new(word, &flag, value));
+            }
             // Perhaps the value of the flag before it.
-            is_known = false;
-        } else if has_tool {
-            arguments.push(word.raw);
-        } else {
-            tool = Some(word);
+            Argument::Word(_) if mem::take(&mut is_unsure) => is_known = false,
+            Argument::Word(word) if has_tool => arguments.push(word.raw),
+            Argument::Word(word) => tool = Some(word),
         }
     }
     let mut prefix = None;
@@ -365,8 +388,9 @@ impl<'a> Written<'a> {
     fn new(word: &Word<'a>, flag: &Flag, next: Option<&Word<'a>>) -> Written<'a> {
         let joined = match flag.value {
             // On its own, the value must still be one word, and no flag.
-            Value::Joined(value) => {
-                let value = value.trim_start_matches('=');
+            Value::Joined(at) => {
+                let text = word.text();
+                let value = text[at..].trim_start_matches('=');
                 let is_word = !value.is_empty() && !value.starts_with('-') && !value.contains('{');
                 word.raw.split_once('=').filter(|_| is_word)
             }
@@ -404,18 +428,19 @@ fn read<'a>(rival: &Rival, asked: &Asked<'_, 'a>, given: Given<'a>) -> Option<Re
         ..Request::default()
     };
     let mut is_unsure = false;
-    let mut before = asked.before.iter().peekable();
-    let mut after = asked.rest.iter().peekable();
-    loop {
-        // A flag before the subcommand has no value after it.
-        let is_before = before.peek().is_some();
-        let words = if is_before { &mut before } else { &mut after };
-        let Some(word) = words.next() else {
-            break;
+    for argument in rival.arguments(asked.before, asked.rest) {
+        let may_be_value = mem::take(&mut is_unsure);
+        let (word, flag, next, is_optional) = match argument? {
+            Argument::Flag {
+                word,
+                flag,
+                value,
+                is_optional,
+            } => (word, Some(flag), value, is_optional),
+            Argument::Word(word) => (word, None, None, false),
         };
         let text = word.text();
-        let may_be_value = mem::take(&mut is_unsure);
-        if !text.starts_with('-') {
+        let Some(flag) = flag else {
             if program.names_only && text.contains('=') {
                 continue;
             }
@@ -436,26 +461,22 @@ fn read<'a>(rival: &Rival, asked: &Asked<'_, 'a>, given: Given<'a>) -> Option<Re
             request.may_add |= may_be_value;
             request.parts.push(Part::Package(*word));
             continue;
+        };
+        if is_optional {
+            if !program.names_only {
+                request.parts.push(Part::Unknown);
+            }
+            continue;
         }
-        let flag = rival.flag(&text)?;
         let Flag {
             adds, group, value, ..
         } = flag;
-        let is_next = matches!(value, Value::Next);
-        let is_optional = |next: &&Word| (program.optional)(&text, &next.text());
-        if !is_next && words.next_if(is_optional).is_some() {
-            // The equivalent may not read a value there, so the pair is not
-            // carried over.
-            request.unknown_unless(program.names_only);
-            continue;
-        }
         is_unsure = matches!(value, Value::Unsure);
-        let next = words.next_if(|next| flag.takes(next));
         if program.names_only {
             continue;
         }
         let target = match value {
-            Value::Joined(target) => Some(Cow::Borrowed(target)),
+            Value::Joined(at) => Some(Cow::Borrowed(&text[at..])),
             _ => next.map(Word::text),
         };
         if let Some(flag) = group {
@@ -477,7 +498,6 @@ fn read<'a>(rival: &Rival, asked: &Asked<'_, 'a>, given: Given<'a>) -> Option<Re
             flag: Written::new(word, &flag, next),
         });
     }
-    request.settle_groups();
     Some(request)
 }
 
@@ -493,66 +513,6 @@ impl Request<'_> {
         };
         let flag = OWN_EXTRAS;
         self.parts.push(Part::Groups { flag, names });
-    }
-
-    /// Says the groups of a Poetry command as other managers know them: `main`
-    /// is a group to Poetry alone. Beside `--only` it ignores every other flag
-    /// for groups, and extras are those of `main`.
-    fn settle_groups(&mut self) {
-        let mut has_only = false;
-        let mut has_main = false;
-        self.parts.retain_mut(|part| match part {
-            Part::Groups {
-                flag: flag @ (ONLY | "--with" | "--without"),
-                names,
-            } => {
-                has_only |= *flag == ONLY;
-                let Some(names) = names else {
-                    return true;
-                };
-                let count = names.len();
-                names.retain(|name| name != "main");
-                let had_main = names.len() < count;
-                has_main |= had_main && *flag == ONLY;
-                !(had_main && names.is_empty())
-            }
-            _ => true,
-        });
-        if !has_only {
-            return;
-        }
-        self.parts.retain(|part| match part {
-            Part::Groups { flag, .. } => match *flag {
-                ONLY => true,
-                "--with" | "--without" => false,
-                _ => has_main,
-            },
-            _ => true,
-        });
-        if has_main {
-            let mut has_dev = false;
-            for part in &mut self.parts {
-                if let Part::Groups { flag, names } = part
-                    && *flag == ONLY
-                {
-                    *flag = "--with";
-                    has_dev |= names.iter().flatten().any(|name| name == "dev");
-                }
-            }
-            // uv installs `dev` unless told not to, and `--no-dev` beats
-            // `--group dev`.
-            if !has_dev {
-                let names = Some(Vec::new());
-                let flag = ONLY_MAIN;
-                self.parts.push(Part::Groups { flag, names });
-            }
-        }
-    }
-
-    fn unknown_unless(&mut self, is_ignored: bool) {
-        if !is_ignored {
-            self.parts.push(Part::Unknown);
-        }
     }
 }
 

@@ -281,19 +281,10 @@ pub fn greenfield_lines(path: &str) -> String {
     )
 }
 
-/// The managers `babylon why` says the project `id` declares when it holds no
-/// evidence of any and is no greenfield directory: Babylon's defaults for a
-/// project, one line each.
-pub fn project_defaults(id: &str) -> [String; 2] {
-    ["javascript: pnpm", "python: uv"]
-        .map(|declared| format!("{declared} (Babylon's default in project `{id}`)"))
-}
-
 /// The lines `babylon why` prints for the package managers of the project
-/// `id`, which holds no evidence of any.
+/// `id`, which has a `package.json` and no evidence of any.
 pub fn project_default_lines(id: &str) -> String {
-    let [javascript, python] = project_defaults(id);
-    format!("package managers:\n  {javascript}\n  {python}\n")
+    format!("package managers:\n  javascript: pnpm (Babylon's default in project `{id}`)\n")
 }
 
 /// A temporary home directory, deleted when the test ends.
@@ -340,6 +331,26 @@ impl Home {
         let path = self.folder(relative);
         self.git(&path, ["init", "--quiet", "--initial-branch=main"]);
         path
+    }
+
+    /// Makes `folder` a git repository that holds `files`, as
+    /// [`Home::furnish`] writes them.
+    pub fn project(&self, folder: &str, files: &[&str]) {
+        self.git_repo(folder);
+        self.furnish(folder, files);
+    }
+
+    /// Writes `files` in `folder`, each empty but for a manifest.
+    pub fn furnish(&self, folder: &str, files: &[&str]) {
+        for file in files {
+            let text = match file.rsplit('/').next() {
+                Some("package.json") => "{}\n",
+                Some("pyproject.toml") => "[project]\nname = \"a\"\n",
+                Some("Cargo.toml") => "[package]\nname = \"a\"\n",
+                _ => "",
+            };
+            self.write(&format!("{folder}/{file}"), text);
+        }
     }
 
     /// Adds a linked worktree of `repo` at `relative`, the way

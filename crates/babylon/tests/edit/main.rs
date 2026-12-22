@@ -159,7 +159,7 @@ fn ls_and_why_reflect_an_added_project_at_once() {
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines("nodal")
+            "package managers: none\n"
         )
     );
 }
@@ -179,7 +179,7 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
              greenfield directory: none\n\
              {}\
              claude chain: none\n",
-            support::project_default_lines(id)
+            "package managers: none\n"
         )
     };
 

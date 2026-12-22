@@ -3,16 +3,15 @@
 //! value could be the next word. Which flags may stand there, and which take
 //! a value, is from each manager's own help.
 
-use super::project;
 use crate::agent::*;
 use crate::policy::{assert_verdicts, run};
 
 #[test]
 fn a_javascript_rival_is_refused_behind_flags_that_are_known() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
-        project(home, "Projects/b", &["package-lock.json"]);
-        project(home, "Projects/c", &["yarn.lock"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
+        home.project("Projects/b", &["package.json", "package-lock.json"]);
+        home.project("Projects/c", &["package.json", "yarn.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -113,9 +112,9 @@ fn a_javascript_rival_is_refused_behind_flags_that_are_known() {
 #[test]
 fn a_python_rival_is_refused_behind_flags_that_are_known() {
     each(|home, agent| {
-        project(home, "Projects/a", &["uv.lock"]);
-        project(home, "Projects/b", &["requirements.txt"]);
-        project(home, "Projects/c", &["poetry.lock"]);
+        home.project("Projects/a", &["package.json", "uv.lock"]);
+        home.project("Projects/b", &["package.json", "requirements.txt"]);
+        home.project("Projects/c", &["package.json", "poetry.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -185,7 +184,7 @@ fn a_python_rival_is_refused_behind_flags_that_are_known() {
 #[test]
 fn flags_before_a_subcommand_never_make_a_refusal_long_or_crash_it() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
         let named = |command: &str| {
             let out = run(agent, "a", "Projects/a", command);
             assert_eq!(out.code, Some(2), "{command:.80}: {}", out.stderr);
