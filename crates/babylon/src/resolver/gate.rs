@@ -21,7 +21,7 @@ use super::event::{Agent, ToolClass};
 use super::state::{Holding, Record, State, Store, VersionId};
 use crate::checkout::InstallationId;
 
-/// A project a tool call touches, and the chain that applies there.
+/// A chain that applies to a tool call, and the project it is in.
 pub struct ProjectChain {
     /// The project's ID.
     pub id: String,

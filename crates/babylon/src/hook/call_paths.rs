@@ -64,8 +64,8 @@ impl CallPaths {
         })
     }
 
-    /// The chain of each project a call of `tool` at these paths touches, in
-    /// order, each chain of a worktree once. A search takes the chain of
+    /// The chains that apply where a call of `tool` at these paths works, in
+    /// order, each chain of a worktree once: a project can have several. A search takes the chain of
     /// the worktree's top folder alone. The first is always worked out, and
     /// the rest while `elapsed` is within [`CHAINS_WITHIN`], except that a
     /// file write waits for all of them: one left out would let it through.
