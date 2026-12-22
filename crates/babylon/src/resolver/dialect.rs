@@ -49,7 +49,7 @@ impl Group {
 /// Which names of a group apply. A name applies only where it is a file,
 /// or a symlink to one: a folder of that name, or a symlink that leads
 /// nowhere, is passed over.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Take {
     /// Every name present.
     Every,
@@ -58,7 +58,7 @@ pub enum Take {
 }
 
 /// When a group is a candidate at all.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     /// Always.
     Always,

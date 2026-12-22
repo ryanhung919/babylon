@@ -245,9 +245,7 @@ fn set(pattern: &[u8]) -> Option<(Members<'_>, bool, &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
-    use super::matches;
+    use super::{expand, matches};
 
     #[test]
     fn a_double_star_matches_any_number_of_folders_none_included() {
@@ -300,37 +298,27 @@ mod tests {
     #[test]
     fn braces_that_would_explode_are_cut_at_a_bound() {
         let pattern = "{a,b}".repeat(20);
+        assert!(expand(&pattern).len() <= 1_000);
         assert!(matches(&pattern, &"a".repeat(20)));
     }
 
-    /// Runs `check` and fails when it takes longer than [`GENEROUS`]: each
-    /// pattern below takes microseconds matched in polynomial time, and
-    /// minutes matched by backtracking.
-    fn quickly(check: impl FnOnce()) {
-        const GENEROUS: Duration = Duration::from_secs(5);
-        let started = Instant::now();
-        check();
-        assert!(started.elapsed() < GENEROUS, "took {:?}", started.elapsed());
-    }
+    // Matched by backtracking, the patterns below would outlast nextest's
+    // limit on one test.
 
     #[test]
     fn many_double_stars_against_a_deep_path_take_no_time() {
-        let pattern = format!("{}x.none", "**/".repeat(14));
-        let deep: String = (0..20).map(|n| format!("/f{n}")).collect();
-        quickly(|| {
-            assert!(!matches(&pattern, &format!("{deep}/RULES.md")));
-            assert!(matches(&pattern, &format!("{deep}/x.none")));
-        });
+        let pattern = format!("{}x.none", "**/".repeat(30));
+        let deep: String = (0..60).map(|n| format!("/f{n}")).collect();
+        assert!(!matches(&pattern, &format!("{deep}/RULES.md")));
+        assert!(matches(&pattern, &format!("{deep}/x.none")));
     }
 
     #[test]
     fn many_stars_against_a_long_name_take_no_time() {
-        let pattern = format!("{}b", "*a".repeat(10));
-        let name = "a".repeat(40);
-        quickly(|| {
-            assert!(!matches(&pattern, &name));
-            assert!(matches(&pattern, &format!("{name}b")));
-            assert!(matches("*[!b]?*a", "xyzba"));
-        });
+        let pattern = format!("{}b", "*a".repeat(30));
+        let name = "a".repeat(120);
+        assert!(!matches(&pattern, &name));
+        assert!(matches(&pattern, &format!("{name}b")));
+        assert!(matches("*[!b]?*a", "xyzba"));
     }
 }
