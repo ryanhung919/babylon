@@ -106,8 +106,12 @@ fn run(args: &[OsString]) -> Ended {
         )
         .into();
     }
-    let (event, reading) = match provider.parse(&input) {
-        Parsed::Event { event, reading } => (event, reading),
+    let received = match provider.parse(&input) {
+        Parsed::Event { event, reading } => Received {
+            provider,
+            event,
+            reading,
+        },
         Parsed::Unread => return provider.silent().into(),
         Parsed::Malformed { kind, problem } => {
             return fail(
@@ -122,15 +126,15 @@ fn run(args: &[OsString]) -> Ended {
     // after this needs it.
     drop(input);
 
-    let agent_state = AgentState::of(&event);
-    if only_recorded(&event, agent_state.as_ref()) {
+    let agent_state = AgentState::of(&received.event);
+    if only_recorded(&received.event, agent_state.as_ref()) {
         return provider.silent().into();
     }
     // Before anything that can fail or take time, and wherever the new
     // epoch begins: what the last one held is not held in it.
     let started = agent_state
         .as_ref()
-        .and_then(|state| state.start_epoch(&event));
+        .and_then(|state| state.start_epoch(&received.event));
     // Any hook run is activity of its session, wherever it is and whatever
     // comes of it.
     if let Some(agent_state) = &agent_state {
@@ -149,48 +153,40 @@ fn run(args: &[OsString]) -> Ended {
         // Every tool call in every directory is blocked now, so a session
         // start says so, wherever it is: silence would only withhold why.
         // It still lets the session start.
-        Err(problem) if matches!(event.kind, EventKind::SessionStarted { .. }) => {
+        Err(problem) if matches!(received.event.kind, EventKind::SessionStarted { .. }) => {
             let home = crate::home().ok();
             let notice = Decision::Notice(health::broken_notice(&problem, home.as_deref()));
-            let decision = with_unrecorded(provider, &event, notice, unrecorded);
-            return answer(provider, &decision, &event, reading).into();
+            let decision = received.with_unrecorded(notice, unrecorded);
+            return received.answer(&decision).into();
         }
         Err(problem) => {
-            return fail(
-                provider,
-                Some(reading.kind),
-                &format!("cannot tell whether this operation is in a project: {problem}"),
-            )
-            .into();
+            let problem = format!("cannot tell whether this operation is in a project: {problem}");
+            return received.fail(&problem).into();
         }
     };
     let looking = Instant::now();
-    let paths = CallPaths::of(&event, &installation.home, &installation.resolver, || {
-        looking.elapsed()
-    });
+    let paths = CallPaths::of(
+        &received.event,
+        &installation.home,
+        &installation.resolver,
+        || looking.elapsed(),
+    );
     if !paths.in_scope(&installation.resolver) {
         // An epoch start that could not be recorded is Babylon's business
         // wherever it is: the record it could not replace is still there.
         // The project index is for every session, wherever it starts.
-        let decision = with_unrecorded(provider, &event, Decision::Allow, unrecorded);
-        return match with_index(provider, &event, decision, &installation.resolver) {
+        let decision = received.with_unrecorded(Decision::Allow, unrecorded);
+        return match received.with_index(decision, &installation.resolver) {
             Decision::Allow => provider.silent(),
-            decision => answer(provider, &decision, &event, reading),
+            decision => received.answer(&decision),
         }
         .into();
     }
-    if let EventKind::ToolUse { tool } = &event.kind {
-        return gated(
-            provider,
-            tool,
-            (&event, paths),
-            reading,
-            &installation,
-            agent_state.as_ref(),
-        );
+    if let EventKind::ToolUse { tool } = &received.event.kind {
+        return received.decide_call(tool, paths, &installation, agent_state.as_ref());
     }
     if let Some(agent_state) = &agent_state {
-        let tracked = agent_state.track(provider, &event, &installation, epoch);
+        let tracked = agent_state.track(&received, &installation, epoch);
         unrecorded = unrecorded.or(tracked.err());
     }
 
@@ -199,10 +195,10 @@ fn run(args: &[OsString]) -> Ended {
         installed,
         resolver,
     } = installation;
-    let decision = health_notice(&event, home, installed, resolver.source());
-    let decision = with_unrecorded(provider, &event, decision, unrecorded);
-    let decision = with_index(provider, &event, decision, &resolver);
-    answer(provider, &decision, &event, reading).into()
+    let decision = health_notice(&received.event, home, installed, resolver.source());
+    let decision = received.with_unrecorded(decision, unrecorded);
+    let decision = received.with_index(decision, &resolver);
+    received.answer(&decision).into()
 }
 
 /// Whether `event` is one whose only effect is on the agent's state, which
@@ -227,84 +223,96 @@ fn only_recorded(event: &Event, agent_state: Option<&AgentState>) -> bool {
     true
 }
 
-/// How the hook ends on `event`, a call of `tool` that is in scope, once
-/// the gate has decided it.
-fn gated(
+/// An event as its provider sent it, with the row of the adapter's reading
+/// table that read it, which its answer is written by.
+struct Received {
     provider: Provider,
-    tool: &Tool,
-    (event, paths): (&Event, CallPaths),
-    reading: &Reading,
-    installation: &Installation,
-    agent_state: Option<&AgentState>,
-) -> Ended {
-    let Some(agent_state) = agent_state else {
-        let problem = "it cannot tell which agent makes the call";
-        return fail(provider, Some(reading.kind), problem).into();
-    };
-    let (decision, record) = agent_state.gate(provider, (event, tool), paths, installation);
-    match provider.answer(&decision, event.kind.class(), reading) {
-        Ok(ending) => Ended { ending, record },
-        // Nothing of the decision is said, so nothing is recorded.
-        Err(_) => answer(provider, &decision, event, reading).into(),
-    }
+    event: Event,
+    reading: &'static Reading,
 }
 
-/// `decision` on `event`, an epoch start, which also says that the start
-/// could not be recorded because of `unrecorded`, if that is given and the
-/// event can carry a notice.
-fn with_unrecorded(
-    provider: Provider,
-    event: &Event,
-    decision: Decision,
-    unrecorded: Option<String>,
-) -> Decision {
-    let carried = provider
-        .capabilities()
-        .can_carry(event.kind.class(), DecisionClass::Notice);
-    let Some(problem) = unrecorded.filter(|_| carried) else {
-        return decision;
-    };
-    let unrecorded = health::unrecorded_notice(&problem);
-    match decision {
-        Decision::Notice(notice) => Decision::Notice(format!("{notice} {unrecorded}")),
-        Decision::Allow => Decision::Notice(unrecorded),
-        other => other,
+impl Received {
+    /// How the hook ends on the event, a call of `tool` at `paths` that is
+    /// in scope. Whatever decides a call does so here, in order. Today that
+    /// is the gate alone; command policy (epic #4) goes before it.
+    fn decide_call(
+        &self,
+        tool: &Tool,
+        paths: CallPaths,
+        installation: &Installation,
+        agent_state: Option<&AgentState>,
+    ) -> Ended {
+        let Some(agent_state) = agent_state else {
+            return self
+                .fail("it cannot tell which agent makes the call")
+                .into();
+        };
+        let (decision, record) = agent_state.gate(self, tool, paths, installation);
+        match self.written(&decision) {
+            Ok(ending) => Ended { ending, record },
+            // Nothing of the decision is said, so nothing is recorded.
+            Err(problem) => self.fail(&problem).into(),
+        }
     }
-}
 
-/// `decision` on `event`, with the project index after its notice when the
-/// event is a session start that can carry one. The two together stay
-/// within the provider's limit, and the notice is never what gives way.
-fn with_index(
-    provider: Provider,
-    event: &Event,
-    decision: Decision,
-    resolver: &Resolver,
-) -> Decision {
-    let capabilities = provider.capabilities();
-    let due = matches!(event.kind, EventKind::SessionStarted { .. })
-        && capabilities.can_carry(event.kind.class(), DecisionClass::Notice);
-    let notice = match &decision {
-        Decision::Allow if due => "",
-        Decision::Notice(notice) if due => notice,
-        _ => return decision,
-    };
-    match project_index::after(notice, &resolver.projects(), capabilities.context_limit) {
-        Some(text) => Decision::Notice(text),
-        None => decision,
+    /// `decision` on the event, an epoch start, which also says that the
+    /// start could not be recorded because of `unrecorded`, if that is given
+    /// and the event can carry a notice.
+    fn with_unrecorded(&self, decision: Decision, unrecorded: Option<String>) -> Decision {
+        let Some(problem) = unrecorded.filter(|_| self.can_carry_notice()) else {
+            return decision;
+        };
+        let unrecorded = health::unrecorded_notice(&problem);
+        match decision {
+            Decision::Notice(notice) => Decision::Notice(format!("{notice} {unrecorded}")),
+            Decision::Allow => Decision::Notice(unrecorded),
+            other => other,
+        }
     }
-}
 
-/// Ends the hook with `decision` on `event`, read by `reading`. A decision
-/// the event cannot carry is a failure, as any other (ADR 0022).
-fn answer(provider: Provider, decision: &Decision, event: &Event, reading: &Reading) -> Ending {
-    match provider.answer(decision, event.kind.class(), reading) {
-        Ok(ending) => ending,
-        Err(problem) => fail(
-            provider,
-            Some(reading.kind),
-            &format!("cannot write its answer: {problem}"),
-        ),
+    /// `decision` on the event, with the project index after its notice when
+    /// the event is a session start that can carry one. The two together
+    /// stay within the provider's limit, and the notice is never what gives
+    /// way.
+    fn with_index(&self, decision: Decision, resolver: &Resolver) -> Decision {
+        let due =
+            matches!(self.event.kind, EventKind::SessionStarted { .. }) && self.can_carry_notice();
+        let notice = match &decision {
+            Decision::Allow if due => "",
+            Decision::Notice(notice) if due => notice,
+            _ => return decision,
+        };
+        let limit = self.provider.capabilities().context_limit;
+        match project_index::after(notice, &resolver.projects(), limit) {
+            Some(text) => Decision::Notice(text),
+            None => decision,
+        }
+    }
+
+    fn can_carry_notice(&self) -> bool {
+        self.provider
+            .capabilities()
+            .can_carry(self.event.kind.class(), DecisionClass::Notice)
+    }
+
+    /// Ends the hook with `decision`. One the event cannot carry is a
+    /// failure, as any other (ADR 0022).
+    fn answer(&self, decision: &Decision) -> Ending {
+        self.written(decision)
+            .unwrap_or_else(|problem| self.fail(&problem))
+    }
+
+    /// `decision` as the provider reads it, or what is wrong when the event
+    /// cannot carry it.
+    fn written(&self, decision: &Decision) -> Result<Ending, String> {
+        self.provider
+            .answer(decision, self.event.kind.class(), self.reading)
+            .map_err(|problem| format!("cannot write its answer: {problem}"))
+    }
+
+    /// Ends the hook on a failure, as the event's kind says.
+    fn fail(&self, problem: &str) -> Ending {
+        fail(self.provider, Some(self.reading.kind), problem)
     }
 }
 
@@ -429,10 +437,14 @@ fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> Ending {
 mod tests {
     use super::*;
 
-    /// The event and reading `provider` reads from `payload`.
-    fn read(provider: Provider, payload: &str) -> (Event, &'static Reading) {
+    /// What `provider` reads from `payload`.
+    fn read(provider: Provider, payload: &str) -> Received {
         match provider.parse(payload.as_bytes()) {
-            Parsed::Event { event, reading } => (event, reading),
+            Parsed::Event { event, reading } => Received {
+                provider,
+                event,
+                reading,
+            },
             _ => panic!("{provider:?} does not read {payload}"),
         }
     }
@@ -446,10 +458,10 @@ mod tests {
     #[test]
     fn a_refused_tool_call_exits_2_with_the_reason_on_standard_error() {
         for provider in Provider::ALL {
-            let (event, reading) = read(provider, TOOL_CALL);
+            let received = read(provider, TOOL_CALL);
             let decision = Decision::Refuse("not in this project".to_string());
             assert_eq!(
-                answer(provider, &decision, &event, reading),
+                received.answer(&decision),
                 Ending::Status {
                     status: 2,
                     stderr: "babylon hook: not in this project\n".to_string(),
@@ -465,14 +477,9 @@ mod tests {
     #[test]
     fn a_decision_the_event_cannot_carry_blocks_a_tool_call_and_is_silent_on_a_session_start() {
         for provider in Provider::ALL {
-            let (event, reading) = read(provider, TOOL_CALL);
+            let received = read(provider, TOOL_CALL);
             assert_eq!(
-                answer(
-                    provider,
-                    &Decision::Notice("hi".to_string()),
-                    &event,
-                    reading
-                ),
+                received.answer(&Decision::Notice("hi".to_string())),
                 Ending::Status {
                     status: 2,
                     stderr: "babylon hook: Babylon blocked this operation because its hook \
@@ -483,14 +490,9 @@ mod tests {
                 "{provider:?}: a notice on a tool call"
             );
 
-            let (event, reading) = read(provider, SESSION_START);
+            let received = read(provider, SESSION_START);
             assert_eq!(
-                answer(
-                    provider,
-                    &Decision::Refuse("no".to_string()),
-                    &event,
-                    reading
-                ),
+                received.answer(&Decision::Refuse("no".to_string())),
                 Ending::Status {
                     status: 0,
                     stderr: String::new(),

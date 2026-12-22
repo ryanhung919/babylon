@@ -4,10 +4,9 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::{CallPaths, Installation};
+use super::{CallPaths, Installation, Received};
 use crate::checkout;
 use crate::projects::Resolver;
-use crate::provider::Provider;
 use crate::resolver::{
     self, Agent, Decision, Epoch, Event, EventKind, Kept, Place, Record, Store, Tool, VersionId,
 };
@@ -77,16 +76,14 @@ impl AgentState {
         }
     }
 
-    /// Brings the agent's state up to date with `event`, which is in scope.
-    /// An event that started `epoch` credits what `provider` loaded by
-    /// itself. State is
-    /// tagged with the installation's identity, so without a trusted one
-    /// none is written. The error says why the start of an epoch could not
-    /// be recorded.
+    /// Credits the agent with what the provider loaded by itself, when the
+    /// event `received`, which is in scope, started `epoch`. State is tagged
+    /// with the installation's identity, so without a trusted one none is
+    /// written. The error says why the start of an epoch could not be
+    /// recorded.
     pub(super) fn track(
         &self,
-        provider: Provider,
-        event: &Event,
+        received: &Received,
         installation: &Installation,
         epoch: Option<Epoch>,
     ) -> Result<(), String> {
@@ -94,7 +91,7 @@ impl AgentState {
             return Ok(());
         };
         if let Some(epoch) = epoch {
-            let held = self.native_held(provider, event, &installation.resolver);
+            let held = self.native_held(received, &installation.resolver);
             let credited = self.store.credit(id, &self.agent, epoch, held);
             self.store.prune(&self.agent);
             return credited;
@@ -102,22 +99,25 @@ impl AgentState {
         Ok(())
     }
 
-    /// Decides `event`, a call of `tool` at `paths`, which is in scope, where
-    /// the provider is governed. A call that no instructions apply to
+    /// Decides `received`, a call of `tool` at `paths` that is in scope,
+    /// where the provider is governed. A call that no instructions apply to
     /// only brings the agent's state up to date, and the next one tries
     /// again if that fails.
     pub(super) fn gate(
         &self,
-        provider: Provider,
-        (event, tool): (&Event, &Tool),
+        received: &Received,
+        tool: &Tool,
         paths: CallPaths,
         installation: &Installation,
     ) -> (Decision, Option<Record>) {
         let id = installation.installed.installation_id.as_ref();
-        let chains = if provider.capabilities().governed() {
+        let capabilities = received.provider.capabilities();
+        let chains = if capabilities.governed() {
             let started = Instant::now();
             let resolver = &installation.resolver;
-            paths.project_chains(provider, &self.home, tool, resolver, || started.elapsed())
+            paths.project_chains(received.provider, &self.home, tool, resolver, || {
+                started.elapsed()
+            })
         } else {
             Vec::new()
         };
@@ -132,7 +132,7 @@ impl AgentState {
                 store: &self.store,
                 installation,
                 agent: &self.agent,
-                receipt: event.receipts.first().map(String::as_str),
+                receipt: received.event.receipts.first().map(String::as_str),
             }),
             None => Err(format!(
                 "the install record {} {}",
@@ -140,18 +140,13 @@ impl AgentState {
                 checkout::why_untrusted(&installation.installed)
             )),
         };
-        resolver::decide(provider.capabilities(), tool.class(), &chains, kept)
+        resolver::decide(capabilities, tool.class(), &chains, kept)
     }
 
-    /// The versions the agent holds natively in the epoch `event` begins in
-    /// its working directory. None when that is in no project.
-    fn native_held(
-        &self,
-        provider: Provider,
-        event: &Event,
-        resolver: &Resolver,
-    ) -> Vec<VersionId> {
-        let here = resolver.resolve(&event.cwd);
+    /// The versions the agent holds natively in the epoch that begins in
+    /// the working directory of `received`. None when that is in no project.
+    fn native_held(&self, received: &Received, resolver: &Resolver) -> Vec<VersionId> {
+        let here = resolver.resolve(&received.event.cwd);
         let Some(project) = &here.project else {
             return Vec::new();
         };
@@ -160,9 +155,9 @@ impl AgentState {
             path: &here.path,
             home: &self.home,
         };
-        let dialect = provider.dialect(&self.home, &place);
+        let dialect = received.provider.dialect(&self.home, &place);
         resolver::native_held(
-            &event.kind,
+            &received.event.kind,
             &self.agent,
             &dialect,
             &place,
