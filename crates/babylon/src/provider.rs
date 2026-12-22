@@ -133,10 +133,13 @@ impl Provider {
     /// agent at `place`, with `home` the home directory.
     pub fn dialect(self, home: &Path, place: &Place) -> Dialect {
         match self {
-            Provider::Claude => claude::dialect(
-                claude::settings::project_instructions(home),
-                claude::settings::md_excludes(home, place.worktree),
-            ),
+            Provider::Claude => {
+                let layers = claude::settings::Layers::read(home, place.worktree);
+                claude::dialect(
+                    claude::settings::project_instructions(&layers),
+                    claude::settings::md_excludes(&layers),
+                )
+            }
             Provider::Codex => codex::dialect(codex::discovery_config::read(home, place)),
         }
     }

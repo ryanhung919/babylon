@@ -11,44 +11,25 @@
 //! Read from every settings file a hook can see, as ADR 0007 asks, so
 //! Babylon never loads what Claude Code excludes: the user settings, the
 //! project's `.claude/settings.json` and `.claude/settings.local.json` at
-//! the worktree's top folder, and the managed settings (the file and its
-//! drop-ins). Not read, so invisible to Babylon: a `--settings` file given
-//! at launch and managed settings an MDM profile or the server delivers.
+//! the worktree's top folder, and the managed settings (`layers`).
 
-use std::fs;
-use std::path::Path;
-
-use serde_json::Value;
-
-use super::PROJECT_SETTINGS;
-use super::project_instructions::{managed_files, managed_folder};
+use super::layers::Layers;
 
 /// The setting's name in a settings file.
 const SETTING: &str = "claudeMdExcludes";
 
-/// Every pattern the settings layers give for a project whose worktree's
-/// top folder is `worktree`, lowest layer first: user, project, local,
+/// Every pattern `layers` give, lowest layer first: user, project, local,
 /// managed. The arrays merge, so every pattern counts whichever layer gives
-/// it. A file that is missing or not JSON gives none, and so does a value
-/// that is not an array; an entry that is not a string is passed over.
-pub fn md_excludes(home: &Path, worktree: &Path) -> Vec<String> {
-    let mut files = vec![super::user_settings(home)];
-    files.extend(PROJECT_SETTINGS.iter().map(|name| worktree.join(name)));
-    files.extend(managed_files(&managed_folder()));
-    files.iter().flat_map(|file| in_file(file)).collect()
-}
-
-fn in_file(path: &Path) -> Vec<String> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    let Ok(settings) = serde_json::from_str::<Value>(&text) else {
-        return Vec::new();
-    };
-    settings
-        .get(SETTING)
-        .and_then(Value::as_array)
-        .into_iter()
+/// it. A value that is not an array gives none; an entry that is not a
+/// string is passed over.
+pub fn md_excludes(layers: &Layers) -> Vec<String> {
+    let every_layer = layers
+        .user
+        .iter()
+        .chain(&layers.project)
+        .chain(&layers.managed);
+    every_layer
+        .filter_map(|settings| settings.get(SETTING)?.as_array())
         .flatten()
         .filter_map(|pattern| Some(pattern.as_str()?.to_string()))
         .collect()
