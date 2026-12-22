@@ -3,7 +3,7 @@
 //!
 //! The text is read as the command holds it, with nothing evaluated. A person
 //! may have the name of an assistant, and a text may be about one, so a line
-//! that is not certain to credit an assistant passes.
+//! that says more than who is credited passes.
 
 /// What a line that credits an assistant starts with.
 struct Marker {
@@ -37,10 +37,9 @@ const MARKERS: [Marker; 3] = [
 struct Assistant {
     /// Its name, in any case.
     name: &'static str,
-    /// The domain of its vendor, where the name is a person's or a common
-    /// word too. Then it counts alone, in front of one of [`PRODUCTS`] or a
-    /// version, or with an address there.
-    common_but_at: Option<&'static str>,
+    /// The domain of its vendor. With an address there the name counts
+    /// whatever stands between them, such as a model that is not known here.
+    vendor: Option<&'static str>,
     /// The address that credits it, whatever the name beside it.
     address: Option<&'static str>,
 }
@@ -48,50 +47,51 @@ struct Assistant {
 const ASSISTANTS: [Assistant; 8] = [
     Assistant {
         name: "Claude",
-        common_but_at: Some("anthropic.com"),
+        vendor: Some("anthropic.com"),
         address: Some("noreply@anthropic.com"),
     },
     Assistant {
         name: "Anthropic",
-        common_but_at: None,
+        vendor: None,
         address: None,
     },
     Assistant {
         name: "Codex",
-        common_but_at: None,
+        vendor: None,
         address: Some("noreply@openai.com"),
     },
     Assistant {
         name: "ChatGPT",
-        common_but_at: None,
+        vendor: None,
         address: None,
     },
     Assistant {
         name: "OpenAI",
-        common_but_at: None,
+        vendor: None,
         address: None,
     },
     Assistant {
         name: "Copilot",
-        common_but_at: None,
+        vendor: None,
         address: Some("copilot@github.com"),
     },
     Assistant {
         name: "Cursor",
-        common_but_at: Some("cursor.com"),
+        vendor: Some("cursor.com"),
         address: Some("cursoragent@cursor.com"),
     },
     Assistant {
         name: "Gemini",
-        common_but_at: Some("google.com"),
+        vendor: Some("google.com"),
         address: None,
     },
 ];
 
-/// The words that follow the name of an assistant and never that of a person.
-const PRODUCTS: [&str; 15] = [
+/// The words of the products and models that follow an assistant's name.
+const PRODUCTS: [&str; 20] = [
     "agent",
     "ai",
+    "assist",
     "assistant",
     "bot",
     "cli",
@@ -99,11 +99,15 @@ const PRODUCTS: [&str; 15] = [
     "desktop",
     "fable",
     "flash",
+    "gpt",
     "haiku",
     "instant",
+    "max",
+    "mini",
     "opus",
     "pro",
     "sonnet",
+    "swe",
     "ultra",
 ];
 
@@ -184,32 +188,38 @@ fn is_emoji(c: char) -> bool {
     matches!(c, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}' | '\u{fe0f}' | '\u{200d}')
 }
 
-/// The assistant whose name `value` starts with, as the text of a link too.
+/// The assistant that `value` names, as the text of a link too, with nothing
+/// after the name but products, models, versions, links and addresses. More
+/// than that is a text about it, or a person's name.
 fn named(value: &str) -> Option<&'static Assistant> {
     let is_mark = |c: char| !c.is_alphanumeric();
-    let name = value.trim_start_matches(is_mark);
-    // An address, a remark or the target of a link follows.
-    let name = &name[..name.find(['<', '(', ']']).unwrap_or(name.len())];
-    let mut words = name.split(is_mark).filter(|word| !word.is_empty());
+    let ends_part = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')');
+    let is_target = |part: &&str| part.contains('@') || part.contains("://");
+    let mut words = value
+        .split(ends_part)
+        .filter(|part| !is_target(part))
+        .flat_map(|part| part.split(is_mark))
+        .filter(|word| !word.is_empty());
     let mut first = words.next()?;
     if VENDORS.iter().any(|name| name.eq_ignore_ascii_case(first)) {
         first = words.next()?;
     }
-    let assistant = ASSISTANTS
-        .iter()
-        .find(|assistant| assistant.name.eq_ignore_ascii_case(first))?;
+    let of_name = |word: &str| {
+        let mut all = ASSISTANTS.iter();
+        all.find(|assistant| assistant.name.eq_ignore_ascii_case(word))
+    };
+    let assistant = of_name(first)?;
     let is_product = |word: &str| {
         word.starts_with(|c: char| c.is_ascii_digit())
             || PRODUCTS.iter().any(|name| name.eq_ignore_ascii_case(word))
+            || of_name(word).is_some()
     };
     let is_at = |vendor: &str| {
         let domain = address(value).and_then(|address| address.rsplit_once('@'));
         domain.is_some_and(|(_, domain)| domain.eq_ignore_ascii_case(vendor))
     };
-    let is_certain = assistant
-        .common_but_at
-        .is_none_or(|vendor| words.next().is_none_or(is_product) || is_at(vendor));
-    is_certain.then_some(assistant)
+    let is_credit = words.all(is_product) || assistant.vendor.is_some_and(is_at);
+    is_credit.then_some(assistant)
 }
 
 /// The assistant that the address in `value` credits.
@@ -221,9 +231,11 @@ fn addressed(value: &str) -> Option<&'static Assistant> {
         .find(|assistant| assistant.address.is_some_and(is_its))
 }
 
-/// The first mail address in `value`.
+/// The mail address of the one `value` names: the `<…>` that ends it, or all
+/// of it. A text that mentions an address has none.
 fn address(value: &str) -> Option<&str> {
-    let mut words = value.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>'));
-    let address = words.find(|word| word.contains('@'))?;
-    Some(address.trim_matches(|c: char| !c.is_alphanumeric()))
+    let last = value.rsplit_once('<').map_or(value, |(_, last)| last);
+    let address = last.trim_matches(|c: char| !c.is_alphanumeric());
+    let is_more = |c: char| c.is_whitespace() || c == '>';
+    (address.contains('@') && !address.contains(is_more)).then_some(address)
 }
