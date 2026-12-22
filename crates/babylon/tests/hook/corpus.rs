@@ -15,6 +15,9 @@ type Where = (&'static str, &'static str);
 const PNPM: Where = ("Projects/web", "pnpm-lock.yaml");
 const UV: Where = ("Projects/api", "uv.lock");
 const NPM: Where = ("Projects/shop", "package-lock.json");
+const PIP: Where = ("Projects/flask", "requirements.txt");
+const POETRY: Where = ("Projects/poet", "poetry.lock");
+const JUST: Where = ("Projects/tasks", "justfile");
 /// Outside the projects root.
 const OUTSIDE: Where = ("Elsewhere/lib", "pnpm-lock.yaml");
 /// A new folder under the projects root, where the defaults stand in.
@@ -71,6 +74,8 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (PNPM, "npm_config_global=true; npm install axios", PASSES),
     (PNPM, "set -a; npm_config_global=true\nset +a; npm install axios", PASSES),
     (PNPM, "env npm_config_global=true; npm install axios", AXIOS),
+    (UV, "readonly PIP_USER=1; pip install pandas", PASSES),
+    (PNPM, "readonly CI=1; npm install axios", AXIOS),
     (PNPM, "declare -x CI=1; NODE_ENV=test; npm install axios", AXIOS),
     // `PATH` picks the environment that Python installs into.
     (UV, "PATH=.venv/bin:$PATH pip install pandas", PASSES),
@@ -137,13 +142,50 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (PNPM, "pnpm install && cd src && pnpm add axios", PASSES),
     (PNPM, "CI=1 npm install -g axios", PASSES),
     (NEW, "npm install axios; pip install pandas", &["pnpm add axios", "uv add pandas"]),
+    // Every manager, behind a wrapper, after a `cd` and with flags in front.
+    (NPM, "env CI=1 pnpm --silent test", &["npm test --silent"]),
+    (NPM, "NODE_ENV=production yarn build", &["npm run build` or `npx --no -- build"]),
+    (PNPM, "cd ../shop && pnpm --filter web add axios", &["npm install"]),
+    (PNPM, "cd ../shop && CI=1 pnpm -r build", &["npm run` or `npx --no --"]),
+    (PNPM, "cd ../shop && npm --silent run build", PASSES),
+    (NPM, "cd ../web && time npm --silent run build", &["pnpm run --silent build"]),
+    (NPM, "cd ../web && CI=1 npx tsc -p .", &["pnpm exec tsc -p .` or `pnpm dlx tsc -p ."]),
+    (NPM, "cd ../web && npm --prefix ../shop install axios", PASSES),
+    (PNPM, "npx tsc@5; cd ../shop && npx tsc@5; pnpm dlx tsc", &["pnpm dlx tsc@5", "npx tsc"]),
+    (PNPM, "cd ../api && poetry -q install && npm ci", &["uv sync -q"]),
+    (PNPM, "env -C ../api python3.12 -m venv .venv", &["uv venv --python 3.12 .venv"]),
+    (PIP, "UNRELATED=1 uv --offline sync", &["pip install -r requirements.txt"]),
+    (PNPM, "cd ../flask && uv -q add pandas", &["pip install -q pandas"]),
+    (POETRY, "command uv pip install pandas", &["poetry add pandas"]),
+    (JUST, "time make -j4 test", &["just test"]),
+    (PNPM, "cd ../tasks && make test", &["just test"]),
+    (PNPM, "(cd ../tasks && CC=clang make); make", &["just"]),
+    (JUST, "cd ../web && make test", PASSES),
+    (PNPM, "make -C ../tasks test", PASSES),
+    // The settings of each program, under each of its names.
+    (NPM, "pnx cowsay", &["npx cowsay"]),
+    (NPM, "npm_config_yes=1 pnx cowsay", PASSES),
+    (NPM, "pnpm_config_dir=../web pnpm --silent add axios", PASSES),
+    (PNPM, "npm_config_production=1 yarn install", PASSES),
+    (PNPM, "YARN_PRODUCTION=1 yarn --silent install", PASSES),
+    (PNPM, "npm_config_yes=1 npx tsc", PASSES),
+    (UV, "PIP_USER=1 pip3.12 install pandas", PASSES),
+    (UV, "PATH=~/py/bin:$PATH python3.12 -m pip install pandas", PASSES),
+    (UV, "export VIRTUALENV_PYTHON=3.11; virtualenv .venv", PASSES),
+    (UV, "VIRTUALENV_PYTHON=3.11 python3 -m virtualenv .venv", PASSES),
+    (UV, "POETRY_VIRTUALENVS_PATH=/tmp/v poetry -q install", PASSES),
+    (PIP, "UV_PROJECT=../x uv add pandas", PASSES),
+    (POETRY, "VIRTUAL_ENV=/tmp/v uv pip install pandas", PASSES),
+    (POETRY, "CONDA_PREFIX=/tmp/v uv pip install pandas", PASSES),
+    (JUST, "MAKEFLAGS=-n make test", PASSES),
+    (JUST, "export MAKEFILES=a.mk; make test", PASSES),
 ];
 
 #[test]
 fn every_command_of_the_corpus_gets_its_verdict() {
     each(|home, agent| {
         furnish(home);
-        for folder in ["Projects/shop", "Elsewhere/lib"] {
+        for (folder, _) in [NPM, PIP, POETRY, JUST, OUTSIDE] {
             home.git_repo(folder);
             home.write(&format!("{folder}/package.json"), "{}\n");
         }
@@ -156,6 +198,34 @@ fn every_command_of_the_corpus_gets_its_verdict() {
             let found = corrections(&super::policy::run(agent, "a", folder, command), command);
             let found: Vec<_> = found.iter().map(|(instead, _)| instead.as_str()).collect();
             assert_eq!(found, **instead, "{command:?} in {folder}");
+        }
+    });
+}
+
+/// A refusal shows the command itself, whatever stood in front of it.
+#[test]
+fn the_refused_command_is_shown_without_what_wraps_it() {
+    each(|home, agent| {
+        furnish(home);
+        let long = format!("CI=1 npm --silent install {}", "a ".repeat(400));
+        for (folder, command, expected) in [
+            (
+                PNPM.0,
+                "env -u A CI=1 npm --silent install 'a b'",
+                "npm --silent install 'a b'",
+            ),
+            (PNPM.0, "A=1 B='c d' npx tsc", "npx tsc"),
+            (
+                UV.0,
+                "time -p env CI=1 command python3.12 -m pip -q install a",
+                "python3.12 -m pip -q install a",
+            ),
+            (PNPM.0, "cd ../api && env -C . poetry lock", "poetry lock"),
+            (PNPM.0, &long, "npm install"),
+        ] {
+            let found = corrections(&super::policy::run(agent, "a", folder, command), command);
+            let found: Vec<_> = found.iter().map(|(_, written)| written.as_str()).collect();
+            assert_eq!(found, [expected], "{command}");
         }
     });
 }

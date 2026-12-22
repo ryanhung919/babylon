@@ -8,6 +8,7 @@
 
 use std::borrow::Cow;
 
+use super::commands::unversioned;
 use crate::projects::PackageManager;
 use crate::resolver::Word;
 
@@ -317,7 +318,7 @@ impl Program {
         program: &str,
         arguments: &'w [Word<'a>],
     ) -> Option<&'w [Word<'a>]> {
-        let unversioned = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        let unversioned = unversioned(program);
         self.names.iter().find_map(|name| {
             let (first, rest) = name.split_first()?;
             let is_first = *first == program || *first == unversioned;

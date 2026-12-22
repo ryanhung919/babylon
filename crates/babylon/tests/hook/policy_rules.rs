@@ -701,7 +701,15 @@ fn the_requirements_file_of_a_pip_project_is_named_from_any_folder() {
             assert_verdicts(
                 agent,
                 folder,
-                &[("uv sync", Some("pip install -r requirements.txt"))],
+                &[
+                    ("uv sync", Some("pip install -r requirements.txt")),
+                    // Where the command runs, not where the line starts.
+                    ("cd api/src && uv sync", Some(&install)),
+                    (
+                        "cd api/src; cd ../.. && uv sync",
+                        Some("pip install -r requirements.txt"),
+                    ),
+                ],
             );
         }
         // A folder that is not there yet holds no such file.
