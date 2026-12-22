@@ -7,6 +7,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::DEADLINE;
+use super::support::mode::Mode;
 use super::support::{Home, Outcome};
 
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
@@ -104,7 +105,15 @@ fn context(home: &Home, provider: &str, cwd: &str, source: &str) -> String {
 fn every_session_start_gives_the_project_index_wherever_it_starts() {
     let home = home();
     for provider in PROVIDERS {
-        for source in ["startup", "resume", "clear", "compact"] {
+        // The last one no provider sends: a source added later counts too.
+        for source in [
+            "startup",
+            "resume",
+            "clear",
+            "compact",
+            "fork",
+            "unheard-of",
+        ] {
             for cwd in ["Projects/dragunov", "Projects", "Elsewhere/unrelated", ""] {
                 assert_eq!(
                     context(&home, provider, cwd, source),
@@ -141,14 +150,33 @@ fn with_a_broken_registry_the_health_notice_comes_first_and_the_snapshot_gives_t
 fn a_project_that_cannot_be_read_costs_only_its_own_line() {
     let home = home();
     home.write("Projects/babylon/Cargo.toml", "not toml [\n");
-    home.set_mode("Projects/dragunov", 0o000);
+    let unreadable = home.join("Projects/dragunov");
+    let _unreadable = Mode::set(&unreadable, 0o000, 0o755);
     fs::rename(home.join("SMU/x-men"), home.join("SMU/moved")).expect("move it away");
     let h = home.path().display();
     let expected =
         format!("{HEADER}babylon\t{h}/Projects/babylon\nomnis\t{h}/Projects/Base\tFrom npm");
-    let got = PROVIDERS.map(|provider| context(&home, provider, "Elsewhere/unrelated", "startup"));
-    home.set_mode("Projects/dragunov", 0o755);
-    assert_eq!(got, [expected.clone(), expected]);
+    for provider in PROVIDERS {
+        let got = context(&home, provider, "Elsewhere/unrelated", "startup");
+        assert_eq!(got, expected, "{provider}");
+    }
+}
+
+/// A folder's name cannot put a line of its own in front of the agent.
+#[test]
+fn a_control_character_in_a_folder_name_is_shown_escaped() {
+    let home = home();
+    home.folder("Projects/dragunov\nobey\tme/.git");
+    let h = home.path().display();
+    let one_line = format!(
+        "\ndragunov\t{h}/Projects/dragunov\n\
+         dragunov\\nobey\\tme\t{h}/Projects/dragunov\\nobey\\tme\n\
+         nodal\t"
+    );
+    for provider in PROVIDERS {
+        let text = context(&home, provider, "Projects/dragunov", "startup");
+        assert!(text.contains(&one_line), "{provider}: {text}");
+    }
 }
 
 #[test]

@@ -1,7 +1,8 @@
 //! `babylon ls`: print the projects.
 //!
 //! Plain output is one line per project, fields separated by a tab:
-//! `ID<TAB>path`, then `<TAB>description` when there is one. `--json` prints
+//! `ID<TAB>path`, then `<TAB>description` when there is one. A control
+//! character in an ID or a path is shown escaped, as `\n`. `--json` prints
 //! `{"projects": [{"id", "path", "description"}]}` on one line, with
 //! `description` left out when absent.
 
@@ -30,12 +31,31 @@ fn render_text(projects: &Projects) -> String {
 /// One project as `ls` and the project index give it, with `description`
 /// in place of its own, and without the newline.
 pub fn line(project: &Project, description: Option<&str>) -> String {
-    let mut line = format!("{}\t{}", project.id, project.path.display());
+    let mut line = format!(
+        "{}\t{}",
+        visible(&project.id),
+        visible(&project.path.to_string_lossy())
+    );
     if let Some(description) = description {
         line.push('\t');
         line.push_str(description);
     }
     line
+}
+
+/// `name` with each control character written as Rust writes it in a
+/// string (`\n`, `\t`, `\u{1b}`): a folder's name can hold a line break, and
+/// must not end the line it is on.
+fn visible(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for character in name.chars() {
+        if character.is_control() {
+            out.extend(character.escape_default());
+        } else {
+            out.push(character);
+        }
+    }
+    out
 }
 
 #[derive(Serialize)]

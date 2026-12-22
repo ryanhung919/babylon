@@ -113,7 +113,7 @@ A project's own `.claude/settings.json` or `.claude/settings.local.json` can hol
 
 `babylon hook codex` answers Codex's `PreToolUse` and `SessionStart` hooks by the same rules as Claude Code's: it reads the JSON payload Codex writes to standard input, takes `Bash` as a shell command and `apply_patch` as touching every file its patch text names (`*** Add File: `, `*** Update File: `, `*** Delete File: `, `*** Move to: `), and writes a session-start notice as `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"…"}}`.
 
-**What a session start tells the agent.** Every session, in either provider and wherever it starts, gets the *project index*: one line per project with its ID, path and description, the same lines `babylon ls` prints, with a description longer than 200 characters cut at a `…`. In a project or a folder Babylon looks after, a health notice stands before it when something is wrong with Babylon. The two share the provider's context limit: the health notice is always whole, and an index that does not fit ends by saying how many projects it left out.
+**What a session start tells the agent.** Every session, in either provider and wherever it starts, gets the *project index*: one line per project with its ID, path and description, the same lines `babylon ls` prints (a control character in an ID or path shown escaped, as `\n`), with a description longer than 200 characters cut at a `…`. In a project or a folder Babylon looks after, a health notice stands before it when something is wrong with Babylon. The two share the provider's context limit: the health notice is always whole, and an index that does not fit ends by saying how many projects it left out.
 
 ### Codex's approval
 
