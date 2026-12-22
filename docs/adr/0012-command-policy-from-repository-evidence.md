@@ -20,4 +20,4 @@ Being a project never turns Babylon's own defaults on. Inside a project, the nea
 - **No standards file.** The rules are a typed table in the binary and scaffold choices live in templates, so there is no third file to keep in sync with them.
 - **Refusal only.** Policy never rewrites a command.
 - **Scratch directories are never policed**, because greenfield defaults apply only directly under the projects root. A repository cloned into the projects root is a project at once, so its own package manager is enforced from the first command (ADR 0018).
-- **The global "use uv, fnm, pnpm" rule is removed** from the shared working rules when policy ships. Policy enforces it where it is true, and the line is wrong in a repository that declares another manager.
+- **The global "use uv, fnm, pnpm" rule was removed** from the shared working rules when policy shipped. Policy enforces it where it is true, and the line was wrong in a repository that declares another manager. Nothing enforces its `fnm`: a Node version manager is no package manager.
