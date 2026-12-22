@@ -62,14 +62,6 @@ pub const HOOKS: &[Hook] = &[
         // Claude's default of 600 seconds.
         timeout_seconds: Some(5),
     },
-    Hook {
-        event: "SessionEnd",
-        matcher: None,
-        kind: HookKind::Lifecycle,
-        // Without one, Claude allows 1.5 seconds for a session's end, and
-        // the hook waits up to 1 for a lock.
-        timeout_seconds: Some(5),
-    },
 ];
 
 /// The reading table: every Claude event Babylon reads, and how. An event
@@ -407,7 +399,7 @@ mod tests {
     fn every_row_reads_its_own_payload() {
         for reading in READINGS {
             let payload = format!(
-                r#"{{"hook_event_name":"{}","cwd":"/work","tool_name":"Read","tool_input":{{"file_path":"/work/a"}}}}"#,
+                r#"{{"session_id":"s","hook_event_name":"{}","cwd":"/work","tool_name":"Read","tool_input":{{"file_path":"/work/a"}}}}"#,
                 reading.event
             );
             match parse(payload.as_bytes()) {
@@ -424,7 +416,7 @@ mod tests {
     /// The tool of a `PreToolUse` payload for `tool` with `input`.
     fn read(tool: &str, input: &str) -> Tool {
         let payload = format!(
-            r#"{{"hook_event_name":"PreToolUse","cwd":"/work","tool_name":"{tool}","tool_input":{input}}}"#
+            r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/work","tool_name":"{tool}","tool_input":{input}}}"#
         );
         match parse(payload.as_bytes()) {
             Parsed::Event {

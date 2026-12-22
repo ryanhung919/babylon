@@ -49,14 +49,6 @@ pub const HOOKS: &[Hook] = &[
         // default of 600 seconds.
         timeout_seconds: Some(5),
     },
-    // A lifecycle entry gets no `onFailure`, which Codex refuses for this
-    // event (`docs/codex-resolver-facts.md`, B5).
-    Hook {
-        event: "SessionEnd",
-        matcher: None,
-        kind: HookKind::Lifecycle,
-        timeout_seconds: Some(5),
-    },
 ];
 
 /// The reading table: every Codex event Babylon reads, and how. An event
@@ -431,7 +423,7 @@ mod tests {
     /// The tool of a `PreToolUse` payload for `tool` with `input`.
     fn read(tool: &str, input: &str) -> Tool {
         let payload = format!(
-            r#"{{"hook_event_name":"PreToolUse","cwd":"/work","tool_name":"{tool}","tool_input":{input}}}"#
+            r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/work","tool_name":"{tool}","tool_input":{input}}}"#
         );
         match parse(payload.as_bytes()) {
             Parsed::Event {
@@ -516,7 +508,7 @@ mod tests {
     fn a_patch_without_its_text_is_malformed() {
         for input in ["{}", r#"{"command":7}"#, "\"patch\""] {
             let payload = format!(
-                r#"{{"hook_event_name":"PreToolUse","cwd":"/work","tool_name":"apply_patch","tool_input":{input}}}"#
+                r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/work","tool_name":"apply_patch","tool_input":{input}}}"#
             );
             assert!(
                 matches!(

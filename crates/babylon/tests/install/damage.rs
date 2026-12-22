@@ -213,11 +213,11 @@ fn the_registered_command_answers_a_hook_and_never_crashes_on_a_damaged_installa
             .run_within(DEADLINE)
     };
     let tool_use = format!(
-        r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+        r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
         cwd = machine.checkout.display()
     );
     let session_start = format!(
-        r#"{{"hook_event_name":"SessionStart","cwd":"{}","source":"startup"}}"#,
+        r#"{{"session_id":"s","hook_event_name":"SessionStart","cwd":"{}","source":"startup"}}"#,
         machine.checkout.display()
     );
 

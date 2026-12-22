@@ -66,7 +66,7 @@ fn placed(command: &str) -> String {
 /// payload.
 fn hook_as(machine: &Machine, command: &str) -> Outcome {
     let payload = format!(
-        r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+        r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
         cwd = machine.checkout.display()
     );
     machine

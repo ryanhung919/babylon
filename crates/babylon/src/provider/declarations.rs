@@ -281,7 +281,7 @@ fn every_registered_hook_is_read_with_its_registered_kind() {
     for provider in Provider::ALL {
         for hook in provider.hooks() {
             let payload = format!(
-                r#"{{"hook_event_name":"{}","cwd":"/work","tool_name":"x","tool_input":{{}}}}"#,
+                r#"{{"session_id":"s","hook_event_name":"{}","cwd":"/work","tool_name":"x","tool_input":{{}}}}"#,
                 hook.event
             );
             let Parsed::Event { reading, .. } = provider.parse(payload.as_bytes()) else {
