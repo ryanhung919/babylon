@@ -1,9 +1,9 @@
 //! The gate (ADR 0001, 0002): each scenario written once and replayed
 //! through every adapter. How providers differ is data in [`ADAPTERS`].
 
-use std::io::{Read, Write};
+use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -232,44 +232,75 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
     });
 }
 
-/// The hook is stopped by a full pipe while it writes the refusal, with the
-/// agent's lock held, and killed there: the model saw nothing, so nothing
-/// is recorded and the next write gets the whole chain.
+/// Starts a first write whose standard error is `stderr`.
+fn first_write_to(home: &Home, agent: &Session, stderr: PipeWriter) -> Child {
+    let mut payload = agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
+    payload["hook_event_name"] = json!("PreToolUse");
+    payload["session_id"] = json!("s");
+    payload["cwd"] = json!("/");
+    let mut hook = Command::new(home.join(".local/bin/babylon"))
+        .env_clear()
+        .env("HOME", home.path())
+        .args(["hook", agent.adapter.name])
+        .stdin(Stdio::piped())
+        .stderr(stderr)
+        .spawn()
+        .expect("the hook runs");
+    let mut stdin = hook.stdin.take().expect("piped");
+    stdin
+        .write_all(payload.to_string().as_bytes())
+        .expect("send");
+    hook
+}
+
+/// A first write whose hook waits, with the agent's lock held, to write its
+/// refusal into a full pipe.
+fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, PipeReader) {
+    let (mut reader, writer) = std::io::pipe().expect("a pipe");
+    let mut filler = writer.try_clone().expect("a second handle");
+    std::thread::spawn(move || filler.write_all(&vec![b'x'; 1 << 20]));
+    // The first byte is there, and the filler goes on until it is full.
+    reader.read_exact(&mut [0]).expect("the filler writes");
+    std::thread::sleep(Duration::from_millis(200));
+    let mut hook = first_write_to(home, agent, writer);
+    let started = Instant::now();
+    while !agent_lock_held(&home.join(&format!("{AGENTS}/locks"))) {
+        assert!(started.elapsed() < super::DEADLINE, "no lock was taken");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
+    (hook, reader)
+}
+
+/// Killed there, the model saw nothing, so nothing is recorded and the next
+/// write gets the whole chain.
 #[test]
 fn a_hook_killed_before_its_answer_is_whole_records_nothing() {
     each(|home, agent| {
-        let (mut reader, writer) = std::io::pipe().expect("a pipe");
-        let mut filler = writer.try_clone().expect("a second handle");
-        std::thread::spawn(move || filler.write_all(&vec![b'x'; 1 << 20]));
-        // The first byte is there, and the filler goes on until it is full.
-        reader.read_exact(&mut [0]).expect("the filler writes");
-        std::thread::sleep(Duration::from_millis(200));
-        let mut payload = agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
-        payload["hook_event_name"] = json!("PreToolUse");
-        payload["session_id"] = json!("s");
-        payload["cwd"] = json!("/");
-        let mut hook = Command::new(home.join(".local/bin/babylon"))
-            .env_clear()
-            .env("HOME", home.path())
-            .args(["hook", agent.adapter.name])
-            .stdin(Stdio::piped())
-            .stderr(writer)
-            .spawn()
-            .expect("the hook runs");
-        let mut stdin = hook.stdin.take().expect("piped");
-        stdin
-            .write_all(payload.to_string().as_bytes())
-            .expect("send");
-        drop(stdin);
-        let started = Instant::now();
-        while !agent_lock_held(&home.join(&format!("{AGENTS}/locks"))) {
-            assert!(started.elapsed() < super::DEADLINE, "no lock was taken");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
+        let (mut hook, _reader) = stopped_while_writing(home, agent);
         hook.kill().expect("kill it");
         hook.wait().expect("it ends");
+        agent.boundary();
+        refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
+    });
+}
+
+/// An answer written so late that the provider may have given up on the
+/// hook is not recorded either, nor is one nobody can read, which still
+/// refuses the write.
+#[test]
+fn an_answer_that_came_too_late_or_reached_nobody_is_not_recorded() {
+    each(|home, agent| {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let status = first_write_to(home, agent, writer).wait().expect("it ends");
+        assert_eq!(status.code(), Some(2));
+        agent.boundary();
+        let (mut hook, mut reader) = stopped_while_writing(home, agent);
+        std::thread::sleep(Duration::from_secs(4));
+        std::io::copy(&mut reader, &mut std::io::sink()).expect("drain it");
+        assert_eq!(hook.wait().expect("it ends").code(), Some(2));
         agent.boundary();
         refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
     });
