@@ -49,7 +49,7 @@ impl Group {
 /// Which names of a group apply. A name applies only where it is a file,
 /// or a symlink to one: a folder of that name, or a symlink that leads
 /// nowhere, is passed over.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Take {
     /// Every name present.
     Every,
@@ -58,7 +58,7 @@ pub enum Take {
 }
 
 /// When a group is a candidate at all.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     /// Always.
     Always,
@@ -123,17 +123,13 @@ pub struct Rules {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exclusion {
     /// A candidate or a rule whose absolute path matches one of these glob
-    /// patterns, read from the provider's configuration setting `setting`,
-    /// is not part of the chain. `**` matches any number of folders, `*`
-    /// and `?` any characters and one character within a folder's name,
-    /// `[...]` one of a set and `{a,b}` either.
-    Patterns {
-        setting: &'static str,
-        patterns: Vec<String>,
-    },
-    /// A project the owner marked untrusted holds no chain: `untrusted`
-    /// says whether the target's project is one, as the provider decides.
-    UntrustedProject { untrusted: bool },
+    /// patterns is not part of the chain. `**` matches any number of
+    /// folders, `*` and `?` any characters and one character within a
+    /// folder's name, `[...]` one of a set and `{a,b}` either.
+    Patterns { patterns: Vec<String> },
+    /// The target's project is one the owner marked untrusted, as the
+    /// provider decides, so it holds no chain.
+    UntrustedProject,
     /// A size budget of zero turns discovery off.
     ZeroBudget,
 }
