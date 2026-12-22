@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 
 use super::installed;
+use super::support::mode::Mode;
 use super::support::{Home, Outcome};
 
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
@@ -314,13 +315,14 @@ fn a_start_that_cannot_write_says_so_and_no_credit_is_trusted() {
             let folder = format!("{SESSIONS}/{provider}/s");
             let mark = format!("{folder}/main.epoch");
             home.set_mode(&mark, mark_mode);
-            home.set_mode(&folder, 0o500);
+            let session_folder = home.join(&folder);
+            let read_only = Mode::set(&session_folder, 0o500, 0o700);
             for cwd in cwds {
                 unrecorded_start(&home, provider, "clear", cwd, "cannot ");
             }
             let nothing = standing(provider, Value::Null, "not_held");
             assert_eq!(holds(&home, provider, "s", None), nothing, "{mark_mode:o}");
-            home.set_mode(&folder, 0o700);
+            drop(read_only);
             if mark_mode == 0o600 {
                 assert_eq!(holds(&home, provider, "s", None), nothing);
             }

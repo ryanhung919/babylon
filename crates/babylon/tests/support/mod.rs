@@ -24,6 +24,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod fresh;
+pub mod mode;
+
 /// The registry's path inside a Babylon checkout.
 pub const REGISTRY: &str = "config/projects.toml";
 
@@ -252,22 +255,11 @@ pub struct Home {
 impl Home {
     /// Creates an empty temporary home directory.
     pub fn new() -> Home {
-        // Tests run in parallel, so each home gets a name no other test uses:
-        // this process's ID plus a counter.
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "babylon-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = std::env::temp_dir().join(name);
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create the temporary home");
-        // On macOS the temporary folder is reached through a symlink
-        // (/var -> /private/var). Resolving it once here means every path a
-        // test writes in an expectation is the real one.
-        let root = root.canonicalize().expect("resolve the temporary home");
-        Home { root }
+        // Every path a test writes in an expectation is the real one: the
+        // folder's path has its symlinks resolved.
+        Home {
+            root: fresh::folder("babylon-test"),
+        }
     }
 
     /// The home directory itself.

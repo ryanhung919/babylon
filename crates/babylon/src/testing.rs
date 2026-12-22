@@ -9,7 +9,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[path = "../tests/support/fresh.rs"]
+mod fresh;
 
 /// A temporary folder, deleted when the test ends.
 pub struct Temp(PathBuf);
@@ -17,19 +19,7 @@ pub struct Temp(PathBuf);
 impl Temp {
     /// Creates an empty temporary folder no other test uses.
     pub fn new() -> Temp {
-        // Tests run at the same time, in threads or in separate processes,
-        // so the name carries the process's ID and a counter.
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "babylon-unit-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).expect("create the temporary folder");
-        // On macOS the temporary folder is reached through a symlink
-        // (/var -> /private/var); resolve it once.
-        Temp(path.canonicalize().expect("resolve the temporary folder"))
+        Temp(fresh::folder("babylon-unit"))
     }
 
     pub fn path(&self) -> &Path {
@@ -109,4 +99,28 @@ pub fn executable(path: &Path, bytes: &[u8]) {
     }
     fs::write(path, bytes).expect("write the program");
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make it executable");
+}
+
+mod tests {
+    use super::*;
+
+    /// A killed run leaves its folders behind, and a later run can be given
+    /// the same process ID.
+    #[test]
+    fn a_temporary_folder_never_takes_over_the_one_of_a_killed_run() {
+        // Each test runs in a process of its own, so the next name is free.
+        let first = Temp::new();
+        let path = first.path().to_str().expect("UTF-8");
+        let (start, number) = path.rsplit_once('-').expect("a numbered folder");
+        let next = number.parse::<usize>().expect("a number") + 1;
+        let leftover = PathBuf::from(format!("{start}-{next}"));
+        fs::create_dir(&leftover).expect("create the leftover");
+        fs::write(leftover.join("old"), "old").expect("fill it");
+
+        let temp = Temp::new();
+        let kept = leftover.join("old").exists();
+        let _ = fs::remove_dir_all(&leftover);
+        assert!(temp.names("").is_empty());
+        assert!(kept, "another run's folder is left alone");
+    }
 }
