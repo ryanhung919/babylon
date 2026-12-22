@@ -349,8 +349,11 @@ static UV: Program = Program {
         "--all-extras",
         "--all-groups",
     ],
+    // uv fetches an address and runs it, whatever its ending.
     name: |tool| {
-        if tool.ends_with(".py") {
+        if tool.starts_with("https:/") || tool.starts_with("http:/") {
+            Name::RemoteFile
+        } else if tool.ends_with(".py") {
             Name::PythonFile
         } else {
             Name::Plain
@@ -377,8 +380,8 @@ const UV_SYNC: Equivalent = to(
         ("--all-groups", "--all-groups"),
     ],
 );
-const PIP_REQUIREMENTS: Equivalent = to("pip install -r requirements.txt", FROM_POETRY_TO_PIP);
 /// pip has no groups, and always installs what is recorded.
+const PIP_REQUIREMENTS: Equivalent = with_requirements("pip install", FROM_POETRY_TO_PIP);
 const FROM_POETRY_TO_PIP: Flags = &[
     ("-q", "-q"),
     ("--quiet", "--quiet"),
@@ -469,6 +472,7 @@ pub static RIVALS: &[Rival] = &[
                     ("--system-site-packages", "--system-site-packages"),
                     ("--clear", "--clear"),
                     ("--prompt", "--prompt"),
+                    (OWN_VERSION, "--python"),
                     ("--without-pip", ""),
                     ("--no-pip", ""),
                     ("-p", "--python"),
@@ -512,7 +516,7 @@ pub static RIVALS: &[Rival] = &[
             packages(&["lock"], Some(to("pip freeze", &[])), None),
             packages(
                 &["update"],
-                Some(to("pip install --upgrade -r requirements.txt", QUIET)),
+                Some(with_requirements("pip install --upgrade", QUIET)),
                 Some(to("pip install --upgrade", QUIET)),
             ),
         ],
@@ -527,19 +531,22 @@ pub static RIVALS: &[Rival] = &[
             packages(
                 &["add"],
                 None,
-                Some(to(
-                    "pip install",
-                    &[
-                        ("-r", "-r"),
-                        ("--requirements", "-r"),
-                        ("-q", "-q"),
-                        ("--quiet", "--quiet"),
-                        ("--dev", ""),
-                        ("--editable", "-e"),
-                        ("--frozen", ""),
-                        ("--locked", ""),
-                    ],
-                )),
+                Some(Equivalent {
+                    before_each: Some("-e"),
+                    ..to(
+                        "pip install",
+                        &[
+                            ("-r", "-r"),
+                            ("--requirements", "-r"),
+                            ("-q", "-q"),
+                            ("--quiet", "--quiet"),
+                            ("--dev", ""),
+                            ("--editable", "-e"),
+                            ("--frozen", ""),
+                            ("--locked", ""),
+                        ],
+                    )
+                }),
             ),
             packages(
                 &["remove"],

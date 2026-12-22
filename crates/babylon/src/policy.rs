@@ -9,15 +9,18 @@
 
 use std::borrow::Cow;
 use std::mem;
+use std::path::Path;
 
-use crate::projects::{Declared, Ecosystem};
+use crate::projects::{Declared, Ecosystem, Evidence};
 use crate::resolver::Word;
 
 mod commands;
 mod rules;
 
 use commands::calls;
-use rules::{Action, After, Equivalent, Flag, Name, OWN_EXTRAS, Rival, Script, Value, rivals};
+use rules::{
+    Action, After, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script, Value, rivals,
+};
 
 /// The most commands one refusal names. A line that holds more is refused
 /// for the others once these are put right.
@@ -27,12 +30,16 @@ const NAMED: usize = 10;
 /// its arguments.
 const LONGEST: usize = 500;
 
+/// The file that declares pip.
+const REQUIREMENTS: &str = "requirements.txt";
+
 /// Why the shell command `line` is refused, in one line, or `None` when it
-/// is not. `declared` says which manager is declared where the line runs. It
-/// is asked once for each ecosystem, and only when the line holds a command
-/// that some manager there would refuse.
+/// is not. `folder` is where the line runs, and `declared` says which manager
+/// is declared there. It is asked once for each ecosystem, and only when the
+/// line holds a command that some manager there would refuse.
 pub fn refusal(
     line: &str,
+    folder: &Path,
     mut declared: impl FnMut(Ecosystem) -> Option<Declared>,
 ) -> Option<String> {
     let mut known: Vec<(Ecosystem, Option<Declared>)> = Vec::new();
@@ -43,7 +50,9 @@ pub fn refusal(
             let Some(arguments) = arguments else {
                 continue;
             };
-            let Some((name, rest, instead)) = equivalent(rival, arguments) else {
+            let version = rival.program.version(call.program);
+            let equivalent = |file: &str| equivalent(rival, arguments, Given { version, file });
+            let Some((name, rest, mut instead)) = equivalent(REQUIREMENTS) else {
                 continue;
             };
             let ecosystem = rival.declared.ecosystem();
@@ -57,6 +66,11 @@ pub fn refusal(
             };
             if there.manager != rival.declared {
                 continue;
+            }
+            if let Some(file) = elsewhere(&there.evidence, folder)
+                && let Some((_, _, there)) = equivalent(&file)
+            {
+                instead = there;
             }
             // The program's own words, such as `python -m pip`.
             let own = call.arguments().len() - arguments.len();
@@ -88,6 +102,39 @@ pub fn refusal(
     })
 }
 
+/// The requirements file that is the `evidence`, as a shell reads its path,
+/// where it is not in `folder`: pip looks for `requirements.txt` in the
+/// folder it runs in. `None` also for a path that a refusal cannot hold.
+fn elsewhere(evidence: &Evidence, folder: &Path) -> Option<String> {
+    let Evidence::File(path) = evidence else {
+        return None;
+    };
+    // The nearest file is the evidence, so one in the folder is this one,
+    // whatever symlinks either path goes through.
+    if !path.ends_with(REQUIREMENTS) || folder.join(REQUIREMENTS).is_file() {
+        return None;
+    }
+    let path = path.to_str()?;
+    if path.len() > LONGEST / 2 || path.contains(char::is_control) {
+        return None;
+    }
+    let is_plain = |c: char| c.is_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+');
+    Some(if path.chars().all(is_plain) {
+        path.to_string()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    })
+}
+
+/// What an equivalent may need that is not in the arguments of the rival.
+#[derive(Clone, Copy, Default)]
+struct Given<'a> {
+    /// The version in the rival's name: `python3.12 -m venv`.
+    version: Option<&'a str>,
+    /// The requirements file of a project that declares pip.
+    file: &'a str,
+}
+
 /// Reads what `rival` does with `arguments`: the name of the subcommand, the
 /// words after it, and what to run instead, each command in backticks.
 /// `None` when it is no command the table has an equivalent for, or not one
@@ -95,10 +142,13 @@ pub fn refusal(
 fn equivalent<'w, 'a>(
     rival: &'static Rival,
     arguments: &'w [Word<'a>],
+    given: Given,
 ) -> Option<(Cow<'a, str>, &'w [Word<'a>], String)> {
     let (action, name, rest) = rival.action(arguments)?;
     let instead = match action {
-        Action::Packages { bare, named } => packages(rival, bare.as_ref(), named.as_ref(), rest)?,
+        Action::Packages { bare, named } => {
+            packages(rival, bare.as_ref(), named.as_ref(), rest, given)?
+        }
         Action::Runs { script, instead } => run(rival, *script, instead, &name, rest)?,
     };
     Some((name, rest, instead))
@@ -112,16 +162,17 @@ fn packages(
     bare: Option<&Equivalent>,
     named: Option<&Equivalent>,
     arguments: &[Word],
+    given: Given,
 ) -> Option<String> {
-    let request = read(rival, arguments)?;
+    let request = read(rival, arguments, given)?;
     let Some(named) = named.filter(|_| request.adds || request.may_add) else {
-        return Some(format!("`{}`", said(bare?, &request.parts, false)));
+        return Some(format!("`{}`", said(bare?, &request, false)));
     };
     if request.names_manager && !request.names_other {
         // How a missing manager is installed.
         return None;
     }
-    let adding = said(named, &request.parts, true);
+    let adding = said(named, &request, true);
     let Some(bare) = bare else {
         return Some(format!("`{adding}`"));
     };
@@ -131,7 +182,7 @@ fn packages(
         Part::Groups { flag, .. } => named.flag(flag).is_none() && bare.flag(flag).is_some(),
         _ => false,
     });
-    let bare = said(bare, &request.parts, false);
+    let bare = said(bare, &request, false);
     Some(match (request.adds, loses_groups) {
         (true, false) => format!("`{adding}`"),
         (true, true) => format!("`{bare}` and `{adding}`"),
@@ -151,7 +202,7 @@ fn run(
     words: &[Word],
 ) -> Option<String> {
     let mut words = words.iter().peekable();
-    let mut flags: Vec<(Cow<str>, Option<&str>)> = Vec::new();
+    let mut flags: Vec<Written> = Vec::new();
     let mut tool: Option<&Word> = None;
     let mut arguments: Vec<&str> = Vec::new();
     let mut is_known = true;
@@ -176,14 +227,14 @@ fn run(
             break;
         }
         if text.starts_with('-') {
-            let Flag { value, .. } = rival.flag(&text)?;
+            let flag = rival.flag(&text)?;
+            let value = flag.value;
             is_unsure = matches!(value, Value::Unsure);
             let is_next = matches!(value, Value::Next);
             let is_optional = |next: &&Word| (rival.program.optional)(&text, &next.text());
             is_known &= is_next || words.next_if(is_optional).is_none();
             let next = words.next_if(|next| is_next && !next.text().starts_with('-'));
-            let value = next.map(|next| next.raw);
-            flags.push((text, value));
+            flags.push(Written::new(word, &flag, next));
         } else if mem::take(&mut is_unsure) {
             // Perhaps the value of the flag before it.
             is_known = false;
@@ -202,6 +253,7 @@ fn run(
         match (rival.program.name)(&text) {
             Name::Plain => {}
             Name::PythonFile => prefix = Some("python"),
+            Name::RemoteFile => return None,
             Name::Foreign | Name::Elsewhere => is_known = false,
         }
     }
@@ -210,10 +262,7 @@ fn run(
             Script::Itself => format!("{} {name}", one.command),
             Script::Next | Script::Fixed => one.command.to_string(),
         };
-        let own: Option<Vec<_>> = flags
-            .iter()
-            .map(|(flag, value)| Some((one.flag(flag)?, *value)))
-            .collect();
+        let own: Option<Vec<_>> = flags.iter().map(|flag| flag.said_by(one)).collect();
         let Some(own) = own.filter(|_| is_known) else {
             return format!("`{command}`");
         };
@@ -234,6 +283,7 @@ fn run(
 /// What the arguments of a rival's command ask for.
 #[derive(Default)]
 struct Request<'a> {
+    given: Given<'a>,
     parts: Vec<Part<'a>>,
     /// Whether something is to be added to the project.
     adds: bool,
@@ -248,13 +298,11 @@ struct Request<'a> {
 /// An argument, as the equivalents need it.
 enum Part<'a> {
     Flag {
-        text: Cow<'a, str>,
-        /// The next word, where that is its value.
-        value: Option<&'a str>,
+        flag: Written<'a>,
         /// Whether the value is something to install.
         adds: bool,
     },
-    Package(&'a str),
+    Package(Word<'a>),
     /// Groups or extras of the project, and the rival's flag for them.
     Groups {
         flag: &'static str,
@@ -265,11 +313,56 @@ enum Part<'a> {
     Unknown,
 }
 
+/// A flag as it is written, with its value.
+struct Written<'a> {
+    text: Cow<'a, str>,
+    /// The next word, where that is its value.
+    value: Option<&'a str>,
+    /// Its name and value, where they are one word: `--python=3.12`.
+    joined: Option<(&'a str, &'a str)>,
+    /// Its name, where the rival's table says that it takes a value.
+    name: Option<&'static str>,
+}
+
+impl<'a> Written<'a> {
+    /// `word`, which was read as `flag`, and `next` if that is its value.
+    fn new(word: &Word<'a>, flag: &Flag, next: Option<&Word<'a>>) -> Written<'a> {
+        let joined = match flag.value {
+            // On its own, the value must still be one word, and no flag.
+            Value::Joined(value) => {
+                let value = value.trim_start_matches('=');
+                let is_word = !value.is_empty() && !value.starts_with('-') && !value.contains('{');
+                word.raw.split_once('=').filter(|_| is_word)
+            }
+            _ => None,
+        };
+        Written {
+            text: word.text(),
+            value: next.map(|next| next.raw),
+            joined,
+            name: flag.name,
+        }
+    }
+
+    /// The flag of `instead` that says the same, and its value. `None` when
+    /// none is known.
+    fn said_by(&self, instead: &Equivalent) -> Option<(&'static str, Option<&'a str>)> {
+        if let Some(own) = instead.flag(&self.text) {
+            return Some((own, self.value));
+        }
+        let (name, value) = self.joined?;
+        Some((instead.flag(name)?, Some(value)))
+    }
+}
+
 /// Reads `arguments`. `None` when one says that the command does not change
 /// the project.
-fn read<'a>(rival: &Rival, arguments: &[Word<'a>]) -> Option<Request<'a>> {
+fn read<'a>(rival: &Rival, arguments: &[Word<'a>], given: Given<'a>) -> Option<Request<'a>> {
     let program = rival.program;
-    let mut request = Request::default();
+    let mut request = Request {
+        given,
+        ..Request::default()
+    };
     let mut is_unsure = false;
     let mut words = arguments.iter().peekable();
     while let Some(word) = words.next() {
@@ -284,7 +377,7 @@ fn read<'a>(rival: &Rival, arguments: &[Word<'a>]) -> Option<Request<'a>> {
                 continue;
             }
             match (program.name)(&text) {
-                Name::Plain | Name::PythonFile => {}
+                Name::Plain | Name::PythonFile | Name::RemoteFile => {}
                 Name::Foreign => request.parts.push(Part::Unknown),
                 Name::Elsewhere => return None,
             }
@@ -294,10 +387,13 @@ fn read<'a>(rival: &Rival, arguments: &[Word<'a>]) -> Option<Request<'a>> {
             request.names_other |= !is_manager;
             request.adds |= !may_be_value;
             request.may_add |= may_be_value;
-            request.parts.push(Part::Package(word.raw));
+            request.parts.push(Part::Package(*word));
             continue;
         }
-        let Flag { adds, group, value } = rival.flag(&text)?;
+        let flag = rival.flag(&text)?;
+        let Flag {
+            adds, group, value, ..
+        } = flag;
         let is_next = matches!(value, Value::Next);
         let is_optional = |next: &&Word| (program.optional)(&text, &next.text());
         if !is_next && words.next_if(is_optional).is_some() {
@@ -329,8 +425,10 @@ fn read<'a>(rival: &Rival, arguments: &[Word<'a>]) -> Option<Request<'a>> {
             request.adds = true;
             request.names_other = true;
         }
-        let value = next.map(|next| next.raw);
-        request.parts.push(Part::Flag { text, value, adds });
+        request.parts.push(Part::Flag {
+            adds,
+            flag: Written::new(word, &flag, next),
+        });
     }
     Some(request)
 }
@@ -356,16 +454,37 @@ impl Request<'_> {
     }
 }
 
-/// `instead` with what `parts` give it: the packages when it is `adding`
+/// `instead` with what `request` gives it: the packages when it is `adding`
 /// some, and the groups and extras it has a flag for. When another flag has
 /// no known equivalent only the groups and extras are left, since the
-/// project's environment loses one that is not named.
-fn said(instead: &Equivalent, parts: &[Part], adding: bool) -> String {
+/// project's environment loses one that is not named, and what the rival
+/// does not say in its arguments.
+fn said(instead: &Equivalent, request: &Request, adding: bool) -> String {
+    let flags = || {
+        request.parts.iter().filter_map(|part| match part {
+            Part::Flag { flag, .. } => Some(flag),
+            _ => None,
+        })
+    };
     let mut kept: Vec<Cow<str>> = Vec::new();
-    let mut words: Vec<Cow<str>> = Vec::new();
+    if instead.reads_requirements {
+        kept.extend(["-r".into(), request.given.file.into()]);
+    }
+    if let (Some(own), Some(version)) = (instead.flag(OWN_VERSION), request.given.version) {
+        // A flag that names a version is the one that counts.
+        let mut names = flags().filter_map(|flag| flag.name);
+        if !names.any(|name| instead.flag(name) == Some(own)) {
+            kept.extend([own.into(), version.into()]);
+        }
+    }
+    let mut words = kept.clone();
     let mut is_known = true;
     let mut count = 0;
-    for part in parts {
+    let before_each = instead.before_each.filter(|before| {
+        let mut said = flags().filter_map(|flag| flag.said_by(instead));
+        said.any(|(own, _)| own == *before)
+    });
+    for part in &request.parts {
         match part {
             Part::Groups { flag, names } => {
                 let Some(own) = instead.flag(flag) else {
@@ -385,11 +504,18 @@ fn said(instead: &Equivalent, parts: &[Part], adding: bool) -> String {
             }
             Part::Package(package) if adding => {
                 count += 1;
-                words.push(Cow::Borrowed(package));
+                if let Some(own) = before_each {
+                    is_known &= is_folder(&package.text());
+                    words.push(Cow::Borrowed(own));
+                }
+                words.push(Cow::Borrowed(package.raw));
             }
-            Part::Flag { text, value, adds } if adding || !adds => match instead.flag(text) {
-                Some("") => {}
-                Some(own) => {
+            Part::Flag { flag, adds } if adding || !adds => match flag.said_by(instead) {
+                Some(("", _)) => {}
+                Some((own, _)) if before_each == Some(own) => {}
+                Some((own, value)) => {
+                    // What it installs would not get the flag.
+                    is_known &= !adds || before_each.is_none();
                     words.push(Cow::Borrowed(own));
                     words.extend(value.map(Cow::Borrowed));
                 }
@@ -402,6 +528,12 @@ fn said(instead: &Equivalent, parts: &[Part], adding: bool) -> String {
     is_known &= !instead.takes_one || count == 1;
     let words = if is_known { words } else { kept };
     written(instead.command, words.iter().map(|word| &**word))
+}
+
+/// Whether `target` is certainly a folder, as pip's `-e` takes it, and no
+/// name, address or `name @ folder`.
+fn is_folder(target: &str) -> bool {
+    (target.starts_with(['.', '~']) || target.contains('/')) && !target.contains([':', '@'])
 }
 
 /// The extras that the project's own folder is installed with.

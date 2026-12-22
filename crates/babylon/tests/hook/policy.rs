@@ -208,7 +208,10 @@ fn a_pip_install_is_refused_where_uv_is_declared() {
                 ("pip install -e . pytest", Some("uv add pytest")),
                 ("pip install -e ../lib", Some("uv add")),
                 ("pip install -U pandas", Some("uv add")),
-                ("pip install --requirement=dev.txt", Some("uv add")),
+                (
+                    "pip install --requirement=dev.txt",
+                    Some("uv add -r dev.txt"),
+                ),
                 ("pip install -rdeps.in", Some("uv add")),
                 (
                     "source .venv/bin/activate && pip install pandas",

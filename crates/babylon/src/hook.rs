@@ -244,7 +244,7 @@ impl Received {
     ) -> Ended {
         if let Tool::Shell { command } = tool {
             let declared = |ecosystem| paths.declared(ecosystem, &installation.resolver);
-            if let Some(reason) = policy::refusal(command, declared) {
+            if let Some(reason) = policy::refusal(command, &self.event.cwd, declared) {
                 return self.answer(&Decision::Refuse(reason)).into();
             }
         }

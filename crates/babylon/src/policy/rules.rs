@@ -103,6 +103,8 @@ pub enum Name {
     Foreign,
     /// A Python file, which another program runs with `python`.
     PythonFile,
+    /// The address of a Python file, which no other program runs.
+    RemoteFile,
     /// A folder that is not the project's.
     Elsewhere,
 }
@@ -149,6 +151,12 @@ pub struct Equivalent {
     /// Each flag of the rival that is known here, with the equivalent's own;
     /// empty where the equivalent needs none.
     flags: Flags,
+    /// The one of its own flags that stands before each folder it is about,
+    /// where the rival gives one for all of them.
+    pub before_each: Option<&'static str>,
+    /// Whether it is told the requirements file that declares pip, which the
+    /// rival does not name.
+    pub reads_requirements: bool,
     /// Whether a `--` must come before the arguments of a script.
     pub dashes: bool,
     /// Whether it takes one name only.
@@ -158,6 +166,9 @@ pub struct Equivalent {
 /// Stands in [`Equivalent::flags`] for the extras of the project's own
 /// folder, `.[dev]`.
 pub const OWN_EXTRAS: &str = ".[]";
+
+/// Stands there for the version in the rival's own name: `python3.12`.
+pub const OWN_VERSION: &str = "python3.12";
 
 type Flags = &'static [(&'static str, &'static str)];
 
@@ -173,6 +184,8 @@ const fn to(command: &'static str, flags: Flags) -> Equivalent {
     Equivalent {
         command,
         flags,
+        before_each: None,
+        reads_requirements: false,
         dashes: false,
         takes_one: false,
     }
@@ -181,6 +194,13 @@ const fn to(command: &'static str, flags: Flags) -> Equivalent {
 const fn with_dashes(command: &'static str, flags: Flags) -> Equivalent {
     Equivalent {
         dashes: true,
+        ..to(command, flags)
+    }
+}
+
+const fn with_requirements(command: &'static str, flags: Flags) -> Equivalent {
+    Equivalent {
+        reads_requirements: true,
         ..to(command, flags)
     }
 }
@@ -210,7 +230,10 @@ const fn runs(
 }
 
 /// What a word that starts with `-` says to a rival's command.
+#[derive(Clone, Copy)]
 pub struct Flag<'a> {
+    /// Its name, where it is known to take a value.
+    pub name: Option<&'static str>,
     /// Whether its value is something to install.
     pub adds: bool,
     /// Its name, where it names groups or extras of the project.
@@ -219,8 +242,10 @@ pub struct Flag<'a> {
 }
 
 /// Where the value of a flag is.
+#[derive(Clone, Copy)]
 pub enum Value<'a> {
-    /// In the same word: `--editable=.` or `-e.`.
+    /// In the same word: `--editable=.` or `-e.`. A flag that takes none, or
+    /// that is not known, is not read as one with a value.
     Joined(&'a str),
     /// In the next word.
     Next,
@@ -231,6 +256,15 @@ pub enum Value<'a> {
 }
 
 impl Program {
+    /// The version in `program`, a name that starts this one, where that says
+    /// more than which major version: `3.12` for `python3.12`.
+    pub fn version<'a>(&self, program: &'a str) -> Option<&'a str> {
+        let mut starts = self.names.iter().filter_map(|name| name.first());
+        let version = starts.find_map(|first| program.strip_prefix(first))?;
+        let is_number = |part: &str| part.parse::<u16>().is_ok();
+        (version.contains('.') && version.split('.').all(is_number)).then_some(version)
+    }
+
     /// The words after the program's own, where `program` and `arguments`
     /// run it.
     pub fn arguments<'w, 'a>(
@@ -297,6 +331,7 @@ impl Rival {
         // Several short flags can stand in one word (`-Dg`). The first that
         // takes a value ends them: what follows in the word is the value.
         let mut last = Flag {
+            name: None,
             adds: false,
             group: None,
             value: Value::None,
@@ -338,20 +373,26 @@ impl Rival {
             .flatten()
             .flat_map(|instead| instead.flags);
         let adds = is_in(program.adding);
-        let value = if let Some(joined) = joined {
-            Value::Joined(joined)
-        } else if adds || is_in(program.with_value) {
-            Value::Next
-        } else if name == "-"
+        let takes_value = find(program.adding).or_else(|| find(program.with_value));
+        let value = if takes_value.is_some() {
+            joined.map_or(Value::Next, Value::Joined)
+        } else if joined.is_some()
+            || name == "-"
             || is_in(program.switches)
             || equivalents.any(|(flag, _)| flag[1..] == *name)
         {
-            // `--` alone ends the flags.
+            // A value that a switch is given is none to carry over, and `--`
+            // alone ends the flags.
             Value::None
         } else {
             Value::Unsure
         };
         let group = find(program.groups).copied();
-        Some(Flag { adds, group, value })
+        Some(Flag {
+            name: takes_value.copied(),
+            adds,
+            group,
+            value,
+        })
     }
 }

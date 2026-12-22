@@ -12,7 +12,7 @@ use crate::testing::Numbers;
 /// of the two was asked for.
 fn asked(line: &str) -> (Option<String>, [usize; 2]) {
     let mut times = [0; 2];
-    let refused = refusal(line, |ecosystem| {
+    let refused = refusal(line, Path::new("/new"), |ecosystem| {
         let (at, manager) = match ecosystem {
             Ecosystem::JavaScript => (0, PackageManager::Pnpm),
             _ => (1, PackageManager::Uv),
@@ -22,6 +22,36 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
         Some(Declared { manager, evidence })
     });
     (refused, times)
+}
+
+/// The refusal of `line` in `/a/b`, where the requirements file `path`
+/// declares pip.
+fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
+    refusal(line, Path::new("/a/b"), |_| {
+        Some(Declared {
+            manager: PackageManager::Pip,
+            evidence: Evidence::File(PathBuf::from(path)),
+        })
+    })
+}
+
+/// A path is written as one word, or not at all.
+#[test]
+fn the_path_of_a_requirements_file_is_one_word_of_the_command_named() {
+    let long = format!("/{}/requirements.txt", "a".repeat(600));
+    for (path, expected) in [
+        ("/a/requirements.txt", "/a/requirements.txt"),
+        ("/a b/requirements.txt", "'/a b/requirements.txt'"),
+        ("/it's/requirements.txt", "'/it'\\''s/requirements.txt'"),
+        ("/$(x)/requirements.txt", "'/$(x)/requirements.txt'"),
+        ("/~a/requirements.txt", "'/~a/requirements.txt'"),
+        ("/a\nb/requirements.txt", "requirements.txt"),
+        (&long, "requirements.txt"),
+    ] {
+        let reason = asked_where_pip_is_declared("uv sync", path).expect("a refusal");
+        let named = format!("run `pip install -r {expected}`, not `uv sync` (");
+        assert!(reason.contains(&named), "{path:?}: {reason}");
+    }
 }
 
 /// Any line is answered, with one line at most.
@@ -42,6 +72,14 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
         "]",
         ",",
         "uv",
+        "add ",
+        "sync ",
+        "--editable",
+        "--python=",
+        "--package=",
+        "https://",
+        "./a",
+        "3.12",
         "pnpm",
         "--x",
         "-",
@@ -90,15 +128,22 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
             "poetry install ",
             "poetry run ",
             "python3 -m venv ",
+            "python3.12 -m venv ",
+            "virtualenv ",
+            "uv add ",
+            "uv run ",
             "make ",
             "",
-        ][numbers.below(10)];
+        ][numbers.below(14)];
         let rest = (0..numbers.below(12)).map(|_| pieces[numbers.below(pieces.len())]);
         let line = format!("{start}{}", rest.collect::<String>());
         if let (Some(reason), _) = asked(&line) {
             assert!(!reason.contains(char::is_control), "{line:?}: {reason:?}");
             count += 1;
         }
+        let reason = asked_where_pip_is_declared(&line, "/a/requirements.txt");
+        let is_one_line = !reason.is_some_and(|reason| reason.contains(char::is_control));
+        assert!(is_one_line, "{line:?}");
     }
     assert!(count > 1_000, "only {count} lines were refused");
 }

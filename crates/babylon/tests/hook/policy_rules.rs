@@ -222,7 +222,7 @@ fn npm_and_pnpm_are_refused_where_yarn_is_declared() {
 }
 
 #[test]
-fn pip_and_venv_are_refused_where_uv_is_declared() {
+fn pip_is_refused_where_uv_is_declared() {
     each(|home, agent| {
         project(home, "Projects/a", &["uv.lock"]);
         assert_verdicts(
@@ -237,16 +237,11 @@ fn pip_and_venv_are_refused_where_uv_is_declared() {
                     Some("uv add -r a.txt"),
                 ),
                 ("pip uninstall -y pandas", Some("uv remove pandas")),
-                ("python3 -m venv .venv", Some("uv venv .venv")),
                 (
-                    "python -m venv --prompt x --clear env",
-                    Some("uv venv --prompt x --clear env"),
+                    "pip install --requirement=a.txt pandas",
+                    Some("uv add -r a.txt pandas"),
                 ),
-                ("python -m venv --copies .venv", Some("uv venv")),
-                (
-                    "virtualenv -p 3.12 .venv",
-                    Some("uv venv --python 3.12 .venv"),
-                ),
+                ("pip install --quiet=1 pandas", Some("uv add")),
                 ("pip install --group=grp", Some("uv sync --group grp")),
                 ("pip install -U --group grp", Some("uv sync --group grp")),
                 (
@@ -275,14 +270,76 @@ fn pip_and_venv_are_refused_where_uv_is_declared() {
                 ("pip check", None),
                 ("pip3 --version", None),
                 ("python3 -m http.server", None),
+                ("pipx install x", None),
+                ("uvx ruff", None),
+                ("uv tool install x", None),
+            ],
+        );
+    });
+}
+
+#[test]
+fn venv_and_virtualenv_are_refused_where_uv_is_declared() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["uv.lock"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                ("python3 -m venv .venv", Some("uv venv .venv")),
+                (
+                    "python -m venv --prompt x --clear env",
+                    Some("uv venv --prompt x --clear env"),
+                ),
+                ("python -m venv --copies .venv", Some("uv venv")),
+                (
+                    "virtualenv -p 3.12 .venv",
+                    Some("uv venv --python 3.12 .venv"),
+                ),
+                (
+                    "python3.12 -m venv .venv",
+                    Some("uv venv --python 3.12 .venv"),
+                ),
+                (
+                    "python3.12 -m venv --prompt x .venv",
+                    Some("uv venv --python 3.12 --prompt x .venv"),
+                ),
+                (
+                    "python3.12 -m venv --copies .venv",
+                    Some("uv venv --python 3.12"),
+                ),
+                (
+                    "python3.13.1 -m virtualenv .venv",
+                    Some("uv venv --python 3.13.1 .venv"),
+                ),
+                // The flag says which one, not the name that runs it.
+                (
+                    "python3.12 -m virtualenv -p 3.11 .venv",
+                    Some("uv venv --python 3.11 .venv"),
+                ),
+                (
+                    "python3.12 -m virtualenv --python=3.11 --copies .venv",
+                    Some("uv venv"),
+                ),
+                ("python3.12 -m virtualenv -qp3.11 .venv", Some("uv venv")),
+                (
+                    "virtualenv --python=python3.11 .venv",
+                    Some("uv venv --python python3.11 .venv"),
+                ),
+                (
+                    "virtualenv -p=3.11 --prompt='a b' .venv",
+                    Some("uv venv --python 3.11 --prompt 'a b' .venv"),
+                ),
+                ("virtualenv '--python=python 3' .venv", Some("uv venv")),
+                ("virtualenv --python= .venv", Some("uv venv")),
+                ("virtualenv --prompt=-x .venv", Some("uv venv")),
+                ("virtualenv --clear=1 .venv", Some("uv venv")),
+                ("virtualenv --unheard-of=1 .venv", Some("uv venv")),
                 ("python3 -m venv ~/.venvs/tool", None),
                 ("python3 -m venv /tmp/x", None),
                 ("python3 -m venv ../x", None),
                 ("virtualenv --version", None),
                 ("python -m venv", None),
-                ("pipx install x", None),
-                ("uvx ruff", None),
-                ("uv tool install x", None),
             ],
         );
     });
@@ -352,6 +409,22 @@ fn uv_and_poetry_are_refused_where_pip_is_declared() {
                 ("uv add --group test pytest", Some("pip install pytest")),
                 ("uv add -r a.txt", Some("pip install -r a.txt")),
                 ("uv add --dev pytest", Some("pip install pytest")),
+                ("uv add ./lib --editable", Some("pip install -e ./lib")),
+                (
+                    "uv add -q --editable './my lib' ../b[x] /c",
+                    Some("pip install -q -e './my lib' -e ../b[x] -e /c"),
+                ),
+                ("uv add --editable lib/a", Some("pip install -e lib/a")),
+                // pip's `-e` takes no name, and a repository only with one.
+                ("uv add --editable ./lib pandas", Some("pip install")),
+                (
+                    "uv add --editable git+https://example.com/a",
+                    Some("pip install"),
+                ),
+                ("uv add --editable -r a.txt ./lib", Some("pip install")),
+                ("uv add --editable=./lib pandas", Some("pip install")),
+                ("uv add ./lib", Some("pip install ./lib")),
+                ("uv add --requirements=a.txt", Some("pip install -r a.txt")),
                 ("uv remove pandas", Some("pip uninstall -y pandas")),
                 ("uv sync --extra x", Some("pip install -r requirements.txt")),
                 ("uv lock", Some("pip freeze")),
@@ -384,6 +457,92 @@ fn uv_and_poetry_are_refused_where_pip_is_declared() {
     });
 }
 
+/// pip looks for a requirements file in the folder it runs in, so one that
+/// is elsewhere is named by its path.
+#[test]
+fn the_requirements_file_of_a_pip_project_is_named_from_any_folder() {
+    each(|home, agent| {
+        for (folder, quoted) in [
+            ("Projects/a", false),
+            ("Projects/b c", true),
+            ("Projects/d$(x)`'e", true),
+        ] {
+            project(home, folder, &["requirements.txt", "api/src/a.py"]);
+            let there = home.join(&format!("{folder}/requirements.txt"));
+            let there = there.to_str().expect("UTF-8").to_string();
+            let there = if quoted {
+                format!("'{}'", there.replace('\'', "'\\''"))
+            } else {
+                there
+            };
+            let install = format!("pip install -r {there}");
+            let quiet = format!("{install} -q");
+            let upgrade = format!("pip install --upgrade -r {there}");
+            assert_verdicts(
+                agent,
+                &format!("{folder}/api/src"),
+                &[
+                    ("uv sync", Some(install.as_str())),
+                    ("uv sync --quiet -q", Some(&format!("{install} --quiet -q"))),
+                    ("uv sync --unheard-of", Some(&install)),
+                    ("poetry install -q", Some(&quiet)),
+                    ("poetry update", Some(&upgrade)),
+                    // The caller's own file, where the caller is.
+                    (
+                        "uv add -r requirements.txt",
+                        Some("pip install -r requirements.txt"),
+                    ),
+                    ("poetry update a", Some("pip install --upgrade a")),
+                ],
+            );
+            assert_verdicts(
+                agent,
+                folder,
+                &[("uv sync", Some("pip install -r requirements.txt"))],
+            );
+        }
+        // A folder that is not there yet holds no such file.
+        let there = home.join("Projects/a/requirements.txt");
+        let install = format!("pip install -r {}", there.display());
+        assert_verdicts(agent, "Projects/a/new", &[("uv sync", Some(&install))]);
+        // The nearest file is the one meant.
+        home.write("Projects/a/api/requirements.txt", "");
+        assert_verdicts(
+            agent,
+            "Projects/a/api",
+            &[("uv sync", Some("pip install -r requirements.txt"))],
+        );
+    });
+}
+
+/// `--flag=value` says what `--flag value` does, where the flag takes one.
+#[test]
+fn a_flag_joined_to_its_value_is_carried_over_like_one_beside_it() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                (
+                    "npx --package=typescript tsc",
+                    Some("pnpm dlx --package typescript tsc"),
+                ),
+                (
+                    "npx -y --package='a@1' b -c=d",
+                    Some("pnpm dlx --package 'a@1' b -c=d"),
+                ),
+                // Two flags once the shell is done with it.
+                ("npx --package={a,b} c", Some("pnpm dlx")),
+                ("npx --package=pnpm x", Some("pnpm dlx --package pnpm x")),
+                // A switch: `false` turns it off.
+                ("npm run build --silent=false", Some("pnpm run")),
+                ("npm install --save-dev=false axios", Some("pnpm add")),
+            ],
+        );
+    });
+}
+
 #[test]
 fn pip_and_uv_are_refused_where_poetry_is_declared() {
     each(|home, agent| {
@@ -409,6 +568,14 @@ fn pip_and_uv_are_refused_where_poetry_is_declared() {
                 ("pip uninstall -y pandas", Some("poetry remove pandas")),
                 ("uv pip install pandas", Some("poetry add pandas")),
                 ("uv add --dev pytest", Some("poetry add --group dev pytest")),
+                (
+                    "uv add ./lib --editable",
+                    Some("poetry add ./lib --editable"),
+                ),
+                (
+                    "uv add https://example.com/a.whl",
+                    Some("poetry add https://example.com/a.whl"),
+                ),
                 ("uv remove pandas", Some("poetry remove pandas")),
                 ("uv sync", Some("poetry install")),
                 (
@@ -428,6 +595,10 @@ fn pip_and_uv_are_refused_where_poetry_is_declared() {
                 ("python -m venv .venv", None),
                 ("uv run --with x y", None),
                 ("uv run --no-project a.py", None),
+                ("uv run https://example.com/a.py", None),
+                ("uv run -q http://example.com/a --b", None),
+                ("uv run -- https://example.com/a.py", None),
+                ("uv run --unheard-of=1 https://example.com/a.py", None),
                 ("uv pip install --system x", None),
                 ("uv pip list", None),
                 ("uv venv", None),
