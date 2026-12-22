@@ -296,6 +296,26 @@ impl Resolver {
         Some(child)
     }
 
+    /// Whether command policy applies where `resolution` is: in a project or
+    /// a greenfield directory, but not in another repository nested below
+    /// one, such as a submodule or a clone, which is no project itself.
+    pub fn polices(&self, resolution: &Resolution) -> bool {
+        let greenfield = self.greenfield_of(resolution);
+        let Some(nearest) = self.repository_of(resolution) else {
+            return greenfield.is_some();
+        };
+        let project = resolution.project.as_ref();
+        project.is_some_and(|project| project.worktree == nearest.root)
+            || greenfield.is_some_and(|greenfield| !nearest.root.starts_with(greenfield))
+    }
+
+    /// The nearest repository `resolution` is in, even one that is no
+    /// project.
+    fn repository_of(&self, resolution: &Resolution) -> Option<Worktree> {
+        let mut folders = resolution.there.ancestors();
+        folders.find_map(|folder| self.worktree(folder))
+    }
+
     /// The package manager declared for `ecosystem` where `path` is, or
     /// `None` when there is none to go by. Answers for a repository that is
     /// no project too, so a caller that acts on it decides scope first.
@@ -310,10 +330,7 @@ impl Resolver {
         // The nearest repository, even one that is no project: neither the
         // override nor the evidence around a submodule says what the
         // submodule uses.
-        let nearest = resolution
-            .there
-            .ancestors()
-            .find_map(|folder| self.worktree(folder));
+        let nearest = self.repository_of(resolution);
         let overriding = nearest
             .as_ref()
             .and_then(|worktree| self.listed_as(&worktree.common_dir))

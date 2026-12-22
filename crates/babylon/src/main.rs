@@ -13,6 +13,7 @@ mod install;
 mod json_edit;
 mod ls;
 mod nonce;
+mod policy;
 mod project_index;
 mod projects;
 mod provider;
