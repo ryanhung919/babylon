@@ -59,6 +59,18 @@ pub struct Version {
     /// The imports the version names that are not delivered with it, in
     /// the order they are reached.
     pub not_delivered: Vec<NotDelivered>,
+    /// What a delivery holds: the file, then each import it resolves, in the
+    /// order they are reached. The very bytes `hash` covers, so a file
+    /// edited after this never has another content delivered under its hash.
+    pub parts: Vec<Part>,
+}
+
+/// One file of an instruction version, as it was read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// The file's path from the worktree's top folder.
+    pub path: String,
+    pub text: Vec<u8>,
 }
 
 /// How much of a version the provider reads by itself.
@@ -374,6 +386,7 @@ fn read(
     let real_file = real_path(file);
     loaded.insert(real_file.clone());
     let mut not_delivered = Vec::new();
+    let mut imported = Vec::new();
     let mut total = bytes.len();
     let mut largest_import = 0;
     if let Some(Imports::At { hops }) = imports {
@@ -384,23 +397,32 @@ fn read(
             loaded,
             seen: &mut seen,
             not_delivered: &mut not_delivered,
+            parts: &mut imported,
             total: &mut total,
             largest_import: &mut largest_import,
         };
         reached.follow(&bytes, file, *hops);
     }
+    let path = relative(file, place.worktree);
+    let (own, blank) = (bytes.len(), bytes.iter().all(u8::is_ascii_whitespace));
+    let mut parts = vec![Part {
+        path: path.clone(),
+        text: bytes,
+    }];
+    parts.append(&mut imported);
     Some(Read {
         version: Version {
-            path: relative(file, place.worktree),
+            path,
             hash: ContentHash(hasher.digest128()),
             native: NativeLoad::Whole,
             path_scoped: false,
             not_delivered,
+            parts,
         },
-        own: bytes.len(),
+        own,
         total,
         largest_import,
-        blank: bytes.iter().all(u8::is_ascii_whitespace),
+        blank,
     })
 }
 
@@ -413,6 +435,8 @@ struct Reached<'a, 'p> {
     /// or a repeat is followed once.
     seen: &'a mut HashSet<PathBuf>,
     not_delivered: &'a mut Vec<NotDelivered>,
+    /// Each import resolved, as it was read.
+    parts: &'a mut Vec<Part>,
     total: &'a mut usize,
     largest_import: &'a mut usize,
 }
@@ -446,15 +470,22 @@ impl Reached<'_, '_> {
                 continue;
             };
             self.hasher.update(&[0]);
-            self.hasher
-                .update(relative(&path, self.place.worktree).as_bytes());
+            let name = relative(&path, self.place.worktree);
+            self.hasher.update(name.as_bytes());
             self.hasher.update(&[0]);
             self.hasher.update(&(bytes.len() as u64).to_le_bytes());
             self.hasher.update(&bytes);
             *self.total += bytes.len();
             *self.largest_import = (*self.largest_import).max(bytes.len());
             self.loaded.insert(path.clone());
+            // Its place comes before its own imports'.
+            let at = self.parts.len();
+            self.parts.push(Part {
+                path: name,
+                text: Vec::new(),
+            });
             self.follow(&bytes, &path, hops - 1);
+            self.parts[at].text = bytes;
         }
     }
 
