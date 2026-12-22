@@ -28,7 +28,10 @@ On some lifecycle events exit status 2 makes the provider act, so Babylon's entr
 
 Any other failing exit status does nothing on these events, unless the entry carries `"onFailure": "block"`, which on Codex's `Stop` also sends the agent back to work.
 
-Cut short means that the input ends before its JSON does, and that `hook_event_name` came whole, once, before that. Any other payload that is not one JSON object exits 2, whatever event it seems to name, because it may be a tool call's (ADR 0005): with other damage, text from inside a tool's input can look like the event's name.
+Cut short means that the input ends before its JSON does, and that `hook_event_name` came whole before that and stands exactly once in the raw bytes: at any depth, inside text too, and in any spelling JSON allows for it (`\u0068ook_event_name`). Any other payload that is not one JSON object exits 2, whatever event it seems to name, because it may be a tool call's (ADR 0005): with other damage, text from inside a tool's input can look like the event's name, and the call's real name is then a second one. Two limits follow:
+
+- A tool call damaged both ways, so that text from its input reads as the event's name and the input ends before its real name, cannot be told from a silent event cut short. It exits 0, and the call is not blocked.
+- A silent event cut short whose own text holds `hook_event_name`, such as a `Stop` whose last message quotes it, exits 2, and the provider then acts as the table says.
 
 ## What a hook cannot see
 
@@ -99,7 +102,7 @@ Seen live, with a hook whose entry is trusted:
 
 ### What Babylon does about trust
 
-- `babylon install` writes its five entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says the owner must approve it in Codex ("Trust all and continue" when Codex next starts) and what happens until then, as far as the trust records show it. With no approved `PreToolUse` entry Codex runs unguarded. With one approved before and an unapproved `PreModelRequest` entry, as after an upgrade from a release that did not register it, the gate runs and never gets its proof of delivery, so Babylon refuses Codex's file changes in every project whose instructions Codex did not load itself when the session started.
+- `babylon install` writes its five entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says so, in the same words each time: until the owner approves the entries, Codex may run without Babylon, or may refuse file changes in projects, depending on which entries it already trusts. Install does not say which, because the approvals that count can stand where it does not look: in another `CODEX_HOME`, or in a profile's file. With no approved `PreToolUse` entry Codex runs without Babylon. With one approved before and an unapproved `PreModelRequest` entry, as after an upgrade from a release that did not register it, the gate runs and never gets its proof of delivery, so Babylon refuses Codex's file changes in every project whose instructions Codex did not load itself when the session started. The report then says what to do: run `CODEX_HOME=~/.codex codex` and choose "Trust all and continue" if it asks.
 - The `codex-hooks` health check reads the two files, at session start in every provider's session and in `babylon doctor`. It fails for a managed hook entry that is missing, repeated or written another way, a `hooks.json` that cannot be read or has a top-level key Codex drops the file for, an entry with no trust record at its position or with `enabled = false`, and `[features] hooks = false`. It computes no hash, so a record left at the position of an entry that has since changed passes.
 - `babylon doctor` then asks Codex itself, once the files give nothing to report: it starts `codex app-server` with `CODEX_HOME` naming `~/.codex`, in that folder, sends `initialize` (id 1), waits for the answer, sends `initialized` and `hooks/list` with `{"cwds": ["<the folder>"]}` (id 2), and reads `result.data[0].hooks[]`. Of each entry whose `command` is exactly Babylon's managed command it reads `eventName` (`preToolUse`, `sessionStart`, `sessionEnd`, `preModelRequest`, `stop`), `trustStatus`, `enabled` and `sourcePath`. The check fails for an event of the hook table with no such entry, and for any such entry that is not `trusted` or not enabled, which is how `modified` is caught. Lines that are not the answer (notifications, requests to the client) are passed over.
 - With `CODEX_HOME` naming another folder, `doctor` asks again with that folder, after `~/.codex` passed. Babylon never writes there.
@@ -108,10 +111,11 @@ Seen live, with a hook whose entry is trusted:
 
 ### Orca
 
-Read from Orca 1.4.316's files; no Orca session was started for it.
+Read from Orca 1.4.316's files, and the last point from Orca's code on 2026-12-22; none of it was observed in an Orca session.
 
 - Orca starts Codex with `CODEX_HOME` set to a folder of its own per account. That folder's `hooks.json` holds the handlers of `~/.codex/hooks.json` in another order, written when the source changed, not at every session.
 - Its `config.toml` holds the same trust records under that folder's own path, so trust is carried over. Orca's code computes a hash itself when none is stored, without `onFailure`. Whether an entry with `"onFailure": "block"` stays trusted in an Orca session is **not verified**.
+- When Orca rebuilds an account's folder, it copies every event of `~/.codex/hooks.json` and the trust recorded in `~/.codex/config.toml`. An approval given inside an Orca session is saved only in that account's folder. So approve once with `CODEX_HOME=~/.codex codex`, then open a new session in Orca.
 
 ### Running Codex headless
 

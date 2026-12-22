@@ -89,7 +89,7 @@ An owner who lowers Codex's `tool_output_token_limit` lowers the real refusal li
 Codex has no batch event, but it builds the next model request only after every output of the previous response is recorded (`codex-rs/core/src/session/turn.rs:3322-3340`, `:4279-4296`). Its `PreModelRequest` hook fires before each request. So `PreModelRequest` with `kind: "sampling"`, coming after an emission, proves that the request includes the emitted text. The next `PreToolUse` or `Stop` from that agent then proves a response to it, which satisfies ADR 0002's invariant.
 
 - A compaction request (`kind` `foreground_compaction` or `background_compaction`) is not a boundary.
-- A retried request keeps its `request_id` and raises `attempt_number`, so it is the same boundary.
+- A retried request keeps its `request_id` and raises `attempt_number`, and is a boundary again: before the retry Codex drains its running tools into history, and the retry sends their outputs with it.
 - `PreModelRequest` is an observer hook: Codex ignores its output and rejects `onFailure: block` for it. Recording a boundary needs neither.
 - As on Claude Code, a sibling's `PreToolUse` can follow another sibling's `PostToolUse`, so neither event is a boundary.
 
