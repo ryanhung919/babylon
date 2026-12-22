@@ -318,7 +318,7 @@ impl AgentState {
     }
 
     /// Records `event`, a response boundary or a finished response. Best
-    /// effort: lost, it costs one more round.
+    /// effort: a lost one costs up to two more refusals.
     fn advance(&self, event: &Event) {
         let _ = match event.kind {
             EventKind::ResponseBoundary => self.store.boundary(&self.agent, &event.receipts),

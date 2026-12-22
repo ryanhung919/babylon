@@ -352,8 +352,9 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
     });
 }
 
-/// A hook killed at any moment, of a boundary or of a first write, leaves
-/// state the next hook uses, and no credit.
+/// A hook killed at any of these moments, of a boundary or of a first write,
+/// leaves state the next hook uses, and no credit. One killed between
+/// recording its answer and exiting is an accepted exception (ADR 0002).
 #[test]
 fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
     each(|_, agent| {

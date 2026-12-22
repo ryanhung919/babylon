@@ -44,14 +44,16 @@ A hook is not told either what the provider did with its answer. When several `P
 
 Nor is it told that its answer was thrown away because the owner interrupted. Babylon records what it emitted once its answer is written, and an answer the provider then discards never reaches the model. So each emission keeps a receipt, which the boundary that answers its call names too:
 
-- Claude Code: the call's `tool_use_id`. `PostToolBatch` lists every call of its batch in `tool_calls` (its hooks reference; that a refused call is in the list was **not seen live**). An interrupted batch makes no such event, as it sends no next request.
+- Claude Code: the call's `tool_use_id`. `PostToolBatch` lists every call of its batch in `tool_calls` (its hooks reference; that refused calls are in the list, beside allowed ones or alone, was seen live on 2.1.355). An interrupted batch makes no such event, as it sends no next request.
 - Codex: the `turn_id`, which a call shares with the model requests of its turn, and which the next prompt changes (`codex-rs/core/src/hook_runtime.rs:249`, `codex-rs/core/src/hook_runtime/sampling.rs:91`; **source**).
 
-A boundary that names receipts and not this one ends the emission, and the chain is given again. Three limits remain:
+A boundary that names receipts and not this one ends the emission, and the chain is given again. Five limits remain:
 
 - An interrupt can also discard nothing: the call was answered, and a sibling was still running. The model then gets the chain twice. On Claude Code the first change after any interrupt is refused with the reminder, and the chain comes with the one after it, because no boundary came in between.
 - A version is given up as lost once in an epoch. After that any boundary confirms it: otherwise a provider that stopped naming its calls would have every change refused for ever. So a second interrupt at the same instant, on the same version in the same epoch, is missed.
 - A payload that does not say its receipts (no `tool_use_id` or `turn_id`; a `tool_calls` that is missing, empty or not readable) names none, and any later boundary confirms, as if there were no receipts.
+- A boundary hook that fails or times out leaves the chain unconfirmed. On Claude Code that can cost two more refusals: one with the reminder, and one with the chain again, because the next boundary names other calls.
+- A hook killed after it recorded its answer and before it exits has recorded an answer the provider may not have taken, and the next boundary can confirm it.
 
 ## Observed on Codex 0.179.0
 
