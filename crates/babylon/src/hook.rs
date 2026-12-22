@@ -231,7 +231,7 @@ struct Received {
 impl Received {
     /// How the hook ends on the event, a call of `tool` at `paths` that is
     /// in scope. Whatever decides a call does so here, in order. Today that
-    /// is the gate alone; command policy (epic #4) goes before it.
+    /// is the gate alone; command policy, once built, goes before it.
     fn decide_call(
         &self,
         tool: &Tool,
