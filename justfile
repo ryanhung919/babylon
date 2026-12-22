@@ -45,8 +45,8 @@ fmt-check:
 fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
-# Lint with clippy, any warning failing, and check file sizes, glossary terms and the provider boundary
-lint: mark-build file-size glossary provider-boundary
+# Lint with clippy, any warning failing, and check file sizes, glossary terms, the provider boundary, ticket numbers in comments and the agent role files
+lint: mark-build file-size glossary provider-boundary ticket-numbers roles
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Fails when a tracked Rust file under crates/ is over 40,000 bytes, naming
@@ -93,6 +93,30 @@ glossary:
 [private]
 provider-boundary:
     scripts/check-provider-boundary.sh
+
+# Fails when a comment in product code names a ticket (`#30`). A ticket is
+# closed and forgotten; the comment gives the reason itself. Tests may name
+# the ticket a case came from.
+[private]
+ticket-numbers:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    found="$(git grep -nE '//.*#[0-9]+' -- 'crates/*/src/*.rs')" || status=$?
+    # git grep exits 1 for no match, and higher when it could not look.
+    if (( status > 1 )); then exit "${status}"; fi
+    if [[ -n "${found}" ]]; then
+        echo "error: these comments name a ticket:" >&2
+        printf '%s\n' "${found}" >&2
+        echo "Give the reason itself, or name the ADR that holds it." >&2
+        exit 1
+    fi
+
+# Fails when the agent role files differ from docs/agents/roles.toml. Fix
+# with `uv run scripts/sync_agents.py`.
+[private]
+roles:
+    uv run --quiet scripts/sync_agents.py --check
 
 # Run all tests with cargo-nextest, with only cargo's, just's, git's and the system's folders on PATH
 test: mark-build
