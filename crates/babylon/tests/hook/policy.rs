@@ -162,8 +162,11 @@ fn an_npm_install_is_refused_where_pnpm_is_declared() {
                 ("npm install axios -f", Some("pnpm add")),
                 ("npm install --legacy-peer-deps", Some("pnpm install")),
                 ("npm install --omit dev", Some("pnpm install")),
-                ("npm install --omit=dev", Some("pnpm install")),
-                ("npm ci --omit=dev", Some("pnpm install --frozen-lockfile")),
+                ("npm install --omit=optional", Some("pnpm install")),
+                (
+                    "npm ci --omit=optional",
+                    Some("pnpm install --frozen-lockfile"),
+                ),
                 ("npm install -w api axios", Some("pnpm add")),
                 ("npm install -- axios", Some("pnpm add")),
                 ("npm install \"$(cat list\n)\"", Some("pnpm add")),
