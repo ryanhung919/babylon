@@ -13,6 +13,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod agent;
 mod agent_state;
 mod codex;
 mod concurrency;

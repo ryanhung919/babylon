@@ -8,15 +8,12 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::agent_state::{every_lock, holds, home, sent, start};
-use super::gate::{
-    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, at_once, attached, in_turn,
-    refused, silent,
+use super::agent::{
+    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, NODAL, Session, UNPROVEN, at_once, attached,
+    every_lock, holds, home, in_turn, refused, sent, silent, start,
 };
 use super::support::mode::Mode;
 use super::support::{Home, Outcome};
-
-const NODAL: &str = "SMU/x-men";
 
 /// One agent's conversation: its turns, its model requests and the calls of
 /// each response.
