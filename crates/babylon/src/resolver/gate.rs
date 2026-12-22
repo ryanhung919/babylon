@@ -10,7 +10,7 @@
 //! Text never goes out cut. A project's missing versions are sent whole or
 //! not at all. Where several projects' do not fit together, those left out
 //! come with the next refusal, and a call that is let through names their
-//! files.
+//! files, or says there is more.
 
 use std::path::PathBuf;
 
@@ -231,7 +231,7 @@ fn carried(channel: Channel, text: String) -> Decision {
 /// `limit`, and the versions the text holds. On the context channel no retry
 /// brings what does not fit, so the text ends with the names of its files, or
 /// where they leave no room for any project's versions, with a line saying
-/// there is more.
+/// there is more, if it fits.
 fn compose(
     channel: Channel,
     lead: &str,
@@ -240,7 +240,8 @@ fn compose(
 ) -> (String, Vec<VersionId>) {
     const REST: &str = "\n\nThis message has no room for the other instructions that apply. Read \
                         them yourself before you rely on them. The files:";
-    const LATER: &str = "\n\nOther instructions apply too. They come with a later call.";
+    const LATER: &str =
+        "\n\nOther instructions apply too. A later call gives them or names their files.";
     /// Room for the longest path macOS takes, and a word after it.
     const NAMES: usize = 1_100;
     let (mut text, sent, rest) = fill(lead, missing, limit);

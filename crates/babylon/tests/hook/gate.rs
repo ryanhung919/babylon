@@ -538,7 +538,7 @@ fn a_command_gets_the_chains_that_fit_and_the_files_of_the_rest() {
             &format!("{DRAGUNOV}/{}", agent.adapter.file),
             &"e".repeat(8_800),
         );
-        attached(&agent.shell(&command), &["eee", "come with a later call"]);
+        attached(&agent.shell(&command), &["eee", "A later call gives them"]);
         attached(&agent.shell(&command), &["mmm"]);
         silent(&agent.shell(&command));
     });

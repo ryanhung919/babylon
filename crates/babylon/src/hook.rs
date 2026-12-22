@@ -73,7 +73,7 @@ const WORDS_WITHIN: Duration = Duration::from_millis(200);
 
 /// How long the chains of what a call touches are worked out, at about 3 ms
 /// for each folder. With [`WORDS_WITHIN`] it stays far from
-/// [`RECORD_WITHIN`].
+/// [`RECORD_WITHIN`]. A file write is not bounded: 1,000 folders take 0.2 s.
 const CHAINS_WITHIN: Duration = Duration::from_secs(1);
 
 /// How a hook ends, and what to record once all of it is written.
