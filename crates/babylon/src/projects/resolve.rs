@@ -5,9 +5,12 @@
 //! it reads the registry once, then answers each path with a handful of
 //! filesystem lookups, plus one listing of the projects root for a
 //! repository that is neither directly under the root nor listed (to find
-//! symlinks leading to it). It reads no manifest for a description and never
-//! runs git. Worktree membership comes from the git common directory, read
-//! from the `.git` folder or file on disk by `babylon-shared` (ADR 0010).
+//! symlinks leading to it). It never runs git. Worktree membership comes
+//! from the git common directory, read from the `.git` folder or file on
+//! disk by `babylon-shared` (ADR 0010).
+//!
+//! Only [`Resolver::projects`], which a session start asks once for the
+//! project index, lists every project and reads manifests for descriptions.
 
 use std::cell::OnceCell;
 use std::fs;
