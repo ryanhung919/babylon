@@ -12,6 +12,7 @@ mod hook;
 mod install;
 mod json_edit;
 mod ls;
+mod nonce;
 mod projects;
 mod provider;
 mod resolver;
