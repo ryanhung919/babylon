@@ -79,7 +79,7 @@ pub fn chains(resolution: &Resolution, home: &Path) -> Vec<Chain> {
     };
     let place = Place {
         worktree: &project.worktree,
-        target: &resolution.path,
+        path: &resolution.path,
         home,
     };
     Provider::ALL

@@ -65,7 +65,7 @@ impl Default for DiscoveryConfig {
 }
 
 /// The configuration Codex would resolve for an agent started at
-/// `place`'s target, with `home` the home directory. A file that is
+/// `place`'s path, with `home` the home directory. A file that is
 /// missing or not TOML sets nothing, and neither does a value of the wrong
 /// type.
 pub fn read(home: &Path, place: &Place) -> DiscoveryConfig {
@@ -157,10 +157,10 @@ enum Trust {
 /// Intermediate directories are not consulted. A key names its folder
 /// through symlinks too. A later layer's entry wins.
 fn trust(layers: &[Table], place: &Place) -> Option<Trust> {
-    let working = if place.target.is_dir() {
-        place.target.to_path_buf()
+    let working = if place.path.is_dir() {
+        place.path.to_path_buf()
     } else {
-        place.target.parent()?.to_path_buf()
+        place.path.parent()?.to_path_buf()
     };
     let repository = main_checkout_of(place.worktree);
     [Some(working), repository]
@@ -243,7 +243,7 @@ mod tests {
             &[user],
             &Place {
                 worktree: &project,
-                target: &project,
+                path: &project,
                 home: temp.path(),
             },
         )

@@ -28,5 +28,5 @@ pub use dialect::{
 pub use discovery::{NativeLoad, NotDelivered, Place, Unresolved, Version, chain, find, walk};
 pub use epoch::native_held;
 pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool, ToolClass};
-pub use gate::{Kept, Touched, decide};
+pub use gate::{Kept, ProjectChain, decide};
 pub use state::{Epoch, Holding, Record, Store, VersionId};

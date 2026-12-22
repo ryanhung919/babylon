@@ -35,8 +35,8 @@ mod tests;
 pub struct Place<'a> {
     /// The worktree's top folder, with symlinks resolved.
     pub worktree: &'a Path,
-    /// The target, absolute and with symlinks resolved. It need not exist.
-    pub target: &'a Path,
+    /// The path it is for, absolute and with symlinks resolved. It need not exist.
+    pub path: &'a Path,
     /// The home directory, which an import starting with `~/` names.
     pub home: &'a Path,
 }
@@ -189,7 +189,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
             }
         }
         if let Some(rules) = &dialect.rules {
-            let applying = applying_rules(rules, directory, place.target, depth == 0, &mut by_path);
+            let applying = applying_rules(rules, directory, place.path, depth == 0, &mut by_path);
             for (rule, path_scoped) in applying {
                 if excluded(&rule) {
                     continue;
@@ -250,10 +250,10 @@ fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
 /// to the target's. An adapter reads the provider's configuration layers
 /// that sit in these directories from here, so they follow the walk.
 pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
-    let bottom = if place.target.is_dir() {
-        place.target
+    let bottom = if place.path.is_dir() {
+        place.path
     } else {
-        place.target.parent().unwrap_or(place.target)
+        place.path.parent().unwrap_or(place.path)
     };
     let top = top(root, place, bottom);
     let mut walked: Vec<PathBuf> = bottom

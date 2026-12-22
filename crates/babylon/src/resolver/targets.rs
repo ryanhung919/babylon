@@ -78,7 +78,7 @@ impl Event {
             Tool::Search { root } => root.iter().for_each(|root| name(self.cwd.join(root))),
             Tool::Write { paths } => paths.iter().for_each(|path| name(self.cwd.join(path))),
             Tool::Shell { .. } | Tool::Mcp { .. } | Tool::Other { .. } => {
-                let mut found = Found {
+                let mut scan = WordScan {
                     cwd: &self.cwd,
                     home,
                     seen: HashSet::new(),
@@ -88,13 +88,13 @@ impl Event {
                 };
                 // `all` stops at the first word there is no time for.
                 match tool {
-                    Tool::Shell { command } => words(command).all(|word| found.argument(&word)),
+                    Tool::Shell { command } => words(command).all(|word| scan.argument(&word)),
                     Tool::Mcp { strings, .. } | Tool::Other { strings, .. } => {
-                        strings.iter().all(|string| found.argument(string))
+                        strings.iter().all(|string| scan.argument(string))
                     }
                     _ => true,
                 };
-                return found.new;
+                return scan.new;
             }
         }
         Vec::new()
@@ -102,7 +102,7 @@ impl Event {
 }
 
 /// The words looked at so far.
-struct Found<'a, N, M> {
+struct WordScan<'a, N, M> {
     cwd: &'a Path,
     home: &'a Path,
     seen: HashSet<String>,
@@ -111,7 +111,7 @@ struct Found<'a, N, M> {
     more: M,
 }
 
-impl<N: FnMut(PathBuf), M: Fn() -> bool> Found<'_, N, M> {
+impl<N: FnMut(PathBuf), M: Fn() -> bool> WordScan<'_, N, M> {
     /// Takes an argument: as a path, and, when it has blanks or operators
     /// in it, each of its parts too, because it may hold a command
     /// (`sh -c 'cd ../a && ls'`) or text that names a path. False once there

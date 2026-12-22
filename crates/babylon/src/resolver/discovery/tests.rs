@@ -73,7 +73,7 @@ fn versions(dialect: &Dialect, temp: &Temp, target: &str) -> Vec<Version> {
         dialect,
         &Place {
             worktree: &worktree,
-            target: &worktree.join(target),
+            path: &worktree.join(target),
             home: temp.path(),
         },
     )
