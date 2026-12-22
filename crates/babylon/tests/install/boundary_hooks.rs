@@ -90,72 +90,36 @@ fn an_upgrade_adds_the_boundary_entries_after_the_owners_and_uninstall_leaves_on
     }
 }
 
-/// What install says happens in Codex until the owner approves, from what
-/// Codex's configuration holds. The previous release's entries stand at
-/// their places; `PreModelRequest` and `Stop` are new.
+/// Which entries Codex already trusts can stand in a folder or a profile
+/// install does not read, so what it says is the same whatever the records
+/// in `~/.codex/config.toml` hold. An install that changes nothing says
+/// nothing.
 #[test]
-fn an_upgrade_says_whether_codex_is_unguarded_or_refused_until_the_owner_approves() {
-    const UNGUARDED: &str = "Until then Codex runs unguarded\n";
-    const REFUSED: &str = "Until then the `PreToolUse` entry you approved before runs without the \
-                           `PreModelRequest` entry, so Babylon refuses Codex's file changes";
-    const EITHER: &str = "Until then Codex runs unguarded; or, if a `PreToolUse` entry you \
-                          approved before still runs without";
+fn an_upgrade_says_approval_is_owed_in_the_same_words_whatever_codex_trusts() {
     let guard = "[hooks.state.\"HOOKS:pre_tool_use:0:0\"]\ntrusted_hash = \"sha256:11\"\n";
     let boundary = guard.replace("pre_tool_use", "pre_model_request");
-    for (case, config, timeout, linked, says) in [
-        ("approved before", guard.to_string(), 5, false, REFUSED),
-        ("through a symlink", guard.to_string(), 5, true, REFUSED),
-        ("never approved", String::new(), 5, false, UNGUARDED),
-        (
-            "switched off",
-            format!("{guard}enabled = false\n"),
-            5,
-            false,
-            UNGUARDED,
-        ),
-        (
-            "hooks off",
-            format!("{guard}[features]\nhooks = false\n"),
-            5,
-            false,
-            UNGUARDED,
-        ),
-        (
-            "rewritten by this install",
-            guard.to_string(),
-            60,
-            false,
-            EITHER,
-        ),
-        (
-            "both on record",
-            format!("{guard}{boundary}"),
-            5,
-            false,
-            EITHER,
-        ),
+    for (case, config) in [
+        ("no record", String::new()),
+        ("the guard on record", guard.to_string()),
+        ("both on record", format!("{guard}{boundary}")),
+        ("hooks off", format!("{guard}[features]\nhooks = false\n")),
     ] {
-        let command = PROVIDERS[1].1;
         let previous = json!({ "hooks": {
             "PreToolUse": [{ "matcher": "*", "hooks": [{
-                "type": "command", "command": command, "timeout": timeout, "onFailure": "block"
+                "type": "command", "command": PROVIDERS[1].1, "timeout": 5, "onFailure": "block"
             }] }]
         } });
         let machine = Machine::with_codex_hooks(&previous.to_string());
         let home = &machine.home;
-        let mut file = home.join(HOOKS);
-        if linked {
-            home.write("dotfiles/hooks.json", &home.read(HOOKS));
-            fs::remove_file(&file).expect("remove it");
-            std::os::unix::fs::symlink(home.join("dotfiles/hooks.json"), &file).expect("link");
-            file = fs::canonicalize(&file).expect("resolve it");
-        }
-        let config = config.replace("HOOKS", &file.display().to_string());
+        let config = config.replace("HOOKS", &home.join(HOOKS).display().to_string());
         home.write(".codex/config.toml", &config);
 
         let stdout = ok(machine.install());
 
-        assert!(stdout.contains(says), "{case}: {stdout}");
+        let owed = machine.approval_owed();
+        assert_eq!(stdout.matches(&owed).count(), 1, "{case}: {stdout}");
+        let again = ok(machine.install());
+        assert!(!again.contains("Until you approve"), "{case}: {again}");
     }
 }
 

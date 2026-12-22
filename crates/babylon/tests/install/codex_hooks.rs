@@ -47,9 +47,10 @@ impl Machine {
     /// entry of Codex's, written by hand.
     pub(super) fn approval_owed(&self) -> String {
         format!(
-            "Babylon's managed hook entries in {} are new or changed, and Codex skips them until \
-             you approve them: choose \"Trust all and continue\" when Codex next starts. Until \
-             then Codex runs unguarded\n",
+            "Babylon's managed hook entries in {} are new or changed. Until you approve them, \
+             Codex may run without Babylon, or may refuse file changes in projects, depending on \
+             which entries it already trusts. Run `CODEX_HOME=~/.codex codex` and choose \"Trust \
+             all and continue\" if it asks\n",
             self.home.join(HOOKS).display()
         )
     }

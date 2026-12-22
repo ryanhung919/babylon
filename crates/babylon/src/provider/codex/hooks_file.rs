@@ -22,11 +22,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::super::hook_entries::{
-    Edited, Entries, FoundHandler, Owned, handlers, other_forms_in, plan_register, plan_unregister,
+    Edited, Entries, Owned, other_forms_in, plan_register, plan_unregister,
 };
 use super::super::registration::OtherForm;
-use super::trust::{Standing, Trust};
-use super::{FOLDER, HOOKS, config_file};
+use super::{FOLDER, HOOKS};
 use crate::files;
 
 /// The hooks file's name in Codex's folder.
@@ -99,104 +98,28 @@ pub struct Entered {
     pub changed: bool,
     /// How many surplus copies of a managed hook entry were taken out.
     pub duplicates: usize,
-    /// Whether the enforcement entry was already there as it is now, so an
-    /// approval of it still holds.
-    guard_kept: bool,
 }
 
 impl Entered {
-    /// What install tells the owner after it added or changed an entry:
-    /// Codex skips the entry, without a word, until the owner approves it.
+    /// What install tells the owner after it added or changed an entry.
     /// `None` when the file was left as it is, and nothing new is owed.
+    ///
+    /// Codex skips each entry the owner has not approved, so what it does
+    /// until then depends on which ones it already trusts. That is not
+    /// looked up: the approvals that count can stand in another
+    /// `CODEX_HOME` or in a profile's file, so the text says what holds
+    /// whatever they are.
     pub fn approval_owed(&self, home: &Path) -> Option<String> {
         self.changed.then(|| {
             format!(
-                "Babylon's managed hook entries in {} are new or changed, and Codex skips them \
-                 until you approve them: choose \"Trust all and continue\" when Codex next \
-                 starts. Until then {}\n",
-                hooks_file(home).display(),
-                self.until_approved(home)
+                "Babylon's managed hook entries in {} are new or changed. Until you approve them, \
+                 Codex may run without Babylon, or may refuse file changes in projects, depending \
+                 on which entries it already trusts. Run `CODEX_HOME=~/.codex codex` and choose \
+                 \"Trust all and continue\" if it asks\n",
+                hooks_file(home).display()
             )
         })
     }
-
-    /// What happens in Codex until the owner approves what is new. Without
-    /// an approved [`GUARD`] entry nothing is guarded. With one, but no
-    /// approved [`BOUNDARY`] entry, the gate runs and never learns that the
-    /// model saw what it delivered. Each is said alone only when the trust
-    /// records show it.
-    fn until_approved(&self, home: &Path) -> &'static str {
-        match self.guard_and_boundary(home) {
-            Some((false, _)) => "Codex runs unguarded",
-            Some((true, false)) if self.guard_kept => {
-                "the `PreToolUse` entry you approved before runs without the `PreModelRequest` \
-                 entry, so Babylon refuses Codex's file changes in every project whose \
-                 instructions Codex did not load itself when the session started"
-            }
-            _ => {
-                "Codex runs unguarded; or, if a `PreToolUse` entry you approved before still runs \
-                 without the `PreModelRequest` entry, Babylon refuses Codex's file changes in \
-                 every project whose instructions Codex did not load itself when the session \
-                 started"
-            }
-        }
-    }
-
-    /// Whether a trust record stands for the [`GUARD`] entry and for the
-    /// [`BOUNDARY`] entry, as the files are now. `None` when they cannot be
-    /// read.
-    fn guard_and_boundary(&self, home: &Path) -> Option<(bool, bool)> {
-        let path = hooks_file(home);
-        let text = files::read(&path).ok()??;
-        let file = serde_json::from_slice(&text).ok()?;
-        let trust = Trust::read(&config_file(home)).ok()?;
-        let resolved = fs::canonicalize(&path).ok();
-        let runs = |event| {
-            let files = [Some(path.as_path()), resolved.as_deref()];
-            trust.hooks_off().is_none()
-                && placed(&file, event).is_some_and(|entry| {
-                    trust
-                        .standing_at(files, event, entry.group_index, entry.handler_index)
-                        .is_some_and(|(standing, _)| standing == Standing::Trusted)
-                })
-        };
-        Some((runs(GUARD), runs(BOUNDARY)))
-    }
-}
-
-/// The event whose entry refuses a tool call.
-const GUARD: &str = "PreToolUse";
-
-/// The event whose entry says the model was sent what a refusal held.
-const BOUNDARY: &str = "PreModelRequest";
-
-/// Babylon's handler under `event` in a parsed hooks file.
-fn placed<'a>(file: &'a Value, event: &str) -> Option<FoundHandler<'a>> {
-    handlers(file)
-        .into_iter()
-        .find(|found| found.event == event && ENTRIES.owned.owns(found.command))
-}
-
-/// Whether Babylon's enforcement entry stands in both texts, at the same
-/// place and written the same.
-fn guard_kept(before: &str, after: &str) -> bool {
-    let (Ok(before), Ok(after)) = (
-        serde_json::from_str::<Value>(before),
-        serde_json::from_str::<Value>(after),
-    ) else {
-        return false;
-    };
-    let entry = |file| {
-        placed(file, GUARD).map(|entry| {
-            let place = (entry.group_index, entry.handler_index);
-            (
-                place,
-                entry.group.get("matcher").cloned(),
-                entry.handler.clone(),
-            )
-        })
-    };
-    entry(&before).is_some() && entry(&before) == entry(&after)
 }
 
 /// Whether the hooks file's text holds a managed hook entry.
@@ -223,14 +146,12 @@ pub fn register(home: &Path) -> Result<Entered, String> {
     let nothing_there = fs::symlink_metadata(&path).is_err();
     let mut duplicates = 0;
     let mut held = false;
-    let mut kept = false;
     // `edit` may plan more than once, when another program changes the
     // file meanwhile: what is kept describes the plan that was written.
     let edited = ENTRIES.edit(&path, &home.join(BACKUP), |original| {
         let plan = plan_register(original, &ENTRIES)?;
         held = holds_entries(original);
         duplicates = plan.duplicates;
-        kept = guard_kept(original, &plan.text);
         Ok(plan.text)
     })?;
     let note = home.join(CREATED);
@@ -244,7 +165,6 @@ pub fn register(home: &Path) -> Result<Entered, String> {
     Ok(Entered {
         changed: edited.is_change(),
         duplicates,
-        guard_kept: kept,
     })
 }
 
