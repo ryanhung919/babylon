@@ -113,7 +113,6 @@ const CORPUS: &[(&str, Removed)] = &[
     ("GIT_CONFIG=a.cfg git config user.name Jo", PASSES),
     ("GIT_CONFIG_GLOBAL=a.cfg git config --global user.name Jo", PASSES),
     ("export HOME=$(mktemp -d); git config --global user.name Jo", PASSES),
-    ("XDG_CONFIG_HOME=/tmp git config --global user.name Jo", PASSES),
     ("GIT_CONFIG_SYSTEM=a.cfg git config --system user.name Jo", PASSES),
     ("git config edit --global; git config --edit", PASSES),
     ("git config rename-section user.name user.email", PASSES),
@@ -125,6 +124,8 @@ const CORPUS: &[(&str, Removed)] = &[
     // The project's own configuration, which these variables do not move.
     ("HOME=/tmp git config user.name Jo", &["HOME=/tmp git config user.name Jo"]),
     ("GIT_CONFIG_GLOBAL=a.cfg git config user.name Jo", &["GIT_CONFIG_GLOBAL=a.cfg git config user.name Jo"]),
+    // Git still writes `~/.gitconfig` where there is one.
+    ("XDG_CONFIG_HOME=/tmp git config --global user.name Jo", &["XDG_CONFIG_HOME=/tmp git config --global user.name Jo"]),
     // `-c`, on any Git command.
     ("git -c user.name=Jo commit -m x", NAME),
     ("git -c user.name='Jo Doe' -c user.email=jo@x.dev commit -m x", &["-c user.name and -c user.email"]),

@@ -27,7 +27,7 @@ const SETTERS: [&str; 4] = ["export", "declare", "typeset", "readonly"];
 /// The variables that programs read their settings from, in any case: all
 /// that start with a name that ends in `_`, or the one of that name. One can
 /// send an install elsewhere or make it machine-wide.
-const SETTINGS: [(&str, &[&str]); 18] = [
+const SETTINGS: [(&str, &[&str]); 17] = [
     (
         "npm_config_",
         &["npm", "npx", "pnpm", "pnpx", "pnx", "yarn"],
@@ -56,7 +56,6 @@ const SETTINGS: [(&str, &[&str]); 18] = [
     ("GIT_CONFIG_SYSTEM", &["git config --system"]),
     ("GIT_CONFIG_GLOBAL", &["git config --global"]),
     ("HOME", &["git config --global"]),
-    ("XDG_CONFIG_HOME", &["git config --global"]),
 ];
 
 /// One simple command.
