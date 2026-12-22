@@ -163,18 +163,20 @@ fn agent_lines(view: &AgentView) -> String {
 /// Renders the answer as the complete text to write to standard output.
 pub fn render(
     resolution: &Resolution,
+    greenfield: Option<&Path>,
     chains: &[Chain],
     agent: Option<&AgentView>,
     json: bool,
 ) -> Result<String, String> {
     if json {
-        render_json(resolution, chains, agent)
+        render_json(resolution, greenfield, chains, agent)
     } else {
-        Ok(render_text(resolution, chains) + &agent.map(agent_lines).unwrap_or_default())
+        Ok(render_text(resolution, greenfield, chains)
+            + &agent.map(agent_lines).unwrap_or_default())
     }
 }
 
-fn render_text(resolution: &Resolution, chains: &[Chain]) -> String {
+fn render_text(resolution: &Resolution, greenfield: Option<&Path>, chains: &[Chain]) -> String {
     let mut out = format!("path: {}\n", resolution.path.display());
     match &resolution.project {
         Some(project) => {
@@ -191,10 +193,7 @@ fn render_text(resolution: &Resolution, chains: &[Chain]) -> String {
         }
         None => out.push_str("project: none\n"),
     }
-    let greenfield = resolution
-        .greenfield
-        .as_deref()
-        .map_or_else(|| "none".into(), Path::to_string_lossy);
+    let greenfield = greenfield.map_or_else(|| "none".into(), Path::to_string_lossy);
     out.push_str(&format!("greenfield directory: {greenfield}\n"));
     for chain in chains {
         if chain.versions.is_empty() {
@@ -343,6 +342,7 @@ struct JsonNotDelivered<'a> {
 
 fn render_json(
     resolution: &Resolution,
+    greenfield: Option<&Path>,
     chains: &[Chain],
     agent: Option<&AgentView>,
 ) -> Result<String, String> {
@@ -358,7 +358,7 @@ fn render_json(
             repository: text(&project.repository),
             chains: JsonChains(chains),
         }),
-        greenfield_directory: resolution.greenfield.as_deref().map(text),
+        greenfield_directory: greenfield.map(text),
         agent: agent.map(JsonAgent::new),
     };
     let mut out = serde_json::to_string(&answer)

@@ -1,8 +1,6 @@
 //! What a shell command, an MCP tool or an unknown tool touches (ADR 0010):
 //! each scenario replayed through every adapter.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{Value, json};
 
 use super::agent_state::{sent, start};
@@ -63,6 +61,15 @@ fn a_command_that_names_a_project_is_refused_in_every_form() {
             (OUTSIDE, format!("cd ~/{DRAGUNOV}")),
             (OUTSIDE, format!("git --git-dir={up}/.git log")),
             (OUTSIDE, format!("sh -c 'cd {up} && ls'")),
+            (OUTSIDE, format!("make -C{up}")),
+            (OUTSIDE, format!("cc -I/no-such -I{absolute}/include a.c")),
+            (OUTSIDE, format!("docker run -v {absolute}:/app node")),
+            (OUTSIDE, format!("docker run -v{up}:/app node")),
+            (
+                OUTSIDE,
+                format!("PYTHONPATH=/no-such:{absolute} python a.py"),
+            ),
+            (OUTSIDE, format!("echo '{absolute}/a.rs:12:3 error'")),
             (OUTSIDE, "ls link/api".to_string()),
             (OUTSIDE, "cat link".to_string()),
             ("Projects", "git -C dragunov log".to_string()),
@@ -152,6 +159,8 @@ fn a_command_whose_path_cannot_be_seen_or_that_names_none_is_silent() {
             "cat \"${DIR}/dragunov/a\"",
             "cat $(printf '%s/dragunov/a' \"$DIR\")",
             "cat ../../Projects/{dragunov,other}/a",
+            "curl -d @../../Projects/dragunov/a localhost",
+            "cat $'../../Projects/dragunov/a'",
             "sh run.sh",
             "cd ../../Projects && cat dragunov/a",
         ] {
@@ -209,43 +218,26 @@ fn a_rule_for_some_paths_comes_with_a_command_that_names_one() {
     });
 }
 
-/// However long the command, a project named early is gated, and the hook
-/// ends long before the provider's timeout of 5 seconds. A project named
-/// after 1,000 other paths, 5,000 names in them or 10,000 other words is
-/// not looked for: the best effort the module documents.
+/// However long the command, a project named early is gated. How long the
+/// rest is looked at is tested in `src/hook.rs`, on a clock of its own.
 #[test]
-fn a_very_long_command_takes_bounded_time_and_hides_no_project_named_early() {
+fn a_very_long_command_hides_no_project_named_early() {
     each(|_, agent| {
         let long = |piece: &dyn Fn(usize) -> String, count: usize| -> String {
             (0..count).map(|n| format!(" {}", piece(n))).collect()
         };
         let deep = "/x".repeat(400);
-        let words = long(&|n| format!("word{n}"), 300_000);
-        let paths = long(&|n| format!("../..{deep}{n}"), 3_000);
-        let short = long(&|n| format!("../x{n}"), 3_000);
-        let few = long(&|n| format!("word{n}"), 5_000);
-        let project = format!("cat ../../{DRAGUNOV}/a");
-        for (number, (command, gated)) in [
-            (format!("{project}{words}"), true),
-            (format!("{project}{paths}"), true),
-            (format!("echo{few} && {project}"), true),
-            (format!("echo{words} && {project}"), false),
-            (format!("echo{paths} && {project}"), false),
-            (format!("{project}{short}"), true),
-            (format!("echo{short} && {project}"), false),
+        for (number, rest) in [
+            long(&|n| format!("word{n}"), 300_000),
+            long(&|n| format!("../..{deep}{n}"), 3_000),
+            long(&|n| format!("../x{n}"), 3_000),
         ]
         .into_iter()
         .enumerate()
         {
-            let started = Instant::now();
+            let command = format!("cat ../../{DRAGUNOV}/a{rest}");
             let out = shell(agent, &format!("a{number}"), OUTSIDE, &command);
-            let took = started.elapsed();
-            if gated {
-                refused(&out, &["Rules."]);
-            } else {
-                silent(&out);
-            }
-            assert!(took < Duration::from_secs(4), "{number}: {took:?}");
+            refused(&out, &["Rules."]);
         }
     });
 }

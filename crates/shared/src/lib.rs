@@ -21,4 +21,4 @@ pub use layout::{
     Worktree, WorktreeKind, main_checkout_of, main_checkout_of_worktree, worktree_at,
     worktrees_above,
 };
-pub use paths::{Longer, read_small_file, real_path};
+pub use paths::{Longer, RealPath, RealPaths, on_disk, read_small_file, real_path};

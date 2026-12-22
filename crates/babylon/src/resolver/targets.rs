@@ -7,16 +7,24 @@
 //! command's grammar, so a word that only mentions a path counts too: that
 //! costs one delivery, where a missed one would let a call pass.
 //!
-//! This is best effort. A path that is not written out is not seen: one
-//! built from a variable, a substitution or a pattern in braces, one a
-//! script names, or one relative to a folder that an earlier `cd` of the
-//! same command moved to.
+//! This is best effort. A path that is not written out as one is not seen:
 //!
-//! Every word costs a look at the disk, so there are bounds: [`WORDS`],
-//! [`PATHS`], [`NAMES`] and [`NEW`]. Words are taken in order, so a call that names a
-//! project early is gated however long it is. What comes after a bound is
-//! not looked at, and that too is best effort. Refusing such a call would
-//! stop an agent for ever that only writes a long file through the shell.
+//! - built from a variable, a substitution, `$'…'` or a pattern in braces;
+//! - named by a script, or relative to a folder that an earlier `cd` of the
+//!   same command moved to;
+//! - after a mark other than `=`, `:` or a flag's letter: `file://…`,
+//!   `-d @…`;
+//! - with a space in it, inside quotes that are inside quotes;
+//! - relative to a working directory reached through a symlink, where `..`
+//!   is taken from the folder the symlink leads to, as the disk does and the
+//!   shell's `cd` does not.
+//!
+//! Every word costs a look at the disk, which can be slow, so the caller
+//! says when to stop. Words are taken in order: a call that names a project
+//! early is gated however long it is, and what comes after the stop is not
+//! looked at. Refusing such a call would stop an agent for ever that only
+//! writes a long file through the shell. One look that never comes back (a
+//! network volume that is gone) still holds the hook until its timeout.
 
 use std::collections::HashSet;
 use std::fs;
@@ -25,36 +33,11 @@ use std::path::{Component, Path, PathBuf};
 use super::event::{Event, EventKind, Tool};
 use super::words::{parts, words};
 
-/// How many different words are looked up on disk, at one lookup each. A
-/// here-document of 200 kilobytes of text has about this many.
-const WORDS: usize = 10_000;
-
-/// How many different words that name something are taken as paths. Each is
-/// resolved through its symlinks and looked for in every project.
-const PATHS: usize = 1_000;
-
-/// How many folder and file names those paths may hold in all. A path that
-/// is not there is resolved one name at a time.
-const NAMES: usize = 5_000;
-
 /// How many different words that name nothing are kept.
 const NEW: usize = 100;
 
 /// The longest word taken as a path, in bytes: the longest path macOS takes.
 const LONGEST: usize = 1024;
-
-/// What a tool call touches besides its working directory.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Paths {
-    /// The paths it names, in order. Absolute, if the working directory is;
-    /// symlinks are not resolved.
-    pub named: Vec<PathBuf>,
-    /// Words that name nothing in the working directory: a file the call is
-    /// about to make there, or no path at all. They are in the working
-    /// directory's own project, so they matter only to instructions that
-    /// apply to some paths of it and not to others.
-    pub new: Vec<PathBuf>,
-}
 
 impl Event {
     /// Whether the working directory is a target of the event's tool call:
@@ -71,76 +54,100 @@ impl Event {
         }
     }
 
-    /// The paths the event's tool call touches besides the working
-    /// directory. `home` is the home directory, for a path that starts with
-    /// `~/`. None for any other event.
-    pub fn paths(&self, home: &Path) -> Paths {
-        let mut found = Found {
-            cwd: &self.cwd,
-            home,
-            seen: HashSet::new(),
-            names_left: NAMES,
-            paths: Paths::default(),
-        };
+    /// Gives `name` each path the event's tool call names besides the
+    /// working directory, in order: absolute, if the working directory is,
+    /// with symlinks unresolved. `home` is the home directory, for a path
+    /// that starts with `~/`. The paths of a file tool are all given; words
+    /// are looked at while `more` says to.
+    ///
+    /// What it returns are words that name nothing in the working directory:
+    /// a file the call is about to make there, or no path at all. They are
+    /// in the working directory's own project, so they matter only to
+    /// instructions that apply to some paths of it and not to others.
+    pub fn paths(
+        &self,
+        home: &Path,
+        mut name: impl FnMut(PathBuf),
+        more: impl Fn() -> bool,
+    ) -> Vec<PathBuf> {
         let EventKind::ToolUse { tool } = &self.kind else {
-            return found.paths;
+            return Vec::new();
         };
-        // `all` stops at the first word past a bound.
         match tool {
-            Tool::Read { path } => found.paths.named.push(self.cwd.join(path)),
-            Tool::Search { root } => {
-                let root = root.iter().map(|root| self.cwd.join(root));
-                found.paths.named.extend(root);
-            }
-            Tool::Write { paths } => {
-                let paths = paths.iter().map(|path| self.cwd.join(path));
-                found.paths.named.extend(paths);
-            }
-            Tool::Shell { command } => {
-                words(command).all(|word| found.argument(&word));
-            }
-            Tool::Mcp { strings, .. } | Tool::Other { strings, .. } => {
-                strings.iter().all(|string| found.argument(string));
+            Tool::Read { path } => name(self.cwd.join(path)),
+            Tool::Search { root } => root.iter().for_each(|root| name(self.cwd.join(root))),
+            Tool::Write { paths } => paths.iter().for_each(|path| name(self.cwd.join(path))),
+            Tool::Shell { .. } | Tool::Mcp { .. } | Tool::Other { .. } => {
+                let mut found = Found {
+                    cwd: &self.cwd,
+                    home,
+                    seen: HashSet::new(),
+                    new: Vec::new(),
+                    name,
+                    more,
+                };
+                // `all` stops at the first word there is no time for.
+                match tool {
+                    Tool::Shell { command } => words(command).all(|word| found.argument(&word)),
+                    Tool::Mcp { strings, .. } | Tool::Other { strings, .. } => {
+                        strings.iter().all(|string| found.argument(string))
+                    }
+                    _ => true,
+                };
+                return found.new;
             }
         }
-        found.paths
+        Vec::new()
     }
 }
 
-/// The paths found so far.
-struct Found<'a> {
+/// The words looked at so far.
+struct Found<'a, N, M> {
     cwd: &'a Path,
     home: &'a Path,
     seen: HashSet<String>,
-    /// What is left of [`NAMES`].
-    names_left: usize,
-    paths: Paths,
+    new: Vec<PathBuf>,
+    name: N,
+    more: M,
 }
 
-impl Found<'_> {
+impl<N: FnMut(PathBuf), M: Fn() -> bool> Found<'_, N, M> {
     /// Takes an argument: as a path, and, when it has blanks or operators
     /// in it, each of its parts too, because it may hold a command
-    /// (`sh -c 'cd ../a && ls'`) or text that names a path. False once a
-    /// bound is reached.
+    /// (`sh -c 'cd ../a && ls'`) or text that names a path. False once there
+    /// is no more time.
     fn argument(&mut self, argument: &str) -> bool {
         self.word(argument)
             && (parts(argument).next().is_none_or(|part| part == argument)
                 || parts(argument).all(|part| self.word(part)))
     }
 
-    /// Takes a word: as a path, and what follows its first `=` too, as in
-    /// `--git-dir=../a/.git`.
+    /// Takes a word: as a path, and the paths attached to a flag's letter
+    /// (`-C../a`), to `=` (`--git-dir=../a/.git`) and to `:`
+    /// (`-v ../a:/app`). What starts with `-` is no path itself.
     fn word(&mut self, word: &str) -> bool {
-        let value = word.split_once('=').map_or("", |(_, value)| value);
-        self.path(word) && self.path(value)
+        let text = match word.strip_prefix('-') {
+            Some(flag) if !flag.starts_with('-') => {
+                let mut flag = flag.chars();
+                flag.next();
+                flag.as_str()
+            }
+            _ => word,
+        };
+        let value = text.split_once('=').map_or(text, |(_, value)| value);
+        [text, value]
+            .into_iter()
+            .chain(value.split(':'))
+            .all(|path| self.path(path))
     }
 
     fn path(&mut self, word: &str) -> bool {
-        let can_be_one = (1..=LONGEST).contains(&word.len()) && !word.contains('\0');
+        let can_be_one =
+            (1..=LONGEST).contains(&word.len()) && !word.starts_with('-') && !word.contains('\0');
         if !can_be_one || self.seen.contains(word) {
             return true;
         }
-        if self.seen.len() == WORDS || self.paths.named.len() == PATHS {
+        if !(self.more)() {
             return false;
         }
         self.seen.insert(word.to_string());
@@ -152,14 +159,9 @@ impl Found<'_> {
             None => self.cwd.join(word),
         };
         if in_home.is_some() || self.leads_somewhere(Path::new(word)) {
-            let names = Path::new(word).components().count();
-            let Some(left) = self.names_left.checked_sub(names) else {
-                return false;
-            };
-            self.names_left = left;
-            self.paths.named.push(path);
-        } else if self.paths.new.len() < NEW {
-            self.paths.new.push(path);
+            (self.name)(path);
+        } else if self.new.len() < NEW {
+            self.new.push(path);
         }
         true
     }
