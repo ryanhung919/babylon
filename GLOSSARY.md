@@ -61,7 +61,7 @@ An acquisition whose chain was emitted earlier in the same model response, so th
 _Avoid_: Queued, partial
 
 **Enforcement hook**:
-A native hook whose failure must stop the operation it guards, because it delivers repository instructions or applies command policy. It fails closed.
+A native hook whose failure must stop the operation it guards, because it delivers repository instructions, or applies command policy or a Git conduct rule. It fails closed.
 _Avoid_: Guard, interceptor
 
 **Lifecycle hook**:
@@ -106,8 +106,12 @@ _Avoid_: Acknowledgement
 
 
 **Command policy**:
-Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. It never rewrites a command.
+Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. The repository's evidence decides; where the owner's own rule decides, it is a Git conduct rule. It never rewrites a command.
 _Avoid_: Linting, standards
+
+**Git conduct rule**:
+One of the owner's rules about Git identity and attribution. A command that breaks one is refused, with what to remove named, in every project and greenfield directory, whatever the repository declares. Commit-message style is not one: the convention is the repository's.
+_Avoid_: Git policy
 
 **Projects root**:
 The one configured directory under which new projects are created.

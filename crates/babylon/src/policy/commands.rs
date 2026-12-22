@@ -14,8 +14,8 @@ use crate::resolver::{Step, Steps, Word, steps, words};
 
 mod folder;
 
-pub use folder::Start;
-use folder::{Folders, Named, literal};
+use folder::Folders;
+pub use folder::{Named, Start};
 
 /// The commands that move the shell to another folder. `chdir` is zsh's
 /// other name for `cd`.
@@ -27,7 +27,7 @@ const SETTERS: [&str; 4] = ["export", "declare", "typeset", "readonly"];
 /// The variables that programs read their settings from, in any case: all
 /// that start with a name that ends in `_`, or the one of that name. One can
 /// send an install elsewhere or make it machine-wide.
-const SETTINGS: [(&str, &[&str]); 12] = [
+const SETTINGS: [(&str, &[&str]); 17] = [
     (
         "npm_config_",
         &["npm", "npx", "pnpm", "pnpx", "pnx", "yarn"],
@@ -48,6 +48,14 @@ const SETTINGS: [(&str, &[&str]); 12] = [
         "PATH",
         &["pip", "python", "virtualenv", "poetry", "uv", "uvx"],
     ),
+    // Another repository.
+    ("GIT_DIR", &["git"]),
+    // Another file than the scope's own, by what `git_conduct` calls each
+    // scope of `git config`.
+    ("GIT_CONFIG", &["git config"]),
+    ("GIT_CONFIG_SYSTEM", &["git config --system"]),
+    ("GIT_CONFIG_GLOBAL", &["git config --global"]),
+    ("HOME", &["git config --global"]),
 ];
 
 /// One simple command.
@@ -61,6 +69,8 @@ pub struct Call<'a> {
     /// given to `env`, and what one of [`SETTERS`] names. One that holds a
     /// `$` or a backtick is not known until it runs.
     pub variables: Vec<Cow<'a, str>>,
+    /// How many of them, the first ones, are in front of the program.
+    in_front: usize,
     /// Which of [`SETTINGS`] the line set before it.
     exported: [bool; SETTINGS.len()],
     words: Vec<Word<'a>>,
@@ -73,13 +83,27 @@ impl<'a> Call<'a> {
         &self.words[self.arguments..]
     }
 
+    /// All of its words, with what stands in front of the program.
+    pub fn words(&self) -> &[Word<'a>] {
+        &self.words
+    }
+
+    /// The names of the variables it sets for its program alone.
+    pub fn in_front(&self) -> &[Cow<'a, str>] {
+        &self.variables[..self.in_front]
+    }
+
     /// Whether the line sets a variable that the program reads a setting
     /// from: for this command, or for all that follow.
     pub fn is_configured(&self) -> bool {
+        self.is_configured_for(unversioned(self.program))
+    }
+
+    /// The same for another `program` than its own, as [`SETTINGS`] names it.
+    pub fn is_configured_for(&self, program: &str) -> bool {
         let mut settings = SETTINGS.iter().zip(self.exported);
         settings.any(|((setting, programs), exported)| {
-            programs.contains(&unversioned(self.program))
-                && (exported || is_set(setting, &self.variables))
+            programs.contains(&program) && (exported || is_set(setting, &self.variables))
         })
     }
 }
@@ -132,6 +156,17 @@ impl<'a> Iterator for Calls<'a> {
 }
 
 impl<'a> Calls<'a> {
+    /// The folder that `targets`, one after the other, lead to from `from`.
+    pub fn moved(
+        &mut self,
+        from: Option<Rc<Path>>,
+        targets: &[Option<Named<'a>>],
+    ) -> Option<Rc<Path>> {
+        targets.iter().fold(from, |from, target| {
+            self.folders.entered(from.as_deref(), target.as_ref()?)
+        })
+    }
+
     /// The command of `words`, and what it does to the shell. `None` when it
     /// surely runs no program, or it is not sure which.
     fn call(&mut self, words: Vec<Word<'a>>) -> Option<Call<'a>> {
@@ -154,15 +189,10 @@ impl<'a> Calls<'a> {
             }
         }
         let program = words.get(at)?.raw;
-        let mut folder = from;
-        for target in &front.folders {
-            folder = target
-                .as_ref()
-                .and_then(|target| self.folders.entered(folder.as_deref(), target));
-        }
         Some(Call {
             program,
-            folder,
+            folder: self.moved(from, &front.folders),
+            in_front: front.in_front.unwrap_or(front.variables.len()),
             variables: front.variables,
             exported: self.exported,
             words,
@@ -199,6 +229,8 @@ impl<'a> Calls<'a> {
 #[derive(Default)]
 struct Front<'a> {
     variables: Vec<Cow<'a, str>>,
+    /// How many of them come before those that one of [`SETTERS`] names.
+    in_front: Option<usize>,
     /// Where `env -C` goes, in order; `None` for a folder that is not known.
     folders: Vec<Option<Named<'a>>>,
 }
@@ -218,6 +250,7 @@ impl<'a> Front<'a> {
                 "time" => switches(rest, &["-p", "-l", "-h"])?,
                 "env" => self.env(rest)?,
                 setter if SETTERS.contains(&setter) => {
+                    self.in_front = Some(self.variables.len());
                     let names = rest.iter().map(name);
                     self.variables
                         .extend(names.filter(|name| !name.starts_with(['-', '+'])));
@@ -263,11 +296,7 @@ impl<'a> Front<'a> {
             at += usize::from(joined.is_none());
             match (flag, joined) {
                 ("--unset", _) => {}
-                // No shell expands a `~` inside a word.
-                ("--chdir", Some(value)) => {
-                    let is_literal = !value.starts_with('~') && literal(word).is_some();
-                    target = Some(is_literal.then(|| Named::Path(value.to_string().into())));
-                }
+                ("--chdir", Some(value)) => target = Some(Named::joined(word, value)),
                 ("--chdir", None) => target = Some(Named::of(next?)),
                 _ => return None,
             }
@@ -326,7 +355,7 @@ fn assigned(raw: &str) -> Option<&str> {
 }
 
 /// The name in an argument `name=value` or `name`.
-fn name<'a>(word: &Word<'a>) -> Cow<'a, str> {
+pub fn name<'a>(word: &Word<'a>) -> Cow<'a, str> {
     let end = |text: &str| text.find('=').unwrap_or(text.len());
     match word.text() {
         Cow::Borrowed(text) => Cow::Borrowed(&text[..end(text)]),

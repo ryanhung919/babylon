@@ -1,6 +1,7 @@
 //! Command policy (ADR 0012): refuses a package-manager command that
 //! contradicts the manager declared where it runs, and names the command to
-//! run instead.
+//! run instead. A command that breaks one of the owner's rules on Git is
+//! refused with it: `policy/git_conduct.rs`.
 //!
 //! Which commands a line runs is read in `policy/commands.rs`, and which of
 //! them are rivals is the table in `policy/rules.rs`; how the arguments of
@@ -16,10 +17,12 @@ use crate::projects::{Declared, Ecosystem, Evidence};
 use crate::resolver::Word;
 
 mod commands;
+mod git_conduct;
 mod rules;
 
 pub use commands::Start;
 use commands::{Call, calls};
+use git_conduct::Removals;
 use rules::{
     Action, After, Asked, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script, Value,
     rivals,
@@ -41,26 +44,34 @@ const REQUIREMENTS: &str = "requirements.txt";
 const JUDGED: usize = 40;
 
 /// Why the shell command `line` is refused, in one line, or `None` when it
-/// is not. `declared` says which manager is declared in a folder. It is asked
-/// once for each folder and ecosystem. The disk is looked at only when the
-/// line holds a command that some manager would refuse.
+/// is not. `is_policed` says whether policy holds in a folder, and `declared`
+/// which manager is declared in one where it does. Each is asked once for
+/// each folder and ecosystem. The disk is looked at only when the line holds
+/// a command that some manager or a rule on Git would refuse.
 pub fn refusal(
     line: &str,
     start: Start,
+    mut is_policed: impl FnMut(&Path) -> bool,
     mut declared: impl FnMut(&Path, Ecosystem) -> Option<Declared>,
 ) -> Option<String> {
-    let is_rival = |call: Call| {
+    let is_rival = |call: &Call| {
         rivals().any(|rival| {
             let arguments = rival.program.arguments(call.program, call.arguments());
             arguments.is_some_and(|words| equivalent(rival, words, Given::default()).is_some())
         })
     };
-    if !calls(line, None).any(is_rival) {
+    if !calls(line, None).any(|call| git_conduct::is_broken_by(&call) || is_rival(&call)) {
         return None;
     }
     let mut known: Vec<(Rc<Path>, Ecosystem, Option<Declared>)> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
-    for call in calls(line, Some(start)) {
+    let mut removals = Removals::default();
+    let mut calls = calls(line, Some(start));
+    while let Some(call) = calls.next() {
+        if refused.len() + removals.len() >= NAMED {
+            break;
+        }
+        removals.judge(&call, &mut calls, &mut is_policed);
         let Some(folder) = call.folder.as_ref().filter(|_| !call.is_configured()) else {
             continue;
         };
@@ -113,10 +124,8 @@ pub fn refusal(
                 refused.push(clause);
             }
         }
-        if refused.len() >= NAMED {
-            break;
-        }
     }
+    refused.extend(removals.clause());
     (!refused.is_empty()).then(|| {
         format!(
             "Babylon refused this command and nothing in it ran: {}.",

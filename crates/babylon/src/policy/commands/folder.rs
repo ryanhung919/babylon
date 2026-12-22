@@ -49,10 +49,17 @@ impl<'a> Named<'a> {
         let below = text.trim_start_matches(['~', '/']).to_string();
         is_home.then(|| Named::Home(below.into()))
     }
+
+    /// The folder `value` names, the part of the flag `word` that is its
+    /// value. No shell expands a `~` there.
+    pub fn joined(word: &Word, value: &str) -> Option<Named<'a>> {
+        let is_literal = !value.starts_with('~') && literal(word).is_some();
+        is_literal.then(|| Named::Path(value.to_string().into()))
+    }
 }
 
 /// The text of `word`, unless the shell replaces part of it.
-pub fn literal<'a>(word: &Word<'a>) -> Option<Cow<'a, str>> {
+fn literal<'a>(word: &Word<'a>) -> Option<Cow<'a, str>> {
     let raw = word.raw;
     let inside = |quote| raw.strip_prefix(quote)?.strip_suffix(quote);
     let is_quoted_whole = ['\'', '"']

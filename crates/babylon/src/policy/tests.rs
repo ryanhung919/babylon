@@ -17,15 +17,20 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
         home: Path::new("/"),
         has_cdpath: false,
     };
-    let refused = refusal(line, start, |_, ecosystem| {
-        let (at, manager) = match ecosystem {
-            Ecosystem::JavaScript => (0, PackageManager::Pnpm),
-            _ => (1, PackageManager::Uv),
-        };
-        times[at] += 1;
-        let evidence = Evidence::Default(PathBuf::from("/new"));
-        Some(Declared { manager, evidence })
-    });
+    let refused = refusal(
+        line,
+        start,
+        |_| true,
+        |_, ecosystem| {
+            let (at, manager) = match ecosystem {
+                Ecosystem::JavaScript => (0, PackageManager::Pnpm),
+                _ => (1, PackageManager::Uv),
+            };
+            times[at] += 1;
+            let evidence = Evidence::Default(PathBuf::from("/new"));
+            Some(Declared { manager, evidence })
+        },
+    );
     (refused, times)
 }
 
@@ -37,12 +42,17 @@ fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
         home: Path::new("/"),
         has_cdpath: false,
     };
-    refusal(line, start, |_, _| {
-        Some(Declared {
-            manager: PackageManager::Pip,
-            evidence: Evidence::File(PathBuf::from(path)),
-        })
-    })
+    refusal(
+        line,
+        start,
+        |_| true,
+        |_, _| {
+            Some(Declared {
+                manager: PackageManager::Pip,
+                evidence: Evidence::File(PathBuf::from(path)),
+            })
+        },
+    )
 }
 
 /// A path is written as one word, or not at all.
@@ -271,10 +281,15 @@ fn only_so_many_folders_are_judged() {
         has_cdpath: false,
     };
     let mut times = 0;
-    let refused = refusal(&line, start, |_, _| {
-        times += 1;
-        None
-    });
+    let refused = refusal(
+        &line,
+        start,
+        |_| true,
+        |_, _| {
+            times += 1;
+            None
+        },
+    );
     assert_eq!((refused, times), (None, JUDGED));
 }
 
