@@ -83,7 +83,8 @@ pub(super) fn failure(problems: &[(&str, &str)]) -> String {
 }
 
 /// What only the owner can do about an entry Codex does not trust.
-const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust all and continue\"";
+const APPROVE: &str =
+    "only the owner can act: run `CODEX_HOME=~/.codex codex` and choose \"Trust all and continue\"";
 
 /// The problem for entries with no trust record: `events` as the check
 /// lists them, and `plural` when there is more than one.

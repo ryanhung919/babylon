@@ -534,7 +534,7 @@ fn upkeep_asks_codex_whether_it_runs_babylon_s_hook_entries_and_records_the_answ
         ),
         format!(
             "\n[[hooks.\"codex\".problems]]\nproblem = \"{problem}\"\nfix = \"only the owner can \
-             act: start Codex and choose \\\"Trust all and continue\\\"\"\n"
+             act: run `CODEX_HOME=~/.codex codex` and choose \\\"Trust all and continue\\\"\"\n"
         ),
         "[suites.\"codex\"]\nrelease = \"0.1.0-00000000000000ab\"\nversion = \"0.179.0\"\nresult = \"passed\"\n"
             .to_string(),

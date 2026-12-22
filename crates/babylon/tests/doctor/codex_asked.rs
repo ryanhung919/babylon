@@ -42,7 +42,8 @@ answer="$answers/${CODEX_HOME##*/}"
 
 /// What only the owner can do about an entry of `~/.codex/hooks.json` that
 /// Codex does not trust.
-const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust all and continue\"";
+const APPROVE: &str =
+    "only the owner can act: run `CODEX_HOME=~/.codex codex` and choose \"Trust all and continue\"";
 
 /// Where the stand-in notes what it was asked.
 const ASKED: &str = "stubs/codex.asked";
