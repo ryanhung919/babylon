@@ -13,9 +13,10 @@
 //! fails closed: it blocks the operation, with a reason for the agent. A
 //! lifecycle hook fails open, in silence. How either is said to the
 //! provider is the adapter's business. A payload that cannot be read well
-//! enough to say which event it is counts as enforcement, because a
-//! lifecycle event the provider cannot block loses nothing by it, while an
-//! enforcement event let through would run unguarded.
+//! enough to say which event it is counts as enforcement, because an
+//! enforcement event let through would run unguarded. On some lifecycle
+//! events, such as a finished response, the provider acts on a block too,
+//! so once the event is known such a hook never blocks (`docs/hooks.md`).
 
 use std::collections::HashSet;
 use std::ffi::OsString;

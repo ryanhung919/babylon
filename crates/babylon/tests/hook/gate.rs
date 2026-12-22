@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::agent_state::{holds, home, sent, start};
-use super::support::{Home, INSTALL_RECORD, Outcome};
+use super::support::{Home, INSTALL_RECORD, Outcome, REGISTRY};
 
 struct Adapter {
     name: &'static str,
@@ -264,6 +264,38 @@ fn a_write_is_refused_while_the_state_is_locked_or_no_identity_is_trusted() {
         refused(&agent.write(&file), &["holds the lock", "Retry it once"]);
         drop(locks);
         refused(&agent.write(&file), &CHAIN);
+    });
+}
+
+/// A boundary and a finished response are silent whatever is wrong, since a
+/// provider acts on a block of them: with an emission waiting and the locks
+/// held, the state not writable or damaged, or the registry invalid.
+#[test]
+fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
+    each(|home, agent| {
+        let both = || {
+            agent.boundary();
+            silent(&agent.event("Stop", json!({})));
+        };
+        refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
+        let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
+            .expect("the locks")
+            .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
+            .collect();
+        locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+        both();
+        drop(locks);
+        let folder = format!("{AGENTS}/sessions/{}/s", agent.adapter.name);
+        home.set_mode(&folder, 0o500);
+        both();
+        home.set_mode(&folder, 0o700);
+        home.write(&format!("Projects/babylon/{REGISTRY}"), "[[");
+        both();
+        home.write(&format!("{folder}/main.json"), "{\"schema\":2,");
+        both();
+        std::fs::remove_dir_all(home.join(AGENTS)).expect("remove the state");
+        home.write(AGENTS, "");
+        both();
     });
 }
 
