@@ -160,21 +160,22 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
     let excluded = |file: &Path| excluded(&dialect.exclusions, file);
     let mut loaded = HashSet::new();
     let mut read_so_far = Vec::new();
+    // Decided before the walk: it depends on every folder walked, so its
+    // answer is the same in each.
+    let groups: Vec<&Group> = dialect
+        .candidates
+        .iter()
+        .enumerate()
+        .filter(|(index, group)| {
+            group.when != When::NoEarlierGroupInChain
+                || !any_present(&dialect.candidates[..*index], &walked)
+        })
+        .map(|(_, group)| group)
+        .collect();
     for (depth, directory) in walked.iter().enumerate() {
-        for (index, group) in dialect.candidates.iter().enumerate() {
+        for group in &groups {
             if group.when == When::BelowTop && depth == 0 {
                 continue;
-            }
-            if group.when == When::NoEarlierGroupInChain {
-                let earlier = &dialect.candidates[..index];
-                let suppressed = walked.iter().any(|folder| {
-                    earlier
-                        .iter()
-                        .any(|group| group.names.iter().any(|name| is_file(&folder.join(name))))
-                });
-                if suppressed {
-                    continue;
-                }
             }
             for name in present(directory, group) {
                 let file = directory.join(name);
@@ -396,6 +397,14 @@ fn present<'g>(directory: &Path, group: &'g Group) -> Vec<&'g str> {
         Take::Every => found.collect(),
         Take::FirstPresent => found.next().into_iter().collect(),
     }
+}
+
+/// Whether a file of one of `groups` is present in any of `folders`.
+fn any_present(groups: &[Group], folders: &[PathBuf]) -> bool {
+    folders.iter().any(|folder| {
+        let mut names = groups.iter().flat_map(|group| &group.names);
+        names.any(|name| is_file(&folder.join(name)))
+    })
 }
 
 /// Whether `path` is a file or a symlink to one.
