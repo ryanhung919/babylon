@@ -8,8 +8,6 @@
 //! Every expected message here is written by hand.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -18,23 +16,7 @@ use super::concurrency::Finish;
 use super::locked::CODEX_BY_HAND;
 use super::{Machine, NO_CODEX, ok};
 use crate::support::Outcome;
-
-/// Sets permission bits for as long as this value lives, then puts back
-/// the ones given, so that the temporary home can be cleared away.
-struct Mode<'a>(&'a Path, u32);
-
-impl<'a> Mode<'a> {
-    fn set(path: &'a Path, mode: u32, after: u32) -> Mode<'a> {
-        fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set permissions");
-        Mode(path, after)
-    }
-}
-
-impl Drop for Mode<'_> {
-    fn drop(&mut self) {
-        let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(self.1));
-    }
-}
+use crate::support::mode::Mode;
 
 /// Asserts that an uninstall ran to its end: exit status 0, its result
 /// printed, and the executables gone. Returns what it printed as warnings.

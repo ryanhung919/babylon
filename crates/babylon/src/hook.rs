@@ -24,7 +24,8 @@ use std::process::ExitCode;
 
 use crate::checkout::{self, Located};
 use crate::health;
-use crate::projects::{Resolver, Roots, SnapshotUse};
+use crate::project_index;
+use crate::projects::{Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
 use crate::resolver::{
     self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Place, Store,
@@ -131,7 +132,9 @@ fn run(args: &[OsString]) -> Ending {
     if !in_scope(&event, &installation.resolver) {
         // An epoch start that could not be recorded is Babylon's business
         // wherever it is: the record it could not replace is still there.
-        return match with_unrecorded(provider, &event, Decision::Allow, unrecorded) {
+        // The project index is for every session, wherever it starts.
+        let decision = with_unrecorded(provider, &event, Decision::Allow, unrecorded);
+        return match with_index(provider, &event, decision, &installation.resolver) {
             Decision::Allow => provider.silent(),
             decision => answer(provider, &decision, &event, reading),
         };
@@ -141,7 +144,14 @@ fn run(args: &[OsString]) -> Ending {
         unrecorded = unrecorded.or(tracked.err());
     }
 
-    let decision = with_unrecorded(provider, &event, decide(&event, installation), unrecorded);
+    let Installation {
+        home,
+        installed,
+        resolver,
+    } = installation;
+    let decision = decide(&event, home, installed, resolver.source());
+    let decision = with_unrecorded(provider, &event, decision, unrecorded);
+    let decision = with_index(provider, &event, decision, &resolver);
     answer(provider, &decision, &event, reading)
 }
 
@@ -165,6 +175,29 @@ fn with_unrecorded(
         Decision::Notice(notice) => Decision::Notice(format!("{notice} {unrecorded}")),
         Decision::Allow => Decision::Notice(unrecorded),
         other => other,
+    }
+}
+
+/// `decision` on `event`, with the project index after its notice when the
+/// event is a session start that can carry one. The two together stay
+/// within the provider's limit, and the notice is never what gives way.
+fn with_index(
+    provider: Provider,
+    event: &Event,
+    decision: Decision,
+    resolver: &Resolver,
+) -> Decision {
+    let capabilities = provider.capabilities();
+    let due = matches!(event.kind, EventKind::SessionStarted { .. })
+        && capabilities.can_carry(event.kind.class(), DecisionClass::Notice);
+    let notice = match &decision {
+        Decision::Allow if due => "",
+        Decision::Notice(notice) if due => notice,
+        _ => return decision,
+    };
+    match project_index::after(notice, &resolver.projects(), capabilities.context_limit) {
+        Some(text) => Decision::Notice(text),
+        None => decision,
     }
 }
 
@@ -379,14 +412,10 @@ fn in_scope(event: &Event, resolver: &Resolver) -> bool {
 /// Babylon's decision for an in-scope event. A session start says, in
 /// one line, what is wrong with Babylon, if anything: only the checks cheap
 /// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
-fn decide(event: &Event, installation: Installation) -> Decision {
+fn decide(event: &Event, home: PathBuf, installed: Located, registry: &Source) -> Decision {
     match event.kind {
         EventKind::SessionStarted { .. } => {
-            let context = health::hook_context(
-                installation.home,
-                installation.installed,
-                installation.resolver.source(),
-            );
+            let context = health::hook_context(home, installed, registry);
             match health::notice(&health::run(&context, health::Checks::SessionStart)) {
                 Some(notice) => Decision::Notice(notice),
                 None => Decision::Allow,

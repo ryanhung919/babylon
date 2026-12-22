@@ -222,7 +222,8 @@ fn a_hook_writes_the_snapshot_once_and_an_unchanged_registry_causes_no_write() {
         &hook(
             &home,
             fixture(&home, "session-start", &home.join("Projects/dragunov")),
-        ),
+        )
+        .without_index(),
         "session start",
     );
     let ls = home.installed_babylon(["ls"]).run();
@@ -408,7 +409,7 @@ fn with_an_invalid_registry_hooks_use_the_snapshot_in_every_directory() {
         }
         // Degraded mode is a failed health check: a session start in scope
         // gets the one-line notice (ADR 0016), and still exits 0.
-        let start = hook(&home, fixture(&home, "session-start", &home.join(dir)));
+        let start = hook(&home, fixture(&home, "session-start", &home.join(dir))).without_index();
         assert_eq!((start.code, start.stderr.as_str()), (Some(0), ""), "{dir}");
         if dir == "Elsewhere/unrelated" {
             assert_eq!(start.stdout, "", "session start in {dir}");

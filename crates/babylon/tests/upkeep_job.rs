@@ -74,7 +74,8 @@ fn doctor(home: &Home) -> Outcome {
         .run_within(DEADLINE)
 }
 
-/// The session-start hook in `Projects/dragunov`, with the same `PATH`.
+/// The session-start hook in `Projects/dragunov`, with the same `PATH`, and
+/// its answer without the project index.
 fn session_start(home: &Home) -> Outcome {
     let payload = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -90,6 +91,7 @@ fn session_start(home: &Home) -> Outcome {
         .env("PATH", home.join("stubs"))
         .stdin(payload)
         .run_within(DEADLINE)
+        .without_index()
 }
 
 /// The session-start notice, or `None` when session start says nothing.

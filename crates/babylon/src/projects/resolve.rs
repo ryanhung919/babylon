@@ -5,9 +5,12 @@
 //! it reads the registry once, then answers each path with a handful of
 //! filesystem lookups, plus one listing of the projects root for a
 //! repository that is neither directly under the root nor listed (to find
-//! symlinks leading to it). It reads no manifest for a description and never
-//! runs git. Worktree membership comes from the git common directory, read
-//! from the `.git` folder or file on disk by `babylon-shared` (ADR 0010).
+//! symlinks leading to it). It never runs git. Worktree membership comes
+//! from the git common directory, read from the `.git` folder or file on
+//! disk by `babylon-shared` (ADR 0010).
+//!
+//! Only [`Resolver::projects`], which a session start asks once for the
+//! project index, lists every project and reads manifests for descriptions.
 
 use std::cell::OnceCell;
 use std::fs;
@@ -16,15 +19,18 @@ use std::path::{Component, Path, PathBuf};
 use babylon_shared::{Worktree, real_path, worktree_at, worktrees_above};
 pub use babylon_shared::{WorktreeKind, main_checkout_of};
 
+use super::registry::Registry;
 use super::snapshot::{self, Source, Use};
-use super::{Roots, manifest};
+use super::{Manifests, Project, Projects, Roots, manifest};
 
 /// Answers "where does this path belong?" for any number of paths, from one
 /// reading of the registry.
 pub struct Resolver {
     /// The projects root, with symlinks resolved.
     root: PathBuf,
-    ignore: Vec<String>,
+    /// The registry as read, for its ignore list and for
+    /// [`Resolver::projects`].
+    registry: Registry,
     listed: Vec<Listed>,
     /// Filled in on first use. A `OnceCell` holds a value that is computed
     /// at most once, even though `resolve` only borrows the resolver.
@@ -90,12 +96,12 @@ impl Resolver {
         let (registry, source) = snapshot::load(roots, snapshot)?;
         let listed = registry
             .entries
-            .into_iter()
+            .iter()
             .map(|entry| {
                 let place = real_path(&entry.path);
                 let common_dir = worktree_at(&place).map(|worktree| worktree.common_dir);
                 Listed {
-                    id: entry.id,
+                    id: entry.id.clone(),
                     place,
                     common_dir,
                 }
@@ -103,7 +109,7 @@ impl Resolver {
             .collect();
         Ok(Resolver {
             root: real_path(&registry.projects_root),
-            ignore: registry.ignore,
+            registry,
             listed,
             symlinked_children: OnceCell::new(),
             checkout: real_path(roots.checkout),
@@ -111,6 +117,12 @@ impl Resolver {
                 .map(|worktree| worktree.common_dir),
             source,
         })
+    }
+
+    /// Every project, sorted by ID, with its description: what
+    /// `babylon ls` lists, from the registry this resolver already read.
+    pub fn projects(&self) -> Vec<Project> {
+        Projects::find(&self.registry, Manifests::Read).projects
     }
 
     /// Which registry this resolver was built from.
@@ -193,7 +205,7 @@ impl Resolver {
             .into_iter()
             .chain(linked)
             .find(|name| {
-                let ignored = self.ignore.iter().any(|ignored| ignored == name);
+                let ignored = self.registry.ignore.iter().any(|ignored| ignored == name);
                 let taken = self
                     .listed
                     .iter()
@@ -243,7 +255,7 @@ impl Resolver {
         }
         let ignored = name
             .to_str()
-            .is_some_and(|name| self.ignore.iter().any(|ignored| ignored == name));
+            .is_some_and(|name| self.registry.ignore.iter().any(|ignored| ignored == name));
         let listed = self.listed.iter().any(|listed| listed.place == child);
         if ignored || listed || manifest::exists(&child) {
             return None;
