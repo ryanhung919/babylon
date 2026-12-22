@@ -40,6 +40,8 @@ A hook is told nothing of how its provider was launched, so Babylon computes eac
 - Claude Code: a `--settings` file given at launch, which can set the Project instructions setting and `claudeMdExcludes` for one session; managed settings an MDM profile or the server delivers.
 - Codex: a value given at launch with `-c`; a profile chosen at launch with `--profile` (a `profile` key in the system or user `config.toml` is read); the macOS managed preferences and the enterprise bundle.
 
+An agent is not told either when an instruction file it holds was deleted, or was put back to a version it already holds. It learns that at its next context epoch.
+
 A hook is not told either what the provider did with its answer. When several `PreToolUse` hooks block one call, Codex 0.179.0 gives the model the reason of the first in configured order only (`codex-rs/hooks/src/events/pre_tool_use.rs`, `run`; **source**, not observed). Babylon's group is the last of its event in `~/.codex/hooks.json`, so when another of the owner's hooks there blocks the same call, the model sees that hook's reason and not the chain Babylon's refusal held. Babylon then counts the chain as delivered at the agent's next tool call or stop after the response boundary, although the model did not see it. It is delivered again in the agent's next context epoch, or when a file of it changes.
 
 Nor is it told that its answer was thrown away because the owner interrupted. Babylon records what it emitted once its answer is written, and an answer the provider then discards never reaches the model. So each emission keeps a receipt, which the boundary that answers its call names too:

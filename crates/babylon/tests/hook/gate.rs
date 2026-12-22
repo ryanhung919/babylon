@@ -160,6 +160,39 @@ fn a_first_write_is_refused_once_with_the_chain_and_passes_after_the_boundary() 
     });
 }
 
+/// The nested file is held and is not sent again, so the new top file comes
+/// after it: the text says that the nested one still counts over it.
+#[test]
+fn a_top_file_that_changes_comes_alone_and_says_what_it_replaces() {
+    each(|home, agent| {
+        let file = format!("{DRAGUNOV}/api/a.txt");
+        home.write(
+            &format!("{DRAGUNOV}/api/{}", agent.adapter.file),
+            "Nested.\n",
+        );
+        refused(&agent.write(&file), &["Rules.", "Nested."]);
+        agent.boundary();
+        silent(&agent.write(&file));
+        home.write(
+            &format!("{DRAGUNOV}/{}", agent.adapter.file),
+            "New rules.\n",
+        );
+        let out = agent.write(&file);
+        refused(
+            &out,
+            &[
+                "New rules.",
+                "A file here replaces any earlier text of the same file there. In another \
+                 worktree they apply too, unless you are given others. Where two files disagree, \
+                 the one for the more specific folder counts, otherwise the later one.",
+            ],
+        );
+        assert!(!out.stderr.contains("Nested."), "{}", out.stderr);
+        agent.boundary();
+        silent(&agent.write(&file));
+    });
+}
+
 #[test]
 fn a_first_read_or_search_gets_the_chain_and_the_next_is_silent() {
     each(|_, agent| {
@@ -317,7 +350,7 @@ fn an_import_that_is_not_delivered_is_named_with_the_reason() {
         home.write(&format!("{DRAGUNOV}/{file}"), rules);
         home.write("Projects/outside.md", "Outside.\n");
         home.write(&format!("{DRAGUNOV}/here.md"), "Here.\n");
-        let named = "the later one counts.\n\
+        let named = "otherwise the later one.\n\
                      Not delivered: the import `../outside.md` of CLAUDE.md (outside the worktree).\n\
                      Not delivered: the import `gone.md` of CLAUDE.md (not found).\n\n\
                      --- CLAUDE.md ---\nRules.";

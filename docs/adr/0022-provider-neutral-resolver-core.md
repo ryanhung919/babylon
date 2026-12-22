@@ -21,7 +21,7 @@ Adapters never discover instructions, hash them or govern delivery. This replace
   - context epochs;
   - native-held credit;
   - delivery limits and splitting;
-  - supersession notices, the chain header and the epoch notice;
+  - the epoch notice (supersession notices and the chain header are not built: ADR 0006, as amended);
   - `babylon why`.
 - **An adapter**, under `provider/<name>/` and reached only through `Provider` (ADR 0021), owns:
   - its hook table, which is what install registers;

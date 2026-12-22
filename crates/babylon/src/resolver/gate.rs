@@ -239,8 +239,10 @@ fn compose(lead: &str, missing: &[Missing], limit: Limit) -> (String, Vec<Versio
 /// is not delivered with it and why (ADR 0007), then each file.
 fn block(missing: &Missing) -> String {
     let mut text = format!(
-        "\n\nInstructions of project `{}`. They apply only to the repository at {}. Where two \
-         files disagree, the later one counts.",
+        "\n\nInstructions of project `{}`, as its files read in the worktree {}. A file here \
+         replaces any earlier text of the same file there. In another worktree they apply too, \
+         unless you are given others. Where two files disagree, the one for the more specific \
+         folder counts, otherwise the later one.",
         missing.touched.project,
         missing.touched.worktree.display()
     );

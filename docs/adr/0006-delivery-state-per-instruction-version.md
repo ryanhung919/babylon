@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended
 ---
 # Delivery state is per agent and per instruction version
 
@@ -50,3 +50,9 @@ State is preserved across a resume only where native identity and context retent
 ## Performance and limits
 
 The cost of instruction discovery, content hashing, lock acquisition and JSON processing is benchmarked against the p95 hook target before any cache or invalidation machinery is added. Per-file delivery reduces redundant context but does not guarantee that a large file or chain fits a provider's cap; the over-limit handling of ADR 0002 stays and instructions are never silently truncated.
+
+## Amended: the smallest complete resolver (#31)
+
+No chain header and no supersession notice are built. The text of each delivery says that a file in it replaces any earlier text of the same file in that worktree, and that where two files disagree the one for the more specific folder counts. So a changed file is delivered alone, and still takes its place.
+
+The accepted limit: an agent is not told when a file it holds was deleted, or was put back to a version it already holds. It learns that at its next context epoch.
