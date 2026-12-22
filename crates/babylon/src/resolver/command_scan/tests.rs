@@ -20,7 +20,8 @@ fn shown(line: &str) -> String {
             }
             Step::Operator(operator) => match operator {
                 Operator::Then => ";",
-                Operator::AndOr => "&&",
+                Operator::And => "&&",
+                Operator::Or => "||",
                 Operator::Pipe => "|",
                 Operator::Background => "&",
                 Operator::Open => "(",
@@ -48,7 +49,7 @@ fn a_line_is_split_into_its_simple_commands() {
         (" \t ", ""),
         ("echo hi; npm install", "[echo][hi] ; [npm][install]"),
         ("echo hi npm install", "[echo][hi][npm][install]"),
-        ("a&&b||c", "[a] && [b] && [c]"),
+        ("a&&b||c", "[a] && [b] || [c]"),
         ("a|b|&c", "[a] | [b] | [c]"),
         ("a & b", "[a] & [b]"),
         ("a\nb\n", "[a] ; [b] ;"),
@@ -284,6 +285,31 @@ fn a_test_in_double_brackets_starts_no_command_before_its_end() {
     ]);
 }
 
+/// `time` is the shell's own word, so a test, braces or a subshell after it
+/// are read as such. Behind another word it is a program.
+#[test]
+fn a_command_starts_after_time_as_after_a_reserved_word() {
+    check(&[
+        ("time a b; c", ":time: [a][b] ; [c]"),
+        ("time -p a -p", ":time: :-p: [a][-p]"),
+        ("time -p -p a", ":time: :-p: [-p][a]"),
+        ("time -l a", ":time: [-l][a]"),
+        ("a && time x=1 b", "[a] && :time: [x=1][b]"),
+        ("time [[ a || b ]]; c", ":time: [[[][a][b][]]] ; [c]"),
+        ("time -p [[ a || b ]]", ":time: :-p: [[[][a][b][]]]"),
+        ("time { a || b; }", ":time: :{: [a] || [b] ; :}:"),
+        ("time (a)", ":time: ( [a] )"),
+        ("time ! a", ":time: :!: [a]"),
+        ("time\na", ":time: ; [a]"),
+        (
+            "time case a in a) b;; esac",
+            ":time: ?case a in a) b;; esac",
+        ),
+        ("x=1 time a", "[x=1][time][a]"),
+        ("echo time a; \\time a", "[echo][time][a] ; ['time][a]"),
+    ]);
+}
+
 /// A `]]` in another word, a pattern, a comment or a here-document ends
 /// nothing.
 #[test]
@@ -434,7 +460,7 @@ fn a_token_says_what_it_is() {
 }
 
 /// Pieces of a line that change how what follows them is read.
-const PIECES: [&str; 39] = [
+const PIECES: [&str; 41] = [
     "a",
     "b ",
     " ",
@@ -468,6 +494,8 @@ const PIECES: [&str; 39] = [
     " #",
     "case ",
     "do ",
+    "time ",
+    "-p ",
     "2",
     "[[ ",
     "=~ ",

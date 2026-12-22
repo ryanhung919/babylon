@@ -10,6 +10,7 @@
 use std::borrow::Cow;
 use std::mem;
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::projects::{Declared, Ecosystem, Evidence};
 use crate::resolver::Word;
@@ -17,7 +18,8 @@ use crate::resolver::Word;
 mod commands;
 mod rules;
 
-use commands::calls;
+pub use commands::Start;
+use commands::{Call, calls};
 use rules::{
     Action, After, Asked, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script, Value,
     rivals,
@@ -34,18 +36,34 @@ const LONGEST: usize = 500;
 /// The file that declares pip.
 const REQUIREMENTS: &str = "requirements.txt";
 
+/// The most folders and ecosystems one line is judged by. A command in one
+/// more passes.
+const JUDGED: usize = 40;
+
 /// Why the shell command `line` is refused, in one line, or `None` when it
-/// is not. `folder` is where the line runs, and `declared` says which manager
-/// is declared there. It is asked once for each ecosystem, and only when the
-/// line holds a command that some manager there would refuse.
+/// is not. `declared` says which manager is declared in a folder. It is asked
+/// once for each folder and ecosystem. The disk is looked at only when the
+/// line holds a command that some manager would refuse.
 pub fn refusal(
     line: &str,
-    folder: &Path,
-    mut declared: impl FnMut(Ecosystem) -> Option<Declared>,
+    start: Start,
+    mut declared: impl FnMut(&Path, Ecosystem) -> Option<Declared>,
 ) -> Option<String> {
-    let mut known: Vec<(Ecosystem, Option<Declared>)> = Vec::new();
+    let is_rival = |call: Call| {
+        rivals().any(|rival| {
+            let arguments = rival.program.arguments(call.program, call.arguments());
+            arguments.is_some_and(|words| equivalent(rival, words, Given::default()).is_some())
+        })
+    };
+    if !calls(line, None).any(is_rival) {
+        return None;
+    }
+    let mut known: Vec<(Rc<Path>, Ecosystem, Option<Declared>)> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
-    for call in calls(line) {
+    for call in calls(line, Some(start)) {
+        let Some(folder) = call.folder.as_ref().filter(|_| !call.is_configured()) else {
+            continue;
+        };
         for rival in rivals() {
             let arguments = rival.program.arguments(call.program, call.arguments());
             let Some(arguments) = arguments else {
@@ -57,12 +75,15 @@ pub fn refusal(
                 continue;
             };
             let ecosystem = rival.declared.ecosystem();
-            let at = known.iter().position(|(one, _)| *one == ecosystem);
-            let at = at.unwrap_or_else(|| {
-                known.push((ecosystem, declared(ecosystem)));
-                known.len() - 1
-            });
-            let Some(there) = &known[at].1 else {
+            let is_here = |(at, one, _): &_| at == folder && *one == ecosystem;
+            let at = known.iter().position(is_here).unwrap_or(known.len());
+            if at == JUDGED {
+                continue;
+            }
+            if at == known.len() {
+                known.push((folder.clone(), ecosystem, declared(folder, ecosystem)));
+            }
+            let Some(there) = &known[at].2 else {
                 continue;
             };
             if there.manager != rival.declared {

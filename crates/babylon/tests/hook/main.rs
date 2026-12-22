@@ -17,6 +17,7 @@ mod agent;
 mod agent_state;
 mod codex;
 mod concurrency;
+mod corpus;
 mod gate;
 mod policy;
 mod policy_rules;

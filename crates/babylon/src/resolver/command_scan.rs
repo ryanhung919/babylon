@@ -36,6 +36,10 @@ const RESERVED: [&str; 12] = [
     "!", "{", "}", "if", "then", "elif", "else", "fi", "while", "until", "do", "done",
 ];
 
+/// The word that times the pipeline after it. A shell takes it as its own
+/// too, so what follows it may be a `{ … }` or a `[[ … ]]`.
+const TIME: &str = "time";
+
 /// The words that start a form with a grammar of its own, which the scan
 /// does not read.
 const UNREAD: [&str; 2] = ["case", "function"];
@@ -126,8 +130,10 @@ impl<'a> Word<'a> {
 pub enum Operator {
     /// `;`, or a line break that ends a command.
     Then,
-    /// `&&` or `||`.
-    AndOr,
+    /// `&&`.
+    And,
+    /// `||`.
+    Or,
     /// `|` or `|&`. Every command of a pipeline runs in a shell of its own,
     /// but zsh runs the last one in the current shell.
     Pipe,
@@ -148,7 +154,8 @@ pub enum Step<'a> {
     Command(Command<'a>),
     Operator(Operator),
     /// A word of the shell's own, such as `if`, `do` or `{`. What stands
-    /// between two of them may run many times or not at all.
+    /// between two of them may run many times or not at all. `time` is one
+    /// as well, and the `-p` after it.
     Reserved(&'a str),
     /// The rest of the line, from the first word of the command in which
     /// something cannot be read confidently. Always the last step.
@@ -246,6 +253,8 @@ enum Place {
     Start,
     /// The same after `|`, `&&` or `||`, where a line break ends nothing.
     Joined,
+    /// The same after `time`, where its `-p` may stand first.
+    Timed,
     /// After the first word of a command.
     Arguments,
     /// Between `[[` and its `]]`.
@@ -342,7 +351,8 @@ impl<'a> Scan<'a> {
                 // The end of a branch of a `case`.
                 [b';', b';' | b'&', ..] => return Err(Unreadable(start)),
                 [b';', ..] => (1, Operator::Then),
-                [b'&', b'&', ..] | [b'|', b'|', ..] => (2, Operator::AndOr),
+                [b'&', b'&', ..] => (2, Operator::And),
+                [b'|', b'|', ..] => (2, Operator::Or),
                 [b'|', b'&', ..] => (2, Operator::Pipe),
                 [b'|', ..] => (1, Operator::Pipe),
                 [b'<' | b'>', b'(', ..] => return self.word().map(Some),
@@ -369,7 +379,7 @@ impl<'a> Scan<'a> {
             self.at += length;
             self.redirects = false;
             self.place = match operator {
-                Operator::AndOr | Operator::Pipe => Place::Joined,
+                Operator::And | Operator::Or | Operator::Pipe => Place::Joined,
                 _ => Place::Start,
             };
             return Ok(Some(Token::Operator(operator)));
@@ -391,6 +401,13 @@ impl<'a> Scan<'a> {
         if self.place != Place::Arguments {
             if UNREAD.contains(&raw) {
                 return Err(Unreadable(start));
+            }
+            if raw == TIME || self.place == Place::Timed && raw == "-p" {
+                self.place = match raw {
+                    TIME => Place::Timed,
+                    _ => Place::Start,
+                };
+                return Ok(Token::Reserved(raw));
             }
             if RESERVED.contains(&raw) {
                 self.place = Place::Start;

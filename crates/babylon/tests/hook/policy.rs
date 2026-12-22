@@ -17,7 +17,7 @@ const WEB: &str = "Projects/web";
 const API: &str = "Projects/api";
 
 /// Gives [`home`] a project that declares pnpm and one that declares uv.
-fn furnish(home: &Home) {
+pub fn furnish(home: &Home) {
     for (project, manifest, lockfile) in [
         (WEB, "package.json", "pnpm-lock.yaml"),
         (API, "pyproject.toml", "uv.lock"),
@@ -56,7 +56,7 @@ fn assert_refused(agent: &Session, cwd: &str, command: &str, reason: &str) {
 /// Each command that the refusal `out` names, with what to run instead of
 /// it first; empty for one that passed with nothing to say.
 #[track_caller]
-fn corrections(out: &Outcome, case: &str) -> Vec<(String, String)> {
+pub fn corrections(out: &Outcome, case: &str) -> Vec<(String, String)> {
     if out.code == Some(0) {
         let said = (out.stdout.as_str(), out.stderr.as_str());
         assert_eq!(said, ("", ""), "{case}");
@@ -514,16 +514,10 @@ fn correct_commands_and_all_that_is_no_certain_rival_pass_in_silence() {
             "case $1 in a) npm install axios ;; esac",
             "sh -c 'npm install axios'",
             // The folder is not known after these.
-            "cd ../other && npm install axios",
-            "cd ../other; npm install axios",
-            "cd ../other\nnpm install axios",
-            "pushd ../other && npm install && popd",
+            "pushd . && npm install && popd",
             "popd; npm install",
-            "(cd ../other && npm install)",
-            "builtin cd ../other && npm install",
-            "command cd ../other && npm install",
-            "A=1 cd ../other && npm install",
-            "\\cd ../other && npm install",
+            "builtin cd . && npm install",
+            "command cd . && npm install",
             "for d in a b; do cd $d; npm install; done",
         ];
         assert_verdicts(agent, WEB, &commands.map(|command| (command, None)));
@@ -555,7 +549,7 @@ fn each_command_of_a_line_is_judged_on_its_own() {
             ("npm install -g a; npm install b", vec!["npm install b"]),
             // The folder is known up to the `cd`, and the text up to the
             // quote that is never closed.
-            ("npm i a && cd .. && npm i b", vec!["npm i a"]),
+            ("npm i a && cd - && npm i b", vec!["npm i a"]),
             ("npm i a; npm i b 'c", vec!["npm i a"]),
         ] {
             assert_eq!(named(command), expected, "{command}");

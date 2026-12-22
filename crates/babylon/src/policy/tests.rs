@@ -12,7 +12,12 @@ use crate::testing::Numbers;
 /// of the two was asked for.
 fn asked(line: &str) -> (Option<String>, [usize; 2]) {
     let mut times = [0; 2];
-    let refused = refusal(line, Path::new("/new"), |ecosystem| {
+    let start = Start {
+        cwd: Path::new("/"),
+        home: Path::new("/"),
+        has_cdpath: false,
+    };
+    let refused = refusal(line, start, |_, ecosystem| {
         let (at, manager) = match ecosystem {
             Ecosystem::JavaScript => (0, PackageManager::Pnpm),
             _ => (1, PackageManager::Uv),
@@ -27,7 +32,12 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
 /// The refusal of `line` in `/a/b`, where the requirements file `path`
 /// declares pip.
 fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
-    refusal(line, Path::new("/a/b"), |_| {
+    let start = Start {
+        cwd: Path::new("/a/b"),
+        home: Path::new("/"),
+        has_cdpath: false,
+    };
+    refusal(line, start, |_, _| {
         Some(Declared {
             manager: PackageManager::Pip,
             evidence: Evidence::File(PathBuf::from(path)),
@@ -111,6 +121,16 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
         "A=1",
         "[[ ",
         " ]]",
+        " env ",
+        " -C / ",
+        " -S ",
+        "command ",
+        "time ",
+        " cd / ",
+        "export ",
+        "||",
+        "if ",
+        "do ",
         "\0",
         "\u{7}",
         "\u{e9}",
@@ -176,6 +196,88 @@ fn a_line_with_no_rival_as_a_plain_command_word_is_never_refused() {
     }
 }
 
+/// Whatever surrounds them, rivals that stand only inside quotes are never
+/// refused.
+#[test]
+fn a_rival_inside_quotes_is_never_refused() {
+    let pieces = [
+        "'npm install a'",
+        "\"pip install a\"",
+        "'npm'",
+        "\"npm ci\n\"",
+        "';npm ci;'",
+        " ",
+        " ",
+        " ",
+        "install",
+        "a",
+        "A=",
+        "env ",
+        "env -C / ",
+        "env -S ",
+        "command ",
+        "time ",
+        "-p ",
+        "sh -c ",
+        "eval ",
+        "export ",
+        "cd / ",
+        "{ ",
+        "}",
+        "(",
+        ")",
+        "$(",
+        "${",
+        "`",
+        "$",
+        ";",
+        "&&",
+        "||",
+        "|",
+        "&",
+        "\n",
+        " # ",
+        "<<a ",
+        "\na\n",
+        "[[ ",
+        " ]]",
+        "if ",
+        "do ",
+        "case ",
+        ">",
+        "\u{e9}",
+    ];
+    let mut numbers = Numbers(0x1376_78a5_94fa_2c4b);
+    for _ in 0..100_000 {
+        let rest = (0..numbers.below(16)).map(|_| pieces[numbers.below(pieces.len())]);
+        let line = rest.collect::<String>();
+        assert_eq!(asked(&line), (None, [0, 0]), "{line:?}");
+    }
+}
+
+/// A line that installs in very many folders has the evidence of a bounded
+/// number of them looked up; it passes for the others.
+#[test]
+fn only_so_many_folders_are_judged() {
+    let temp = crate::testing::Temp::new();
+    let mut line = String::new();
+    for folder in 0..JUDGED + 5 {
+        std::fs::create_dir(temp.join(&folder.to_string())).expect("a folder");
+        line += &format!("(cd {folder} && npm ci); ");
+    }
+    let start = Start {
+        cwd: temp.path(),
+        home: temp.path(),
+        has_cdpath: false,
+    };
+    let mut times = 0;
+    let refused = refusal(&line, start, |_, _| {
+        times += 1;
+        None
+    });
+    assert_eq!((refused, times), (None, JUDGED));
+}
+
 /// Looking at the disk is what costs time, so the evidence of an ecosystem
 /// is asked for once, and only for a command that could be refused.
 #[test]
@@ -183,7 +285,9 @@ fn evidence_is_asked_for_once_and_only_for_a_rival() {
     for (line, expected) in [
         ("ls -la && cargo test", [0, 0]),
         ("npm view a; npm install -g a; pip list", [0, 0]),
-        ("cd a && npm install", [0, 0]),
+        ("cd /no-such && npm install", [0, 0]),
+        ("npm install; cd /usr; npm install; cd /; npm ci", [2, 0]),
+        ("PIP_USER=1 pip install a; command -v npm install", [0, 0]),
         ("npm install; npm ci; npm i a", [1, 0]),
         ("npm install; pip install a; pip install b", [1, 1]),
     ] {
