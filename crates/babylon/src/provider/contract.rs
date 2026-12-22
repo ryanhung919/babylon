@@ -75,14 +75,19 @@ pub(super) enum Call {
     Write(&'static str),
     /// This shell command.
     Shell(&'static str),
-    /// A tool an MCP server provides.
+    /// A tool an MCP server provides, called with [`INPUT`].
     Mcp {
         server: &'static str,
         tool: &'static str,
     },
-    /// A tool of this name that is none of the above.
+    /// A tool of this name that is none of the above, called with
+    /// [`INPUT`].
     Other(&'static str),
 }
+
+/// The input of an MCP tool or an unknown tool: a string at the top, and
+/// one deeper.
+pub(super) const INPUT: &str = r#"{"at": "/work/a", "n": 1, "to": [{"more": "b"}]}"#;
 
 /// The working directory of every step.
 const CWD: &str = "/work/project";
@@ -328,6 +333,7 @@ fn a_tool_call_of_each_class() {
                     tool_use(Tool::Mcp {
                         server: "fixture".to_string(),
                         tool: "ping".to_string(),
+                        strings: vec!["/work/a".to_string(), "b".to_string()],
                     }),
                 ),
             ),
@@ -337,6 +343,7 @@ fn a_tool_call_of_each_class() {
                     Who::Main,
                     tool_use(Tool::Other {
                         name: "WebFetch".to_string(),
+                        strings: vec!["/work/a".to_string(), "b".to_string()],
                     }),
                 ),
             ),

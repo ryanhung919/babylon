@@ -352,7 +352,14 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
     let chains = why::chains(&resolution, &home);
     let installation = located.installation_id.as_ref();
     let view = agent.map(|agent| why::agent_view(agent, installation, &resolution, &chains, &home));
-    print(&why::render(&resolution, &chains, view.as_ref(), json)?)
+    let greenfield = resolver.greenfield_of(&resolution);
+    print(&why::render(
+        &resolution,
+        greenfield.as_deref(),
+        &chains,
+        view.as_ref(),
+        json,
+    )?)
 }
 
 fn add(path: &Path, id: Option<&str>, description: Option<&str>) -> Result<(), String> {

@@ -18,6 +18,7 @@ mod codex;
 mod concurrency;
 mod gate;
 mod project_index;
+mod targets;
 
 use std::fs;
 use std::io::Write;

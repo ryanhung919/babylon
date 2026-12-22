@@ -1,19 +1,20 @@
-//! The gate (ADR 0001, 0002): whether a file tool may touch a project, and
+//! The gate (ADR 0001, 0002): whether a tool call may touch a project, and
 //! how the project's instruction chain reaches the agent on a first touch.
 //!
-//! A read or a search is let through with what is missing attached, where
-//! the provider can attach it. Any other file tool is refused until every
-//! version it needs is held: with the text of what is missing, or, while
-//! that is emitted and nothing shows yet that the model saw it, with a
-//! reminder. Every refusal says what the agent must do next.
+//! Every call but a file write is let through with what is missing attached,
+//! where the provider can attach it. A write is refused until every version
+//! it needs is held: with the text of what is missing, or, while that is
+//! emitted and nothing shows yet that the model saw it, with a reminder.
+//! Every refusal says what the agent must do next.
 //!
 //! Text never goes out cut. A project's missing versions are sent whole or
-//! not at all; where several projects' do not fit together, those left out
-//! come with the next refusal.
+//! not at all. Where several projects' do not fit together, those left out
+//! come with the next refusal, and a call that is let through names their
+//! files.
 
 use std::path::PathBuf;
 
-use super::capability::{Capabilities, Channel, Limit, Unit};
+use super::capability::{Capabilities, Channel, Limit};
 use super::decision::Decision;
 use super::discovery::Version;
 use super::event::{Agent, ToolClass};
@@ -42,7 +43,7 @@ pub struct Kept<'a> {
 /// is written.
 pub type Answer = (Decision, Option<Record>);
 
-/// Decides a call of a file tool of class `class` that touches `touched`.
+/// Decides a call of a tool of class `class` that touches `touched`.
 /// `kept` is an error when no state can be kept.
 pub fn decide(
     capabilities: &Capabilities,
@@ -97,7 +98,7 @@ pub fn decide(
              not have yet. Read them, then retry it in your next response."
         }
     };
-    let (text, sent) = compose(lead, &missing, limit);
+    let (text, sent) = compose(channel, lead, &missing, limit);
     if sent.is_empty() {
         return (too_long(channel, limit, &missing), None);
     }
@@ -111,6 +112,7 @@ pub fn decide(
 }
 
 /// The versions of one project an agent does not have.
+#[derive(Clone)]
 struct Missing<'a> {
     touched: &'a Touched,
     versions: Vec<&'a (VersionId, Version)>,
@@ -159,7 +161,8 @@ fn nothing_missing(channel: Channel, touched: &[Touched], state: &State) -> Deci
 }
 
 /// The answer when what is emitted cannot be recorded, because of
-/// `problem`: a read still gets what may be missing.
+/// `problem`. A call that is let through is told where the instructions
+/// are, since their text would come again with every call.
 fn unusable(channel: Channel, limit: Limit, problem: &str, missing: &[Missing]) -> Answer {
     let problem = problem.replace(['\n', '\r'], " ");
     let decision = match channel {
@@ -169,15 +172,12 @@ fn unusable(channel: Channel, limit: Limit, problem: &str, missing: &[Missing]) 
              ask the owner to repair that; `babylon doctor` says what else is wrong with Babylon."
         )),
         Channel::Context => {
-            let lead = format!(
+            let text = format!(
                 "Babylon cannot record which repository instructions you have: {problem}. Until \
-                 the owner repairs that, it refuses changes to the project and repeats the \
-                 instructions with each read."
+                 that is repaired, it refuses changes to the project and gives no instructions. \
+                 Read them yourself before you rely on them. The files:"
             );
-            match compose(&lead, missing, limit) {
-                (_, sent) if sent.is_empty() => too_long(channel, limit, missing),
-                (text, _) => carried(channel, text),
-            }
+            carried(channel, name_files(text, missing, limit))
         }
     };
     (decision, None)
@@ -193,21 +193,31 @@ fn too_long(channel: Channel, limit: Limit, missing: &[Missing]) -> Decision {
             "this change",
         ),
     };
-    let mut text = format!(
+    let text = format!(
         "Babylon cannot give you the instructions that apply here, because they are longer than \
          one message holds, and it refuses {project} without them. {then} The files:"
     );
-    for one in missing {
-        for (_, version) in &one.versions {
-            let line = format!("\n- {}", one.touched.worktree.join(&version.path).display());
-            if measure(&text, limit.unit) + measure(&line, limit.unit) + 10 > limit.size {
-                text.push_str("\n- and more");
-                return carried(channel, text);
-            }
-            text.push_str(&line);
+    carried(channel, name_files(text, missing, limit))
+}
+
+/// `text` with the files of `missing` after it on the same line, as many as
+/// fit in `limit`.
+fn name_files(mut text: String, missing: &[Missing], limit: Limit) -> String {
+    const MORE: &str = ", and more";
+    let files = missing.iter().flat_map(|one| {
+        let path = |version: &Version| one.touched.worktree.join(&version.path);
+        one.versions.iter().map(move |(_, version)| path(version))
+    });
+    for (number, file) in files.enumerate() {
+        let comma = if number == 0 { "" } else { "," };
+        let name = format!("{comma} {}", file.display());
+        if limit.unit.size(&text) + limit.unit.size(&name) + MORE.len() > limit.size {
+            text.push_str(MORE);
+            break;
         }
+        text.push_str(&name);
     }
-    carried(channel, text)
+    text
 }
 
 fn carried(channel: Channel, text: String) -> Decision {
@@ -218,29 +228,76 @@ fn carried(channel: Channel, text: String) -> Decision {
 }
 
 /// `lead`, then each project's missing versions while they fit whole in
-/// `limit`, and the versions the text holds.
-fn compose(lead: &str, missing: &[Missing], limit: Limit) -> (String, Vec<VersionId>) {
+/// `limit`, and the versions the text holds. On the context channel no retry
+/// brings what does not fit, so the text ends with the names of its files, or
+/// where they leave no room for any project's versions, with a line saying
+/// there is more.
+fn compose(
+    channel: Channel,
+    lead: &str,
+    missing: &[Missing],
+    limit: Limit,
+) -> (String, Vec<VersionId>) {
+    const REST: &str = "\n\nThis message has no room for the other instructions that apply. Read \
+                        them yourself before you rely on them. The files:";
+    const LATER: &str = "\n\nOther instructions apply too. They come with a later call.";
+    /// Room for the longest path macOS takes, and a word after it.
+    const NAMES: usize = 1_100;
+    let (mut text, sent, rest) = fill(lead, missing, limit);
+    if channel == Channel::Refusal || rest.is_empty() || sent.is_empty() {
+        return (text, sent);
+    }
+    let kept_free = limit.unit.size(REST) + NAMES;
+    let (shorter, fewer, rest) = fill(
+        lead,
+        missing,
+        Limit {
+            size: limit.size.saturating_sub(kept_free),
+            ..limit
+        },
+    );
+    if fewer.is_empty() {
+        if limit.unit.size(&text) + limit.unit.size(LATER) <= limit.size {
+            text.push_str(LATER);
+        }
+        return (text, sent);
+    }
+    (name_files(shorter + REST, &rest, limit), fewer)
+}
+
+/// `lead` and each of `missing` that fits after it whole in `limit`, the
+/// versions the text holds, and those left out.
+fn fill<'a>(
+    lead: &str,
+    missing: &[Missing<'a>],
+    limit: Limit,
+) -> (String, Vec<VersionId>, Vec<Missing<'a>>) {
     let mut text = lead.to_string();
-    let mut size = measure(lead, limit.unit);
+    let mut size = limit.unit.size(lead);
     let mut sent = Vec::new();
+    let mut rest = Vec::new();
     for one in missing {
         let block = block(one);
-        let block_size = measure(&block, limit.unit);
+        let block_size = limit.unit.size(&block);
         if size + block_size <= limit.size {
             size += block_size;
             text.push_str(&block);
             sent.extend(one.versions.iter().map(|(id, _)| id.clone()));
+        } else {
+            rest.push(one.clone());
         }
     }
-    (text, sent)
+    (text, sent, rest)
 }
 
 /// The text of `missing`: which repository it applies to, each import that
 /// is not delivered with it and why (ADR 0007), then each file.
 fn block(missing: &Missing) -> String {
     let mut text = format!(
-        "\n\nInstructions of project `{}`. They apply only to the repository at {}. Where two \
-         files disagree, the later one counts.",
+        "\n\nInstructions of project `{}`, as its files read in the worktree {}. A file here \
+         replaces any earlier text of the same file there. In another worktree they apply too, \
+         unless you are given others. Where two files disagree, the one for the more specific \
+         folder counts, otherwise the later one.",
         missing.touched.project,
         missing.touched.worktree.display()
     );
@@ -269,13 +326,4 @@ fn block(missing: &Missing) -> String {
         }
     }
     text
-}
-
-/// The size of `text` in `unit`. Characters are counted as UTF-16 does,
-/// which gives the most of the ways a provider may count them.
-fn measure(text: &str, unit: Unit) -> usize {
-    match unit {
-        Unit::Characters => text.encode_utf16().count(),
-        Unit::Bytes => text.len(),
-    }
 }

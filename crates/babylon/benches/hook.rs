@@ -11,7 +11,8 @@
 //! as each provider does, feeding it that provider's recorded `PreToolUse`
 //! payload from a project directory, so the hook takes the real in-scope
 //! path: it trusts the identity, compares the live registry with the
-//! snapshot, writes nothing and decides "allow, no output". There is one
+//! snapshot, finds the project's instructions and that the agent has them,
+//! writes nothing and decides "allow, no output". There is one
 //! case per provider: `babylon hook claude` with Claude Code's payload, and
 //! `babylon hook codex` with Codex's.
 //!
@@ -130,6 +131,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     // copy of `binary` in the release folder.
     let hook = fixture.stable_symlink();
     fixture.check_in_scope(&hook)?;
+    fixture.deliver(&hook)?;
     fixture.check_snapshot(&hook)?;
     let empty = fixture.build_empty_program()?;
     println!("`babylon hook` performance, {}\n", binary.display());
@@ -303,6 +305,12 @@ impl Fixture {
             self.git_init(folder)?;
         }
         write(&checkout.join("config/projects.toml"), REGISTRY)?;
+        for name in ["CLAUDE.md", "AGENTS.md"] {
+            write(
+                &project.join(name),
+                &"One rule of the project.\n".repeat(100),
+            )?;
+        }
         write(
             &self.home.join(".local/state/babylon/install.toml"),
             &format!(
@@ -361,6 +369,55 @@ impl Fixture {
             output.status.code(),
             String::from_utf8_lossy(&output.stderr)
         ))
+    }
+
+    /// Has each provider's agent given the project's instructions, as an
+    /// earlier call would have: a first call gets them attached, and a
+    /// response boundary follows. The next call is the proof that they were
+    /// delivered. Fails unless the call after that is let through in
+    /// silence, so what is measured is a call in a project whose
+    /// instructions the agent has: every call but the first few.
+    fn deliver(&self, hook: &Path) -> Result<(), String> {
+        for case in [Case::Claude, Case::Codex] {
+            // Whether a hook run says what the call must be told.
+            let run = |payload: &Path, tells: bool| {
+                let mut command = Command::new(hook);
+                command
+                    .args(case.args())
+                    .env_clear()
+                    .env("HOME", &self.home)
+                    .stdin(File::open(payload).map_err(|error| error.to_string())?);
+                let output = output_within(&mut command, RUN_DEADLINE)?;
+                if output.status.success() && output.stdout.is_empty() != tells {
+                    return Ok(());
+                }
+                Err(format!(
+                    "{}: a hook run to give the instructions ended with {:?} and wrote `{}`: {}",
+                    case.label(),
+                    output.status.code(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                ))
+            };
+            let boundary = self.home.join("boundary.json");
+            let event = match case {
+                Case::Claude => "PostToolBatch",
+                Case::Codex => "PreModelRequest",
+            };
+            let session = "00000000-0000-0000-0000-000000000000";
+            write(
+                &boundary,
+                &format!(
+                    "{{\"session_id\":\"{session}\",\"cwd\":\"/\",\
+                     \"hook_event_name\":\"{event}\",\"kind\":\"sampling\"}}"
+                ),
+            )?;
+            run(self.payload(case), true)?;
+            run(&boundary, false)?;
+            run(self.payload(case), false)?;
+            run(self.payload(case), false)?;
+        }
+        Ok(())
     }
 
     /// Runs the hook once, as a hook earlier in the day would have, then

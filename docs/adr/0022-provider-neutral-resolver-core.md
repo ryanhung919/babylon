@@ -20,8 +20,7 @@ Adapters never discover instructions, hash them or govern delivery. This replace
   - per-agent state;
   - context epochs;
   - native-held credit;
-  - delivery limits and splitting;
-  - supersession notices, the chain header and the epoch notice;
+  - delivery limits (delivery in parts, the epoch notice, supersession notices and the chain header are not built: the "As built" parts of ADRs 0002, 0003 and 0006);
   - `babylon why`.
 - **An adapter**, under `provider/<name>/` and reached only through `Provider` (ADR 0021), owns:
   - its hook table, which is what install registers;
@@ -75,12 +74,12 @@ Adapters never discover instructions, hash them or govern delivery. This replace
 | Reports what it loaded, at runtime | not used (ADR 0007) | no |
 | Events that carry a notice | session started, subagent started, response boundary | session started |
 
-An owner who lowers Codex's `tool_output_token_limit` lowers the real refusal limit; reading that setting is left to #33.
+An owner who lowers Codex's `tool_output_token_limit` lowers the real refusal limit; Babylon does not read that setting, which is an accepted limit.
 
 ## The core's rules over capabilities
 
-- **First touch.** A read or search class is allowed with the chain attached when the tool event can carry context. Every other class is refused once with the chain. A provider with no structured read tool therefore refuses every first touch.
-- **Limits.** A delivery is split to fit the declared limit of the channel it travels on, and nothing is ever left for a provider to truncate (ADR 0002).
+- **First touch.** The write class is refused once with the chain. Every other class (a structured read, a structured search, a shell command, an MCP tool, any other tool) is allowed with the chain attached when the tool event can carry context, and refused as a write is when it cannot (ADR 0001).
+- **Limits.** A delivery stays within the declared limit of the channel it travels on: a project's missing versions go out whole or not at all, and nothing is ever left for a provider to truncate (ADR 0002).
 - **Governed.** A provider is governed only if it intercepts tools, declares a response boundary and its tool event can carry a refusal. The core does not gate a provider that is not governed. It refuses nothing there and claims nothing, rather than refuse every operation forever. Both providers are governed today. A health check for an ungoverned provider is added with the first provider that is not.
 - **Degradation.** A missing or uncertain capability degrades towards refusal or re-delivery, never towards silence and never towards credit. Credit nothing when unsure.
 
@@ -117,6 +116,8 @@ Logic a description cannot express is added to the engine once. It never becomes
 | Native-held at start | the chain for the session's cwd | the chain for the session's cwd, held whole |
 | After compaction | root `CLAUDE.md`, its imports, unscoped rules | the versions held when the epoch began (Codex re-sends its cached chain) |
 | Subagent, clear | nothing until a fixture proves otherwise | the same |
+
+The core credits nothing for the "After compaction" row: what the provider reloads is delivered once more (ADR 0003).
 
 A version the provider cuts or skips under its budget is not held whole, so it is never credited; Babylon still delivers it. Configuration given at launch is invisible to a hook (`docs/hooks.md`, "What a hook cannot see").
 

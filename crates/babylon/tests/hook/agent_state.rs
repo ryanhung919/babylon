@@ -74,9 +74,17 @@ pub fn start(home: &Home, provider: &str, session: &str, source: &str) {
     );
 }
 
-/// A tool call every provider reads alike, from `subagent` if any.
+/// A tool call no instructions apply to, from `subagent` if any: it writes a
+/// file outside every project, so all it can change is the agent's state.
 fn tool(home: &Home, provider: &str, session: &str, cwd: &Path, subagent: Option<&str>) {
-    let mut call = json!({"tool_name": "mcp__s__t", "tool_input": {}});
+    let file = home.join("Elsewhere/unrelated/a.txt");
+    let mut call = if provider == "claude" {
+        json!({"tool_name": "Write", "tool_input": {"file_path": file, "content": ""}})
+    } else {
+        let file = file.display();
+        let patch = format!("*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch");
+        json!({"tool_name": "apply_patch", "tool_input": {"command": patch}})
+    };
     if let Some(id) = subagent {
         call["agent_id"] = json!(id);
     }

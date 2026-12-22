@@ -8,7 +8,7 @@ Babylon enforces nested instructions inside the session's starting repository as
 ## Considered options
 
 - **Credit from provider reports.** Evidence rather than prediction, but late, incomplete, and it needed modification-time, batch-joining and attribution rules. Rejected.
-- **Credit nothing.** Simplest, but every session re-delivers its own root chain and refuses its first non-read operation. Rejected.
+- **Credit nothing.** Simplest, but every session re-delivers its own root chain and refuses its first file write. Rejected.
 
 ## Rules
 
@@ -52,3 +52,9 @@ Provider-specific fixtures cover startup discovery, nested files, imports, path-
 A discovery dialect is a description, read by one discovery engine in the core. It is not a function per provider, and "None is built" for other providers no longer holds: Codex has a description.
 
 Under it, Codex takes, in each directory from the nearest root marker (default `.git`) down to the target, the first present of `AGENTS.override.md`, `AGENTS.md` and its fallback names. It has no imports, rules or exclusions. A project with `trust_level = "untrusted"` has no chain. Codex's 32 KiB budget decides only what is native-held: a file Codex cuts or skips is not held whole, and Babylon still delivers it. After compaction Codex re-sends the chain it held when the epoch began. As on Claude Code, a subagent and a clear are credited nothing until a fixture proves otherwise.
+
+## As built
+
+- **Compaction.** What a provider reloads or re-sends after a compaction is declared and not credited, so it is delivered once more (ADR 0003).
+- **Changes.** A changed file is delivered as a new version, and the text says it replaces the earlier one. There is no supersession notice (ADR 0006).
+- **Undelivered imports** are named in the delivered text. There is no chain header.

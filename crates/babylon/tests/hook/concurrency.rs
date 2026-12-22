@@ -11,7 +11,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::agent_state::{holds, home, sent, start};
-use super::gate::{ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, refused, silent};
+use super::gate::{
+    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, attached, refused, silent,
+};
 use super::support::mode::Mode;
 use super::support::{Home, Outcome};
 
@@ -130,9 +132,14 @@ impl<'a> Talk<'a> {
         self.send("PreToolUse", self.call(call))
     }
 
-    /// A shell command's call. The caller sends its two events.
-    fn shell(&self) -> Value {
-        self.call(json!({"tool_name": "Bash", "tool_input": {"command": "true"}}))
+    /// A call of the shell command `command`.
+    fn shell(&self, command: &str) -> Value {
+        self.call(json!({"tool_name": "Bash", "tool_input": {"command": command}}))
+    }
+
+    /// A shell command that names a file of `folder`.
+    fn look(&self, folder: &str) -> Outcome {
+        self.send("PreToolUse", self.shell(&format!("cat ~/{folder}/a.txt")))
     }
 
     /// How the agent stands to the project's top version.
@@ -215,17 +222,18 @@ fn a_call_that_starts_after_its_siblings_finished_is_still_refused() {
     each(|_, agent| {
         agent.prompt();
         refused(&agent.write(DRAGUNOV), &CHAIN);
-        let shells = [agent.shell(), agent.shell()];
+        let shells = [agent.shell("true"), agent.shell("true")];
         for event in ["PreToolUse", "PostToolUse"] {
             for shell in &shells {
                 silent(&agent.send(event, shell.clone()));
             }
         }
         refused(&agent.write(DRAGUNOV), &[UNPROVEN]);
+        silent(&agent.look(DRAGUNOV));
         if agent.agent.adapter.reads {
             silent(&agent.read(DRAGUNOV));
-            refused(&agent.write(DRAGUNOV), &[UNPROVEN]);
         }
+        refused(&agent.write(DRAGUNOV), &[UNPROVEN]);
         assert_eq!(agent.top(), "emitted");
         agent.request();
         silent(&agent.write(DRAGUNOV));
@@ -261,9 +269,10 @@ fn of_first_touches_of_any_kind_at_once_one_delivers() {
         let outcomes = std::thread::scope(|scope| {
             let calls: Vec<_> = (0..6)
                 .map(|n| {
-                    scope.spawn(move || match reads && n % 2 == 0 {
-                        true => agent.read(DRAGUNOV),
-                        false => agent.write(DRAGUNOV),
+                    scope.spawn(move || match n % 3 {
+                        0 => agent.look(DRAGUNOV),
+                        1 if reads => agent.read(DRAGUNOV),
+                        _ => agent.write(DRAGUNOV),
                     })
                 })
                 .collect();
@@ -352,8 +361,8 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
     });
 }
 
-/// A hook killed at any of these moments, of a boundary or of a first write,
-/// leaves state the next hook uses, and no credit. One killed between
+/// A hook killed at any of these moments, of a boundary, of a first write or
+/// of a first command, leaves state the next hook uses, and no credit. One killed between
 /// recording its answer and exiting is an accepted exception (ADR 0002).
 #[test]
 fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
@@ -367,13 +376,16 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
             agent.until_it_passes();
 
             let Session { home, adapter, .. } = agent.agent;
-            start(home, adapter.name, "s", "clear");
-            agent.prompt();
-            let call = agent.agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
-            let call = agent.payload("PreToolUse", agent.call(call));
-            agent.killed(&call, after);
-            assert_ne!(agent.top(), "delivered", "{after:?}");
-            agent.until_it_passes();
+            let write = agent.agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
+            let look = agent.shell(&format!("cat ~/{DRAGUNOV}/a.txt"));
+            for call in [write, look] {
+                start(home, adapter.name, "s", "clear");
+                agent.prompt();
+                let call = agent.payload("PreToolUse", agent.call(call));
+                agent.killed(&call, after);
+                assert_ne!(agent.top(), "delivered", "{after:?}");
+                agent.until_it_passes();
+            }
         }
     });
 }
@@ -450,16 +462,32 @@ fn an_answer_lost_to_an_interrupt_is_given_again() {
         agent.refused_once();
         agent.prompt();
         agent.passes_only_with("Rules.");
-        if agent.agent.adapter.reads {
-            let reader = agent.subagent("a");
-            reader.prompt();
-            assert!(reader.read(DRAGUNOV).stdout.contains("Rules."));
-            reader.prompt();
-            silent(&reader.read(DRAGUNOV));
-            reader.request();
-            assert!(reader.read(DRAGUNOV).stdout.contains("Rules."));
-            reader.request();
-            silent(&reader.write(DRAGUNOV));
+        for (id, reads) in [("a", false), ("b", true)] {
+            if reads && !agent.agent.adapter.reads {
+                continue;
+            }
+            let agent = agent.subagent(id);
+            let touch = || match reads {
+                true => agent.read(DRAGUNOV),
+                false => agent.look(DRAGUNOV),
+            };
+            agent.prompt();
+            attached(&touch(), &["Rules."]);
+            // A new turn's request is a boundary on one provider, and on the
+            // other the next batch's end is: by then the chain came again,
+            // once.
+            agent.prompt();
+            let mut copies = 0;
+            for _ in 0..2 {
+                let out = touch();
+                if !out.stdout.is_empty() {
+                    attached(&out, &["Rules."]);
+                    copies += 1;
+                }
+                agent.request();
+            }
+            assert_eq!(copies, 1);
+            silent(&agent.write(DRAGUNOV));
         }
     });
 }

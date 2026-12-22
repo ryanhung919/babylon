@@ -102,7 +102,7 @@ pub const READINGS: &[Reading] = &[
         read: session_started,
     }, // The payloads of the events below are in
     // `tests/fixtures/claude-code/2.1.352/contract/`. One that is not in
-    // `HOOKS` is registered by the ticket that first needs it (ADR 0022).
+    // `HOOKS` is read and not registered (ADR 0022).
     Reading {
         event: "SubagentStart",
         kind: HookKind::Lifecycle,
@@ -259,7 +259,8 @@ struct BashInput {
 }
 
 /// Sorts a tool call into its class and reads the arguments Babylon needs.
-/// The input of an MCP tool or a tool Babylon does not know is not read.
+/// Of an MCP tool or a tool Babylon does not know, only the strings of the
+/// input are read.
 fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
     let tool = match name.as_str() {
         "Read" => {
@@ -292,7 +293,7 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
                 command: input.command,
             }
         }
-        _ => mcp_or_other(name),
+        _ => mcp_or_other(name, input),
     };
     Ok(tool)
 }

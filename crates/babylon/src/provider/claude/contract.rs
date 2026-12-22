@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use super::RECORDED;
-use crate::provider::contract::{Adapter, Call, Step, Who, recorded, source_word, with};
+use crate::provider::contract::{Adapter, Call, INPUT, Step, Who, recorded, source_word, with};
 
 pub(in crate::provider) const ADAPTER: Adapter = Adapter { payload, context };
 
@@ -70,14 +70,22 @@ fn tool(call: Call) -> String {
             json!(command),
         ),
         Call::Mcp { server, tool } => with(
-            recorded(RECORDED, "pre-tool-use-mcp"),
-            &["tool_name"],
-            json!(format!("mcp__{server}__{tool}")),
+            &with(
+                recorded(RECORDED, "pre-tool-use-mcp"),
+                &["tool_name"],
+                json!(format!("mcp__{server}__{tool}")),
+            ),
+            &["tool_input"],
+            input(),
         ),
         Call::Other(name) => with(
-            recorded(RECORDED, "pre-tool-use-unknown-tool"),
-            &["tool_name"],
-            json!(name),
+            &with(
+                recorded(RECORDED, "pre-tool-use-unknown-tool"),
+                &["tool_name"],
+                json!(name),
+            ),
+            &["tool_input"],
+            input(),
         ),
     }
 }
@@ -88,4 +96,9 @@ fn context(event: &str, text: &str) -> String {
     format!(
         "{{\"hookSpecificOutput\":{{\"additionalContext\":\"{text}\",\"hookEventName\":\"{event}\"}}}}\n"
     )
+}
+
+/// The input of a tool whose input has no shape of its own.
+fn input() -> serde_json::Value {
+    serde_json::from_str(INPUT).expect("JSON")
 }

@@ -18,17 +18,17 @@
 //! events, such as a finished response, the provider acts on a block too,
 //! so once the event is known such a hook never blocks (`docs/hooks.md`).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
 use crate::project_index;
-use crate::projects::{Resolver, Roots, SnapshotUse, Source};
+use crate::projects::{Resolution, Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
 use crate::resolver::{
     self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Kept, Place, Record, Store,
@@ -65,6 +65,16 @@ pub fn main(args: &[OsString]) -> ExitCode {
 /// provider discards the answer of a hook that runs past its timeout of 5
 /// seconds, and one that ends close to that may have lost its answer.
 const RECORD_WITHIN: Duration = Duration::from_secs(4);
+
+/// How long the words of one call are looked up on disk. A word takes 2 to
+/// 60 microseconds, so this is some thousands of them; below a folder that
+/// macOS mounts on demand (`/home`) one lookup takes 18 ms.
+const WORDS_WITHIN: Duration = Duration::from_millis(200);
+
+/// How long the chains of what a call touches are worked out, at about 3 ms
+/// for each folder. With [`WORDS_WITHIN`] it stays far from
+/// [`RECORD_WITHIN`].
+const CHAINS_WITHIN: Duration = Duration::from_secs(1);
 
 /// How a hook ends, and what to record once all of it is written.
 struct Ended {
@@ -163,7 +173,11 @@ fn run(args: &[OsString]) -> Ended {
             .into();
         }
     };
-    if !in_scope(&event, &installation.resolver) {
+    let looking = Instant::now();
+    let touches = Touches::of(&event, &installation.home, &installation.resolver, || {
+        looking.elapsed()
+    });
+    if !touches.in_scope(&installation.resolver) {
         // An epoch start that could not be recorded is Babylon's business
         // wherever it is: the record it could not replace is still there.
         // The project index is for every session, wherever it starts.
@@ -178,7 +192,7 @@ fn run(args: &[OsString]) -> Ended {
         return gated(
             provider,
             tool,
-            &event,
+            (&event, touches),
             reading,
             &installation,
             agent_state.as_ref(),
@@ -227,7 +241,7 @@ fn only_recorded(event: &Event, agent_state: Option<&AgentState>) -> bool {
 fn gated(
     provider: Provider,
     tool: &Tool,
-    event: &Event,
+    (event, touches): (&Event, Touches),
     reading: &Reading,
     installation: &Installation,
     agent_state: Option<&AgentState>,
@@ -236,7 +250,7 @@ fn gated(
         let problem = "it cannot tell which agent makes the call";
         return fail(provider, Some(reading.kind), problem).into();
     };
-    let (decision, record) = agent_state.gate(provider, tool, event, installation);
+    let (decision, record) = agent_state.gate(provider, (event, tool), touches, installation);
     match provider.answer(&decision, event.kind.class(), reading) {
         Ok(ending) => Ended { ending, record },
         // Nothing of the decision is said, so nothing is recorded.
@@ -363,20 +377,22 @@ impl AgentState {
         Ok(())
     }
 
-    /// Decides the tool call `event`, of `tool`, which is in scope. Only a
-    /// file tool is gated so far (#30), where the provider is governed. Any
-    /// other call only brings the agent's state up to date, and the next one
-    /// tries again if that fails.
+    /// Decides `event`, a call of `tool` that touches `touches`, which is in scope,
+    /// where the provider is governed. A call that no instructions apply to
+    /// only brings the agent's state up to date, and the next one tries
+    /// again if that fails.
     fn gate(
         &self,
         provider: Provider,
-        tool: &Tool,
-        event: &Event,
+        (event, tool): (&Event, &Tool),
+        touches: Touches,
         installation: &Installation,
     ) -> (Decision, Option<Record>) {
         let id = installation.installed.installation_id.as_ref();
         let touched = if provider.capabilities().governed() {
-            self.touched(provider, tool, event, &installation.resolver)
+            let started = Instant::now();
+            let resolver = &installation.resolver;
+            self.touched(provider, tool, touches, resolver, || started.elapsed())
         } else {
             Vec::new()
         };
@@ -402,45 +418,43 @@ impl AgentState {
         resolver::decide(provider.capabilities(), tool.class(), &touched, kept)
     }
 
-    /// What the file tool `tool` touches in each project, each target once.
-    /// A search takes the chain of the worktree's top folder alone.
+    /// What a call of `tool` that touches `touches` touches in each project,
+    /// in order, each chain of a worktree once. A search takes the chain of
+    /// the worktree's top folder alone. The first is always worked out, and
+    /// the rest while `elapsed` is within [`CHAINS_WITHIN`], except that a
+    /// file write waits for all of them: one left out would let it through.
     fn touched(
         &self,
         provider: Provider,
         tool: &Tool,
-        event: &Event,
+        touches: Touches,
         resolver: &Resolver,
+        elapsed: impl Fn() -> Duration,
     ) -> Vec<Touched> {
-        let mut seen = HashSet::new();
-        let mut touched = Vec::new();
-        for path in event.file_targets() {
-            let there = resolver.resolve(&path);
-            let Some(project) = there.project else {
-                continue;
-            };
-            let target = match tool.class() {
-                ToolClass::Search => project.worktree.clone(),
-                _ => there.path,
-            };
-            if !seen.insert(target.clone()) {
-                continue;
-            }
-            let place = Place {
-                worktree: &project.worktree,
-                target: &target,
-                home: &self.home,
-            };
-            let chain = resolver::chain(&provider.dialect(&self.home, &place), &place)
-                .into_iter()
-                .map(|version| (VersionId::new(&project.repository, &version), version))
-                .collect();
-            touched.push(Touched {
-                project: project.id,
-                worktree: project.worktree,
-                chain,
-            });
+        let mut chains = Chains {
+            provider,
+            home: &self.home,
+            folders: HashMap::new(),
+            touched: Vec::new(),
+        };
+        let at_top = tool.class() == ToolClass::Search;
+        let cwd = touches.cwd_is_target.then_some(touches.cwd);
+        let mut there = cwd.into_iter().chain(touches.named);
+        for first in there.by_ref().take(1) {
+            chains.add(first, at_top);
         }
-        touched
+        let go_on = || tool.class() == ToolClass::Write || elapsed() < CHAINS_WITHIN;
+        for there in there.take_while(|_| go_on()) {
+            chains.add(there, at_top);
+        }
+        // They are new places in the folder the call works in, so its chain
+        // is theirs unless instructions there apply by path.
+        if chains.folders.values().any(|by_path| *by_path) {
+            for path in touches.new.iter().take_while(|_| go_on()) {
+                chains.add(resolver.resolve(path), at_top);
+            }
+        }
+        chains.touched
     }
 
     /// The versions the agent holds natively in the epoch `event` begins in
@@ -468,6 +482,107 @@ impl AgentState {
             &place,
             &project.repository,
         )
+    }
+}
+
+/// Where an event happened and what its tool call touches.
+struct Touches {
+    cwd: Resolution,
+    cwd_is_target: bool,
+    named: Vec<Resolution>,
+    /// Paths in the working directory that name nothing yet.
+    new: Vec<PathBuf>,
+}
+
+impl Touches {
+    /// The working directory comes first and is always looked at; the words
+    /// of the call are while `elapsed` is within [`WORDS_WITHIN`].
+    fn of(
+        event: &Event,
+        home: &Path,
+        resolver: &Resolver,
+        elapsed: impl Fn() -> Duration,
+    ) -> Touches {
+        let cwd = resolver.resolve(&event.cwd);
+        let mut named = Vec::new();
+        let new = event.paths(
+            home,
+            |path| named.push(resolver.resolve(&path)),
+            || elapsed() < WORDS_WITHIN,
+        );
+        Touches {
+            cwd,
+            cwd_is_target: event.works_in_cwd(),
+            named,
+            new,
+        }
+    }
+
+    /// Whether any of it is in a project or a greenfield directory, or in
+    /// the Babylon checkout.
+    fn in_scope(&self, resolver: &Resolver) -> bool {
+        std::iter::once(&self.cwd).chain(&self.named).any(|there| {
+            there.project.is_some()
+                || resolver.greenfield_of(there).is_some()
+                || resolver.in_checkout(there)
+        })
+    }
+}
+
+/// The chains of the targets of one call, worked out as they are met.
+struct Chains<'a> {
+    provider: Provider,
+    home: &'a Path,
+    /// Each folder whose chain is known, with whether instructions there
+    /// apply by path. Where none do, one chain is right for the folder and
+    /// everything directly in it: a command that names a thousand files of
+    /// one folder reads its instructions once.
+    folders: HashMap<PathBuf, bool>,
+    touched: Vec<Touched>,
+}
+
+impl Chains<'_> {
+    /// Adds the chain that applies at `there`, or at the top of its
+    /// worktree, unless it is there already or `there` is in no project.
+    fn add(&mut self, there: Resolution, at_top: bool) {
+        let Some(project) = there.project else {
+            return;
+        };
+        let target = if at_top {
+            project.worktree.clone()
+        } else {
+            there.path
+        };
+        let folder = match target.parent() {
+            Some(parent) if !target.is_dir() => parent,
+            _ => &target,
+        };
+        if self.folders.get(folder) == Some(&false) {
+            return;
+        }
+        let place = Place {
+            worktree: &project.worktree,
+            target: &target,
+            home: self.home,
+        };
+        let found = resolver::find(&self.provider.dialect(self.home, &place), &place);
+        self.folders.insert(folder.to_path_buf(), found.by_path);
+        let chain: Vec<_> = found
+            .chain
+            .into_iter()
+            .map(|version| (VersionId::new(&project.repository, &version), version))
+            .collect();
+        let known = self.touched.iter().any(|touched| {
+            let ids = touched.chain.iter().map(|(id, _)| id);
+            touched.worktree == project.worktree && ids.eq(chain.iter().map(|(id, _)| id))
+        });
+        if !known {
+            self.touched.push(Touched {
+                project: project.id,
+                worktree: project.worktree,
+                chain,
+            });
+        }
     }
 }
 
@@ -573,17 +688,6 @@ fn read_installation() -> Result<Installation, String> {
     })
 }
 
-/// Whether any path the event touches is in a project or a greenfield
-/// directory, or in the Babylon checkout.
-fn in_scope(event: &Event, resolver: &Resolver) -> bool {
-    event.touched_paths().iter().any(|path| {
-        let resolution = resolver.resolve(path);
-        resolution.project.is_some()
-            || resolution.greenfield.is_some()
-            || resolver.in_checkout(&resolution)
-    })
-}
-
 /// Babylon's decision for an in-scope event. A session start says, in
 /// one line, what is wrong with Babylon, if anything: only the checks cheap
 /// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
@@ -614,7 +718,110 @@ fn fail(provider: Provider, kind: Option<HookKind>, problem: &str) -> Ending {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
+    use crate::testing::Temp;
+
+    /// A clock on which each look at the time finds that `step` has passed
+    /// since the last: a slow disk, as the bounds see one.
+    fn slow(step: Duration) -> impl Fn() -> Duration {
+        let now = Cell::new(Duration::ZERO);
+        move || now.replace(now.get() + step)
+    }
+
+    /// A home with a project `shop` that has `folders` folders, each with
+    /// instructions, and what a shell command of `words` in `cwd` touches
+    /// when each word takes 20 ms.
+    fn touched_slowly(folders: usize, cwd: &str, words: &str) -> (Temp, Resolver, Touches) {
+        let temp = Temp::new();
+        temp.write(
+            "babylon/config/projects.toml",
+            "projects_root = \"~/Projects\"\n",
+        );
+        temp.write("Projects/shop/.git/HEAD", "ref: refs/heads/main\n");
+        temp.write("Elsewhere/a.txt", "");
+        for number in 0..folders {
+            temp.write(&format!("Projects/shop/f{number}/CLAUDE.md"), "Rule.\n");
+            temp.write(&format!("Projects/shop/f{number}/AGENTS.md"), "Rule.\n");
+        }
+        let checkout = temp.join("babylon");
+        let roots = Roots {
+            checkout: &checkout,
+            home: temp.path(),
+        };
+        let resolver = Resolver::load(roots, SnapshotUse::LiveOnly).expect("registry");
+        let event = Event {
+            agent: None,
+            receipts: Vec::new(),
+            cwd: temp.join(cwd),
+            kind: EventKind::ToolUse {
+                tool: Tool::Shell {
+                    command: words.to_string(),
+                },
+            },
+        };
+        let touches = Touches::of(
+            &event,
+            temp.path(),
+            &resolver,
+            slow(Duration::from_millis(20)),
+        );
+        (temp, resolver, touches)
+    }
+
+    /// Where every lookup is slow, the words are looked at for 200 ms, ten
+    /// of them here, and the call is judged on those and on its working
+    /// directory.
+    #[test]
+    fn words_are_looked_up_for_a_bounded_time_and_the_working_directory_always() {
+        let missing: String = (0..500).map(|n| format!(" /no-such/{n}")).collect();
+        let project = "~/Projects/shop/a";
+        let named = |cwd: &str, command: &str| {
+            let (_temp, resolver, touches) = touched_slowly(0, cwd, command);
+            let count = touches.named.len();
+            (count, touches.in_scope(&resolver))
+        };
+        assert_eq!(
+            named("Elsewhere", &format!("{project}{missing}")),
+            (10, true)
+        );
+        assert_eq!(
+            named("Elsewhere", &format!("{missing} {project}")),
+            (10, false)
+        );
+        assert_eq!(named("Projects/shop", &missing), (10, true));
+    }
+
+    /// A call that names nine folders of a project it works in: the chain of
+    /// the working directory is always worked out, and those of the folders
+    /// for a second, however long each takes. A file write is not cut short.
+    #[test]
+    fn chains_are_worked_out_for_a_bounded_time() {
+        let words: String = (0..9).map(|n| format!("f{n}/a ")).collect();
+        for provider in Provider::ALL {
+            for (step, expected) in [(100, 10), (300, 5), (5_000, 2)] {
+                let (temp, resolver, touches) = touched_slowly(9, "Projects/shop", &words);
+                let state = AgentState {
+                    store: Store::new(temp.path()),
+                    home: temp.path().to_path_buf(),
+                    agent: Agent::new(provider.name(), "s".to_string(), None).expect("an agent"),
+                };
+                let tool = Tool::Shell {
+                    command: String::new(),
+                };
+                let clock = slow(Duration::from_millis(step));
+                let touched = state.touched(provider, &tool, touches, &resolver, clock);
+                assert_eq!(touched.len(), expected, "{provider:?} {step}");
+
+                let (_same, resolver, touches) = touched_slowly(9, "Projects/shop", &words);
+                let tool = Tool::Write { paths: Vec::new() };
+                let clock = slow(Duration::from_millis(step));
+                let touched = state.touched(provider, &tool, touches, &resolver, clock);
+                assert_eq!(touched.len(), 10, "{provider:?} {step}: a write");
+            }
+        }
+    }
 
     /// The event and reading `provider` reads from `payload`.
     fn read(provider: Provider, payload: &str) -> (Event, &'static Reading) {

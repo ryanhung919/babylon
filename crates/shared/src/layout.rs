@@ -41,13 +41,18 @@ pub enum WorktreeKind {
     Linked,
 }
 
-/// The worktree whose top folder is `folder`, if `folder` holds a usable
-/// `.git` folder or file.
+/// The worktree whose top folder is `folder`, a path with symlinks
+/// resolved, if it holds a usable `.git` folder or file. One lookup when it
+/// holds none, or a `.git` folder.
 pub fn worktree_at(folder: &Path) -> Option<Worktree> {
     let dot_git = folder.join(".git");
-    let metadata = fs::metadata(&dot_git).ok()?;
-    if metadata.is_dir() {
-        let git_dir = fs::canonicalize(&dot_git).ok()?;
+    let kind = fs::symlink_metadata(&dot_git).ok()?.file_type();
+    if kind.is_dir() || (kind.is_symlink() && dot_git.is_dir()) {
+        let git_dir = if kind.is_symlink() {
+            fs::canonicalize(&dot_git).ok()?
+        } else {
+            dot_git
+        };
         return Some(Worktree {
             root: folder.to_path_buf(),
             common_dir: git_dir.clone(),
@@ -87,10 +92,8 @@ pub fn worktree_at(folder: &Path) -> Option<Worktree> {
 /// looked at, besides the files a `.git` file and `commondir` name.
 pub fn worktrees_above(path: &Path) -> impl Iterator<Item = Worktree> + '_ {
     // `ancestors` yields the path itself, then its parent, and so on up to
-    // `/`. One lookup per folder finds the few that hold a `.git`.
-    path.ancestors()
-        .filter(|folder| fs::symlink_metadata(folder.join(".git")).is_ok())
-        .filter_map(worktree_at)
+    // `/`.
+    path.ancestors().filter_map(worktree_at)
 }
 
 /// The main checkout of the git repository `path` is in: the folder that

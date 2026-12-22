@@ -11,7 +11,7 @@ use super::event::{EventClass, StartSource, ToolClass};
     not(test),
     expect(
         dead_code,
-        reason = "the resolver's tickets (#25-#35) read these; until then only the tests do"
+        reason = "the contract declares more than the core reads today (ADR 0022)"
     )
 )]
 pub struct Capabilities {
@@ -23,8 +23,7 @@ pub struct Capabilities {
     /// The limit of the refusal channel: the text of a refused tool call.
     pub refusal_limit: Limit,
     /// The provider has structured read and search tools. Without them every
-    /// file access is a shell command or a write, and every first touch is
-    /// refused.
+    /// file access is a shell command or a write.
     pub structured_tools: bool,
     /// A subagent's events carry its own id, beside the session's.
     pub subagent_identity: bool,
@@ -66,6 +65,18 @@ pub enum Unit {
     Bytes,
 }
 
+impl Unit {
+    /// The size of `text` in this unit. A character above U+FFFF, such as
+    /// an emoji, counts as two: a provider that counts UTF-16 units sees
+    /// two, and counting too many only leaves room unused.
+    pub fn size(self, text: &str) -> usize {
+        match self {
+            Unit::Characters => text.encode_utf16().count(),
+            Unit::Bytes => text.len(),
+        }
+    }
+}
+
 /// The two ways text reaches the model on a tool call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -88,22 +99,23 @@ impl Capabilities {
 
 impl Capabilities {
     /// How the chain is delivered on the first touch of a tool of class
-    /// `tool`, for a governed provider. A read or a search is allowed with
-    /// the chain attached when the tool call can carry context. Everything
-    /// else, and a read where the context channel is missing, is refused
-    /// once with the chain (ADR 0001).
+    /// `tool`, for a governed provider. Only a write is refused once with
+    /// the chain. Every other call is allowed with the chain attached, or
+    /// refused as a write is where a tool call cannot carry context (ADR
+    /// 0001).
     pub fn first_touch(&self, tool: ToolClass) -> Channel {
-        let structured = matches!(tool, ToolClass::Read | ToolClass::Search);
-        if structured && self.can_carry(EventClass::ToolUse, DecisionClass::AllowWithContext) {
+        if tool != ToolClass::Write
+            && self.can_carry(EventClass::ToolUse, DecisionClass::AllowWithContext)
+        {
             Channel::Context
         } else {
             Channel::Refusal
         }
     }
 
-    /// The limit a delivery on `channel` is split to fit: the declared
-    /// limit of that channel, so that nothing is ever left for the provider
-    /// to truncate (ADR 0002).
+    /// The limit a delivery on `channel` stays within: the declared limit
+    /// of that channel, so that nothing is ever left for the provider to
+    /// truncate (ADR 0002).
     pub fn limit(&self, channel: Channel) -> Limit {
         match channel {
             Channel::Context => self.context_limit,
@@ -181,10 +193,8 @@ mod tests {
         assert!(!caps.can_carry(EventClass::SessionEnded, DecisionClass::Allow));
     }
 
-    /// With a context channel, a read or a search is allowed with the chain
-    /// attached; every other class is refused with it.
     #[test]
-    fn with_a_context_channel_a_read_or_search_gets_context_and_every_other_class_is_refused() {
+    fn with_a_context_channel_only_a_write_is_refused_and_every_other_class_gets_context() {
         let caps = full();
         let channels: Vec<_> = [
             ToolClass::Read,
@@ -203,21 +213,29 @@ mod tests {
                 Channel::Context,
                 Channel::Context,
                 Channel::Refusal,
-                Channel::Refusal,
-                Channel::Refusal,
-                Channel::Refusal,
+                Channel::Context,
+                Channel::Context,
+                Channel::Context,
             ]
         );
     }
 
     /// A missing context channel degrades towards refusal, never towards
-    /// silence: a read is refused with the chain, and the delivery is cut
-    /// to the refusal channel's limit.
+    /// silence: every class is refused with the chain, and the delivery
+    /// takes the refusal channel's limit.
     #[test]
-    fn without_a_context_channel_a_read_is_refused_and_takes_the_refusal_limit() {
+    fn without_a_context_channel_every_class_is_refused_and_takes_the_refusal_limit() {
         let caps = tool_use_carries(ALLOW_OR_REFUSE);
-        assert_eq!(caps.first_touch(ToolClass::Read), Channel::Refusal);
-        assert_eq!(caps.first_touch(ToolClass::Search), Channel::Refusal);
+        for tool in [
+            ToolClass::Read,
+            ToolClass::Search,
+            ToolClass::Write,
+            ToolClass::Shell,
+            ToolClass::Mcp,
+            ToolClass::Other,
+        ] {
+            assert_eq!(caps.first_touch(tool), Channel::Refusal, "{tool:?}");
+        }
         assert_eq!(
             caps.limit(caps.first_touch(ToolClass::Read)),
             Limit {
@@ -240,7 +258,7 @@ mod tests {
             }
         );
         assert_eq!(
-            caps.limit(caps.first_touch(ToolClass::Shell)),
+            caps.limit(caps.first_touch(ToolClass::Write)),
             Limit {
                 size: 300,
                 unit: Unit::Bytes

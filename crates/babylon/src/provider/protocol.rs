@@ -624,16 +624,44 @@ pub(super) fn lenient_field<T: DeserializeOwned>(raw: Option<&RawValue>) -> Opti
 }
 
 /// A tool an adapter has no reading of its own for: an MCP tool, which
-/// every provider names `mcp__<server>__<tool>`, or any other tool. Its
-/// input is not read.
-pub(super) fn mcp_or_other(name: String) -> Tool {
+/// every provider names `mcp__<server>__<tool>`, or any other tool. Only
+/// the strings of its input are read, which any of them may name a path
+/// with, so no input is invalid.
+pub(super) fn mcp_or_other(name: String, input: Option<&RawValue>) -> Tool {
+    let strings = input.map_or(Vec::new(), |input| strings(input.get()));
     match mcp_parts(&name) {
         Some((server, tool)) => Tool::Mcp {
             server: server.to_string(),
             tool: tool.to_string(),
+            strings,
         },
-        None => Tool::Other { name },
+        None => Tool::Other { name, strings },
     }
+}
+
+/// Every string in `json`, which is valid JSON, at any depth and in order,
+/// but no key. It is read as text, not as a tree, so no depth of nesting is
+/// too much. A string that is not Unicode (half of a surrogate pair) is
+/// left out: no path is spelt with it.
+fn strings(json: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = json;
+    while let Some(start) = rest.find('"') {
+        rest = &rest[start..];
+        let mut escaped = false;
+        let end = rest.bytes().skip(1).position(|byte| {
+            let closes = byte == b'"' && !escaped;
+            escaped = byte == b'\\' && !escaped;
+            closes
+        });
+        let Some(end) = end else { break };
+        let (string, after) = rest.split_at(end + 2);
+        rest = after;
+        if !after.trim_start().starts_with(':') {
+            found.extend(serde_json::from_str::<String>(string));
+        }
+    }
+    found
 }
 
 /// The server and tool an MCP tool's name holds.

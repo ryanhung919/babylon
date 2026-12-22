@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended
 ---
 # Delivery state is per agent and per instruction version
 
@@ -33,7 +33,7 @@ Added, modified, deleted and overridden files, changes in precedence and changed
 - **Epoch mark.** `main.epoch`, or `agent-<agent id>.epoch`, names the epoch the agent is in by a number and a random nonce. The state names the epoch it was written in, and is trusted only while the mark names the same one. An event that begins an epoch overwrites the mark first, without a lock. From the instant the old mark is emptied, no earlier credit counts: not when the start never gets a lock, not when it is killed before it writes the new state, and not when a hook that had read the old state writes it back afterwards. The mark is written in place, not replaced by a rename: a mark cut short names no epoch, which is what is wanted, and it leaves nothing to clean up.
 - **Every session start leaves a mark**, also outside every project, where Babylon otherwise does nothing: a hook of the epoch before may still be running. It goes when the session ends or is stale.
 - **A mark that cannot be written** cannot end an epoch. The start then says in its notice that it could not be recorded, as it does when the new state cannot be written. A reader opens the mark for writing too, and trusts no state when it cannot. What stays open is a mark that could not be written at the start and can be at a later hook.
-- **What the gate (#28) must do.** An agent without trusted state holds nothing, whatever the reason: the gate delivers, and never takes credit from the state another way. It records a delivery only while the mark still names the epoch it decided in, so a delivery decided before a clear is not credited after it.
+- **What the gate does.** An agent without trusted state holds nothing, whatever the reason: the gate delivers, and never takes credit from the state another way. It records a delivery only while the mark still names the epoch it decided in, so a delivery decided before a clear is not credited after it.
 - **Locks.** A change of an agent's state holds two: the agent's, exclusively, and its session's, shared. Removing a session holds the session's exclusively. A session's agents often run hooks at once and never wait for each other. Each is one of 64 fixed files of its kind under `agents/locks/`, chosen by the id. Hooks never delete a lock file: two holders could then each lock a file of their own.
 - State is written without waiting for the disk. After a power cut it may be old or damaged. No agent outlives one, and a resumed session begins a new epoch.
 - **An active session** is one with a hook run in the last 30 days. The modification time of the session's folder says when. Any hook that names the session, of any of its agents and wherever it runs, brings it up to date when it is a day old, and writes nothing else for it. A session start inside a project looks at up to 64 sessions and removes those not seen for 30 days.
@@ -50,3 +50,9 @@ State is preserved across a resume only where native identity and context retent
 ## Performance and limits
 
 The cost of instruction discovery, content hashing, lock acquisition and JSON processing is benchmarked against the p95 hook target before any cache or invalidation machinery is added. Per-file delivery reduces redundant context but does not guarantee that a large file or chain fits a provider's cap; the over-limit handling of ADR 0002 stays and instructions are never silently truncated.
+
+## Amended: the smallest complete resolver (#31)
+
+No chain header and no supersession notice are built. The text of each delivery says that a file in it replaces any earlier text of the same file in that worktree, and that where two files disagree the one for the more specific folder counts. So a changed file is delivered alone, and still takes its place.
+
+The accepted limit: an agent is not told when a file it holds was deleted, or was put back to a version it already holds. It learns that at its next context epoch.

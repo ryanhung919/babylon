@@ -4,7 +4,7 @@
 
 use crate::ls;
 use crate::projects::Project;
-use crate::resolver::{Limit, Unit};
+use crate::resolver::Limit;
 
 const HEADER: &str = "Babylon's project index: the projects on this machine, one per line, as ID, \
                       path and description.";
@@ -28,8 +28,8 @@ pub fn after(notice: &str, projects: &[Project], limit: Limit) -> Option<String>
     text.push_str(HEADER);
     let lines: Vec<String> = projects.iter().map(line).collect();
 
-    let room = limit.size.checked_sub(size(&text, limit.unit))?;
-    let needed: usize = lines.iter().map(|line| size(line, limit.unit)).sum();
+    let room = limit.size.checked_sub(limit.unit.size(&text))?;
+    let needed: usize = lines.iter().map(|line| limit.unit.size(line)).sum();
     if needed <= room {
         text.extend(lines);
         return Some(text);
@@ -37,10 +37,10 @@ pub fn after(notice: &str, projects: &[Project], limit: Limit) -> Option<String>
 
     // The count that ends the index is at its longest when it is of every
     // project, so with that much set aside the real one always fits.
-    let mut room = room.checked_sub(size(&left_out(lines.len()), limit.unit))?;
+    let mut room = room.checked_sub(limit.unit.size(&left_out(lines.len())))?;
     let mut missing = 0;
     for line in &lines {
-        match room.checked_sub(size(line, limit.unit)) {
+        match room.checked_sub(limit.unit.size(line)) {
             Some(rest) => {
                 room = rest;
                 text.push_str(line);
@@ -78,19 +78,10 @@ fn left_out(count: usize) -> String {
     )
 }
 
-/// How much of a limit counted in `unit` the text takes. A character above
-/// U+FFFF, such as an emoji, counts as two: a provider that counts UTF-16
-/// units sees two, and counting too many only leaves room unused.
-fn size(text: &str, unit: Unit) -> usize {
-    match unit {
-        Unit::Characters => text.encode_utf16().count(),
-        Unit::Bytes => text.len(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::resolver::Unit;
 
     fn project(id: &str) -> Project {
         Project {
@@ -161,7 +152,7 @@ mod tests {
 
     #[test]
     fn a_character_outside_the_basic_plane_counts_as_two() {
-        assert_eq!(size("é🦀", Unit::Characters), 3);
-        assert_eq!(size("é🦀", Unit::Bytes), 6);
+        assert_eq!(Unit::Characters.size("é🦀"), 3);
+        assert_eq!(Unit::Bytes.size("é🦀"), 6);
     }
 }

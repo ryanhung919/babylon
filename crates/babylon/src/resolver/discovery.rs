@@ -137,9 +137,25 @@ impl Serialize for ContentHash {
 
 /// The chain `dialect` gives at `place`, in order.
 pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
+    find(dialect, place).chain
+}
+
+/// What discovery finds at a place.
+#[derive(Default)]
+pub struct Found {
+    /// The chain, in order.
+    pub chain: Vec<Version>,
+    /// Whether a rule on the way names the paths it applies to. Without
+    /// one, every target in the same folder has this chain.
+    pub by_path: bool,
+}
+
+/// The chain `dialect` gives at `place`, and what it depends on.
+pub fn find(dialect: &Dialect, place: &Place) -> Found {
     if turned_off(dialect) {
-        return Vec::new();
+        return Found::default();
     }
+    let mut by_path = false;
     let walked = walk(&dialect.root, place);
     let excluded = |file: &Path| excluded(&dialect.exclusions, file);
     let mut loaded = HashSet::new();
@@ -154,7 +170,7 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
                 let suppressed = walked.iter().any(|folder| {
                     earlier
                         .iter()
-                        .any(|group| !present(folder, group).is_empty())
+                        .any(|group| group.names.iter().any(|name| is_file(&folder.join(name))))
                 });
                 if suppressed {
                     continue;
@@ -173,7 +189,8 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
             }
         }
         if let Some(rules) = &dialect.rules {
-            for (rule, path_scoped) in applying_rules(rules, directory, place.target, depth == 0) {
+            let applying = applying_rules(rules, directory, place.target, depth == 0, &mut by_path);
+            for (rule, path_scoped) in applying {
                 if excluded(&rule) {
                     continue;
                 }
@@ -187,7 +204,10 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
     if let Some(budget) = &dialect.budget {
         mark_budget(budget, &mut read_so_far);
     }
-    read_so_far.into_iter().map(|read| read.version).collect()
+    Found {
+        chain: read_so_far.into_iter().map(|read| read.version).collect(),
+        by_path,
+    }
 }
 
 /// Whether the description turns the whole chain off: an untrusted
@@ -207,6 +227,12 @@ fn turned_off(dialect: &Dialect) -> bool {
 /// is spelt or with symlinks resolved: a pattern that matches either path
 /// excludes the file.
 fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
+    let pattern_lists = exclusions.iter().any(
+        |exclusion| matches!(exclusion, Exclusion::Patterns { patterns, .. } if !patterns.is_empty()),
+    );
+    if !pattern_lists {
+        return false;
+    }
     let resolved = real_path(file);
     let paths: Vec<&str> = [file, resolved.as_path()]
         .into_iter()
@@ -244,12 +270,14 @@ pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
 
 /// The rules in `directory` under `rules` that apply to `target`, in the
 /// order of their paths, each with whether it names the paths it applies
-/// to. `at_top` says whether `directory` is the top of the walk.
+/// to. `at_top` says whether `directory` is the top of the walk. `by_path`
+/// is set when any rule there names paths, whether or not it applies.
 fn applying_rules(
     rules: &Rules,
     directory: &Path,
     target: &Path,
     at_top: bool,
+    by_path: &mut bool,
 ) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
@@ -266,10 +294,13 @@ fn applying_rules(
             let text = fs::read(&rule).ok()?;
             match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
                 None => unscoped.then_some((rule, false)),
-                Some(patterns) => patterns
-                    .iter()
-                    .any(|pattern| glob::matches(pattern, &from_directory))
-                    .then_some((rule, true)),
+                Some(patterns) => {
+                    *by_path = true;
+                    patterns
+                        .iter()
+                        .any(|pattern| glob::matches(pattern, &from_directory))
+                        .then_some((rule, true))
+                }
             }
         })
         .collect()
@@ -278,12 +309,12 @@ fn applying_rules(
 /// Adds every `.md` file below `folder`, in its folders too, to `found`.
 /// Symlinks are followed; a folder reached twice is read once.
 fn gather_rules(folder: &Path, seen: &mut HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
-    if !seen.insert(real_path(folder)) {
-        return;
-    }
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
+    if !seen.insert(real_path(folder)) {
+        return;
+    }
     for entry in entries.flatten() {
         let path = entry.path();
         match fs::metadata(&path) {
@@ -360,11 +391,16 @@ fn present<'g>(directory: &Path, group: &'g Group) -> Vec<&'g str> {
         .names
         .iter()
         .map(String::as_str)
-        .filter(|name| fs::metadata(directory.join(name)).is_ok_and(|meta| meta.is_file()));
+        .filter(|name| is_file(&directory.join(name)));
     match group.take {
         Take::Every => found.collect(),
         Take::FirstPresent => found.next().into_iter().collect(),
     }
+}
+
+/// Whether `path` is a file or a symlink to one.
+fn is_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// A version read, with the sizes a budget is decided on.
