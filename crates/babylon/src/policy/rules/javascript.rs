@@ -465,6 +465,7 @@ static YARN: Program = Program {
         "debug",
         "dedupe",
         "dlx",
+        "env",
         "exec",
         "explain",
         "generate-lock-entry",
@@ -537,6 +538,8 @@ const NPM_CI: &[&str] = &[
 const NPM_REMOVE: &[&str] = &["uninstall", "remove", "rm", "r", "un", "unlink"];
 const NPM_UPDATE: &[&str] = &["update", "up", "upgrade", "u", "udpate"];
 const NPM_RUN: &[&str] = &["run", "run-script", "rum", "urn"];
+/// With no initializer named they write a `package.json`, and pass.
+const NPM_CREATE: &[&str] = &["init", "create", "innit"];
 const PNPM_REMOVE: &[&str] = &["remove", "rm", "uninstall", "un", "uni"];
 const PNPM_CI: &[&str] = &["ci", "clean-install", "ic", "install-clean"];
 
@@ -546,6 +549,8 @@ const NPM_INSTALL_FLAGS: Flags = &[
     ("--ignore-scripts", "--ignore-scripts"),
     ("--no-audit", ""),
     ("--no-fund", ""),
+    ("--omit=dev", "--prod"),
+    ("--production", "--prod"),
 ];
 const NPM_SILENT: Flags = &[
     ("--if-present", "--if-present"),
@@ -558,6 +563,7 @@ const NPX_FLAGS: Flags = &[
     ("-p", "--package"),
     ("--package", "--package"),
 ];
+const NO_PROMPT: Flags = &[("-y", ""), ("--yes", "")];
 const NO_FLAGS_FOR_YARN: Flags = &[("--no-audit", ""), ("--no-fund", "")];
 const PACKAGE: Flags = &[
     ("-p", "--package"),
@@ -573,8 +579,16 @@ const CI_FLAGS: Flags = &[
 ];
 const YARN_SILENT: Flags = &[("--silent", "--silent"), ("-s", "--silent")];
 
+/// Runs a tool the project has installed and fetches none. Without the `--`
+/// npx takes the name for the value of `--no`, and reads the flags of the
+/// tool as its own.
+const NPX_INSTALLED: Equivalent = to("npx --no --", &[]);
+
 /// The script of a project, or a tool it has installed.
-const NPM_SCRIPT: &[Equivalent] = &[with_dashes("npm run", YARN_SILENT), to("npx", &[])];
+const NPM_SCRIPT: &[Equivalent] = &[with_dashes("npm run", YARN_SILENT), NPX_INSTALLED];
+/// The scripts of [`SCRIPTS`], with no flag carried over: one after the name
+/// goes to the script.
+const PNPM_ITSELF: &[Equivalent] = &[to("pnpm", &[])];
 const PNPM_SCRIPT: &[Equivalent] = &[to("pnpm run", YARN_SILENT), to("pnpm exec", &[])];
 
 const fn frozen(names: &'static [&'static str]) -> Command {
@@ -640,8 +654,9 @@ pub static RIVALS: &[Rival] = &[
                 Some(to("pnpm update", &[("-S", ""), ("--save", "")])),
             ),
             runs(NPM_RUN, Script::Next, &[to("pnpm run", NPM_SILENT)]),
-            runs(SCRIPTS, Script::Itself, &[to("pnpm", NPM_SILENT)]),
-            runs(&["t", "tst"], Script::Fixed, &[to("pnpm test", NPM_SILENT)]),
+            runs(SCRIPTS, Script::Itself, PNPM_ITSELF),
+            runs(&["t", "tst"], Script::Fixed, &[to("pnpm test", &[])]),
+            runs(NPM_CREATE, Script::Next, &[to("pnpm create", NO_PROMPT)]),
             runs(
                 &["exec", "x"],
                 Script::Next,
@@ -708,7 +723,7 @@ pub static RIVALS: &[Rival] = &[
                 Some(to("pnpm update", &[])),
             ),
             runs(&["run"], Script::Next, PNPM_SCRIPT),
-            runs(SCRIPTS, Script::Itself, &[to("pnpm", YARN_SILENT)]),
+            runs(SCRIPTS, Script::Itself, PNPM_ITSELF),
             runs(&["exec"], Script::Next, &[to("pnpm exec", &[])]),
             runs(&["dlx"], Script::Next, &[to("pnpm dlx", PACKAGE)]),
         ],
@@ -758,8 +773,16 @@ pub static RIVALS: &[Rival] = &[
                 Script::Fixed,
                 &[with_dashes("npm test", NPM_SILENT)],
             ),
-            runs(&["exec"], Script::Next, &[to("npx", &[])]),
+            runs(&["exec"], Script::Next, &[NPX_INSTALLED]),
             runs(&["dlx"], Script::Next, &[to("npx", PACKAGE)]),
+            runs(
+                &["create"],
+                Script::Next,
+                &[with_dashes(
+                    "npm create",
+                    &[("-y", "-y"), ("--yes", "--yes")],
+                )],
+            ),
         ],
         script: Some(Action::Runs {
             script: Script::Itself,
@@ -819,7 +842,7 @@ pub static RIVALS: &[Rival] = &[
             ),
             runs(&["run"], Script::Next, NPM_SCRIPT),
             runs(SCRIPTS, Script::Itself, &[with_dashes("npm", YARN_SILENT)]),
-            runs(&["exec"], Script::Next, &[to("npx", &[])]),
+            runs(&["exec"], Script::Next, &[NPX_INSTALLED]),
             runs(&["dlx"], Script::Next, &[to("npx", PACKAGE)]),
         ],
         script: Some(Action::Runs {

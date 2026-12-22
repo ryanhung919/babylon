@@ -96,7 +96,10 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("npm pack", None),
                 ("npm cache clean --force", None),
                 ("npm config set a b", None),
+                ("npm init", None),
                 ("npm init -y", None),
+                ("npm init --scope @me -w api", None),
+                ("npm create", None),
                 ("npm install -L global x", None),
                 ("npm install -v", None),
                 ("npm install --version", None),
@@ -106,12 +109,59 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("yarn global add x", None),
                 ("yarn --cwd ../x add y", None),
                 ("yarn why x", None),
+                ("yarn env", None),
                 ("yarn self-update", None),
                 ("yarn workspaces foreach add x", None),
                 ("yarn $COMMAND", None),
                 ("yarn 'a\nb'", None),
                 ("corepack enable", None),
                 ("npm run $'a' 'b", None),
+            ],
+        );
+    });
+}
+
+#[test]
+fn an_npm_script_install_or_initializer_carries_only_the_flags_pnpm_reads_alike() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                // pnpm hands what follows the name to the script.
+                ("npm test --silent", Some("pnpm test")),
+                ("npm test --if-present", Some("pnpm test")),
+                ("npm start -s -- a", Some("pnpm start")),
+                ("npm stop --silent", Some("pnpm stop")),
+                ("npm restart --silent", Some("pnpm restart")),
+                ("npm t --silent", Some("pnpm test")),
+                ("npm tst -s", Some("pnpm test")),
+                ("npm run test --silent", Some("pnpm run --silent test")),
+                ("npm test -- --silent", Some("pnpm test --silent")),
+                ("yarn test --silent", Some("pnpm test --silent")),
+                (
+                    "npm ci --omit=dev",
+                    Some("pnpm install --frozen-lockfile --prod"),
+                ),
+                (
+                    "npm ci --production --ignore-scripts",
+                    Some("pnpm install --frozen-lockfile --prod --ignore-scripts"),
+                ),
+                ("npm install --omit=dev", Some("pnpm install --prod")),
+                ("npm i --production", Some("pnpm install --prod")),
+                ("npm install --omit=dev axios", Some("pnpm add")),
+                (
+                    "npm create vite@latest app",
+                    Some("pnpm create vite@latest app"),
+                ),
+                ("npm init vite app", Some("pnpm create vite app")),
+                (
+                    "npm create -y vite@latest app -- --framework vue",
+                    Some("pnpm create vite@latest app --framework vue"),
+                ),
+                ("npm innit @scope", Some("pnpm create @scope")),
+                ("npm create vite app --framework vue", Some("pnpm create")),
             ],
         );
     });
@@ -140,11 +190,16 @@ fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
                 ("pnpm t", Some("npm test")),
                 (
                     "pnpm build --watch",
-                    Some("npm run build -- --watch` or `npx build --watch"),
+                    Some("npm run build -- --watch` or `npx --no -- build --watch"),
                 ),
-                ("pnpm exec tsc --noEmit", Some("npx tsc --noEmit")),
+                ("pnpm exec tsc --noEmit", Some("npx --no -- tsc --noEmit")),
                 ("pnpm dlx cowsay hi", Some("npx cowsay hi")),
                 ("pnpx cowsay hi", Some("npx cowsay hi")),
+                ("pnpm create vite", Some("npm create vite")),
+                (
+                    "pnpm create -y vite@latest app --framework vue",
+                    Some("npm create -y vite@latest -- app --framework vue"),
+                ),
                 ("yarn", Some("npm install")),
                 ("yarn install --frozen-lockfile", Some("npm ci")),
                 ("yarn --immutable", Some("npm ci")),
@@ -154,13 +209,16 @@ fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
                 ),
                 ("yarn remove axios", Some("npm uninstall axios")),
                 ("yarn upgrade", Some("npm update")),
-                ("yarn run build", Some("npm run build` or `npx build")),
+                (
+                    "yarn run build",
+                    Some("npm run build` or `npx --no -- build"),
+                ),
                 (
                     "yarn tsc -p .",
-                    Some("npm run tsc -- -p .` or `npx tsc -p ."),
+                    Some("npm run tsc -- -p .` or `npx --no -- tsc -p ."),
                 ),
                 ("yarn start", Some("npm start")),
-                ("yarn exec tsc", Some("npx tsc")),
+                ("yarn exec tsc", Some("npx --no -- tsc")),
                 ("yarn dlx cowsay", Some("npx cowsay")),
                 ("npm install axios", None),
                 ("npm ci", None),
@@ -169,7 +227,9 @@ fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
                 ("pnpm -C ../x add y", None),
                 ("pnpm --version", None),
                 ("pnpm store prune", None),
-                ("pnpm create vite", None),
+                ("pnpm create", None),
+                ("pnpm init", None),
+                ("yarn env", None),
                 ("pnpm dlx npm@10 ci", None),
                 ("pnpm run", None),
                 ("yarn add", None),
