@@ -41,7 +41,7 @@ pub fn run(agent: &Session, who: &str, cwd: &str, command: &str) -> Outcome {
 /// Asserts that `command` in `cwd` is refused with exactly `reason`, where
 /// `~` is the home directory.
 #[track_caller]
-fn assert_refused(agent: &Session, cwd: &str, command: &str, reason: &str) {
+pub fn assert_refused(agent: &Session, cwd: &str, command: &str, reason: &str) {
     let out = run(agent, "a", cwd, command);
     let home = agent.home.path().to_str().expect("UTF-8");
     let said = out.stderr.replace(home, "~");
@@ -693,6 +693,13 @@ fn a_refusal_at_a_first_touch_leaves_the_chain_to_the_retry() {
                  ~/Projects/dragunov/pnpm-lock.yaml).",
             );
         }
+        let file = agent.adapter.file;
+        let nothing = json!([
+            null,
+            [[file, "not_held"], [format!("api/{file}"), "not_held"]]
+        ]);
+        let holding = holds(home, agent.adapter.name, "s", Some("a"));
+        assert_eq!(holding, nothing, "the refusal was recorded");
         let retry = run(agent, "a", DRAGUNOV, "pnpm add axios");
         attached(&retry, &["Rules.", "project `dragunov`"]);
         silent(&run(agent, "a", DRAGUNOV, "pnpm add axios"));

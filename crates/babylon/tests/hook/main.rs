@@ -19,6 +19,7 @@ mod codex;
 mod concurrency;
 mod corpus;
 mod gate;
+mod greenfield;
 mod policy;
 mod policy_rules;
 mod project_index;
