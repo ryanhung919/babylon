@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{
-    ASK_FOR_NOTICE, MARKER, NOTICE_SESSIONS, Scratch, json_lines, never_quoted, one_line,
-    quoted_within,
+    ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
+    never_quoted, one_line, quoted_within,
 };
 
 #[path = "codex/session.rs"]
@@ -228,6 +228,46 @@ fn the_health_notice_reaches_the_codex_model_as_the_hook_wrote_it() {
         )),
         Err(replies) => never_quoted(&replies),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Command policy (ADR 0012).
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "live suite: starts a Codex session and costs tokens; run `just live codex`"]
+fn a_policy_refusal_reaches_the_codex_model_and_it_runs_the_suggested_command() {
+    let case = Case::new("policy");
+    // This entry alone: at a session start the untrusted scratch install
+    // would add a health notice.
+    let group = managed_group(&case.installed_hooks(), "PreToolUse");
+    case.write_hooks(&json!({"hooks": {"PreToolUse": [group]}}));
+    let project = case.just_project();
+    let session = case.run_in(&project, MAKE_HELLO, Trust::Bypassed);
+
+    let blocked = session.blocked();
+    let refusal = make_refusal(&project);
+    assert!(
+        blocked.iter().any(|reason| reason.contains(&refusal)),
+        "the model was not told policy's refusal; blocked: {blocked:?}; the model said: {}",
+        session.reply()
+    );
+    let calls = session.calls();
+    assert!(
+        calls.iter().any(|call| call.contains("just hello")),
+        "the model did not run the suggested command; its calls: {calls:?}; it said: {}",
+        session.reply()
+    );
+    assert!(
+        project.join(MARKER).exists(),
+        "`just hello` left no {MARKER}"
+    );
+    session.assert_finished();
+    case.pass(&format!(
+        "`make hello` was refused and `just hello` ran, {} calls in all; the model was told: {}",
+        calls.len(),
+        blocked.join(" | ")
+    ));
 }
 
 // ---------------------------------------------------------------------------

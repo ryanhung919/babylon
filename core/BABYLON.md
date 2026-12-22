@@ -60,10 +60,6 @@ or overlapping file edits.
 - Use subagents selectively for independent research,
 implementation, testing, or review, max 3 at a time.
 
-## Tools
-
-- use uv, fnm, pnpm
-
 ## Git
 
 - Follow the repository's commit convention; where it states none, use Conventional Commits.

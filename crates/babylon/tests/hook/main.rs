@@ -21,6 +21,7 @@ mod concurrency;
 mod corpus;
 mod gate;
 mod git_conduct;
+mod greenfield;
 mod policy;
 mod policy_rules;
 mod project_index;
