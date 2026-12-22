@@ -18,7 +18,7 @@
 
 ## Exit status 2 on an event that guards nothing
 
-On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event (no entry is registered on `SubagentStop` or `PreCompact` yet):
+On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event (no entry is registered on `SubagentStop` or `PreCompact`):
 
 | Event | Claude Code (its hooks reference) | Codex 0.179.0 (**source**) |
 | --- | --- | --- |
@@ -41,6 +41,19 @@ A hook is told nothing of how its provider was launched, so Babylon computes eac
 - Codex: a value given at launch with `-c`; a profile chosen at launch with `--profile` (a `profile` key in the system or user `config.toml` is read); the macOS managed preferences and the enterprise bundle.
 
 A hook is not told either what the provider did with its answer. When several `PreToolUse` hooks block one call, Codex 0.179.0 gives the model the reason of the first in configured order only (`codex-rs/hooks/src/events/pre_tool_use.rs`, `run`; **source**, not observed). Babylon's group is the last of its event in `~/.codex/hooks.json`, so when another of the owner's hooks there blocks the same call, the model sees that hook's reason and not the chain Babylon's refusal held. Babylon then counts the chain as delivered at the agent's next tool call or stop after the response boundary, although the model did not see it. It is delivered again in the agent's next context epoch, or when a file of it changes.
+
+Nor is it told that its answer was thrown away because the owner interrupted. Babylon records what it emitted once its answer is written, and an answer the provider then discards never reaches the model. So each emission keeps a receipt, which the boundary that answers its call names too:
+
+- Claude Code: the call's `tool_use_id`. `PostToolBatch` lists every call of its batch in `tool_calls` (its hooks reference; that refused calls are in the list, beside allowed ones or alone, was seen live on 2.1.355). An interrupted batch makes no such event, as it sends no next request.
+- Codex: the `turn_id`, which a call shares with the model requests of its turn, and which the next prompt changes (`codex-rs/core/src/hook_runtime.rs:249`, `codex-rs/core/src/hook_runtime/sampling.rs:91`; **source**).
+
+A boundary that names receipts and not this one ends the emission, and the chain is given again. Five limits remain:
+
+- An interrupt can also discard nothing: the call was answered, and a sibling was still running. The model then gets the chain twice. On Claude Code the first change after any interrupt is refused with the reminder, and the chain comes with the one after it, because no boundary came in between.
+- A version is given up as lost once in an epoch. After that any boundary confirms it: otherwise a provider that stopped naming its calls would have every change refused for ever. So a second interrupt at the same instant, on the same version in the same epoch, is missed.
+- A payload that does not say its receipts (no `tool_use_id` or `turn_id`; a `tool_calls` that is missing, empty or not readable) names none, and any later boundary confirms, as if there were no receipts.
+- A boundary hook that fails or times out leaves the chain unconfirmed. On Claude Code that can cost two more refusals: one with the reminder, and one with the chain again, because the next boundary names other calls.
+- A hook killed after it recorded its answer and before it exits has recorded an answer the provider may not have taken, and the next boundary can confirm it.
 
 ## Observed on Codex 0.179.0
 

@@ -31,8 +31,8 @@ pub fn native_held(
             .filter(|version| version.native == NativeLoad::Whole && !version.path_scoped)
             .map(|version| VersionId::new(repository, &version))
             .collect(),
-        // What is held after a compaction is credited with the rest of
-        // compaction (#32). Until then it is delivered again.
+        // What the provider reloads after a compaction is not credited: it is
+        // delivered once more (ADR 0003).
         Some(Held::RootSet | Held::EpochStart | Held::Nothing) | None => Vec::new(),
     }
 }

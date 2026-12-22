@@ -46,6 +46,13 @@
 //!   recorded after it was written to the provider. A response boundary
 //!   marks it, and the agent's next tool call or finished response, which
 //!   only a later response can bring, makes it delivered.
+//! - **A boundary covers the emissions it names.** A model that was
+//!   interrupted never sees the answer of the call it was making, so where
+//!   the provider says which calls a boundary answers, an emission of
+//!   another call is lost: nothing is held, and it is emitted again. A
+//!   version is lost once in an epoch at most. Its next emission is covered
+//!   by any boundary, or a provider that never named a call would have it
+//!   refused for ever.
 //! - **A hook that changes nothing writes nothing.** The modification time
 //!   of a session's folder says when the session was last seen, so a hook of
 //!   any of its agents that finds it a day old brings it up to date.
@@ -77,7 +84,7 @@ const FOLDER: &str = ".local/state/babylon/agents";
 /// an older or newer build would read differently, and when a build credits
 /// by other rules: during an install, a hook of the older build can write a
 /// state under the newer one's identity (`checkout::running_release`).
-const SCHEMA: u32 = 2;
+const SCHEMA: u32 = 3;
 
 /// The largest state file read. A version takes about 200 bytes, so this
 /// holds thousands.
@@ -160,6 +167,8 @@ pub struct State {
     native_held: Vec<VersionId>,
     delivered: Vec<VersionId>,
     emitted: Vec<Emission>,
+    /// The versions whose emission was lost once.
+    lost: Vec<VersionId>,
 }
 
 /// A version produced for the agent and not delivered yet (ADR 0002).
@@ -169,6 +178,9 @@ struct Emission {
     /// Whether a response boundary came after it: the model's next request
     /// has it, so the next event of a response to that request proves it.
     boundary_passed: bool,
+    /// The receipt of the call it was emitted on. `None` when that is not
+    /// known, or when the version was lost before: any boundary covers it.
+    receipt: Option<String>,
 }
 
 impl State {
@@ -190,6 +202,7 @@ impl State {
             native_held,
             delivered: Vec::new(),
             emitted: Vec::new(),
+            lost: Vec::new(),
         }
     }
 
@@ -224,20 +237,37 @@ impl State {
         !proven.is_empty()
     }
 
-    /// Adds `version` as emitted, with no boundary after it yet.
-    pub fn emit(&mut self, version: VersionId) {
+    /// Adds `version` as emitted on the call with `receipt`, with no
+    /// boundary after it yet.
+    pub fn emit(&mut self, version: VersionId, receipt: Option<&str>) {
+        let receipt = receipt.filter(|_| !self.lost.contains(&version));
         self.emitted.push(Emission {
             version,
             boundary_passed: false,
+            receipt: receipt.map(str::to_string),
         });
     }
 
-    /// Takes in a response boundary. Returns whether an emission waited.
-    fn pass_boundary(&mut self) -> bool {
+    /// Takes in a response boundary that answers the calls with `receipts`,
+    /// none when it does not say which. Returns whether an emission waited.
+    fn pass_boundary(&mut self, receipts: &[String]) -> bool {
         let mut waited = false;
-        for one in &mut self.emitted {
-            waited |= !std::mem::replace(&mut one.boundary_passed, true);
-        }
+        let lost = &mut self.lost;
+        self.emitted.retain_mut(|one| {
+            if one.boundary_passed {
+                return true;
+            }
+            waited = true;
+            one.boundary_passed = receipts.is_empty()
+                || one
+                    .receipt
+                    .as_ref()
+                    .is_none_or(|own| receipts.contains(own));
+            if !one.boundary_passed {
+                lost.push(one.version.clone());
+            }
+            one.boundary_passed
+        });
         waited
     }
 }
@@ -377,9 +407,10 @@ impl Store {
         })
     }
 
-    /// Records a response boundary of `agent`.
-    pub fn boundary(&self, agent: &Agent) -> Result<(), String> {
-        self.advance(agent, State::pass_boundary)
+    /// Records a response boundary of `agent` that answers the calls with
+    /// `receipts`, none when it does not say which.
+    pub fn boundary(&self, agent: &Agent, receipts: &[String]) -> Result<(), String> {
+        self.advance(agent, |state| state.pass_boundary(receipts))
     }
 
     /// Records that `agent` finished a response, which confirms what a
@@ -393,7 +424,7 @@ impl Store {
     /// takes no lock and writes nothing. The state keeps the installation
     /// it names, so this needs none, and works while Babylon's own
     /// installation cannot be read.
-    fn advance(&self, agent: &Agent, change: fn(&mut State) -> bool) -> Result<(), String> {
+    fn advance(&self, agent: &Agent, change: impl Fn(&mut State) -> bool) -> Result<(), String> {
         let changed = || {
             let mut state = self.intact(agent)?;
             (self.mark(agent) == Some(state.epoch) && change(&mut state)).then_some(state)

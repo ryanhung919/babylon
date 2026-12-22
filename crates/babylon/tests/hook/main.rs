@@ -15,6 +15,7 @@ mod support;
 
 mod agent_state;
 mod codex;
+mod concurrency;
 mod gate;
 mod project_index;
 mod targets;

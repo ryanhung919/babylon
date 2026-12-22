@@ -250,7 +250,7 @@ fn gated(
         let problem = "it cannot tell which agent makes the call";
         return fail(provider, Some(reading.kind), problem).into();
     };
-    let (decision, record) = agent_state.gate(provider, tool, touches, installation);
+    let (decision, record) = agent_state.gate(provider, (event, tool), touches, installation);
     match provider.answer(&decision, event.kind.class(), reading) {
         Ok(ending) => Ended { ending, record },
         // Nothing of the decision is said, so nothing is recorded.
@@ -332,10 +332,10 @@ impl AgentState {
     }
 
     /// Records `event`, a response boundary or a finished response. Best
-    /// effort: lost, it costs one more round.
+    /// effort: a lost one costs up to two more refusals.
     fn advance(&self, event: &Event) {
         let _ = match event.kind {
-            EventKind::ResponseBoundary => self.store.boundary(&self.agent),
+            EventKind::ResponseBoundary => self.store.boundary(&self.agent, &event.receipts),
             _ => self.store.finished(&self.agent),
         };
         self.store.seen(&self.agent);
@@ -377,14 +377,14 @@ impl AgentState {
         Ok(())
     }
 
-    /// Decides a call of `tool` that touches `touches`, which is in scope,
+    /// Decides `event`, a call of `tool` that touches `touches`, which is in scope,
     /// where the provider is governed. A call that no instructions apply to
     /// only brings the agent's state up to date, and the next one tries
     /// again if that fails.
     fn gate(
         &self,
         provider: Provider,
-        tool: &Tool,
+        (event, tool): (&Event, &Tool),
         touches: Touches,
         installation: &Installation,
     ) -> (Decision, Option<Record>) {
@@ -407,6 +407,7 @@ impl AgentState {
                 store: &self.store,
                 installation,
                 agent: &self.agent,
+                receipt: event.receipts.first().map(String::as_str),
             }),
             None => Err(format!(
                 "the install record {} {}",
@@ -750,6 +751,7 @@ mod tests {
         let resolver = Resolver::load(roots, SnapshotUse::LiveOnly).expect("registry");
         let event = Event {
             agent: None,
+            receipts: Vec::new(),
             cwd: temp.join(cwd),
             kind: EventKind::ToolUse {
                 tool: Tool::Shell {

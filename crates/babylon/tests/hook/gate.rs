@@ -23,7 +23,7 @@ pub struct Adapter {
     pub imports: bool,
 }
 
-const ADAPTERS: [Adapter; 2] = [
+pub const ADAPTERS: [Adapter; 2] = [
     Adapter {
         name: "claude",
         file: "CLAUDE.md",
@@ -40,8 +40,8 @@ const ADAPTERS: [Adapter; 2] = [
     },
 ];
 
-const DRAGUNOV: &str = "Projects/dragunov";
-const AGENTS: &str = ".local/state/babylon/agents";
+pub const DRAGUNOV: &str = "Projects/dragunov";
+pub const AGENTS: &str = ".local/state/babylon/agents";
 
 /// One agent of session `s`, working from a folder outside every project.
 pub struct Session<'a> {
@@ -59,7 +59,7 @@ impl Session<'_> {
         sent(self.home, self.adapter.name, event, "s", &cwd, more)
     }
 
-    fn write_call(&self, files: &[&str]) -> Value {
+    pub fn write_call(&self, files: &[&str]) -> Value {
         let paths: Vec<_> = files.iter().map(|file| self.home.join(file)).collect();
         if self.adapter.name == "claude" {
             let input = json!({"file_path": paths[0], "content": ""});
@@ -106,12 +106,12 @@ pub fn refused(out: &Outcome, says: &[&str]) {
     }
 }
 
-const CHAIN: [&str; 3] = [
+pub const CHAIN: [&str; 3] = [
     "Rules.",
     "project `dragunov`",
     "retry it in your next response",
 ];
-const UNPROVEN: &str = "has no proof yet that you have read them";
+pub const UNPROVEN: &str = "has no proof yet that you have read them";
 
 pub fn each(scenario: impl Fn(&Home, &Session)) {
     for adapter in &ADAPTERS {
@@ -298,7 +298,7 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
         drop(read_only);
         home.write(&format!("Projects/babylon/{REGISTRY}"), "[[");
         both();
-        home.write(&format!("{folder}/main.json"), "{\"schema\":2,");
+        home.write(&format!("{folder}/main.json"), "{\"schema\":3,");
         both();
         std::fs::remove_dir_all(home.join(AGENTS)).expect("remove the state");
         home.write(AGENTS, "");

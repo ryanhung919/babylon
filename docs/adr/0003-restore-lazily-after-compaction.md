@@ -19,3 +19,11 @@ When an agent compacts, Babylon ends that agent's context epoch and re-delivers 
 - On every later access the resolver revalidates instruction hashes, worktree identity and applicable scope. Concurrent first touches by one agent must produce one delivery: the first claims the chain, siblings follow ADR 0002.
 - The chain excludes files the provider natively restores in the current epoch (for example the project-root `CLAUDE.md` on Claude); which files those are is set in the per-agent discovery table, not by agent-specific branching in the resolver.
 - Remaining limitation: gating enforces delivery only for supported tool operations. It cannot make prose-only reasoning instruction-aware, because no tool call occurs, and it cannot guarantee the model complies. The epoch notice and acquisition reduce the gap; they do not close it.
+
+## As built
+
+A compaction of the main agent ends its epoch at the session start that follows it, and each chain returns at its next first touch. The rest is not built (#32, closed as not needed):
+
+- There is no epoch notice. An agent learns what it lost at its next touch, not before.
+- What the provider reloads itself after a compaction is not credited, so it is delivered once more.
+- A subagent that compacts gets no session start, so its epoch does not end: it keeps credit for chains its compaction may have dropped.

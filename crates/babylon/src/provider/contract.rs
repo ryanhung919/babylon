@@ -184,6 +184,7 @@ fn check(provider: Provider, step: Step, expect: Expect) {
                 ),
                 cwd: PathBuf::from(CWD),
                 kind,
+                receipts: event.receipts.clone(),
             };
             assert_eq!(event, expected, "{case}");
             answers(provider, &event, reading, &case);
@@ -354,8 +355,8 @@ fn a_tool_call_of_each_class() {
 }
 
 /// The request that sends the model everything emitted so far is a
-/// response boundary. The same request sent again is the same boundary,
-/// read exactly as the first, so it tells the core nothing new. A request
+/// response boundary. The same request sent again is a boundary in its own
+/// right (ADR 0002), read exactly as the first. A request
 /// to compact the conversation is no boundary, and is read as nothing.
 #[test]
 fn a_response_boundary() {
@@ -372,6 +373,19 @@ fn a_response_boundary() {
             Expect::IfSent(Who::Main, EventKind::ResponseBoundary),
         );
         check(provider, Step::CompactionRequest, Expect::Nothing);
+        // It names the receipt a call of the response it answers has.
+        let receipts = |step| {
+            let payload = (provider.contract().payload)(step)?
+                .replace("{CWD}", CWD)
+                .replace("{HOME}", HOME);
+            match provider.parse(payload.as_bytes()) {
+                Parsed::Event { event, .. } => Some(event.receipts),
+                _ => None,
+            }
+        };
+        let call = receipts(Step::Tool(Call::Write("/work/project/a"))).expect("a tool call");
+        assert_eq!(call.len(), 1, "{provider:?}: a call's own receipt");
+        assert_eq!(receipts(Step::ResponseBoundary), Some(call), "{provider:?}");
     }
 }
 
