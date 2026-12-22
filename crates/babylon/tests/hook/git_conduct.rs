@@ -381,8 +381,11 @@ fn a_git_init_of_the_project_itself_changes_nothing() {
         }
         let writes: &[&str] = &["git config user.name Jo"];
         home.folder("Projects/idea");
+        home.worktree(&home.join(WEB), "Elsewhere/tree");
         for (cwd, init, removed) in [
             ("Projects/web/src", "cd .. && git init", writes),
+            // The top of a project that is not under the projects root.
+            ("Elsewhere/tree", "git init .", writes),
             (OUTSIDE, "cd ~/Projects/idea && git init -q", writes),
             (
                 OUTSIDE,
