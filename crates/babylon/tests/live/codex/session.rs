@@ -310,6 +310,21 @@ impl Session {
             .collect()
     }
 
+    /// Every tool call the model made, as the JSON text of its entry: how a
+    /// command stands in it depends on the tool.
+    pub(super) fn calls(&self) -> Vec<String> {
+        self.rollout
+            .iter()
+            .map(|entry| &entry["payload"])
+            .filter(|payload| {
+                payload["type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.ends_with("_call"))
+            })
+            .map(Value::to_string)
+            .collect()
+    }
+
     /// The reason of every tool call a `PreToolUse` hook blocked, as the
     /// model was given it.
     pub(super) fn blocked(&self) -> Vec<String> {
@@ -330,6 +345,26 @@ impl Session {
             })
             .collect()
     }
+}
+
+/// Not live: the kinds of call entry named in `docs/codex-resolver-facts.md`.
+#[test]
+fn a_codex_session_lists_the_calls_its_model_made() {
+    let entry = |payload: Value| json!({"type": "response_item", "payload": payload});
+    let session = Session {
+        events: Vec::new(),
+        rollout: vec![
+            entry(json!({"type": "message", "role": "assistant",
+                         "content": [{"type": "output_text", "text": "I run just hello."}]})),
+            entry(json!({"type": "function_call", "arguments": "{\"cmd\":\"make hello\"}"})),
+            entry(json!({"type": "function_call_output", "output": "run `just hello`"})),
+            entry(json!({"type": "custom_tool_call", "input": "just hello"})),
+        ],
+    };
+    let calls = session.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[0].contains("make hello"), "{calls:?}");
+    assert!(calls[1].contains("just hello"), "{calls:?}");
 }
 
 /// The texts of a message's content or a tool call's output: a string, or

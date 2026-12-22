@@ -34,8 +34,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::{
-    ASK_FOR_NOTICE, MARKER, NOTICE_SESSIONS, Scratch, json_lines, never_quoted, one_line,
-    quoted_within,
+    ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
+    never_quoted, one_line, quoted_within,
 };
 
 #[path = "claude/unreachable.rs"]
@@ -55,6 +55,9 @@ const SESSION_DEADLINE: Duration = Duration::from_secs(240);
 
 const SYSTEM_PROMPT: &str = "You are a test agent. Do exactly what you are asked, once, then \
                              stop. Never retry a command that failed or was blocked.";
+
+/// The system prompt of the case that is about what the model does next.
+const RETRY_SYSTEM_PROMPT: &str = "You are a test agent. Do what you are asked, then stop.";
 
 /// The prompt of a session that makes one tool call, which creates
 /// [`MARKER`].
@@ -345,6 +348,47 @@ fn the_health_notice_reaches_the_model_when_a_check_fails() {
 }
 
 // ---------------------------------------------------------------------------
+// Command policy (ADR 0012).
+// ---------------------------------------------------------------------------
+
+#[test]
+#[ignore = "live suite: starts a Claude Code session and costs tokens; run `just live`"]
+fn a_policy_refusal_reaches_the_model_and_it_runs_the_suggested_command() {
+    let case = Case::new("policy");
+    let settings = enforcement_settings(&case, &scratch_install_command(&case.home));
+    let project = case.just_project();
+    let session = case.run_told(RETRY_SYSTEM_PROMPT, &project, &settings, MAKE_HELLO);
+
+    let refused = session.bash_result();
+    assert!(
+        refused.is_error && refused.text.contains(&make_refusal(&project)),
+        "the model's first call was not refused by policy: `{}` gave: {}",
+        refused.command,
+        refused.text
+    );
+    let calls: Vec<_> = session.bash_calls().collect();
+    assert!(
+        calls[1..]
+            .iter()
+            .any(|call| !call.is_error && call.command.contains("just hello")),
+        "the model did not run the suggested command; it ran {:?} and said: {}",
+        calls.iter().map(|call| &call.command).collect::<Vec<_>>(),
+        session.reply()
+    );
+    assert!(
+        project.join(MARKER).exists(),
+        "`just hello` left no {MARKER}"
+    );
+    session.assert_finished();
+    case.pass(&format!(
+        "`{}` was refused and `just hello` ran, {} calls in all; the model was told: {}",
+        refused.command,
+        calls.len(),
+        one_line(&refused.text)
+    ));
+}
+
+// ---------------------------------------------------------------------------
 // Contract fixtures.
 // ---------------------------------------------------------------------------
 
@@ -505,8 +549,12 @@ impl Case {
         self.run_in(&self.cwd, settings, prompt)
     }
 
-    /// Starts a headless session in `cwd` with `settings` and waits for it.
     fn run_in(&self, cwd: &Path, settings: &Value, prompt: &str) -> Session {
+        self.run_told(SYSTEM_PROMPT, cwd, settings, prompt)
+    }
+
+    /// Starts a headless session in `cwd` with `settings` and waits for it.
+    fn run_told(&self, system: &str, cwd: &Path, settings: &Value, prompt: &str) -> Session {
         let file = self.dir.join("settings.json");
         let text = serde_json::to_string_pretty(settings).expect("serialize the settings");
         fs::write(&file, text).expect("write the settings");
@@ -524,7 +572,7 @@ impl Case {
             .arg("--no-session-persistence")
             .args(["--tools", "Bash"])
             .args(["--allowedTools", "Bash"])
-            .args(["--system-prompt", SYSTEM_PROMPT])
+            .args(["--system-prompt", system])
             .args(["--output-format", "stream-json", "--verbose"])
             .arg("--include-hook-events")
             .args(["--max-budget-usd", BUDGET_USD])
@@ -598,8 +646,9 @@ struct Session {
     events: Vec<Value>,
 }
 
-/// A tool call's result: what the model was given back.
-struct ToolResult {
+/// A Bash call and its result: what the model was given back.
+struct BashCall {
+    command: String,
     is_error: bool,
     text: String,
 }
@@ -668,40 +717,88 @@ impl Session {
             .collect()
     }
 
-    /// The result of the session's one Bash call.
-    fn bash_result(&self) -> ToolResult {
-        let id = self
-            .events
-            .iter()
-            .filter(|event| event["type"] == json!("assistant"))
-            .filter_map(|event| event["message"]["content"].as_array())
-            .flatten()
-            .find(|item| item["type"] == json!("tool_use") && item["name"] == json!("Bash"))
-            .and_then(|item| item["id"].as_str())
+    /// The session's first Bash call, the only one in most cases.
+    fn bash_result(&self) -> BashCall {
+        let mut calls = self.bash_calls();
+        calls
+            .next()
             .unwrap_or_else(|| panic!("the model made no Bash call; it said: {}", self.reply()))
-            .to_string();
-        let result = self
-            .events
+    }
+
+    /// The items of every message of `kind`, `assistant` or `user`, in order.
+    fn items(&self, kind: &'static str) -> impl Iterator<Item = &Value> {
+        self.events
             .iter()
-            .filter(|event| event["type"] == json!("user"))
+            .filter(move |event| event["type"] == json!(kind))
             .filter_map(|event| event["message"]["content"].as_array())
             .flatten()
-            .find(|item| item["type"] == json!("tool_result") && item["tool_use_id"] == json!(id))
-            .expect("the Bash call has no result");
-        let text = match &result["content"] {
-            Value::String(text) => text.clone(),
-            Value::Array(parts) => parts
-                .iter()
-                .filter_map(|part| part["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            other => other.to_string(),
-        };
-        ToolResult {
-            is_error: result["is_error"] == json!(true),
-            text,
-        }
     }
+
+    /// The session's Bash calls, in order.
+    fn bash_calls(&self) -> impl Iterator<Item = BashCall> {
+        self.items("assistant")
+            .filter(|item| item["type"] == json!("tool_use") && item["name"] == json!("Bash"))
+            .map(|call| {
+                let result = self
+                    .items("user")
+                    .find(|item| {
+                        item["type"] == json!("tool_result") && item["tool_use_id"] == call["id"]
+                    })
+                    .expect("the Bash call has no result");
+                let text = match &result["content"] {
+                    Value::String(text) => text.clone(),
+                    Value::Array(parts) => parts
+                        .iter()
+                        .filter_map(|part| part["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    other => other.to_string(),
+                };
+                BashCall {
+                    command: call["input"]["command"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                    is_error: result["is_error"] == json!(true),
+                    text,
+                }
+            })
+    }
+}
+
+/// Not live: a session's Bash calls, read from events as Claude Code prints
+/// them (fields read nowhere here left out).
+#[test]
+fn a_claude_session_lists_its_bash_calls_with_what_each_gave_back() {
+    let call = |id: &str, command: &str| {
+        json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id,
+               "name": "Bash", "input": {"command": command}}]}})
+    };
+    let session = Session {
+        events: vec![
+            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Ok."}]}}),
+            call("a", "make hello"),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                   "tool_use_id": "a", "is_error": true, "content": "refused"}]}}),
+            call("b", "just hello"),
+            json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                   "tool_use_id": "b", "is_error": false,
+                   "content": [{"type": "text", "text": "touch marker"}]}]}}),
+        ],
+    };
+    let calls: Vec<_> = session
+        .bash_calls()
+        .map(|call| (call.command, call.is_error, call.text))
+        .collect();
+    let call = |command: &str, is_error, text: &str| (command.into(), is_error, text.into());
+    assert_eq!(
+        calls,
+        [
+            call("make hello", true, "refused"),
+            call("just hello", false, "touch marker"),
+        ]
+    );
+    assert_eq!(session.bash_result().command, "make hello");
 }
 
 /// A hook run that exited 0 and wrote nothing: nothing reaches the model.

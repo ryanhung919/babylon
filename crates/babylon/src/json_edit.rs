@@ -13,6 +13,8 @@
 
 use std::ops::Range;
 
+use crate::resolver::closing;
+
 /// A range of byte positions in the text.
 pub type Span = Range<usize>;
 
@@ -38,19 +40,8 @@ fn skip_whitespace(text: &str, mut at: usize) -> usize {
 
 /// The position just after the string whose opening quote is at `at`.
 fn string_end(text: &str, at: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    if bytes.get(at) != Some(&b'"') {
-        return None;
-    }
-    let mut at = at + 1;
-    loop {
-        match bytes.get(at)? {
-            b'"' => return Some(at + 1),
-            // A backslash escapes the next byte, which may be a quote.
-            b'\\' => at += 2,
-            _ => at += 1,
-        }
-    }
+    let string = text.get(at..)?.strip_prefix('"')?;
+    Some(at + 1 + closing(string, b'"')? + 1)
 }
 
 /// The position just after the value that starts at `at`.

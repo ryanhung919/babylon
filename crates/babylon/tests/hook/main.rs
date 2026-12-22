@@ -15,9 +15,16 @@ mod support;
 
 mod agent;
 mod agent_state;
+mod attribution;
 mod codex;
 mod concurrency;
+mod corpus;
 mod gate;
+mod git_conduct;
+mod greenfield;
+mod policy;
+mod policy_rules;
+mod project_defaults;
 mod project_index;
 mod targets;
 

@@ -56,8 +56,10 @@ pub const RELEASE: &str = "0.1.0-00000000000000ab";
 pub const INSTALLATION: &str = "0.1.0-00000000000000ab.00000000000000a1";
 
 /// User-level Claude Code settings holding exactly Babylon's managed hook
-/// entries, as the spec's hook table asks for them. Written by hand.
+/// entries, as the spec's hook table asks for them, and an `attribution` of
+/// the owner's that adds none. Written by hand.
 pub const MANAGED_HOOKS: &str = r#"{
+  "attribution": { "commit": "", "pr": "" },
   "hooks": {
     "PreToolUse": [
       {
@@ -261,6 +263,30 @@ fn nonce_in(text: &str) -> (String, usize) {
     found[0].clone()
 }
 
+/// The managers `babylon why` says a greenfield directory declares when it
+/// holds no evidence of any: Babylon's defaults, one line each.
+pub fn default_managers(greenfield: &str) -> [String; 3] {
+    ["javascript: pnpm", "python: uv", "task runner: just"].map(|declared| {
+        format!("{declared} (Babylon's default in the greenfield directory {greenfield})")
+    })
+}
+
+/// The lines `babylon why` prints for the greenfield directory `path`, which
+/// holds no evidence of any package manager.
+pub fn greenfield_lines(path: &str) -> String {
+    let [javascript, python, task_runner] = default_managers(path);
+    format!(
+        "greenfield directory: {path}\npackage managers:\n  {javascript}\n  {python}\n  \
+         {task_runner}\n"
+    )
+}
+
+/// The lines `babylon why` prints for the package managers of the project
+/// `id`, which has a `package.json` and no evidence of any.
+pub fn project_default_lines(id: &str) -> String {
+    format!("package managers:\n  javascript: pnpm (Babylon's default in project `{id}`)\n")
+}
+
 /// A temporary home directory, deleted when the test ends.
 pub struct Home {
     root: PathBuf,
@@ -305,6 +331,26 @@ impl Home {
         let path = self.folder(relative);
         self.git(&path, ["init", "--quiet", "--initial-branch=main"]);
         path
+    }
+
+    /// Makes `folder` a git repository that holds `files`, as
+    /// [`Home::furnish`] writes them.
+    pub fn project(&self, folder: &str, files: &[&str]) {
+        self.git_repo(folder);
+        self.furnish(folder, files);
+    }
+
+    /// Writes `files` in `folder`, each empty but for a manifest.
+    pub fn furnish(&self, folder: &str, files: &[&str]) {
+        for file in files {
+            let text = match file.rsplit('/').next() {
+                Some("package.json") => "{}\n",
+                Some("pyproject.toml") => "[project]\nname = \"a\"\n",
+                Some("Cargo.toml") => "[package]\nname = \"a\"\n",
+                _ => "",
+            };
+            self.write(&format!("{folder}/{file}"), text);
+        }
     }
 
     /// Adds a linked worktree of `repo` at `relative`, the way

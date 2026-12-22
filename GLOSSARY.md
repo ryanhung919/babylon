@@ -61,7 +61,7 @@ An acquisition whose chain was emitted earlier in the same model response, so th
 _Avoid_: Queued, partial
 
 **Enforcement hook**:
-A native hook whose failure must stop the operation it guards, because it delivers repository instructions or applies command policy. It fails closed.
+A native hook whose failure must stop the operation it guards, because it delivers repository instructions, or applies command policy or a Git conduct rule. It fails closed.
 _Avoid_: Guard, interceptor
 
 **Lifecycle hook**:
@@ -106,16 +106,24 @@ _Avoid_: Acknowledgement
 
 
 **Command policy**:
-Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. It never rewrites a command.
+Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. Evidence always wins; where there is none for an ecosystem, Babylon's default stands in: pnpm beside a `package.json` and uv beside a `pyproject.toml` in a project or an unversioned folder, and pnpm, uv and `just` in a greenfield directory. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. It never rewrites a command.
 _Avoid_: Linting, standards
+
+**Git conduct rule**:
+One of the owner's rules about Git identity and attribution. A command that breaks one is refused, with what to remove named, everywhere command policy applies, whatever the repository declares. Commit-message style is not one: the convention is the repository's.
+_Avoid_: Git policy
 
 **Projects root**:
 The one configured directory under which new projects are created.
 _Avoid_: Workspace, home
 
 **Greenfield directory**:
-A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling.
+A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. All of Babylon's defaults apply there, `just` included, which a project that is not greenfield does not get. Evidence in it still wins: a default fills only an ecosystem with no evidence at all and no sign of other tooling (a `setup.py`, say), and none applies in another repository nested below it.
 _Avoid_: Empty project, new repo
+
+**Unversioned folder**:
+A direct child of the projects root that has a manifest at its root and is in no git repository yet, and is neither listed nor ignored in the registry: what a new folder is between its first manifest and `git init`. It is neither a project nor a greenfield directory, but command policy and the Git conduct rules apply there as in a project.
+_Avoid_: Draft project
 
 **Manifest**:
 A file by which a repository declares a package and what it depends on: `Cargo.toml`, `package.json` or `pyproject.toml`. A lockfile is not one. It is the repository's own file, never one of Babylon's: the registry and the project index are not manifests.

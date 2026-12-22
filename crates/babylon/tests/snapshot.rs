@@ -481,10 +481,11 @@ fn with_an_invalid_registry_why_answers_from_the_snapshot_with_a_warning() {
         out.stdout,
         format!(
             "path: {}\nproject: nodal\nworktree: {}\nworktree kind: main checkout\n\
-             repository: {}/.git\ngreenfield directory: none\nclaude chain: none\n",
+             repository: {}/.git\ngreenfield directory: none\n{}claude chain: none\n",
             nodal.display(),
             home.join("SMU/x-men").display(),
-            home.join("SMU/x-men").display()
+            home.join("SMU/x-men").display(),
+            "package managers: none\n"
         )
     );
     assert_eq!(out.stderr, degraded_warning(&home, &checkout));

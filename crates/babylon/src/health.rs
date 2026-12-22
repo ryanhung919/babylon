@@ -183,6 +183,13 @@ pub const CHECKS: &[Check] = &[
         at_session_start: true,
         run: upkeep_job::upkeep_job,
     },
+    // Last, since nothing of Babylon's is broken when it fails: the notice
+    // gives the first problem.
+    Check {
+        name: "claude-attribution",
+        at_session_start: true,
+        run: |context| Provider::Claude.attribution_problems(context),
+    },
 ];
 
 /// One check's result.
@@ -687,7 +694,8 @@ mod tests {
                 "installed-build",
                 "claude-code-version",
                 "codex-version",
-                "upkeep-job"
+                "upkeep-job",
+                "claude-attribution"
             ]
         );
     }

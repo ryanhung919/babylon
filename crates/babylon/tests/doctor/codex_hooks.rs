@@ -252,7 +252,7 @@ fn an_entry_missing_repeated_or_written_another_way_fails_with_the_fix_and_is_no
     assert_eq!(out.code, Some(1));
     assert!(
         out.stdout
-            .ends_with("unhealthy: 2 of 13 checks failed (codex-hooks, codex-statusline)\n"),
+            .ends_with("unhealthy: 2 of 14 checks failed (codex-hooks, codex-statusline)\n"),
         "{}",
         out.stdout
     );
@@ -751,7 +751,7 @@ fn checked_without_a_crash(home: &Home, what: &str) -> String {
         "{what}: {out:?}"
     );
     assert!(
-        out.stdout.contains(" of 13 checks failed (") || out.stdout.ends_with(ALL_OK),
+        out.stdout.contains(" of 14 checks failed (") || out.stdout.ends_with(ALL_OK),
         "{what}: {out:?}"
     );
     for start in [

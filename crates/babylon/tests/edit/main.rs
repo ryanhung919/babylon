@@ -137,7 +137,8 @@ fn ls_and_why_reflect_an_added_project_at_once() {
         format!(
             "path: {h}/SMU/x-men/src/main.rs\n\
              project: none\n\
-             greenfield directory: none\n"
+             greenfield directory: none\n\
+             package managers: none\n"
         )
     );
     assert_eq!(added.code, Some(0), "{}", added.stderr);
@@ -156,7 +157,9 @@ fn ls_and_why_reflect_an_added_project_at_once() {
              worktree kind: main checkout\n\
              repository: {h}/SMU/x-men/.git\n\
              greenfield directory: none\n\
-             claude chain: none\n"
+             {}\
+             claude chain: none\n",
+            "package managers: none\n"
         )
     );
 }
@@ -174,7 +177,9 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
              worktree kind: main checkout\n\
              repository: {h}/{worktree}/.git\n\
              greenfield directory: none\n\
-             claude chain: none\n"
+             {}\
+             claude chain: none\n",
+            "package managers: none\n"
         )
     };
 
@@ -225,7 +230,8 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
         format!(
             "path: {h}/Work/argus/notes.md\n\
              project: none\n\
-             greenfield directory: none\n"
+             greenfield directory: none\n\
+             package managers: none\n"
         )
     );
     // No longer listed and with no manifest, Base is a greenfield directory
@@ -238,8 +244,9 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
              worktree: {h}/Projects/Base\n\
              worktree kind: main checkout\n\
              repository: {h}/Projects/Base/.git\n\
-             greenfield directory: {h}/Projects/Base\n\
-             claude chain: none\n"
+             {}\
+             claude chain: none\n",
+            support::greenfield_lines(&format!("{h}/Projects/Base"))
         )
     );
 }

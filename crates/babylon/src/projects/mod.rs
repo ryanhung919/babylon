@@ -7,9 +7,11 @@
 //! manifest descriptions, git common directories, the last-known-good
 //! snapshot) stays inside this module; callers see only [`Projects`], for
 //! what the projects are, and [`Resolver`], for which project and worktree a
-//! path belongs to, each with the [`Source`] of the registry it used.
+//! path belongs to and which package managers it declares, each with the
+//! [`Source`] of the registry it used.
 
 mod edit;
+mod evidence;
 mod manifest;
 mod registry;
 mod resolve;
@@ -19,6 +21,7 @@ pub use resolve::{Resolution, Resolver, WorktreeKind, main_checkout_of};
 pub use snapshot::{FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
 
 pub use edit::{add, remove};
+pub use evidence::{Declared, Ecosystem, Evidence, PackageManager};
 pub use registry::PATH as REGISTRY_PATH;
 
 use std::collections::{BTreeMap, HashMap};
@@ -215,10 +218,19 @@ fn location(path: &Path) -> Option<(u64, u64)> {
 /// Opening a named pipe waits until something writes to it, and a device
 /// such as `/dev/zero` never ends; reading either would hang the command.
 fn read_regular_file(path: &Path) -> io::Result<String> {
+    read_regular_file_within(path, u64::MAX)
+}
+
+/// As [`read_regular_file`], also refusing a file larger than `limit` bytes.
+fn read_regular_file_within(path: &Path, limit: u64) -> io::Result<String> {
     // `fs::metadata` follows symlinks, so this checks what the path leads
     // to, not the link itself.
-    if !fs::metadata(path)?.is_file() {
+    let metadata = fs::metadata(path)?;
+    if !metadata.is_file() {
         return Err(io::Error::other("it is not a regular file"));
+    }
+    if metadata.len() > limit {
+        return Err(io::Error::other(format!("it is larger than {limit} bytes")));
     }
     fs::read_to_string(path)
 }

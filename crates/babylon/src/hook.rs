@@ -16,14 +16,16 @@
 //! events, such as a finished response, the provider acts on a block too,
 //! so once the event is known such a hook never blocks (`docs/hooks.md`).
 
+use std::env;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
+use crate::policy;
 use crate::project_index;
 use crate::projects::{Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
@@ -143,8 +145,8 @@ fn run(args: &[OsString]) -> Ended {
         None => (None, None),
     };
 
-    // Scope first: an operation that touches no project or greenfield
-    // directory is none of Babylon's business, and nothing else is tried.
+    // Scope first: an operation that touches no place Babylon governs is
+    // none of its business, and nothing else is tried.
     let installation = match read_installation() {
         Ok(installation) => installation,
         // Every tool call in every directory is blocked now, so a session
@@ -230,8 +232,10 @@ struct Received {
 
 impl Received {
     /// How the hook ends on the event, a call of `tool` at `paths` that is
-    /// in scope. Whatever decides a call does so here, in order. Today that
-    /// is the gate alone; command policy, once built, goes before it.
+    /// in scope. Whatever decides a call does so here, in order: command
+    /// policy, then the gate. Policy needs no agent and records nothing, so
+    /// a command it refuses gets the correction alone, and the retry gets
+    /// what the gate says.
     fn decide_call(
         &self,
         tool: &Tool,
@@ -239,6 +243,26 @@ impl Received {
         installation: &Installation,
         agent_state: Option<&AgentState>,
     ) -> Ended {
+        if let Tool::Shell { command } = tool {
+            let resolver = &installation.resolver;
+            // Where the command runs decides, whatever other paths it names.
+            let is_policed = |folder: &Path| resolver.polices(&resolver.resolve(folder));
+            let declared = |folder: &Path, ecosystem| {
+                let there = resolver.resolve(folder);
+                let is_policed = resolver.polices(&there);
+                is_policed.then(|| resolver.declared(&there, ecosystem))?
+            };
+            let is_top = |folder: &Path| resolver.is_top(&resolver.resolve(folder));
+            let start = policy::Start {
+                cwd: &self.event.cwd,
+                home: &installation.home,
+                has_cdpath: env::var_os("CDPATH").is_some_and(|folders| !folders.is_empty()),
+                is_top: &is_top,
+            };
+            if let Some(reason) = policy::refusal(command, start, is_policed, declared) {
+                return self.answer(&Decision::Refuse(reason)).into();
+            }
+        }
         let Some(agent_state) = agent_state else {
             return self
                 .fail("it cannot tell which agent makes the call")

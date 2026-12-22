@@ -1,5 +1,6 @@
-//! Which project and worktree a path belongs to, and whether it is in a
-//! greenfield directory (ADR 0018).
+//! Which project and worktree a path belongs to, whether it is in a
+//! greenfield directory (ADR 0018), and which package managers it declares
+//! (ADR 0012).
 //!
 //! Hooks ask this for every target of every tool call, so it stays cheap:
 //! it reads the registry once, then answers each path with a handful of
@@ -21,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use babylon_shared::{RealPath, RealPaths, Worktree, on_disk, real_path, worktree_at};
 pub use babylon_shared::{WorktreeKind, main_checkout_of};
 
+use super::evidence::{self, Declared, Ecosystem, Evidence, Found, PackageManager};
 use super::registry::Registry;
 use super::snapshot::{self, Source, Use};
 use super::{Manifests, Project, Projects, Roots, manifest};
@@ -69,6 +71,7 @@ struct Listed {
     /// exist or is not a git repository. Such an entry is no project, as in
     /// `babylon ls`.
     common_dir: Option<PathBuf>,
+    package_manager: Option<PackageManager>,
 }
 
 /// The answer for one path.
@@ -109,6 +112,7 @@ impl Resolver {
                     id: entry.id.clone(),
                     place,
                     common_dir,
+                    package_manager: entry.package_manager,
                 }
             })
             .collect();
@@ -191,7 +195,8 @@ impl Resolver {
     /// The project whose repository `worktree` belongs to, if any.
     fn project_of(&self, worktree: Worktree) -> Option<Membership> {
         let id = self
-            .listed_id(&worktree)
+            .listed_as(&worktree.common_dir)
+            .map(|listed| listed.id.clone())
             .or_else(|| self.discovered_id(&worktree))?;
         Some(Membership {
             id,
@@ -201,12 +206,11 @@ impl Resolver {
         })
     }
 
-    /// The ID of the listed project with the same repository.
-    fn listed_id(&self, worktree: &Worktree) -> Option<String> {
+    /// The listed project whose repository has this common directory.
+    fn listed_as(&self, common_dir: &Path) -> Option<&Listed> {
         self.listed
             .iter()
-            .find(|listed| listed.common_dir.as_ref() == Some(&worktree.common_dir))
-            .map(|listed| listed.id.clone())
+            .find(|listed| listed.common_dir.as_deref() == Some(common_dir))
     }
 
     /// The ID of the project found by location: the name of a child of the
@@ -282,14 +286,153 @@ impl Resolver {
             // A file directly in the root is in the root.
             return Some(self.root.clone());
         }
-        let ignored = name
-            .to_str()
-            .is_some_and(|name| self.registry.ignore.iter().any(|ignored| ignored == name));
-        let listed = self.listed.iter().any(|listed| listed.place == child);
-        if ignored || listed || manifest::exists(&child) {
+        (self.is_open(&child) && !manifest::exists(&child)).then_some(child)
+    }
+
+    /// The unversioned folder `path` is in: the direct child of the projects
+    /// root that it is in, when that has a manifest and neither is in any
+    /// repository. Never one that is ignored or listed.
+    fn unversioned_of(&self, resolution: &Resolution) -> Option<PathBuf> {
+        let below = resolution.path.strip_prefix(&self.root).ok()?;
+        let Some(Component::Normal(name)) = below.components().next() else {
+            return None;
+        };
+        if self.repository_of(resolution).is_some() {
             return None;
         }
-        Some(child)
+        let child = self.root.join(name);
+        (self.is_open(&child) && manifest::exists(&child)).then_some(child)
+    }
+
+    /// Whether the registry leaves `child`, directly under the projects
+    /// root, to be judged by what it holds: neither ignored nor listed.
+    fn is_open(&self, child: &Path) -> bool {
+        let name = child.file_name();
+        let is_ignored = |ignored: &String| name == Some(ignored.as_ref());
+        !self.registry.ignore.iter().any(is_ignored)
+            && !self.listed.iter().any(|listed| listed.place == child)
+    }
+
+    /// Whether `resolution` is in one of the places Babylon governs: a
+    /// project, a greenfield directory or an unversioned folder.
+    pub fn governs(&self, resolution: &Resolution) -> bool {
+        resolution.project.is_some()
+            || self.greenfield_of(resolution).is_some()
+            || self.unversioned_of(resolution).is_some()
+    }
+
+    /// Whether command policy applies where `resolution` is: in a place
+    /// Babylon governs, but not in another repository nested below one, such
+    /// as a submodule or a clone, which is no project itself.
+    pub fn polices(&self, resolution: &Resolution) -> bool {
+        let Some(nearest) = self.repository_of(resolution) else {
+            return self.governs(resolution);
+        };
+        let greenfield = self.greenfield_of(resolution);
+        let project = resolution.project.as_ref();
+        project.is_some_and(|project| project.worktree == nearest.root)
+            || greenfield.is_some_and(|greenfield| !nearest.root.starts_with(greenfield))
+    }
+
+    /// Whether `resolution` is the top of its project's worktree, or directly
+    /// under the projects root: a `git init` there makes no other repository
+    /// than the one that commands there are judged by.
+    pub fn is_top(&self, resolution: &Resolution) -> bool {
+        let path = &resolution.path;
+        let project = resolution.project.as_ref();
+        path.parent() == Some(self.root.as_path())
+            || project.is_some_and(|project| project.worktree == *path)
+    }
+
+    /// The nearest repository `resolution` is in, even one that is no
+    /// project.
+    fn repository_of(&self, resolution: &Resolution) -> Option<Worktree> {
+        let mut folders = resolution.there.ancestors();
+        folders.find_map(|folder| self.worktree(folder))
+    }
+
+    /// The package manager declared for `ecosystem` where `path` is, or
+    /// `None` when there is none to go by. Answers for a repository that is
+    /// no project too, so a caller that acts on it decides scope first.
+    /// Reads nothing for the other ecosystems.
+    ///
+    /// The registry's override comes first, then the nearest evidence from
+    /// the path up to the top of its repository, or to its greenfield
+    /// directory when that is nearer. Where there is neither evidence nor a
+    /// sign of other tooling, Babylon's default stands in: in a greenfield
+    /// directory, and in a project or an unversioned folder for an ecosystem
+    /// whose manifest is found on the way up, but not in another repository
+    /// nested below one of these.
+    pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
+        // The nearest repository, even one that is no project: neither the
+        // override nor the evidence around a submodule says what the
+        // submodule uses.
+        let nearest = self.repository_of(resolution);
+        let overriding = nearest
+            .as_ref()
+            .and_then(|worktree| self.listed_as(&worktree.common_dir))
+            .and_then(|listed| listed.package_manager)
+            .filter(|manager| manager.ecosystem() == ecosystem);
+        if let Some(manager) = overriding {
+            return Some(Declared {
+                manager,
+                evidence: Evidence::Registry,
+            });
+        }
+        let greenfield = self.greenfield_of(resolution);
+        let unversioned = match greenfield {
+            Some(_) => None,
+            None => self.unversioned_of(resolution),
+        };
+        let top = nearest.as_ref().map(|worktree| &worktree.root);
+        // Both hold the path, so the one inside the other is the nearer.
+        let limit = match (top, &greenfield) {
+            (Some(top), Some(greenfield)) if greenfield.starts_with(top) => greenfield,
+            (Some(top), _) => top,
+            (None, greenfield) => greenfield.as_ref().or(unversioned.as_ref())?,
+        };
+        let folders = || {
+            resolution
+                .there
+                .ancestors()
+                .take_while(|folder| folder.starts_with(limit))
+        };
+        match folders().find_map(|folder| evidence::in_folder(folder, ecosystem)) {
+            Some(Found::Declared(declared)) => return Some(declared),
+            Some(Found::Undeclared) => return None,
+            None => {}
+        }
+        // A linked worktree below the greenfield directory is still the
+        // directory's own repository.
+        let own = |greenfield: &&PathBuf| {
+            limit == *greenfield
+                || self.worktree(greenfield).map(|main| main.common_dir)
+                    == nearest.as_ref().map(|worktree| worktree.common_dir.clone())
+        };
+        let manifest = ecosystem.manifest();
+        let has_manifest =
+            manifest.is_some_and(|name| folders().any(|folder| folder.join(name).exists()));
+        let evidence = match greenfield.as_ref().filter(own) {
+            Some(folder) => Evidence::GreenfieldDefault {
+                folder: folder.clone(),
+                has_manifest,
+            },
+            None if !has_manifest => return None,
+            None => match &unversioned {
+                Some(folder) => Evidence::UnversionedDefault(folder.clone()),
+                None => {
+                    let project = resolution.project.as_ref();
+                    let project = project.filter(|project| Some(&project.worktree) == top)?;
+                    Evidence::ProjectDefault(project.id.clone())
+                }
+            },
+        };
+        // Lists each folder, so it is asked last.
+        let has_other_tooling = folders().any(|folder| evidence::other_tooling(folder, ecosystem));
+        (!has_other_tooling).then(|| Declared {
+            manager: ecosystem.default_manager(),
+            evidence,
+        })
     }
 }
 

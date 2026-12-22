@@ -60,9 +60,11 @@ or overlapping file edits.
 - Use subagents selectively for independent research,
 implementation, testing, or review, max 3 at a time.
 
-## Tools
+## Git
 
-- use uv, fnm, pnpm
+- Follow the repository's commit convention; where it states none, use Conventional Commits.
+- Add no AI attribution to commits or pull requests.
+- Never change the Git identity.
 
 ## Harness-specific instructions
 

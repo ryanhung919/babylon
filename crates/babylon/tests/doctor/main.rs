@@ -9,6 +9,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod claude_attribution;
 mod claude_hooks;
 mod codex_asked;
 mod codex_hooks;
@@ -47,7 +48,7 @@ const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    claude-hooks\n
                       ok    codex-hooks\nok    claude-statusline\nok    codex-statusline\n\
                       ok    registry\nok    installed-build\nok    project-settings\n\
                       ok    tools\nok    claude-code-version\nok    codex-version\nok    upkeep-job\n\
-                      healthy: all 13 checks passed\n";
+                      ok    claude-attribution\nhealthy: all 14 checks passed\n";
 
 /// Points the checkout's branch `main`, which its `HEAD` names, at
 /// `commit`, as a commit in the checkout would.
@@ -220,7 +221,7 @@ fn a_healthy_installation_passes_every_check_and_session_start_says_nothing() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], true);
-    assert_eq!(json["checks"].as_array().map(Vec::len), Some(13));
+    assert_eq!(json["checks"].as_array().map(Vec::len), Some(14));
     assert_session_start_silent(&home);
 }
 
@@ -248,7 +249,7 @@ fn not_installed_is_reported_once_and_nothing_else_fails_for_it() {
              ok    codex-statusline\nok    registry\n\
              ok    installed-build\nok    project-settings\nok    tools\n\
              ok    claude-code-version\nok    codex-version\nok    upkeep-job\n\
-             unhealthy: 1 of 13 checks failed (install-record)\n",
+             ok    claude-attribution\nunhealthy: 1 of 14 checks failed (install-record)\n",
             home.join(INSTALL_RECORD).display()
         )
     );
@@ -327,7 +328,7 @@ fn a_damaged_install_record_fails_once_and_session_start_says_babylon_is_broken(
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 13 checks failed (install-record)\n"),
+            .ends_with("unhealthy: 1 of 14 checks failed (install-record)\n"),
         "{}",
         out.stdout
     );
@@ -667,7 +668,7 @@ fn install_records_the_commit_and_rollback_the_release_it_rolled_back_from() {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 13 checks failed (installed-build)\n"),
+            .ends_with("unhealthy: 1 of 14 checks failed (installed-build)\n"),
         "{}",
         out.stdout
     );
@@ -812,12 +813,33 @@ fn every_spelling_of_babylons_hook_command_is_found() {
         "$HOME/.local/bin/babylon hook claude",
         "~/.local/bin/babylon hook claude 2>/dev/null",
         "~/.local/bin/babylon hook codex",
+        // Behind another command, in a subshell or under a condition, and
+        // in a line that is not read as commands.
+        "cd /tmp && /opt/babylon hook",
+        "(/opt/babylon hook)>log",
+        "if true; then /opt/babylon hook; fi",
+        "sh -c 'bash -c \"/opt/babylon hook\"'",
+        "dirs=(a b); /opt/babylon hook",
+        "run() { /opt/babylon hook; }; run",
+        // The script of a shell in such a line.
+        "dirs=(a b); sh -c '/opt/babylon hook'",
+        "f() { :; }; bash -c '~/.local/bin/babylon hook claude'",
+        "n=$((1<<2)); bash -c '/opt/babylon hook'",
+        "dirs=(a b); /bin/zsh -o pipefail -lc \"cd /tmp && /opt/babylon hook\"",
+        "dirs=(a b); sh -c 'dirs=(a b); bash -c \"/opt/babylon hook\"'",
     ];
     // Commands that only mention Babylon: not its hook.
     let not_hooks = [
         "echo babylon hook",
         "~/.local/bin/babylon doctor",
         "~/.local/bin/babylon-hook",
+        "echo 'then; /opt/babylon hook'",
+        "true # /opt/babylon hook",
+        "cat <<X\nbabylon hook\nX",
+        "dirs=(a b); babylon doctor",
+        "dirs=(a b); sh -c 'echo /opt/babylon hook'",
+        "dirs=(a b); echo 'run /opt/babylon hook'",
+        "dirs=(a b); bash -x '/opt/babylon hook'",
     ];
     let mut settings: Value = serde_json::from_str(support::MANAGED_HOOKS).expect("JSON");
     let handlers: Vec<Value> = others
