@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use super::capability::{Capabilities, Channel, Limit, Unit};
+use super::capability::{Capabilities, Channel, Limit};
 use super::decision::Decision;
 use super::discovery::Version;
 use super::event::{Agent, ToolClass};
@@ -211,7 +211,7 @@ fn name_files(mut text: String, missing: &[Missing], limit: Limit) -> String {
     for (number, file) in files.enumerate() {
         let comma = if number == 0 { "" } else { "," };
         let name = format!("{comma} {}", file.display());
-        if measure(&text, limit.unit) + measure(&name, limit.unit) + MORE.len() > limit.size {
+        if limit.unit.size(&text) + limit.unit.size(&name) + MORE.len() > limit.size {
             text.push_str(MORE);
             break;
         }
@@ -244,7 +244,7 @@ fn compose(
     if channel == Channel::Refusal || rest.is_empty() || sent.is_empty() {
         return (text, sent);
     }
-    let kept_free = measure(REST, limit.unit) + NAMES;
+    let kept_free = limit.unit.size(REST) + NAMES;
     let (text, sent, rest) = fill(
         lead,
         missing,
@@ -264,12 +264,12 @@ fn fill<'a>(
     limit: Limit,
 ) -> (String, Vec<VersionId>, Vec<Missing<'a>>) {
     let mut text = lead.to_string();
-    let mut size = measure(lead, limit.unit);
+    let mut size = limit.unit.size(lead);
     let mut sent = Vec::new();
     let mut rest = Vec::new();
     for one in missing {
         let block = block(one);
-        let block_size = measure(&block, limit.unit);
+        let block_size = limit.unit.size(&block);
         if size + block_size <= limit.size {
             size += block_size;
             text.push_str(&block);
@@ -317,13 +317,4 @@ fn block(missing: &Missing) -> String {
         }
     }
     text
-}
-
-/// The size of `text` in `unit`. Characters are counted as UTF-16 does,
-/// which gives the most of the ways a provider may count them.
-fn measure(text: &str, unit: Unit) -> usize {
-    match unit {
-        Unit::Characters => text.encode_utf16().count(),
-        Unit::Bytes => text.len(),
-    }
 }

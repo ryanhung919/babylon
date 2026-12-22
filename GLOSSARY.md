@@ -48,10 +48,6 @@ _Avoid_: Sent, loaded
 The state of an instruction chain once an event attributable to a later model response proves a request that included it completed. It does not mean the agent complied.
 _Avoid_: Loaded, read, applied
 
-**Epoch notice**:
-The single short message Babylon gives an agent at the start of an epoch that followed compaction, naming the repositories whose chains were dropped and directing the agent to get them back, by a first touch, before repository-specific decisions. A clear produces none.
-_Avoid_: Recovery summary, restore
-
 **Acquisition**:
 An agent's explicit, read-only request to receive the instruction chain for a path or project without performing an unrelated operation. It uses the same gate and delivery state as a first touch and reports only hook participation and emission, never delivery.
 _Avoid_: Load, preload, restore
@@ -72,21 +68,9 @@ _Avoid_: Guard, interceptor
 A native hook that only tracks agent state or adds a notice, such as at session start, compaction or turn end. A failure leaves the agent operating, and it fails open.
 _Avoid_: Event hook
 
-**Compaction pending**:
-Per-agent state recorded before a compaction begins, so a gated operation can end the previous context epoch even if every later compaction hook failed.
-_Avoid_: Dirty flag
-
 **Instruction version**:
 One instruction file's content, identified by repository identity, repository-relative path and a content hash that also covers its resolved imports. The unit of delivery.
 _Avoid_: Instruction file, revision
-
-**Chain header**:
-The concise ordered list that tells an agent which instruction versions apply to an operation, and their precedence, when that would otherwise be ambiguous.
-_Avoid_: Manifest, index
-
-**Supersession notice**:
-A statement that a previously delivered instruction version no longer applies, because it was deleted, overridden or replaced.
-_Avoid_: Revocation, retraction
 
 **Native-held version**:
 An instruction version the provider's own loader placed in an agent's context when the epoch began, as the discovery dialect determines. Babylon does not emit it again within the same epoch.
@@ -134,7 +118,7 @@ A direct child of the projects root that has no manifest at its root and is neit
 _Avoid_: Empty project, new repo
 
 **Manifest**:
-A file by which a repository declares a package and what it depends on: `Cargo.toml`, `package.json` or `pyproject.toml`. A lockfile is not one. It is the repository's own file, never one of Babylon's: the registry, the chain header and the project index are not manifests.
+A file by which a repository declares a package and what it depends on: `Cargo.toml`, `package.json` or `pyproject.toml`. A lockfile is not one. It is the repository's own file, never one of Babylon's: the registry and the project index are not manifests.
 _Avoid_: Package file
 
 **Profile**:
@@ -146,7 +130,7 @@ The logical name of a project: its folder name unless the registry gives it anot
 _Avoid_: Slug, repo name
 
 **Project index**:
-The model-facing snapshot of projects (ID, path, one-line description) emitted at session start, resume, clear and compact, together with the one command that creates a new project. It is discovery metadata, never repository instructions or policy; the registry remains authoritative at runtime.
+The model-facing snapshot of projects (ID, path, one-line description) emitted at session start, resume, clear and compact. It is discovery metadata, never repository instructions or policy; the registry remains authoritative at runtime.
 _Avoid_: Manifest, project list
 
 **Managed hook entry**:

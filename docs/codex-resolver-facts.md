@@ -325,7 +325,7 @@ The Claude column is what the ADRs record (0001, 0002, 0006, 0007, verified on 2
 
 - Whether `session_id` changes after `/clear` or `/new`. The TUI dispatch was read, but not the thread creation below it.
 - Whether a hook's earlier `additionalContext` (a `developer` message) survives compaction. The replacement history is built from retained user messages and a summary, so it is believed dropped, but this was not traced item by item.
-- Whether a `PostCompact` or `SubagentStart` output can carry `additionalContext` to the model. That is the channel for an epoch notice to a subagent.
+- Whether a `PostCompact` or `SubagentStart` output can carry `additionalContext` to the model.
 - Whether a subagent spawned as a warm fork holds its parent's earlier hook context. The fork copies history, so it should, but this was not traced.
 - The wire placement of base instructions per API mode.
 - Behaviour under a sandboxed filesystem for symlinks that leave the readable roots.

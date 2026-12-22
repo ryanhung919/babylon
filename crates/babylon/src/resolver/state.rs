@@ -40,8 +40,7 @@
 //! - **A mark that cannot be written is no mark.** Where a start cannot
 //!   write one it cannot end the old epoch, and says so in its notice. A
 //!   reader therefore opens the mark for writing too, and trusts no state
-//!   when it cannot. The gate (#28) must take that as an agent that holds
-//!   nothing, and must not look for the state another way.
+//!   when it cannot. The gate takes that as an agent that holds nothing.
 //! - **A version is emitted, then delivered** (ADR 0002). An emission is
 //!   recorded after it was written to the provider. A response boundary
 //!   marks it, and the agent's next tool call or finished response, which

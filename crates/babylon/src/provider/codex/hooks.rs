@@ -89,8 +89,8 @@ pub const READINGS: &[Reading] = &[
         read: session_started,
     }, // The payloads of the events below are in
     // `tests/fixtures/codex/0.179.0/contract/`. One that is not in `HOOKS`
-    // is registered by the ticket that first needs it, with the owner's
-    // trust approval (ADR 0022).
+    // is read and not registered; registering it needs the owner's trust
+    // approval (ADR 0022).
     Reading {
         event: "SubagentStart",
         kind: HookKind::Lifecycle,

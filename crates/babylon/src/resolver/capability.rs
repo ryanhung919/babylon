@@ -11,7 +11,7 @@ use super::event::{EventClass, StartSource, ToolClass};
     not(test),
     expect(
         dead_code,
-        reason = "the resolver's tickets (#25-#35) read these; until then only the tests do"
+        reason = "the contract declares more than the core reads today (ADR 0022)"
     )
 )]
 pub struct Capabilities {
@@ -65,6 +65,18 @@ pub enum Unit {
     Bytes,
 }
 
+impl Unit {
+    /// The size of `text` in this unit. A character above U+FFFF, such as
+    /// an emoji, counts as two: a provider that counts UTF-16 units sees
+    /// two, and counting too many only leaves room unused.
+    pub fn size(self, text: &str) -> usize {
+        match self {
+            Unit::Characters => text.encode_utf16().count(),
+            Unit::Bytes => text.len(),
+        }
+    }
+}
+
 /// The two ways text reaches the model on a tool call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -101,9 +113,9 @@ impl Capabilities {
         }
     }
 
-    /// The limit a delivery on `channel` is split to fit: the declared
-    /// limit of that channel, so that nothing is ever left for the provider
-    /// to truncate (ADR 0002).
+    /// The limit a delivery on `channel` stays within: the declared limit
+    /// of that channel, so that nothing is ever left for the provider to
+    /// truncate (ADR 0002).
     pub fn limit(&self, channel: Channel) -> Limit {
         match channel {
             Channel::Context => self.context_limit,

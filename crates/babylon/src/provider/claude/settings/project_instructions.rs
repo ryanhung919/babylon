@@ -14,7 +14,7 @@
 //!
 //! Not read, so invisible to a hook: a `--settings` file, and managed
 //! settings an MDM profile or the server delivers. That is a known
-//! limitation; #26 documents the launch flags. A value Babylon does not
+//! limitation (`docs/hooks.md`). A value Babylon does not
 //! know is read as unset.
 
 use std::fs;

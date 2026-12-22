@@ -29,7 +29,7 @@ pub const CAPABILITIES: Capabilities = Capabilities {
     // by PreToolUse hook: <reason>. Tool: <tool_name>`, after Babylon's own
     // `babylon hook: ` prefix. So the reason itself gets 11,000 bytes,
     // leaving 1,000 for both wrappers. An owner who lowers
-    // `tool_output_token_limit` lowers the real limit; reading it is #33.
+    // `tool_output_token_limit` lowers the real limit; Babylon does not read it.
     refusal_limit: Limit {
         size: 11_000,
         unit: Unit::Bytes,

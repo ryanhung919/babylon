@@ -102,7 +102,7 @@ pub const READINGS: &[Reading] = &[
         read: session_started,
     }, // The payloads of the events below are in
     // `tests/fixtures/claude-code/2.1.352/contract/`. One that is not in
-    // `HOOKS` is registered by the ticket that first needs it (ADR 0022).
+    // `HOOKS` is read and not registered (ADR 0022).
     Reading {
         event: "SubagentStart",
         kind: HookKind::Lifecycle,
