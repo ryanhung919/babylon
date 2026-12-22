@@ -173,6 +173,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
     let mut by_path = false;
     let walked = walk(&dialect.root, place);
     let excluded = |file: &Path| excluded(&dialect.exclusions, file);
+    let imports = dialect.imports.as_ref();
     let mut loaded = HashSet::new();
     let mut read_so_far = Vec::new();
     // Decided before the walk: it depends on every folder walked, so its
@@ -199,21 +200,22 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
                 {
                     continue;
                 }
-                if let Some(read) = read(&file, dialect.imports.as_ref(), place, &mut loaded) {
-                    read_so_far.push(read);
-                }
+                let Ok(bytes) = fs::read(&file) else {
+                    continue;
+                };
+                read_so_far.push(version_of(&file, bytes, imports, place, &mut loaded));
             }
         }
         if let Some(rules) = &dialect.rules {
-            let applying = applying_rules(rules, directory, place.target, depth == 0, &mut by_path);
-            for (rule, path_scoped) in applying {
-                if excluded(&rule) {
+            let found = applying_rules(rules, directory, place.target, depth == 0);
+            by_path |= found.by_path;
+            for rule in found.applying {
+                if excluded(&rule.file) {
                     continue;
                 }
-                if let Some(mut read) = read(&rule, dialect.imports.as_ref(), place, &mut loaded) {
-                    read.version.path_scoped = path_scoped;
-                    read_so_far.push(read);
-                }
+                let mut read = version_of(&rule.file, rule.bytes, imports, place, &mut loaded);
+                read.version.path_scoped = rule.path_scoped;
+                read_so_far.push(read);
             }
         }
     }
@@ -284,42 +286,61 @@ pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
     walked
 }
 
-/// The rules in `directory` under `rules` that apply to `target`, in the
-/// order of their paths, each with whether it names the paths it applies
-/// to. `at_top` says whether `directory` is the top of the walk. `by_path`
-/// is set when any rule there names paths, whether or not it applies.
-fn applying_rules(
-    rules: &Rules,
-    directory: &Path,
-    target: &Path,
-    at_top: bool,
-    by_path: &mut bool,
-) -> Vec<(PathBuf, bool)> {
-    let mut found = Vec::new();
+/// The rules in one directory of the walk.
+struct DirectoryRules {
+    /// Those that apply to the target, in the order of their paths.
+    applying: Vec<Rule>,
+    /// Whether any rule there names the paths it applies to, whether or not
+    /// it applies.
+    by_path: bool,
+}
+
+/// A rule, as it was read.
+struct Rule {
+    file: PathBuf,
+    bytes: Vec<u8>,
+    /// Whether it names the paths it applies to.
+    path_scoped: bool,
+}
+
+/// The rules in `directory` under `rules`, for `target`. `at_top` says
+/// whether `directory` is the top of the walk. A rule that cannot be read
+/// is left out.
+fn applying_rules(rules: &Rules, directory: &Path, target: &Path, at_top: bool) -> DirectoryRules {
+    let mut files = Vec::new();
     let mut seen = HashSet::new();
-    gather_rules(&directory.join(rules.directory), &mut seen, &mut found);
-    found.sort();
+    gather_rules(&directory.join(rules.directory), &mut seen, &mut files);
+    files.sort();
     let from_directory = relative(target, directory);
     let unscoped = !at_top || rules.unscoped_at_top;
-    found
-        .into_iter()
-        .filter_map(|rule| {
-            if !rules.path_scoped {
-                return unscoped.then_some((rule, false));
-            }
-            let text = fs::read(&rule).ok()?;
-            match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
-                None => unscoped.then_some((rule, false)),
-                Some(patterns) => {
-                    *by_path = true;
-                    patterns
-                        .iter()
-                        .any(|pattern| glob::matches(pattern, &from_directory))
-                        .then_some((rule, true))
-                }
-            }
-        })
-        .collect()
+    let mut applying = Vec::new();
+    let mut by_path = false;
+    for file in files {
+        let Ok(bytes) = fs::read(&file) else {
+            continue;
+        };
+        let named = if rules.path_scoped {
+            self::rules::named_paths(&String::from_utf8_lossy(&bytes))
+        } else {
+            None
+        };
+        let path_scoped = named.is_some();
+        by_path |= path_scoped;
+        let applies = match named {
+            None => unscoped,
+            Some(patterns) => patterns
+                .iter()
+                .any(|pattern| glob::matches(pattern, &from_directory)),
+        };
+        if applies {
+            applying.push(Rule {
+                file,
+                bytes,
+                path_scoped,
+            });
+        }
+    }
+    DirectoryRules { applying, by_path }
 }
 
 /// Adds every `.md` file below `folder`, in its folders too, to `found`.
@@ -440,16 +461,15 @@ struct Read {
     blank: bool,
 }
 
-/// The version `file` is, with every import it resolves under `imports`,
-/// each recorded in `loaded` by its real path. `None` when it cannot be
-/// read.
-fn read(
+/// The version `file`, which holds `bytes`, is, with every import it
+/// resolves under `imports`, each recorded in `loaded` by its real path.
+fn version_of(
     file: &Path,
+    bytes: Vec<u8>,
     imports: Option<&Imports>,
     place: &Place,
     loaded: &mut HashSet<PathBuf>,
-) -> Option<Read> {
-    let bytes = fs::read(file).ok()?;
+) -> Read {
     let real_file = real_path(file);
     loaded.insert(real_file.clone());
     let mut reached = Reached {
@@ -475,7 +495,7 @@ fn read(
         text: bytes,
     }];
     parts.extend(imported);
-    Some(Read {
+    Read {
         version: Version {
             path,
             hash,
@@ -488,7 +508,7 @@ fn read(
         total,
         largest_import,
         blank,
-    })
+    }
 }
 
 /// The imports reached so far from one version.
