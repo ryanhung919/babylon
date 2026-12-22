@@ -150,7 +150,7 @@ That needs the current binary to start. If `~/.local/bin/babylon` cannot start, 
 
 Either one also removes the upkeep job file. Add `--launchd` to unload the job as well; without it, uninstall prints the `launchctl bootout` command to paste whenever it removed a job file or `just install` had loaded the job: launchd loads the job file at login by itself, so the job may be loaded even when nothing asked it to. A broken `babylon` started by the job harms nothing: upkeep only runs the live suite and records the result, and a `babylon` that cannot start does neither.
 
-The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the three entries whose `command` is `~/.local/bin/babylon hook claude` (`~/.local/bin/babylon hook` if an older release wrote them), one under `PreToolUse` and one under `SessionStart`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`. Then unload the upkeep job and delete its file:
+The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the three entries whose `command` is `~/.local/bin/babylon hook claude` (`~/.local/bin/babylon hook` if an older release wrote them), one each under `PreToolUse`, `SessionStart` and `SessionEnd`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`. Then unload the upkeep job and delete its file:
 
 ```sh
 launchctl bootout gui/$(id -u)/<label>

@@ -36,7 +36,7 @@ Added, modified, deleted and overridden files, changes in precedence and changed
 - **What the gate (#28) must do.** An agent without trusted state holds nothing, whatever the reason: the gate delivers, and never takes credit from the state another way. It records a delivery only while the mark still names the epoch it decided in, so a delivery decided before a clear is not credited after it.
 - **Locks.** A change of an agent's state holds two: the agent's, exclusively, and its session's, shared. Removing a session holds the session's exclusively. A session's agents often run hooks at once and never wait for each other. Each is one of 64 fixed files of its kind under `agents/locks/`, chosen by the id. Hooks never delete a lock file: two holders could then each lock a file of their own.
 - State is written without waiting for the disk. After a power cut it may be old or damaged. No agent outlives one, and a resumed session begins a new epoch.
-- **An active session** is one with a hook run in the last 30 days. The modification time of the session's folder says when. Any hook that names the session, of any of its agents and wherever it runs, brings it up to date when it is a day old, and writes nothing else for it. A session start looks at up to 64 sessions and removes those not seen for 30 days.
+- **An active session** is one with a hook run in the last 30 days. The modification time of the session's folder says when. Any hook that names the session, of any of its agents and wherever it runs, brings it up to date when it is a day old, and writes nothing else for it. A session start inside a project looks at up to 64 sessions and removes those not seen for 30 days.
 
 ## Resume and fork
 
