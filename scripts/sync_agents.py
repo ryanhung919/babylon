@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "docs/agents/roles.toml"
 GENERATED = f"# Generated from {SOURCE} by scripts/sync_agents.py."
-CLAUDE_MODELS = {"critical": "fable", "advanced": "opus", "routine": "sonnet"}
+CLAUDE_MODELS = {"critical": "opus", "advanced": "opus", "routine": "sonnet"}
 CODEX_MODELS = {
     "critical": "gpt-6.3-astra",
     "advanced": "gpt-6.3-astra",

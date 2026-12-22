@@ -1,8 +1,8 @@
 ---
 # Generated from docs/agents/roles.toml by scripts/sync_agents.py.
 name: implementer-core
-description: "Implements the few Babylon tickets where a subtle defect blocks every agent session or damages the owner's settings. Use only for #28 (the gate), #29 (concurrency and failure), #31 (instruction versions), #32 (context epochs), #39 (tokenizer robustness), a ticket that changes install, uninstall or the owner's settings file, or to retake a ticket that failed review twice on another implementer. Costly; never the default."
-model: fable
+description: "Implements the few Babylon tickets where a subtle defect blocks every agent session or damages the owner's settings. Use only for #28 (the gate), #29 (concurrency and failure), #31 (instruction versions), #32 (context epochs), #39 (tokenizer robustness), a ticket that changes install, uninstall or the owner's settings file, or to retake a ticket that failed review twice on another implementer. Never the default."
+model: opus
 effort: high
 isolation: worktree
 ---
