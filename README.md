@@ -29,7 +29,7 @@ just check   # build everything and run every check CI runs
 | --- | --- | --- |
 | `rustup`, the official Rust toolchain manager, with its *minimal* profile | `~/.cargo/bin/` and `~/.rustup/` | Installs and switches Rust versions. |
 | The Rust version pinned in `rust-toolchain.toml`, with `clippy` and `rustfmt` | `~/.rustup/toolchains/` | The compiler (`rustc`), the build tool (`cargo`), the linter and the formatter. About 0.5 GB. |
-| `cargo-nextest`, `hyperfine` and `lefthook` | Homebrew (`/opt/homebrew/`) | Test runner, benchmarking tool and Git hook runner, installed as prebuilt binaries. |
+| `cargo-nextest`, `hyperfine`, `lefthook` and `uv` | Homebrew (`/opt/homebrew/`) | Test runner, benchmarking tool, Git hook runner and Python script runner, installed as prebuilt binaries. |
 | One setting in the user-level Cargo configuration | `~/.cargo/config.toml` | Sends build files to one central folder (see below). If you already have this file, only that one setting is added; nothing else in it changes. |
 | Git pre-commit and commit-msg hooks | `.git/hooks/pre-commit`, `.git/hooks/commit-msg` | Run `lefthook` before each commit and on its message (see below). |
 
@@ -240,7 +240,7 @@ The tests in `just check` run `babylon` against recorded payloads. Only a provid
 
 ## Before each commit
 
-`lefthook` checks the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `just lint` when a staged file could change its result: `clippy`, with no function over 100 lines; no Rust file over 40,000 bytes; and no term `GLOSSARY.md` says to avoid in a file under `crates/`. *glossary* runs that last check alone when a staged file under `crates/` or the glossary changes. Tests stay in `just check`, which runs `lint` too.
+`lefthook` checks the files you are committing. *format* checks that staged Rust files are formatted (fix with `just fmt`). *lint* runs `just lint` when a staged file could change its result: `clippy`, with no function over 100 lines; no Rust file over 40,000 bytes; no ticket number in a product code comment; agent role files that match `docs/agents/roles.toml`; and no term `GLOSSARY.md` says to avoid in a file under `crates/`. *glossary* and *roles* run their check alone when a staged file it reads changes. Tests stay in `just check`, which runs `lint` too.
 
 Then *message* checks the commit message: a Conventional Commit title (`type(scope): subject`; a merge is titled `merge: …`, never git's "Merge branch …") and no line crediting an AI. On a machine without `lefthook`, commits still go through, just unchecked.
 
