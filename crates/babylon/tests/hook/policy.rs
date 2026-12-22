@@ -161,7 +161,7 @@ fn an_npm_install_is_refused_where_pnpm_is_declared() {
                 ("npm install --legacy-peer-deps axios", Some("pnpm add")),
                 ("npm install axios -f", Some("pnpm add")),
                 ("npm install --legacy-peer-deps", Some("pnpm install")),
-                ("npm install --omit dev", Some("pnpm install")),
+                ("npm install --omit dev", Some("pnpm install --prod")),
                 ("npm install --omit=optional", Some("pnpm install")),
                 (
                     "npm ci --omit=optional",

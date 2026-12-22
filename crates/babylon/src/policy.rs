@@ -21,8 +21,8 @@ mod rules;
 pub use commands::Start;
 use commands::{Call, calls};
 use rules::{
-    Action, After, Asked, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script, Value,
-    rivals,
+    Action, After, Asked, Equivalent, Flag, Name, ONLY, ONLY_MAIN, OWN_EXTRAS, OWN_VERSION, Rival,
+    Script, Value, rivals,
 };
 
 /// The most commands one refusal names. A line that holds more is refused
@@ -298,11 +298,8 @@ fn run(rival: &Rival, script: Script, instead: &[Equivalent], asked: &Asked) -> 
         let dashes = one.dashes && !arguments.is_empty();
         let tool = tool.map(|tool| tool.raw).or(named);
         words.extend([prefix, tool, dashes.then_some("--")]);
-        let words = words.into_iter().flatten();
-        format!(
-            "`{}`",
-            written(&command, words.chain(arguments.iter().copied()))
-        )
+        let words = words.into_iter().flatten().chain(arguments.iter().copied());
+        format!("`{}`", line_or(line_of(&command, words), &command))
     });
     let either = either.collect::<Vec<_>>().join(" or ");
     (!either.is_empty()).then_some(either)
@@ -346,6 +343,8 @@ struct Written<'a> {
     text: Cow<'a, str>,
     /// The next word, where that is its value.
     value: Option<&'a str>,
+    /// Both in one word: `--omit=dev` for `--omit dev`.
+    whole: Option<String>,
     /// Its name and value, where they are one word: `--python=3.12`.
     joined: Option<(&'a str, &'a str)>,
     /// Its name, where the rival's table says that it takes a value.
@@ -367,6 +366,7 @@ impl<'a> Written<'a> {
         Written {
             text: word.text(),
             value: next.map(|next| next.raw),
+            whole: next.map(|next| format!("{}={}", word.text(), next.text())),
             joined,
             name: flag.name,
         }
@@ -375,6 +375,9 @@ impl<'a> Written<'a> {
     /// The flag of `instead` that says the same, and its value. `None` when
     /// none is known.
     fn said_by(&self, instead: &Equivalent) -> Option<(&'static str, Option<&'a str>)> {
+        if let Some(own) = self.whole.as_ref().and_then(|whole| instead.flag(whole)) {
+            return Some((own, None));
+        }
         if let Some(own) = instead.flag(&self.text) {
             return Some((own, self.value));
         }
@@ -465,6 +468,7 @@ fn read<'a>(rival: &Rival, asked: &Asked<'_, 'a>, given: Given<'a>) -> Option<Re
             flag: Written::new(word, &flag, next),
         });
     }
+    request.settle_groups();
     Some(request)
 }
 
@@ -480,6 +484,54 @@ impl Request<'_> {
         };
         let flag = OWN_EXTRAS;
         self.parts.push(Part::Groups { flag, names });
+    }
+
+    /// Says the groups of a Poetry command as other managers know them: `main`
+    /// is a group to Poetry alone. Beside `--only` it ignores every other flag
+    /// for groups, and extras are those of `main`.
+    fn settle_groups(&mut self) {
+        let mut has_only = false;
+        let mut has_main = false;
+        self.parts.retain_mut(|part| match part {
+            Part::Groups {
+                flag: flag @ (ONLY | "--with" | "--without"),
+                names,
+            } => {
+                has_only |= *flag == ONLY;
+                let Some(names) = names else {
+                    return true;
+                };
+                let count = names.len();
+                names.retain(|name| name != "main");
+                let had_main = names.len() < count;
+                has_main |= had_main && *flag == ONLY;
+                !(had_main && names.is_empty())
+            }
+            _ => true,
+        });
+        if !has_only {
+            return;
+        }
+        self.parts.retain(|part| match part {
+            Part::Groups { flag, .. } => match *flag {
+                ONLY => true,
+                "--with" | "--without" | "--all-groups" => false,
+                _ => has_main,
+            },
+            _ => true,
+        });
+        if has_main {
+            for part in &mut self.parts {
+                if let Part::Groups { flag, .. } = part
+                    && *flag == ONLY
+                {
+                    *flag = "--with";
+                }
+            }
+            let names = Some(Vec::new());
+            let flag = ONLY_MAIN;
+            self.parts.push(Part::Groups { flag, names });
+        }
     }
 
     fn unknown_unless(&mut self, is_ignored: bool) {
@@ -500,6 +552,12 @@ fn said(instead: &Equivalent, request: &Request, adding: bool) -> String {
             Part::Flag { flag, .. } => Some(flag),
             _ => None,
         })
+    };
+    // Flags stand before the one that ends the command, whose value the one
+    // name is.
+    let (start, last) = match instead.command.rsplit_once(' ') {
+        Some((start, last)) if instead.takes_one => (start, Some(last)),
+        _ => (instead.command, None),
     };
     let mut kept: Vec<Cow<str>> = Vec::new();
     if instead.reads_requirements {
@@ -543,6 +601,7 @@ fn said(instead: &Equivalent, request: &Request, adding: bool) -> String {
                     is_known &= is_folder(&package.text());
                     words.push(Cow::Borrowed(own));
                 }
+                words.extend(last.map(Cow::Borrowed));
                 words.push(Cow::Borrowed(package.raw));
             }
             Part::Flag { flag, adds } if adding || !adds => match flag.said_by(instead) {
@@ -561,8 +620,12 @@ fn said(instead: &Equivalent, request: &Request, adding: bool) -> String {
         }
     }
     is_known &= !instead.takes_one || count == 1;
-    let words = if is_known { words } else { kept };
-    written(instead.command, words.iter().map(|word| &**word))
+    if !is_known {
+        words = kept;
+        words.extend(last.map(Cow::Borrowed));
+    }
+    let line = line_of(start, words.iter().map(|word| &**word));
+    line_or(line, instead.command)
 }
 
 /// Whether `target` is certainly a folder, as pip's `-e` takes it, and no
@@ -613,10 +676,9 @@ fn is_package(target: &str, name: &str) -> bool {
         .is_some_and(|(start, rest)| start.eq_ignore_ascii_case(name) && !rest.starts_with(in_name))
 }
 
-/// `command` with `arguments`, or alone when that is too long or does not
-/// fit in one line.
-fn written<'a>(command: &str, arguments: impl Iterator<Item = &'a str>) -> String {
-    let line = line_of(command, arguments);
+/// `line`, or its `command` alone when that is too long or does not fit in
+/// one line.
+fn line_or(line: String, command: &str) -> String {
     if fits(&line) {
         line
     } else {

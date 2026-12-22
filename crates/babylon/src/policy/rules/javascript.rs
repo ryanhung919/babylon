@@ -398,6 +398,13 @@ static PNPM: Program = Program {
         "why",
         "with",
     ],
+    name: |script| {
+        if is_pattern(script) {
+            Name::Foreign
+        } else {
+            Name::Plain
+        }
+    },
     ..PROGRAM
 };
 
@@ -549,6 +556,13 @@ static YARN: Program = Program {
     after: After::Dashes,
     ..PROGRAM
 };
+
+/// Whether pnpm reads `script` as a pattern, `/^build/`, and runs every script
+/// that it matches. No other manager has these.
+fn is_pattern(script: &str) -> bool {
+    let inner = script.strip_prefix('/').and_then(|s| s.strip_suffix('/'));
+    inner.is_some_and(|inner| !inner.is_empty() && !inner.replace(r"\/", "").contains('/'))
+}
 
 /// The names of the scripts every manager runs without `run`.
 const SCRIPTS: &[&str] = &["test", "start", "stop", "restart"];

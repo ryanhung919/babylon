@@ -64,6 +64,25 @@ fn the_path_of_a_requirements_file_is_one_word_of_the_command_named() {
     }
 }
 
+/// What a generated line starts with.
+const STARTS: &[&str] = &[
+    "npm install ",
+    "pip install ",
+    "npm run ",
+    "npx ",
+    "yarn ",
+    "poetry install ",
+    "poetry update ",
+    "poetry run ",
+    "python3 -m venv ",
+    "python3.12 -m venv ",
+    "virtualenv ",
+    "uv add ",
+    "uv run ",
+    "make ",
+    "",
+];
+
 /// Any line is answered, with one line at most.
 #[test]
 fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
@@ -99,6 +118,9 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
         "-r",
         "-e",
         "--omit",
+        "--omit dev ",
+        "--only main,",
+        "/^a/",
         "=",
         "$",
         "$(",
@@ -139,22 +161,7 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
     let mut numbers = Numbers(0x510e_527f_ade6_82d1);
     let mut count = 0;
     for _ in 0..100_000 {
-        let start = [
-            "npm install ",
-            "pip install ",
-            "npm run ",
-            "npx ",
-            "yarn ",
-            "poetry install ",
-            "poetry run ",
-            "python3 -m venv ",
-            "python3.12 -m venv ",
-            "virtualenv ",
-            "uv add ",
-            "uv run ",
-            "make ",
-            "",
-        ][numbers.below(14)];
+        let start = STARTS[numbers.below(STARTS.len())];
         let rest = (0..numbers.below(12)).map(|_| pieces[numbers.below(pieces.len())]);
         let line = format!("{start}{}", rest.collect::<String>());
         if let (Some(reason), _) = asked(&line) {

@@ -163,7 +163,8 @@ enum Finds {
 pub struct Equivalent {
     pub command: &'static str,
     /// Each flag of the rival that is known here, with the equivalent's own;
-    /// empty where the equivalent needs none.
+    /// empty where the equivalent needs none. One that is known with a certain
+    /// value only stands with it, `--omit=dev`, however the rival writes it.
     flags: Flags,
     /// The one of its own flags that stands before each folder it is about,
     /// where the rival gives one for all of them.
@@ -173,7 +174,8 @@ pub struct Equivalent {
     pub reads_requirements: bool,
     /// Whether a `--` must come before the arguments of a script.
     pub dashes: bool,
-    /// Whether it takes one name only.
+    /// Whether it takes one name only, as the value of the flag that ends
+    /// `command`.
     pub takes_one: bool,
     finds: Finds,
 }
@@ -184,6 +186,13 @@ pub const OWN_EXTRAS: &str = ".[]";
 
 /// Stands there for the version in the rival's own name: `python3.12`.
 pub const OWN_VERSION: &str = "python3.12";
+
+/// Poetry's flag for all of the groups to install.
+pub const ONLY: &str = "--only";
+
+/// Stands there for `main` among those: the project's own dependencies, which
+/// are no group to another manager.
+pub const ONLY_MAIN: &str = "--only=main";
 
 type Flags = &'static [(&'static str, &'static str)];
 
