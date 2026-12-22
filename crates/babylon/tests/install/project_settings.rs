@@ -98,7 +98,7 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_
             "{}{}{}",
             removed_from(
                 &shared,
-                "PreToolUse, SessionEnd, SessionStart",
+                "PostToolBatch, PreToolUse, SessionEnd, SessionStart, Stop",
                 &project_backup(home, OWNER_INSTALLED)
             ),
             removed_from(

@@ -45,6 +45,15 @@
             "statusMessage": "Telling the terminal the turn ended"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook codex",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionStart": [
@@ -69,6 +78,17 @@
       }
     ],
     "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook codex",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreModelRequest": [
       {
         "hooks": [
           {

@@ -70,6 +70,21 @@ pub const HOOKS: &[Hook] = &[
         // the hook waits up to 1 for a lock.
         timeout_seconds: Some(5),
     },
+    // The response boundary (ADR 0002). Claude acts on a hook that exits 2
+    // on either: it ends the turn at `PostToolBatch` and goes on working at
+    // `Stop`. So both fail open, and neither takes a matcher.
+    Hook {
+        event: "PostToolBatch",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
+    Hook {
+        event: "Stop",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
 ];
 
 /// The reading table: every Claude event Babylon reads, and how. An event
@@ -85,9 +100,9 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
-    }, // Read, not registered: each is registered by the ticket that first
-    // needs it (ADR 0022). Their payloads are in
-    // `tests/fixtures/claude-code/2.1.352/contract/`.
+    }, // The payloads of the events below are in
+    // `tests/fixtures/claude-code/2.1.352/contract/`. One that is not in
+    // `HOOKS` is registered by the ticket that first needs it (ADR 0022).
     Reading {
         event: "SubagentStart",
         kind: HookKind::Lifecycle,
@@ -125,10 +140,15 @@ pub const READINGS: &[Reading] = &[
     },
 ];
 
+/// The lifecycle events on which exit status 2 makes Claude do something:
+/// end the turn, go on working, or not compact ("Exit code 2 behavior per
+/// event" in Claude Code's hooks reference).
+const STEERED: &[&str] = &["PostToolBatch", "Stop", "SubagentStop", "PreCompact"];
+
 /// Reads a hook payload against Claude's reading table: the complete
 /// standard input Claude gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS)
+    protocol::parse(input, NAMESPACE, READINGS, STEERED)
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by
@@ -264,7 +284,7 @@ mod tests {
     /// install writes into Claude's settings from them is in
     /// `tests/install/`.
     #[test]
-    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_the_session_events_as_lifecycle()
+    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_every_other_event_as_lifecycle()
      {
         let table: Vec<_> = HOOKS
             .iter()
@@ -276,6 +296,8 @@ mod tests {
                 ("PreToolUse", Some("*"), HookKind::Enforcement, Some(5)),
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
                 ("SessionEnd", None, HookKind::Lifecycle, Some(5)),
+                ("PostToolBatch", None, HookKind::Lifecycle, Some(5)),
+                ("Stop", None, HookKind::Lifecycle, Some(5)),
             ]
         );
     }
@@ -296,6 +318,22 @@ mod tests {
         let mut words = settings::MANAGED_COMMAND.split(' ');
         assert_eq!(words.next(), Some("~/.local/bin/babylon"));
         assert_eq!(words.collect::<Vec<_>>(), HOOK_ARGUMENTS);
+    }
+
+    /// Exit status 2 makes Claude act on these events, so a payload cut short
+    /// after it named one is let through, whatever follows. Written by hand.
+    #[test]
+    fn a_damaged_payload_that_names_an_event_exit_status_2_steers_is_a_lifecycle_failure() {
+        for (event, kind) in [
+            ("PostToolBatch", Some(HookKind::Lifecycle)),
+            ("Stop", Some(HookKind::Lifecycle)),
+            ("SubagentStop", Some(HookKind::Lifecycle)),
+            ("PreCompact", Some(HookKind::Lifecycle)),
+            ("PreToolUse", None),
+            ("SessionStart", None),
+        ] {
+            protocol::damaged_payloads_are_read_as(parse, event, kind);
+        }
     }
 
     /// The reading row of `event`.

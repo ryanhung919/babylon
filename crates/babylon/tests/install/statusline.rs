@@ -58,6 +58,28 @@ const PLAIN_INSTALLED: &str = r#"{
           }
         ]
       }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
+      }
     ]
   },
   "statusLine": {

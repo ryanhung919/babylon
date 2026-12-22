@@ -1,14 +1,13 @@
 # Claude Code 2.1.352 payloads for the resolver contract
 
 The payloads of the events the resolver contract names (ADR 0022) that
-Babylon reads but does not register yet: one file per event, and one for a
+Babylon reads but did not register when they were written: one file per event, and one for a
 subagent where a subagent's payload differs. The contract suite,
 `crates/babylon/src/provider/contract.rs`, reads them through the adapter.
 They are not in `RECORDED`, so the self-test does not run them, and
 `tests/hook/` checks that each is answered with silence.
 
-None was recorded live: Babylon registers none of these events, and no
-session was run for them. Each was written from Claude Code's hooks
+None was recorded live: no session was run for them. Each was written from Claude Code's hooks
 reference (`code.claude.com/docs/en/hooks`, read on 2026-12-22), with the
 common fields `session_id`, `transcript_path`, `cwd` and `hook_event_name`.
 A subagent's payload adds its own `agent_id` and `agent_type`, as ADR 0002
