@@ -10,53 +10,11 @@
 //!     agent-<agent id>.json, agent-<agent id>.epoch     a subagent's
 //! ```
 //!
-//! The rules:
-//!
-//! - **A state file is replaced by an atomic rename**, so a hook killed at
-//!   any instant leaves the whole old state or the whole new one.
-//! - **A state file is changed with two locks held**: the agent's, so that
-//!   one hook of it at a time does, and the session's, shared, so that the
-//!   session is not removed meanwhile. Removing a session takes its lock
-//!   exclusively. So the agents of one session, whose hooks often run at
-//!   once, never wait for each other. A lock is one of a fixed set of files
-//!   chosen by the id, separate from the state, so it is never replaced or
-//!   deleted with it; two that share a file only wait for each other for a
-//!   moment. The session's is always taken first, and the two sets have no
-//!   file in common, so no two hooks can each wait for the other. A read
-//!   takes no lock.
-//! - **An epoch start overwrites the agent's epoch mark, without the lock.**
-//!   The mark names the epoch the agent is in, by a number and a nonce no
-//!   other epoch has. A state names the epoch it was written in, and is
-//!   trusted only while the mark names the same one. So from the instant the
-//!   old mark is gone no earlier credit counts: not when the start never
-//!   gets the lock, not when it is killed before it writes the new state,
-//!   and not when a hook that read the old state writes it back afterwards.
-//! - **State that cannot be trusted is no state**: of another epoch than the
-//!   mark's, damaged, too large, of another schema, written under another
-//!   installation identity, or another agent's (on a volume that ignores
-//!   case, two ids can name one file). It is replaced by the next change.
-//!   Nothing is held then, so the worst that follows is that an instruction
-//!   is delivered again.
-//! - **A mark that cannot be written is no mark.** Where a start cannot
-//!   write one it cannot end the old epoch, and says so in its notice. A
-//!   reader therefore opens the mark for writing too, and trusts no state
-//!   when it cannot. The gate takes that as an agent that holds nothing.
-//! - **A version is emitted, then delivered** (ADR 0002). An emission is
-//!   recorded after it was written to the provider. A response boundary
-//!   marks it, and the agent's next tool call or finished response, which
-//!   only a later response can bring, makes it delivered.
-//! - **A boundary covers the emissions it names.** A model that was
-//!   interrupted never sees the answer of the call it was making, so where
-//!   the provider says which calls a boundary answers, an emission of
-//!   another call is lost: nothing is held, and it is emitted again. A
-//!   version is lost once in an epoch at most. Its next emission is covered
-//!   by any boundary, or a provider that never named a call would have it
-//!   refused for ever.
-//! - **A hook that changes nothing writes nothing.** The modification time
-//!   of a session's folder says when the session was last seen, so a hook of
-//!   any of its agents that finds it a day old brings it up to date.
-//! - **A session is stale** when no hook of it was seen for [`STALE`]. A
-//!   session start removes a bounded number of those.
+//! ADR 0006, "State storage", says how the files, the locks and the epoch
+//! mark work together, and ADR 0002 when an emitted version counts as
+//! delivered. State that cannot be trusted is no state: the agent then holds
+//! nothing, so the worst that follows is that an instruction is delivered
+//! again.
 
 use std::fs;
 use std::io::{self, Read, Write};
@@ -166,7 +124,9 @@ pub struct State {
     native_held: Vec<VersionId>,
     delivered: Vec<VersionId>,
     emitted: Vec<Emission>,
-    /// The versions whose emission was lost once.
+    /// The versions whose emission was lost once. A version is lost at most
+    /// once in an epoch: any boundary covers its next emission, or a provider
+    /// that never named a call would have it refused for ever.
     lost: Vec<VersionId>,
 }
 
@@ -248,7 +208,9 @@ impl State {
     }
 
     /// Takes in a response boundary that answers the calls with `receipts`,
-    /// none when it does not say which. Returns whether an emission waited.
+    /// none when it does not say which. An emission of another call is lost:
+    /// a model that was interrupted never sees the answer of the call it was
+    /// making. Returns whether an emission waited.
     fn pass_boundary(&mut self, receipts: &[String]) -> bool {
         let mut waited = false;
         let lost = &mut self.lost;
@@ -325,7 +287,8 @@ impl Store {
         &self.folder
     }
 
-    /// The state of `agent`, if there is one `installation` can trust.
+    /// The state of `agent`, if there is one `installation` can trust. It
+    /// takes no lock: a state file is only ever replaced whole.
     pub fn read(&self, installation: &InstallationId, agent: &Agent) -> Option<State> {
         let state = self.intact(agent)?;
         // The mark is read after the state. The other way round, an epoch
@@ -501,7 +464,8 @@ impl Store {
     }
 
     /// The state in `agent`'s file, whichever installation wrote it, unless
-    /// it is damaged, of another schema or another agent's.
+    /// it is damaged, of another schema or another agent's: on a volume that
+    /// ignores case, two ids can name one file.
     fn intact(&self, agent: &Agent) -> Option<State> {
         let bytes = read_small_file(&self.file(agent), LIMIT, Longer::Refused)?;
         let state: State = serde_json::from_slice(&bytes).ok()?;
@@ -628,7 +592,10 @@ impl Store {
         })
     }
 
-    /// Takes the locks a change of `agent`'s state needs.
+    /// Takes the locks a change of `agent`'s state needs: its session's,
+    /// shared, so that the session is not removed meanwhile, then its own.
+    /// The session's always comes first, and the two kinds have no file in
+    /// common, so no two hooks can each wait for the other.
     fn lock(&self, agent: &Agent) -> Result<[Lock; 2], String> {
         self.lock_within(agent, LOCK_WAIT)
     }

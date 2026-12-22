@@ -123,17 +123,13 @@ pub struct Rules {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Exclusion {
     /// A candidate or a rule whose absolute path matches one of these glob
-    /// patterns, read from the provider's configuration setting `setting`,
-    /// is not part of the chain. `**` matches any number of folders, `*`
-    /// and `?` any characters and one character within a folder's name,
-    /// `[...]` one of a set and `{a,b}` either.
-    Patterns {
-        setting: &'static str,
-        patterns: Vec<String>,
-    },
-    /// A project the owner marked untrusted holds no chain: `untrusted`
-    /// says whether the target's project is one, as the provider decides.
-    UntrustedProject { untrusted: bool },
+    /// patterns is not part of the chain. `**` matches any number of
+    /// folders, `*` and `?` any characters and one character within a
+    /// folder's name, `[...]` one of a set and `{a,b}` either.
+    Patterns { patterns: Vec<String> },
+    /// The target's project is one the owner marked untrusted, as the
+    /// provider decides, so it holds no chain.
+    UntrustedProject,
     /// A size budget of zero turns discovery off.
     ZeroBudget,
 }
