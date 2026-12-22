@@ -56,9 +56,9 @@ pub struct Program {
     pub optional: fn(flag: &str, word: &str) -> bool,
     /// The packages that belong to the environment, not to the project.
     pub tools: &'static [&'static str],
-    /// Its commands that the table has no equivalent for, where any other
-    /// word is the name of a script.
-    others: &'static [&'static str],
+    /// Every command of its own, where any other word is the name of a
+    /// script. One that a rival has no entry for passes.
+    own: &'static [&'static str],
     /// How it reads the words after the name of a script.
     pub after: After,
     pub name: fn(&str) -> Name,
@@ -77,7 +77,7 @@ const PROGRAM: Program = Program {
     groups: &[],
     optional: |_, _| false,
     tools: &[],
-    others: &[],
+    own: &[],
     after: After::Verbatim,
     name: |_| Name::Plain,
     names_only: false,
@@ -279,7 +279,7 @@ impl Rival {
         let is_script = name.starts_with(|c: char| c.is_ascii_alphanumeric())
             && name.len() <= 100
             && name.chars().all(is_plain)
-            && !self.program.others.contains(&&*name);
+            && !self.program.own.contains(&&*name);
         let script = self.script.as_ref().filter(|_| is_script)?;
         Some((script, name, rest))
     }

@@ -106,6 +106,7 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("yarn global add x", None),
                 ("yarn --cwd ../x add y", None),
                 ("yarn why x", None),
+                ("yarn self-update", None),
                 ("yarn workspaces foreach add x", None),
                 ("yarn $COMMAND", None),
                 ("yarn 'a\nb'", None),
@@ -212,6 +213,9 @@ fn npm_and_pnpm_are_refused_where_yarn_is_declared() {
                 ("npm exec cowsay", None),
                 ("pnpm dlx cowsay", None),
                 ("npm update", None),
+                ("pnpm update", None),
+                ("pnpm up axios", None),
+                ("pnpm upgrade", None),
             ],
         );
     });
@@ -350,11 +354,11 @@ fn uv_and_poetry_are_refused_where_pip_is_declared() {
                 ("uv add --dev pytest", Some("pip install pytest")),
                 ("uv remove pandas", Some("pip uninstall -y pandas")),
                 ("uv sync --extra x", Some("pip install -r requirements.txt")),
-                ("uv lock", Some("pip lock -r requirements.txt")),
+                ("uv lock", Some("pip freeze")),
                 ("poetry add pandas", Some("pip install pandas")),
                 ("poetry remove pandas", Some("pip uninstall -y pandas")),
                 ("poetry install", Some("pip install -r requirements.txt")),
-                ("poetry lock", Some("pip lock -r requirements.txt")),
+                ("poetry lock", Some("pip freeze")),
                 (
                     "poetry update",
                     Some("pip install --upgrade -r requirements.txt"),

@@ -34,8 +34,8 @@ exempt 'Workspace' 'workspace-write|workspace = true|"workspace"|"Workspace"|":w
     "Cargo's workspace inheritance in Cargo.toml, its build-dir placeholder {workspace-path-hash} and its --workspace option, the package managers' own flags (Yarn's --ignore-workspace-root-check), and the providers' own telemetry fields: Claude Code's and Codex's \`workspace\` objects and Codex's \"Workspace\" permission profile, and its \`workspace-write\` sandbox mode"
 exempt 'Reset' '[Rr]eset times?' \
     "a quota's reset time in the statusline, the providers' \`resets_at\`"
-exempt 'Self-update' '"self-update"' \
-    "pnpm's command of that name, in the rule table of command policy"
+exempt 'Self-update' '"self-update"|yarn self-update' \
+    "pnpm's and Yarn's command of that name, in the rule table of command policy"
 exempt 'home' '.*' 'the home directory and $HOME, which every path is built from'
 exempt 'read' '.*' 'reading files and standard input'
 exempt 'session' '.*' "a Claude Code session, the provider's own word, as in SessionStart"

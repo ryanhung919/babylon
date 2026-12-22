@@ -509,11 +509,7 @@ pub static RIVALS: &[Rival] = &[
                 Some(to("pip uninstall -y", FROM_POETRY_TO_PIP)),
             ),
             packages(&["install", "sync"], Some(PIP_REQUIREMENTS), None),
-            packages(
-                &["lock"],
-                Some(to("pip lock -r requirements.txt", QUIET)),
-                None,
-            ),
+            packages(&["lock"], Some(to("pip freeze", &[])), None),
             packages(
                 &["update"],
                 Some(to("pip install --upgrade -r requirements.txt", QUIET)),
@@ -551,11 +547,7 @@ pub static RIVALS: &[Rival] = &[
                 Some(to("pip uninstall -y", FROM_POETRY_TO_PIP)),
             ),
             packages(&["sync"], Some(PIP_REQUIREMENTS), None),
-            packages(
-                &["lock"],
-                Some(to("pip lock -r requirements.txt", QUIET)),
-                None,
-            ),
+            packages(&["lock"], Some(to("pip freeze", &[])), None),
         ],
         script: None,
     },
