@@ -8,6 +8,8 @@ use super::policy::assert_verdicts;
 use super::support::Home;
 
 mod flags;
+mod groups;
+mod tasks;
 
 /// The registry of the installed checkout.
 const REGISTRY: &str = "Projects/babylon/config/projects.toml";
@@ -152,6 +154,23 @@ fn an_npm_script_install_or_initializer_carries_only_the_flags_pnpm_reads_alike(
                     Some("pnpm install --frozen-lockfile --prod --ignore-scripts"),
                 ),
                 ("npm install --omit=dev", Some("pnpm install --prod")),
+                (
+                    "npm ci --omit dev",
+                    Some("pnpm install --frozen-lockfile --prod"),
+                ),
+                (
+                    "npm ci --omit 'dev' --ignore-scripts",
+                    Some("pnpm install --frozen-lockfile --prod --ignore-scripts"),
+                ),
+                (
+                    "npm --omit dev ci",
+                    Some("pnpm install --frozen-lockfile --prod"),
+                ),
+                (
+                    "npm ci --omit optional",
+                    Some("pnpm install --frozen-lockfile"),
+                ),
+                ("npm install --omit dev axios", Some("pnpm add")),
                 ("npm i --production", Some("pnpm install --prod")),
                 ("npm install --omit=dev axios", Some("pnpm add")),
                 (
@@ -377,6 +396,36 @@ fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
                 ("pnpm run", None),
                 ("yarn add", None),
             ],
+        );
+    });
+}
+
+/// pnpm runs every script that a pattern between slashes matches. The others
+/// look for a script of that name.
+#[test]
+fn a_pattern_of_scripts_is_not_named_to_another_manager() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["package-lock.json"]);
+        project(home, "Projects/b", &["yarn.lock"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                ("pnpm run \"/^build/\"", Some("npm run")),
+                ("pnpm run '/^build:(a|b)$/' --watch", Some("npm run")),
+                ("pnpm run-script /build/", Some("npm run")),
+                (r"pnpm run '/^a\/b/'", Some("npm run")),
+                ("pnpm --silent run \"/^build/\"", Some("npm run")),
+                ("pnpm run build:a", Some("npm run build:a")),
+                // Folders and files, which npm reads alike.
+                ("pnpm add /a/b/", Some("npm install /a/b/")),
+                ("pnpm add /a.tgz", Some("npm install /a.tgz")),
+            ],
+        );
+        assert_verdicts(
+            agent,
+            "Projects/b",
+            &[("pnpm run \"/^build/\"", Some("yarn run"))],
         );
     });
 }
@@ -814,33 +863,6 @@ fn pip_and_uv_are_refused_where_poetry_is_declared() {
                 ("uv pip list", None),
                 ("uv venv", None),
                 ("uv run", None),
-            ],
-        );
-    });
-}
-
-#[test]
-fn make_is_refused_where_a_justfile_stands_alone() {
-    each(|home, agent| {
-        project(home, "Projects/a", &["justfile"]);
-        assert_verdicts(
-            agent,
-            "Projects/a",
-            &[
-                ("make", Some("just")),
-                ("make test", Some("just test")),
-                ("make lint test", Some("just lint test")),
-                ("make -j4 test V=1", Some("just test")),
-                ("make -j 4 test", Some("just test")),
-                ("make -j test", Some("just test")),
-                ("make -s CC=clang", Some("just")),
-                ("just test", None),
-                ("make -C ../x test", None),
-                ("make -f a.mk", None),
-                ("make --file=a.mk", None),
-                ("make -n test", None),
-                ("make --version", None),
-                ("cmake .", None),
             ],
         );
     });

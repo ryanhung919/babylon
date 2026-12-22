@@ -74,10 +74,15 @@ static MAKE: Program = Program {
         "--trace",
         "--warn-undefined-variables",
     ],
-    optional: |flag, word| match flag {
-        "-j" | "--jobs" => word.bytes().all(|byte| byte.is_ascii_digit()),
-        "-l" | "--load-average" | "--max-load" => word.parse::<f64>().is_ok(),
-        _ => false,
+    // A number, or what the shell makes one of: `$(nproc)`. In `build-$ARCH`
+    // a target is certain.
+    optional: |flag, word| {
+        let expands = word.starts_with(['$', '`']);
+        match flag {
+            "-j" | "--jobs" => expands || word.bytes().all(|byte| byte.is_ascii_digit()),
+            "-l" | "--load-average" | "--max-load" => expands || word.parse::<f64>().is_ok(),
+            _ => false,
+        }
     },
     names_only: true,
     ..PROGRAM
