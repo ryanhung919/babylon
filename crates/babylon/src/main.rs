@@ -31,16 +31,16 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use projects::{Projects, Resolver, Roots, SnapshotUse};
+use projects::{Declared, Ecosystem, Projects, Resolver, Roots, SnapshotUse};
 
 const USAGE: &str = "\
 usage: babylon <command>
 
 commands:
   ls [--json]                                list the projects
-  why <path> [--json]                        say which project and worktree a path belongs to
-      [--provider <claude|codex>             and, for a session, which versions of the path's
-       --session ID [--agent ID]]            chain its agent holds
+  why <path> [--json]                        say which project and worktree a path belongs to,
+      [--provider <claude|codex>             which package managers it declares and, for a
+       --session ID [--agent ID]]            session, which chain versions its agent holds
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
@@ -352,9 +352,14 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
     let installation = located.installation_id.as_ref();
     let view = agent.map(|agent| why::agent_view(agent, installation, &resolution, &chains, &home));
     let greenfield = resolver.greenfield_of(&resolution);
+    let managers: Vec<Declared> = Ecosystem::ALL
+        .into_iter()
+        .filter_map(|ecosystem| resolver.declared(&resolution, ecosystem))
+        .collect();
     print(&why::render(
         &resolution,
         greenfield.as_deref(),
+        &managers,
         &chains,
         view.as_ref(),
         json,

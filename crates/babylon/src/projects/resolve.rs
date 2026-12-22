@@ -1,5 +1,6 @@
-//! Which project and worktree a path belongs to, and whether it is in a
-//! greenfield directory (ADR 0018).
+//! Which project and worktree a path belongs to, whether it is in a
+//! greenfield directory (ADR 0018), and which package managers it declares
+//! (ADR 0012).
 //!
 //! Hooks ask this for every target of every tool call, so it stays cheap:
 //! it reads the registry once, then answers each path with a handful of
@@ -21,6 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use babylon_shared::{RealPath, RealPaths, Worktree, on_disk, real_path, worktree_at};
 pub use babylon_shared::{WorktreeKind, main_checkout_of};
 
+use super::evidence::{self, Declared, Ecosystem, Evidence, Found, PackageManager};
 use super::registry::Registry;
 use super::snapshot::{self, Source, Use};
 use super::{Manifests, Project, Projects, Roots, manifest};
@@ -69,6 +71,7 @@ struct Listed {
     /// exist or is not a git repository. Such an entry is no project, as in
     /// `babylon ls`.
     common_dir: Option<PathBuf>,
+    package_manager: Option<PackageManager>,
 }
 
 /// The answer for one path.
@@ -109,6 +112,7 @@ impl Resolver {
                     id: entry.id.clone(),
                     place,
                     common_dir,
+                    package_manager: entry.package_manager,
                 }
             })
             .collect();
@@ -191,7 +195,8 @@ impl Resolver {
     /// The project whose repository `worktree` belongs to, if any.
     fn project_of(&self, worktree: Worktree) -> Option<Membership> {
         let id = self
-            .listed_id(&worktree)
+            .listed_as(&worktree.common_dir)
+            .map(|listed| listed.id.clone())
             .or_else(|| self.discovered_id(&worktree))?;
         Some(Membership {
             id,
@@ -201,12 +206,11 @@ impl Resolver {
         })
     }
 
-    /// The ID of the listed project with the same repository.
-    fn listed_id(&self, worktree: &Worktree) -> Option<String> {
+    /// The listed project whose repository has this common directory.
+    fn listed_as(&self, common_dir: &Path) -> Option<&Listed> {
         self.listed
             .iter()
-            .find(|listed| listed.common_dir.as_ref() == Some(&worktree.common_dir))
-            .map(|listed| listed.id.clone())
+            .find(|listed| listed.common_dir.as_deref() == Some(common_dir))
     }
 
     /// The ID of the project found by location: the name of a child of the
@@ -290,6 +294,51 @@ impl Resolver {
             return None;
         }
         Some(child)
+    }
+
+    /// The package manager declared for `ecosystem` where `path` is, or
+    /// `None` when there is none to go by. Answers for a repository that is
+    /// no project too, so a caller that acts on it decides scope first.
+    /// Reads nothing for the other ecosystems.
+    ///
+    /// The registry's override comes first, then the nearest evidence from
+    /// the path up to the top of its repository. In a greenfield directory
+    /// Babylon's default stands in where there is no evidence at all.
+    pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
+        let overriding = resolution
+            .project
+            .as_ref()
+            .and_then(|project| self.listed_as(&project.repository))
+            .and_then(|listed| listed.package_manager)
+            .filter(|manager| manager.ecosystem() == ecosystem);
+        if let Some(manager) = overriding {
+            return Some(Declared {
+                manager,
+                evidence: Evidence::Registry,
+            });
+        }
+        // The nearest repository, even one that is no project: evidence
+        // around a submodule is not evidence of what the submodule uses.
+        // Without a repository, the greenfield directory is the limit.
+        let top = resolution
+            .there
+            .ancestors()
+            .find(|folder| self.worktree(folder).is_some())
+            .map(Path::to_path_buf)
+            .or_else(|| self.greenfield_of(resolution))?;
+        let found = resolution
+            .there
+            .ancestors()
+            .take_while(|folder| folder.starts_with(&top))
+            .find_map(|folder| evidence::in_folder(folder, ecosystem));
+        match found {
+            Some(Found::Declared(declared)) => Some(declared),
+            Some(Found::Undeclared) => None,
+            None => self.greenfield_of(resolution).map(|folder| Declared {
+                manager: ecosystem.default_manager(),
+                evidence: Evidence::Default(folder),
+            }),
+        }
     }
 }
 

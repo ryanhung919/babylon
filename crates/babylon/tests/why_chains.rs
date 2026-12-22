@@ -56,7 +56,8 @@ fn main_checkout(h: &str, name: &str) -> String {
          worktree: {h}/Projects/{name}\n\
          worktree kind: main checkout\n\
          repository: {h}/Projects/{name}/.git\n\
-         greenfield directory: none\n"
+         greenfield directory: none\n\
+         package managers: none\n"
     )
 }
 
@@ -480,6 +481,7 @@ fn a_linked_worktree_gives_its_own_files_and_the_repository_is_the_common_direct
              worktree kind: linked worktree\n\
              repository: {h}/Projects/dragunov/.git\n\
              greenfield directory: none\n\
+             package managers: none\n\
              claude chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
              codex chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n"
         ),
@@ -522,6 +524,7 @@ fn nested_instruction_files_follow_from_the_top_down_to_the_target_and_no_siblin
              worktree kind: main checkout\n\
              repository: {h}/Projects/nested/.git\n\
              greenfield directory: none\n\
+             package managers: none\n\
              claude chain:\n\
              \x20 1. 44696d86bdde8bb795e49006a7d746b9  CLAUDE.md\n\
              \x20 2. a5a6446a7fbe5c3d62b1e1ec4c10c55c  sub/CLAUDE.md\n\
@@ -542,7 +545,8 @@ fn in_main_checkout(h: &str, name: &str, path: &str) -> String {
          worktree: {h}/Projects/{name}\n\
          worktree kind: main checkout\n\
          repository: {h}/Projects/{name}/.git\n\
-         greenfield directory: none\n"
+         greenfield directory: none\n\
+         package managers: none\n"
     )
 }
 
@@ -963,7 +967,8 @@ fn a_linked_worktree_walks_its_own_folders_and_codex_trusts_it_as_its_main_check
          worktree: {h}/scratch/spiked\n\
          worktree kind: linked worktree\n\
          repository: {h}/Projects/spiked/.git\n\
-         greenfield directory: none\n"
+         greenfield directory: none\n\
+         package managers: none\n"
     );
 
     let trusted = why(&home, &checkout, &target);
