@@ -425,7 +425,10 @@ fn every_transition_counts_only_for_its_epoch_and_its_content() {
                     silent(&agent.write(DRAGUNOV));
                 }
                 if clear {
-                    start(home, agent.agent.adapter.name, "s", "clear");
+                    // Outside every project, where a start leaves the old
+                    // state in place and only marks that its epoch is over.
+                    let out = agent.send("SessionStart", json!({"source": "clear"}));
+                    assert_eq!(out.code, Some(0), "{}", out.stderr);
                     agent.passes_only_with(&before);
                 } else {
                     let after = format!("After {stage}.");

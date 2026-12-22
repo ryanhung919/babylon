@@ -348,8 +348,8 @@ fn a_tool_call_of_each_class() {
 }
 
 /// The request that sends the model everything emitted so far is a
-/// response boundary. The same request sent again is the same boundary,
-/// read exactly as the first, so it tells the core nothing new. A request
+/// response boundary. The same request sent again is a boundary in its own
+/// right (ADR 0002), read exactly as the first. A request
 /// to compact the conversation is no boundary, and is read as nothing.
 #[test]
 fn a_response_boundary() {
