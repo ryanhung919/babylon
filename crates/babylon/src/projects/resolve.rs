@@ -75,6 +75,9 @@ struct Listed {
 pub struct Resolution {
     /// The path asked about, absolute and with symlinks resolved.
     pub path: PathBuf,
+    /// The longest part of `path` that may exist. Nothing below it is
+    /// looked for.
+    there: PathBuf,
     pub project: Option<Membership>,
 }
 
@@ -146,7 +149,9 @@ impl Resolver {
         });
         path.starts_with(checkout)
             || common_dir.as_ref().is_some_and(|common_dir| {
-                path.ancestors()
+                resolution
+                    .there
+                    .ancestors()
                     .filter_map(|folder| self.worktree(folder))
                     .any(|worktree| &worktree.common_dir == common_dir)
             })
@@ -164,7 +169,11 @@ impl Resolver {
             .ancestors()
             .filter_map(|folder| self.worktree(folder))
             .find_map(|worktree| self.project_of(worktree));
-        Resolution { path, project }
+        Resolution {
+            path,
+            there,
+            project,
+        }
     }
 
     /// The worktree whose top is `folder`, looked up once.
@@ -288,6 +297,33 @@ impl Resolver {
 mod tests {
     use super::*;
     use crate::testing::Temp;
+
+    /// Each folder is a lookup, which can be slow: of a path that is mostly
+    /// not there, only the folders that are, and those once.
+    #[test]
+    fn only_folders_that_exist_are_looked_at_for_a_worktree() {
+        let temp = Temp::new();
+        temp.write(
+            "babylon/config/projects.toml",
+            "projects_root = \"~/Projects\"\n",
+        );
+        temp.write("babylon/.git/HEAD", "ref: refs/heads/main\n");
+        temp.write("Elsewhere/a.txt", "");
+        let checkout = temp.join("babylon");
+        let roots = Roots {
+            checkout: &checkout,
+            home: temp.path(),
+        };
+        let resolver = Resolver::load(roots, Use::LiveOnly).expect("registry loads");
+        let elsewhere = real_path(&temp.join("Elsewhere"));
+        for name in ["new/a/b.txt", "new/c/d/e.txt"] {
+            let missing = resolver.resolve(&elsewhere.join(name));
+            assert!(!resolver.in_checkout(&missing));
+        }
+        let mut looked_at: Vec<PathBuf> = resolver.worktrees.into_inner().into_keys().collect();
+        looked_at.sort_by_key(|folder| std::cmp::Reverse(folder.as_os_str().len()));
+        assert_eq!(looked_at, elsewhere.ancestors().collect::<Vec<_>>());
+    }
 
     /// ADR 0009: the canonical checkout is in scope however the registry
     /// treats it. Here it lies outside the projects root and is unlisted, so
