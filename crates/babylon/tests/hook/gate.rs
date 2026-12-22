@@ -1,10 +1,12 @@
 //! The gate (ADR 0001, 0002): each scenario written once and replayed
 //! through every adapter. How providers differ is data in [`ADAPTERS`].
 
-use std::io::{PipeReader, PipeWriter, Read, Write};
+use std::io::Read;
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::Child;
-use std::time::{Duration, Instant};
+use std::process::{Child, Stdio};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -560,7 +562,7 @@ fn an_attached_chain_is_measured_as_the_provider_measures_it() {
 }
 
 /// Starts a first write whose standard error is `stderr`.
-fn first_write_to(home: &Home, agent: &Session, stderr: PipeWriter) -> Child {
+fn first_write_to(home: &Home, agent: &Session, stderr: impl Into<Stdio>) -> Child {
     let mut payload = agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
     payload["hook_event_name"] = json!("PreToolUse");
     payload["session_id"] = json!("s");
@@ -571,23 +573,22 @@ fn first_write_to(home: &Home, agent: &Session, stderr: PipeWriter) -> Child {
         .spawn()
 }
 
-/// A first write whose hook waits, with the agent's lock held, to write its
-/// refusal into a full pipe.
-fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, PipeReader) {
-    let (mut reader, writer) = std::io::pipe().expect("a pipe");
-    let mut filler = writer.try_clone().expect("a second handle");
-    std::thread::spawn(move || filler.write_all(&vec![b'x'; 1 << 20]));
-    // The first byte is there, and the filler goes on until it is full.
-    reader.read_exact(&mut [0]).expect("the filler writes");
-    std::thread::sleep(Duration::from_millis(200));
-    let mut hook = first_write_to(home, agent, writer);
-    let started = Instant::now();
-    while !agent_lock_held(&home.join(&format!("{AGENTS}/locks"))) {
-        assert!(started.elapsed() < super::DEADLINE, "no lock was taken");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
+/// Makes the refusal of a first write longer than the 8 KiB macOS keeps of
+/// what was written to a socket and not yet read.
+fn give_long_rules(home: &Home, agent: &Session) {
+    let rules = format!("Rules.\n{}", "x".repeat(8_300));
+    home.write(&format!("{DRAGUNOV}/{}", agent.adapter.file), &rules);
+}
+
+/// A first write whose hook is stopped in the middle of its long refusal,
+/// with the agent's lock held: it has begun to write, and nobody reads on.
+fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, UnixStream) {
+    let (mut reader, writer) = UnixStream::pair().expect("a pair of sockets");
+    let deadline = Some(super::DEADLINE);
+    reader.set_read_timeout(deadline).expect("set it");
+    let hook = first_write_to(home, agent, OwnedFd::from(writer));
+    reader.read_exact(&mut [0]).expect("the refusal begins");
+    assert!(agent_lock_held(&home.join(&format!("{AGENTS}/locks"))));
     (hook, reader)
 }
 
@@ -596,9 +597,11 @@ fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, PipeReader) {
 #[test]
 fn a_hook_killed_before_its_answer_is_whole_records_nothing() {
     each(|home, agent| {
+        give_long_rules(home, agent);
         let (mut hook, _reader) = stopped_while_writing(home, agent);
         hook.kill().expect("kill it");
-        hook.wait().expect("it ends");
+        let status = hook.wait().expect("it ends");
+        assert_eq!(status.code(), None, "it ended before the kill");
         agent.boundary();
         refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
     });
@@ -610,6 +613,7 @@ fn a_hook_killed_before_its_answer_is_whole_records_nothing() {
 #[test]
 fn an_answer_that_came_too_late_or_reached_nobody_is_not_recorded() {
     each(|home, agent| {
+        give_long_rules(home, agent);
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
         let status = first_write_to(home, agent, writer).wait().expect("it ends");
@@ -617,6 +621,7 @@ fn an_answer_that_came_too_late_or_reached_nobody_is_not_recorded() {
         agent.boundary();
         let (mut hook, mut reader) = stopped_while_writing(home, agent);
         std::thread::sleep(Duration::from_secs(4));
+        assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
         std::io::copy(&mut reader, &mut std::io::sink()).expect("drain it");
         assert_eq!(hook.wait().expect("it ends").code(), Some(2));
         agent.boundary();
