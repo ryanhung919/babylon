@@ -107,14 +107,14 @@ impl Resolver {
                 }
             })
             .collect();
+        let checkout = real_path(roots.checkout);
         Ok(Resolver {
             root: real_path(&registry.projects_root),
             registry,
             listed,
             symlinked_children: OnceCell::new(),
-            checkout: real_path(roots.checkout),
-            checkout_common_dir: worktree_at(&real_path(roots.checkout))
-                .map(|worktree| worktree.common_dir),
+            checkout_common_dir: worktree_at(&checkout).map(|worktree| worktree.common_dir),
+            checkout,
             source,
         })
     }

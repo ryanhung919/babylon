@@ -170,7 +170,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
                 let suppressed = walked.iter().any(|folder| {
                     earlier
                         .iter()
-                        .any(|group| !present(folder, group).is_empty())
+                        .any(|group| group.names.iter().any(|name| is_file(&folder.join(name))))
                 });
                 if suppressed {
                     continue;
@@ -227,6 +227,12 @@ fn turned_off(dialect: &Dialect) -> bool {
 /// is spelt or with symlinks resolved: a pattern that matches either path
 /// excludes the file.
 fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
+    let pattern_lists = exclusions.iter().any(
+        |exclusion| matches!(exclusion, Exclusion::Patterns { patterns, .. } if !patterns.is_empty()),
+    );
+    if !pattern_lists {
+        return false;
+    }
     let resolved = real_path(file);
     let paths: Vec<&str> = [file, resolved.as_path()]
         .into_iter()
@@ -303,12 +309,12 @@ fn applying_rules(
 /// Adds every `.md` file below `folder`, in its folders too, to `found`.
 /// Symlinks are followed; a folder reached twice is read once.
 fn gather_rules(folder: &Path, seen: &mut HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
-    if !seen.insert(real_path(folder)) {
-        return;
-    }
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
+    if !seen.insert(real_path(folder)) {
+        return;
+    }
     for entry in entries.flatten() {
         let path = entry.path();
         match fs::metadata(&path) {
@@ -385,11 +391,16 @@ fn present<'g>(directory: &Path, group: &'g Group) -> Vec<&'g str> {
         .names
         .iter()
         .map(String::as_str)
-        .filter(|name| fs::metadata(directory.join(name)).is_ok_and(|meta| meta.is_file()));
+        .filter(|name| is_file(&directory.join(name)));
     match group.take {
         Take::Every => found.collect(),
         Take::FirstPresent => found.next().into_iter().collect(),
     }
+}
+
+/// Whether `path` is a file or a symlink to one.
+fn is_file(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// A version read, with the sizes a budget is decided on.
