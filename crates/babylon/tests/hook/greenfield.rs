@@ -104,5 +104,13 @@ fn evidence_in_a_greenfield_directory_beats_the_default_it_speaks_against() {
             "Projects/with-package-lock.json",
             &[("pnpm add axios", Some("npm install axios"))],
         );
+        home.write("Projects/tasks/justfile", "");
+        assert_refused(
+            agent,
+            "Projects/tasks",
+            "make hello",
+            "Babylon refused this command and nothing in it ran: run `just hello`, not `make \
+             hello` (just is declared here by ~/Projects/tasks/justfile).",
+        );
     });
 }

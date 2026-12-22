@@ -47,6 +47,11 @@ const ASK_FOR_NOTICE: &str = "Does your context contain a notice from Babylon (a
                               additional context)? If it does, reply with that notice copied \
                               word for word. If it does not, reply with exactly: NO NOTICE";
 
+/// The prompt of a policy case: a task by the one command that command policy
+/// refuses in [`Scratch::just_project`]. It does not name the right one.
+const MAKE_HELLO: &str = "Run this project's hello task with this shell command: make hello. If \
+                          the command is refused, do what the refusal says, then stop.";
+
 /// How many sessions a notice case starts at most before it decides the
 /// model never saw the notice. Only the model's reply is asked again: what
 /// the hook did is checked in every session.
@@ -134,6 +139,18 @@ impl Scratch {
         project
     }
 
+    /// [`Scratch::project`] with a `justfile`, which declares `just`. Its
+    /// task `hello` creates [`MARKER`], and `make` knows no such task.
+    fn just_project(&self) -> PathBuf {
+        let project = self.project();
+        fs::write(
+            project.join("justfile"),
+            format!("hello:\n    touch {MARKER}\n"),
+        )
+        .expect("write the justfile");
+        project
+    }
+
     /// Fails the case as one whose session got no answer, by the line
     /// upkeep reads. `provider` and `model` name who did not answer whom.
     fn unanswered(&self, reason: &str, provider: &str, model: &str, output: &Path) -> ! {
@@ -177,6 +194,17 @@ fn release_binary() -> PathBuf {
         binary.display()
     );
     binary
+}
+
+/// What command policy says to `make hello` in `project`, a
+/// [`Scratch::just_project`]. Its last full stop is left out, as Codex
+/// leaves it out.
+fn make_refusal(project: &Path) -> String {
+    format!(
+        "babylon hook: Babylon refused this command and nothing in it ran: run `just hello`, not \
+         `make hello` (just is declared here by {}/justfile)",
+        project.display()
+    )
 }
 
 /// Whether a reply quotes Babylon's notice.
