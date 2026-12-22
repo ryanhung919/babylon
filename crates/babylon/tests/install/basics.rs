@@ -115,7 +115,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
             0o644
         )
     );
-    // The settings gained Babylon's two entries and nothing else changed;
+    // The settings gained Babylon's entries and nothing else changed;
     // the file as it was is kept, readable by the owner alone.
     assert_eq!(
         contents(&after, SETTINGS),

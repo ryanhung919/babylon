@@ -13,6 +13,7 @@
 mod support;
 
 mod basics;
+mod boundary_hooks;
 mod codex;
 mod codex_concurrency;
 mod codex_failures;
@@ -209,7 +210,7 @@ impl Machine {
     /// managed command through a shell with a `PreToolUse` payload.
     fn hook(&self) -> Outcome {
         let payload = format!(
-            r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+            r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
             cwd = self.checkout.display()
         );
         self.home

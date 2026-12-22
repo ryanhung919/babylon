@@ -224,7 +224,7 @@ fn exercise_as(
         // Which rule applies is read from the payload by this program's
         // own adapter, the one `babylon hook` uses.
         let rule = match provider.parse(payload.as_bytes()) {
-            Parsed::Event { hook, .. } if hook.kind == HookKind::Lifecycle => did_not_fail,
+            Parsed::Event { reading, .. } if reading.kind == HookKind::Lifecycle => did_not_fail,
             _ => no_objection,
         };
         rule(&ended).map_err(|problem| format!("{case}: {problem}"))?;

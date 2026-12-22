@@ -39,3 +39,7 @@ Claude is the primary implementation target. Shared interfaces stay agent-agnost
 ## Amended by ADR 0021
 
 The scope line above is replaced: the foundation's hooks are built for Claude Code and Codex. Codex takes the same `"onFailure": "block"` on an entry, and with it blocks a crash, a timeout, a missing executable, schema-invalid JSON and also malformed JSON printed with exit status 0 (verified on Codex 0.179.0, `docs/hooks.md`). It runs an entry only once the owner has trusted it, which fail-closed cannot cover; health reports it.
+
+## As built: compaction
+
+The compaction-pending state is not built (#32, closed as not needed). No entry is registered on `PreCompact` or `PostCompact`: the session start that follows a compaction ends the epoch (ADR 0003). If that hook fails, Babylon does not learn of the compaction.

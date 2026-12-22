@@ -35,6 +35,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -145,6 +154,28 @@
             "command": "if [ -x \"${HOME-}/.agent-hooks/claude-hook.sh\" ]; then /bin/sh \"${HOME-}/.agent-hooks/claude-hook.sh\"; fi",
             "timeout": 10,
             "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
           }
         ]
       }

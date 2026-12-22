@@ -155,7 +155,8 @@ fn doctor(home: &Home, args: &[&str]) -> Outcome {
         .run_within(DEADLINE)
 }
 
-/// The session-start hook, in a project, with the same `PATH`.
+/// The session-start hook, in a project, with the same `PATH`, and its
+/// answer without the project index.
 fn session_start(home: &Home, cwd: &Path) -> Outcome {
     let payload = fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -168,6 +169,7 @@ fn session_start(home: &Home, cwd: &Path) -> Outcome {
         .env("PATH", home.join("stubs"))
         .stdin(payload)
         .run_within(DEADLINE)
+        .without_index()
 }
 
 /// The text `doctor` printed for the check `name`: its status line and the
@@ -423,7 +425,7 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_cla
             {{"matcher": "*", "hooks": [{{"type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block"}}]}},
             {{"matcher": "*", "hooks": [{{"type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5, "onFailure": "block"}}]}}
           ],
-          "Stop": [{{"hooks": [{{"type": "command", "command": "{absolute}"}}]}}]
+          "Notification": [{{"hooks": [{{"type": "command", "command": "{absolute}"}}]}}]
         }}}}"#
     ));
 
@@ -435,7 +437,7 @@ fn hook_registrations_missing_repeated_misshapen_or_in_another_spelling_fail_cla
         &[
             "holds 2 managed hook entries for `PreToolUse`",
             "has no managed hook entry for `SessionStart`",
-            &format!("runs `babylon hook` for `Stop` as `{absolute}`"),
+            &format!("runs `babylon hook` for `Notification` as `{absolute}`"),
             "delete that handler",
             &format!("cd {} && just install", checkout.display()),
         ],

@@ -28,6 +28,9 @@ const MANAGED: &str = include_str!("../fixtures/hooks-file/created.json");
 const PRE_TOOL_USE: &str = r#"{"matcher": "*", "hooks": [{"type": "command", "command": "~/.local/bin/babylon hook codex", "timeout": 5, "onFailure": "block"}]}"#;
 const SESSION_START: &str = r#"{"hooks": [{"type": "command", "command": "~/.local/bin/babylon hook codex", "timeout": 5}]}"#;
 
+/// The group of every other lifecycle event of the hook table.
+const LIFECYCLE: &str = SESSION_START;
+
 /// A group of the owner's own.
 const OWNERS: &str = r#"{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/bin/audit", "timeout": 2}]}"#;
 
@@ -41,13 +44,21 @@ fn record(file: &Path, event: &str, group: usize, handler: usize) -> String {
     )
 }
 
-/// Trust records for both entries of [`MANAGED`] in `home`.
-fn both_trusted(home: &Home) -> String {
+/// The trust record of each lifecycle entry at `group` and `handler` in the
+/// hooks file at `file`.
+fn lifecycle_records(file: &Path, group: usize, handler: usize) -> String {
+    ["session_start", "session_end", "pre_model_request", "stop"]
+        .map(|event| record(file, event, group, handler))
+        .join("\n")
+}
+
+/// Trust records for every entry of [`MANAGED`] in `home`.
+fn all_trusted(home: &Home) -> String {
     let file = home.join(HOOKS);
     format!(
         "{}\n{}",
         record(&file, "pre_tool_use", 0, 0),
-        record(&file, "session_start", 0, 0)
+        lifecycle_records(&file, 0, 0)
     )
 }
 
@@ -56,7 +67,7 @@ fn both_trusted(home: &Home) -> String {
 /// `config.toml` again.
 pub(super) fn approved_codex_hooks(home: &Home) -> String {
     home.write(HOOKS, MANAGED);
-    let records = both_trusted(home);
+    let records = all_trusted(home);
     home.write(CONFIG, &records);
     records
 }
@@ -72,7 +83,8 @@ pub(super) fn failure(problems: &[(&str, &str)]) -> String {
 }
 
 /// What only the owner can do about an entry Codex does not trust.
-const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust all and continue\"";
+const APPROVE: &str =
+    "only the owner can act: run `CODEX_HOME=~/.codex codex` and choose \"Trust all and continue\"";
 
 /// The problem for entries with no trust record: `events` as the check
 /// lists them, and `plural` when there is more than one.
@@ -90,7 +102,8 @@ fn untrusted(home: &Home, events: &str, plural: bool) -> String {
     )
 }
 
-/// The session-start hook as Codex runs it, in `Projects/dragunov`.
+/// The session-start hook as Codex runs it, in `Projects/dragunov`, and its
+/// answer without the project index.
 pub(super) fn codex_session_start(home: &Home) -> Outcome {
     let cwd = home.join("Projects/dragunov");
     let payload = fs::read_to_string(concat!(
@@ -104,6 +117,7 @@ pub(super) fn codex_session_start(home: &Home) -> Outcome {
         .env("PATH", home.join("stubs"))
         .stdin(payload)
         .run_within(DEADLINE)
+        .without_index()
 }
 
 /// The one-line context of the session-start notice in a Codex session.
@@ -162,8 +176,11 @@ fn entries_the_owner_approved_pass_in_doctor_and_at_every_providers_session_star
     assert_eq!(&names[2..4], ["claude-hooks", "codex-hooks"]);
     assert_both_session_starts_silent(&home);
     // The check only reads: nothing in the home was written, a trust
-    // record least of all.
-    assert_eq!(support::changes(&before, &home.files()), [] as [&str; 0]);
+    // record least of all. The two starts left what every start does, the
+    // mark of the epoch it began (ADR 0006).
+    let mut changes = support::changes(&before, &home.files());
+    changes.retain(|change| !change.contains(".local/state/babylon/agents"));
+    assert_eq!(changes, [] as [&str; 0]);
 
     // Hooks turned on by name, and a record that says the entry is on,
     // change nothing.
@@ -218,6 +235,18 @@ fn an_entry_missing_repeated_or_written_another_way_fails_with_the_fix_and_is_no
                 &format!("{hooks} has no managed hook entry for `SessionStart`"),
                 &install
             ),
+            (
+                &format!("{hooks} has no managed hook entry for `SessionEnd`"),
+                &install
+            ),
+            (
+                &format!("{hooks} has no managed hook entry for `PreModelRequest`"),
+                &install
+            ),
+            (
+                &format!("{hooks} has no managed hook entry for `Stop`"),
+                &install
+            ),
         ])
     );
     assert_eq!(out.code, Some(1));
@@ -239,7 +268,7 @@ fn an_entry_missing_repeated_or_written_another_way_fails_with_the_fix_and_is_no
             r#"{{"hooks": {{
               "PreToolUse": [{PRE_TOOL_USE}, {OWNERS}, {PRE_TOOL_USE}],
               "SessionStart": [{}],
-              "Stop": [{{"hooks": [{{"type": "command", "command": "{absolute}"}}]}}]
+              "Interrupt": [{{"hooks": [{{"type": "command", "command": "{absolute}"}}]}}]
             }}}}"#,
             SESSION_START.replace("\"timeout\": 5", "\"timeout\": 9")
         ),
@@ -259,8 +288,20 @@ fn an_entry_missing_repeated_or_written_another_way_fails_with_the_fix_and_is_no
                 &install
             ),
             (
+                &format!("{hooks} has no managed hook entry for `SessionEnd`"),
+                &install
+            ),
+            (
+                &format!("{hooks} has no managed hook entry for `PreModelRequest`"),
+                &install
+            ),
+            (
+                &format!("{hooks} has no managed hook entry for `Stop`"),
+                &install
+            ),
+            (
                 &format!(
-                    "{hooks} runs `babylon hook` for `Stop` as `{absolute}`, a spelling no \
+                    "{hooks} runs `babylon hook` for `Interrupt` as `{absolute}`, a spelling no \
                      `babylon install` or `uninstall` recognises as a managed hook entry, so it \
                      outlives both"
                 ),
@@ -316,26 +357,37 @@ fn an_entry_with_no_trust_record_where_it_stands_fails_and_only_the_owner_can_fi
     let (home, _) = healthy();
     let file = home.join(HOOKS);
     home.write(HOOKS, MANAGED);
-    let both = failure(&[(
-        &untrusted(&home, "`PreToolUse` and `SessionStart`", true),
+    let all = failure(&[(
+        &untrusted(
+            &home,
+            "`PreToolUse`, `SessionStart`, `SessionEnd`, `PreModelRequest` and `Stop`",
+            true,
+        ),
         APPROVE,
     )]);
-    let session_start_alone = failure(&[(&untrusted(&home, "`SessionStart`", false), APPROVE)]);
+    let all_but_pre_tool_use = failure(&[(
+        &untrusted(
+            &home,
+            "`SessionStart`, `SessionEnd`, `PreModelRequest` and `Stop`",
+            true,
+        ),
+        APPROVE,
+    )]);
 
     // No configuration file: Codex has been told to trust nothing.
     let out = doctor(&home, &[]);
-    assert_eq!(section(&out, "codex-hooks"), both);
+    assert_eq!(section(&out, "codex-hooks"), all);
     assert_eq!(out.code, Some(1));
 
     // A configuration with no record in it.
     home.write(CONFIG, "model = \"gpt-5.5\"\n");
-    assert_eq!(section(&doctor(&home, &[]), "codex-hooks"), both);
+    assert_eq!(section(&doctor(&home, &[]), "codex-hooks"), all);
 
-    // One entry approved: the problem names the other.
+    // One entry approved: the problem names the others.
     home.write(CONFIG, &record(&file, "pre_tool_use", 0, 0));
     assert_eq!(
         section(&doctor(&home, &[]), "codex-hooks"),
-        session_start_alone
+        all_but_pre_tool_use
     );
 
     // A record at another position, one for another hooks file, and one
@@ -353,7 +405,7 @@ fn an_entry_with_no_trust_record_where_it_stands_fails_and_only_the_owner_can_fi
         );
         assert_eq!(
             section(&doctor(&home, &[]), "codex-hooks"),
-            session_start_alone,
+            all_but_pre_tool_use,
             "{stray}"
         );
     }
@@ -364,7 +416,7 @@ fn an_entry_with_no_trust_record_where_it_stands_fails_and_only_the_owner_can_fi
         &format!(
             "{}\n{}",
             record(&file, "pre_tool_use", 0, 0),
-            record(&file, "session_start", 0, 0)
+            lifecycle_records(&file, 0, 0)
                 .lines()
                 .next()
                 .expect("the table's header")
@@ -372,11 +424,11 @@ fn an_entry_with_no_trust_record_where_it_stands_fails_and_only_the_owner_can_fi
     );
     assert_eq!(
         section(&doctor(&home, &[]), "codex-hooks"),
-        session_start_alone
+        all_but_pre_tool_use
     );
 
-    // Approved, both.
-    home.write(CONFIG, &both_trusted(&home));
+    // Approved, all.
+    home.write(CONFIG, &all_trusted(&home));
     assert_passes(&home);
 }
 
@@ -395,7 +447,10 @@ fn trust_is_looked_up_at_the_position_the_entry_has_among_the_owners_groups_and_
               "SessionStart": [{{"hooks": [
                 {{"type": "command", "command": "~/bin/greet"}},
                 {{"type": "command", "command": "~/.local/bin/babylon hook codex", "timeout": 5}}
-              ]}}]
+              ]}}],
+              "SessionEnd": [{LIFECYCLE}],
+              "PreModelRequest": [{LIFECYCLE}],
+              "Stop": [{LIFECYCLE}]
             }}}}"#
         ),
     );
@@ -408,7 +463,7 @@ fn trust_is_looked_up_at_the_position_the_entry_has_among_the_owners_groups_and_
             "{}\n{}\n{}",
             record(&file, "pre_tool_use", 0, 0),
             record(&file, "pre_tool_use", 1, 0),
-            record(&file, "session_start", 0, 0)
+            lifecycle_records(&file, 0, 0)
         ),
     );
     assert_eq!(
@@ -424,7 +479,13 @@ fn trust_is_looked_up_at_the_position_the_entry_has_among_the_owners_groups_and_
         &format!(
             "{}\n{}",
             record(&file, "pre_tool_use", 2, 0),
-            record(&file, "session_start", 0, 1)
+            [
+                record(&file, "session_start", 0, 1),
+                record(&file, "session_end", 0, 0),
+                record(&file, "pre_model_request", 0, 0),
+                record(&file, "stop", 0, 0)
+            ]
+            .join("\n")
         ),
     );
     assert_passes(&home);
@@ -440,7 +501,7 @@ fn a_record_keyed_by_the_hooks_files_real_path_counts_when_the_file_is_a_symlink
     assert_ne!(real, home.join(HOOKS));
 
     // Keyed by the path through the symlink.
-    home.write(CONFIG, &both_trusted(&home));
+    home.write(CONFIG, &all_trusted(&home));
     assert_passes(&home);
 
     // Keyed by the path the symlink leads to.
@@ -449,10 +510,47 @@ fn a_record_keyed_by_the_hooks_files_real_path_counts_when_the_file_is_a_symlink
         &format!(
             "{}\n{}",
             record(&real, "pre_tool_use", 0, 0),
-            record(&real, "session_start", 0, 0)
+            lifecycle_records(&real, 0, 0)
         ),
     );
     assert_passes(&home);
+}
+
+/// On the response-boundary events, which decide when an instruction
+/// counts as delivered, an entry changed, never approved or turned off is
+/// reported as on any other.
+#[test]
+fn a_boundary_entry_changed_unapproved_or_turned_off_fails() {
+    let (home, _) = healthy();
+    let file = home.join(HOOKS);
+    let approved = all_trusted(&home);
+    for (event, key) in [("PreModelRequest", "pre_model_request"), ("Stop", "stop")] {
+        // Codex skips `PreModelRequest` with this key, and a failing `Stop`
+        // hook with it would send the agent back to work.
+        let mut changed: serde_json::Value = serde_json::from_str(MANAGED).expect("JSON");
+        changed["hooks"][event][0]["hooks"][0]["onFailure"] = "block".into();
+        let its_record = record(&file, key, 0, 0);
+        for (case, hooks, config) in [
+            ("changed", changed.to_string(), approved.clone()),
+            (
+                "unapproved",
+                MANAGED.to_string(),
+                approved.replace(&its_record, ""),
+            ),
+            (
+                "turned off",
+                MANAGED.to_string(),
+                approved.replace(&its_record, &format!("{its_record}enabled = false\n")),
+            ),
+        ] {
+            home.write(HOOKS, &hooks);
+            home.write(CONFIG, &config);
+            let text = section(&doctor(&home, &[]), "codex-hooks");
+            assert!(text.starts_with("FAIL"), "{event}, {case}: {text}");
+            assert_eq!(text.matches("problem: ").count(), 1, "{case}: {text}");
+            assert!(text.contains(&format!("`{event}`")), "{case}: {text}");
+        }
+    }
 }
 
 #[test]
@@ -465,7 +563,7 @@ fn an_approved_entry_the_owner_turned_off_fails_and_names_the_record() {
         &format!(
             "{}enabled = false\n\n{}",
             record(&file, "pre_tool_use", 0, 0),
-            record(&file, "session_start", 0, 0)
+            lifecycle_records(&file, 0, 0)
         ),
     );
 
@@ -494,9 +592,12 @@ fn an_approved_entry_the_owner_turned_off_fails_and_names_the_record() {
     home.write(
         CONFIG,
         &format!(
-            "{}enabled = false\n\n{}enabled = false\n",
+            "{}enabled = false\n\n{}enabled = false\n\n{}\n{}\n{}",
             record(&file, "pre_tool_use", 0, 0),
-            record(&file, "session_start", 0, 0)
+            record(&file, "session_start", 0, 0),
+            record(&file, "session_end", 0, 0),
+            record(&file, "pre_model_request", 0, 0),
+            record(&file, "stop", 0, 0)
         ),
     );
     assert_eq!(
@@ -624,7 +725,7 @@ fn the_session_start_notice_carries_the_check_in_a_claude_code_session_and_in_a_
     // the command that says the rest.
     let expected = format!(
         "Babylon is unhealthy (codex-hooks): Codex skips the managed hook entries for \
-         `PreToolUse` and `SessionStart` in {}: {} holds no trust record for them. \
+         `PreToolUse`, `SessionStart`, `SessionEnd`, `PreModelRequest` and `Stop` in {}: {} holds no trust record for them. \
          `~/.local/bin/babylon doctor` says what is wrong and what fixes it.",
         home.join(HOOKS).display(),
         home.join(CONFIG).display()
@@ -634,7 +735,7 @@ fn the_session_start_notice_carries_the_check_in_a_claude_code_session_and_in_a_
     assert_eq!(codex_notice(&home), expected);
 
     // Approved, neither session hears of it.
-    home.write(CONFIG, &both_trusted(&home));
+    home.write(CONFIG, &all_trusted(&home));
     assert_both_session_starts_silent(&home);
 }
 
@@ -672,11 +773,11 @@ fn no_shape_of_hooks_file_or_configuration_crashes_the_check() {
     let (home, _) = healthy();
     let file = home.join(HOOKS);
     let key = format!("{}:pre_tool_use:0:0", file.display());
-    let session_start = record(&file, "session_start", 0, 0);
+    let lifecycle_records = lifecycle_records(&file, 0, 0);
     home.folder(".codex");
 
     // Hooks files that are JSON and hold no entry where one is looked for.
-    home.write(CONFIG, &both_trusted(&home));
+    home.write(CONFIG, &all_trusted(&home));
     for hooks in [
         "null",
         "[]",
@@ -731,7 +832,7 @@ fn no_shape_of_hooks_file_or_configuration_crashes_the_check() {
         home.write(CONFIG, &config);
         let text = checked_without_a_crash(&home, &config);
         assert!(
-            text.contains("Codex skips the managed hook entries for `PreToolUse` and")
+            text.contains("Codex skips the managed hook entries for `PreToolUse`, ")
                 && text.contains("holds no trust record for them"),
             "{config}: {text}"
         );
@@ -741,7 +842,7 @@ fn no_shape_of_hooks_file_or_configuration_crashes_the_check() {
     home.write(
         CONFIG,
         &format!(
-            "{}enabled = 0\n\n{session_start}",
+            "{}enabled = 0\n\n{lifecycle_records}",
             record(&file, "pre_tool_use", 0, 0)
         ),
     );

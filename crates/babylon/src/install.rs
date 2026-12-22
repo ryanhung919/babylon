@@ -18,6 +18,7 @@
 //! ~/.local/state/babylon/codex-statusline.original.toml   the Codex statusline selection Babylon replaced
 //! ~/.local/state/babylon/codex-hooks.backup.json          Codex's hooks file before the last change
 //! ~/.local/state/babylon/codex-hooks.created              stands while the hooks file is one install created
+//! ~/.local/state/babylon/agents/                          what each agent holds, written by hooks
 //! ~/.local/state/babylon/self-test/                       scratch, only while install runs
 //! ~/.claude/settings.json                                 gains the managed hook entries
 //!                                                         and Babylon's statusline

@@ -101,15 +101,21 @@ pub struct Entered {
 }
 
 impl Entered {
-    /// What install tells the owner after it added or changed an entry:
-    /// Codex skips the entry, without a word, until the owner approves it.
+    /// What install tells the owner after it added or changed an entry.
     /// `None` when the file was left as it is, and nothing new is owed.
+    ///
+    /// Codex skips each entry the owner has not approved, so what it does
+    /// until then depends on which ones it already trusts. That is not
+    /// looked up: the approvals that count can stand in another
+    /// `CODEX_HOME` or in a profile's file, so the text says what holds
+    /// whatever they are.
     pub fn approval_owed(&self, home: &Path) -> Option<String> {
         self.changed.then(|| {
             format!(
-                "Babylon's managed hook entries in {} are new or changed, and Codex skips them \
-                 until you approve them: choose \"Trust all and continue\" when Codex next \
-                 starts. Until then Codex runs unguarded\n",
+                "Babylon's managed hook entries in {} are new or changed. Until you approve them, \
+                 Codex may run without Babylon, or may refuse file changes in projects, depending \
+                 on which entries it already trusts. Run `CODEX_HOME=~/.codex codex` and choose \
+                 \"Trust all and continue\" if it asks\n",
                 hooks_file(home).display()
             )
         })

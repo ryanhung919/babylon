@@ -99,7 +99,10 @@ fn an_entry_still_running_the_former_command_is_one_written_another_way_that_ins
              `~/.local/bin/babylon hook claude`\n      {install}\n      \
              problem: the managed hook entry for `SessionStart` in {user} runs \
              `~/.local/bin/babylon hook`, the command an older release wrote; it should run \
-             `~/.local/bin/babylon hook claude`\n      {install}",
+             `~/.local/bin/babylon hook claude`\n      {install}\n      \
+             problem: {user} has no managed hook entry for `SessionEnd`\n      {install}\n      \
+             problem: {user} has no managed hook entry for `PostToolBatch`\n      {install}\n      \
+             problem: {user} has no managed hook entry for `Stop`\n      {install}",
             user = user.display()
         )
     );
@@ -110,6 +113,9 @@ fn an_entry_still_running_the_former_command_is_one_written_another_way_that_ins
     let mut mixed: Value = serde_json::from_str(FORMER_HOOKS).expect("JSON");
     mixed["hooks"]["SessionStart"][0]["hooks"][0]["command"] =
         serde_json::json!("~/.local/bin/babylon hook claude");
+    for event in ["SessionEnd", "PostToolBatch", "Stop"] {
+        mixed["hooks"][event] = mixed["hooks"]["SessionStart"].clone();
+    }
     home.claude_settings(&mixed.to_string());
     let text = section(&doctor(&home, &[]), "claude-hooks");
     assert_eq!(text.matches("problem: ").count(), 1, "{text}");
@@ -144,7 +150,7 @@ fn both_forms_under_one_event_are_a_duplicate_and_a_former_entry_elsewhere_is_st
         .expect("groups")
         .push(group.clone());
     // And one under an event the hook table does not have.
-    settings["hooks"]["Stop"] = serde_json::json!([group]);
+    settings["hooks"]["Notification"] = serde_json::json!([group]);
     home.claude_settings(&settings.to_string());
 
     let text = section(&doctor(&home, &[]), "claude-hooks");
@@ -155,7 +161,9 @@ fn both_forms_under_one_event_are_a_duplicate_and_a_former_entry_elsewhere_is_st
         "{text}"
     );
     assert!(
-        text.contains("holds a managed hook entry for `Stop`, which Babylon no longer handles"),
+        text.contains(
+            "holds a managed hook entry for `Notification`, which Babylon no longer handles"
+        ),
         "{text}"
     );
     // Neither is a spelling for the owner to delete by hand.
@@ -302,4 +310,28 @@ fn session_start_and_doctor_never_crash_over_damaged_settings_that_hold_the_form
         "{start:?}"
     );
     assert_eq!(doctor(&home, &[]).code, Some(1));
+}
+
+/// The response-boundary entries are checked as any other: one that is
+/// missing and one written another way each fail, by name.
+#[test]
+fn a_boundary_entry_missing_or_changed_fails() {
+    let (home, _) = healthy();
+    for event in ["PostToolBatch", "Stop"] {
+        let managed: Value = serde_json::from_str(&support::managed_settings()).expect("JSON");
+        let mut missing = managed.clone();
+        missing["hooks"]
+            .as_object_mut()
+            .expect("events")
+            .remove(event);
+        let mut changed = managed;
+        changed["hooks"][event][0]["hooks"][0]["onFailure"] = serde_json::json!("block");
+        for (case, settings) in [("missing", missing), ("changed", changed)] {
+            home.claude_settings(&settings.to_string());
+            let text = section(&doctor(&home, &[]), "claude-hooks");
+            assert!(text.starts_with("FAIL"), "{event}, {case}: {text}");
+            assert_eq!(text.matches("problem: ").count(), 1, "{case}: {text}");
+            assert!(text.contains(&format!("`{event}`")), "{case}: {text}");
+        }
+    }
 }

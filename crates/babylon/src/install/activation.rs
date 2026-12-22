@@ -4,9 +4,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::layout::Layout;
 use super::status::project_folders;
@@ -17,6 +15,7 @@ use super::{
 };
 use crate::checkout::{self, InstallationId};
 use crate::files::{self, Lock};
+use crate::nonce::nonce;
 use crate::projects::{self, FirstSnapshot, Roots};
 use crate::provider::{Provider, Registered};
 use crate::self_test;
@@ -97,23 +96,6 @@ pub(super) fn record_activation(home: &Path, activation: &Activation) -> Result<
         changed: snapshot_written || record_written,
         snapshot_problem,
     })
-}
-
-/// A number no earlier activation used, for the installation identity.
-/// It comes from the operating system's source of random numbers. Should
-/// that be unreadable, the clock and this process's ID stand in: the value
-/// only has to differ from the ones before it, not be secret.
-fn nonce() -> u64 {
-    let mut bytes = [0u8; 8];
-    let random =
-        fs::File::open("/dev/urandom").and_then(|mut source| source.read_exact(&mut bytes));
-    if random.is_ok() {
-        return u64::from_le_bytes(bytes);
-    }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    (now.as_secs() << 30) ^ u64::from(now.subsec_nanos()) ^ (u64::from(std::process::id()) << 44)
 }
 
 /// The build `babylon install` was run from.

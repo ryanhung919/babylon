@@ -238,8 +238,8 @@ impl Machine {
             .collect()
     }
 
-    /// The session-start hook's notice in a project, `None` when it is
-    /// silent.
+    /// The session-start hook's health notice in a project, `None` when it
+    /// gives none.
     fn notice(&self) -> Option<String> {
         let payload = fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -256,7 +256,8 @@ impl Machine {
             .babylon(["hook", "claude"])
             .env("PATH", self.home.join("stubs"))
             .stdin(payload)
-            .run_within(DEADLINE);
+            .run_within(DEADLINE)
+            .without_index();
         assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
         if out.stdout.is_empty() {
             return None;
@@ -308,7 +309,10 @@ fn hooks_answer(hooks: &std::path::Path, pre_tool_use: &str) -> String {
         "id": 2,
         "result": {"data": [{"cwd": "/somewhere", "hooks": [
             entry("preToolUse", pre_tool_use),
-            entry("sessionStart", "trusted")
+            entry("sessionStart", "trusted"),
+            entry("sessionEnd", "trusted"),
+            entry("preModelRequest", "trusted"),
+            entry("stop", "trusted")
         ], "warnings": [], "errors": []}]}
     });
     format!("{answer}\n")
@@ -530,7 +534,7 @@ fn upkeep_asks_codex_whether_it_runs_babylon_s_hook_entries_and_records_the_answ
         ),
         format!(
             "\n[[hooks.\"codex\".problems]]\nproblem = \"{problem}\"\nfix = \"only the owner can \
-             act: start Codex and choose \\\"Trust all and continue\\\"\"\n"
+             act: run `CODEX_HOME=~/.codex codex` and choose \\\"Trust all and continue\\\"\"\n"
         ),
         "[suites.\"codex\"]\nrelease = \"0.1.0-00000000000000ab\"\nversion = \"0.179.0\"\nresult = \"passed\"\n"
             .to_string(),

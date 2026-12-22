@@ -23,7 +23,8 @@ const CONFIG: &str = ".codex/config.toml";
 const RECORD: &str = ".local/state/babylon/upkeep.toml";
 
 /// What only the owner can do about an entry Codex does not trust.
-const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust all and continue\"";
+const APPROVE: &str =
+    "only the owner can act: run `CODEX_HOME=~/.codex codex` and choose \"Trust all and continue\"";
 
 /// When `path` was last modified, in nanoseconds since 1970.
 fn modified(path: &Path) -> u128 {

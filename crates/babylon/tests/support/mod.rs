@@ -24,6 +24,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod fresh;
+pub mod mode;
+
 /// The registry's path inside a Babylon checkout.
 pub const REGISTRY: &str = "config/projects.toml";
 
@@ -33,6 +36,18 @@ pub const INSTALL_RECORD: &str = ".local/state/babylon/install.toml";
 /// The environment variable that names a development checkout when there is
 /// no install record.
 pub const DEV_OVERRIDE: &str = "BABYLON_ROOT";
+
+/// The variable a test build of `babylon` reads Claude Code's managed
+/// settings folder from, and where every run here points it: a folder in
+/// the home directory, so no test reads the machine's managed settings.
+const CLAUDE_MANAGED_FOLDER_VARIABLE: &str = "BABYLON_TEST_CLAUDE_MANAGED_FOLDER";
+pub const CLAUDE_MANAGED_FOLDER: &str = "Library/Application Support/ClaudeCode";
+
+/// The variable a test build of `babylon` reads Codex's system
+/// configuration folder from (`/etc/codex` on the machine), and where every
+/// run here points it: a folder in the home directory.
+const CODEX_SYSTEM_FOLDER_VARIABLE: &str = "BABYLON_TEST_CODEX_SYSTEM_FOLDER";
+pub const CODEX_SYSTEM_FOLDER: &str = "etc/codex";
 
 /// The release [`Home::installed_release`] installs the binary under test
 /// as, and the installation identity it records: that release, a dot and a
@@ -53,6 +68,27 @@ pub const MANAGED_HOOKS: &str = r#"{
       }
     ],
     "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+        ]
+      }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+        ]
+      }
+    ],
+    "Stop": [
       {
         "hooks": [
           { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
@@ -233,22 +269,11 @@ pub struct Home {
 impl Home {
     /// Creates an empty temporary home directory.
     pub fn new() -> Home {
-        // Tests run in parallel, so each home gets a name no other test uses:
-        // this process's ID plus a counter.
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!(
-            "babylon-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = std::env::temp_dir().join(name);
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).expect("create the temporary home");
-        // On macOS the temporary folder is reached through a symlink
-        // (/var -> /private/var). Resolving it once here means every path a
-        // test writes in an expectation is the real one.
-        let root = root.canonicalize().expect("resolve the temporary home");
-        Home { root }
+        // Every path a test writes in an expectation is the real one: the
+        // folder's path has its symlinks resolved.
+        Home {
+            root: fresh::folder("babylon-test"),
+        }
     }
 
     /// The home directory itself.
@@ -459,6 +484,33 @@ impl Home {
         self.write(".claude/settings.json", json)
     }
 
+    /// Writes a managed Claude Code settings file, in the folder a test
+    /// build reads instead of the machine's ([`CLAUDE_MANAGED_FOLDER`]).
+    pub fn claude_managed_settings(&self, json: &str) -> PathBuf {
+        self.write(
+            &format!("{CLAUDE_MANAGED_FOLDER}/managed-settings.json"),
+            json,
+        )
+    }
+
+    /// Writes Codex's system configuration, in the folder a test build
+    /// reads instead of the machine's ([`CODEX_SYSTEM_FOLDER`]).
+    pub fn codex_system_config(&self, toml: &str) -> PathBuf {
+        self.write(&format!("{CODEX_SYSTEM_FOLDER}/config.toml"), toml)
+    }
+
+    /// The variables that point a test build at folders in this home in
+    /// place of the machine's own system folders.
+    fn system_folders(&self) -> [(&'static str, PathBuf); 2] {
+        [
+            (
+                CLAUDE_MANAGED_FOLDER_VARIABLE,
+                self.join(CLAUDE_MANAGED_FOLDER),
+            ),
+            (CODEX_SYSTEM_FOLDER_VARIABLE, self.join(CODEX_SYSTEM_FOLDER)),
+        ]
+    }
+
     /// Prepares a run of the built `babylon` binary with this home.
     pub fn babylon<I, S>(&self, args: I) -> Run
     where
@@ -471,6 +523,7 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
+            .envs(self.system_folders())
             .current_dir(&self.root)
             .args(args);
         Run {
@@ -496,6 +549,7 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
+            .envs(self.system_folders())
             .current_dir(&self.root)
             .arg("-c")
             .arg(format!("{script}\nexec \"$0\" \"$@\""))
@@ -570,6 +624,7 @@ impl Home {
         command
             .env_clear()
             .env("HOME", &self.root)
+            .envs(self.system_folders())
             .current_dir(&self.root)
             .args(args);
         Run {
@@ -772,6 +827,32 @@ pub struct Outcome {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+}
+
+impl Outcome {
+    /// A session start as it would be without the project index, which
+    /// every one carries (`tests/hook/project_index.rs`): what Babylon says
+    /// of itself, or nothing. Any other outcome is unchanged.
+    pub fn without_index(mut self) -> Outcome {
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&self.stdout) else {
+            return self;
+        };
+        let context = &mut json["hookSpecificOutput"]["additionalContext"];
+        let Some((before, _)) = context
+            .as_str()
+            .and_then(|text| text.split_once("Babylon's project index: "))
+        else {
+            return self;
+        };
+        let before = before.trim_end().to_string();
+        self.stdout = if before.is_empty() {
+            String::new()
+        } else {
+            *context = before.into();
+            format!("{json}\n")
+        };
+        self
+    }
 }
 
 fn write_file(path: &Path, contents: &str) {

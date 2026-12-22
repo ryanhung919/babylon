@@ -3,37 +3,49 @@
 //!
 //! Hooks ask this for every target of every tool call, so it stays cheap:
 //! it reads the registry once, then answers each path with a handful of
-//! filesystem lookups, plus one listing of the projects root for a
-//! repository that is neither directly under the root nor listed (to find
-//! symlinks leading to it). It reads no manifest for a description and never
-//! runs git. Worktree membership comes from the git common directory, read
-//! from the `.git` folder or file on disk by `babylon-shared` (ADR 0010).
+//! filesystem lookups, none of them made twice for a folder that several
+//! paths are in, plus one listing of the projects root for a repository that
+//! is neither directly under the root nor listed (to find symlinks leading
+//! to it). It never runs git. Worktree membership comes
+//! from the git common directory, read from the `.git` folder or file on
+//! disk by `babylon-shared` (ADR 0010).
+//!
+//! Only [`Resolver::projects`], which a session start asks once for the
+//! project index, lists every project and reads manifests for descriptions.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-use babylon_shared::{Worktree, real_path, worktree_at, worktrees_above};
+use babylon_shared::{RealPath, RealPaths, Worktree, on_disk, real_path, worktree_at};
 pub use babylon_shared::{WorktreeKind, main_checkout_of};
 
+use super::registry::Registry;
 use super::snapshot::{self, Source, Use};
-use super::{Roots, manifest};
+use super::{Manifests, Project, Projects, Roots, manifest};
 
 /// Answers "where does this path belong?" for any number of paths, from one
 /// reading of the registry.
 pub struct Resolver {
     /// The projects root, with symlinks resolved.
     root: PathBuf,
-    ignore: Vec<String>,
+    /// The registry as read, for its ignore list and for
+    /// [`Resolver::projects`].
+    registry: Registry,
     listed: Vec<Listed>,
     /// Filled in on first use. A `OnceCell` holds a value that is computed
     /// at most once, even though `resolve` only borrows the resolver.
     symlinked_children: OnceCell<Vec<SymlinkedChild>>,
-    /// The Babylon checkout the registry was read from, with symlinks
-    /// resolved, and its repository's common directory when it is a git
-    /// repository.
+    /// The Babylon checkout the registry was read from, as it is spelt.
     checkout: PathBuf,
-    checkout_common_dir: Option<PathBuf>,
+    /// The same with symlinks resolved, and its repository's common
+    /// directory when it is a git repository. Filled in on first use, which
+    /// a path in a project never makes.
+    real_checkout: OnceCell<(PathBuf, Option<PathBuf>)>,
+    real_paths: RefCell<RealPaths>,
+    /// Each folder looked at so far, with the worktree it is the top of.
+    worktrees: RefCell<HashMap<PathBuf, Option<Worktree>>>,
     /// The live registry, or the snapshot standing in for it.
     source: Source,
 }
@@ -59,15 +71,14 @@ struct Listed {
     common_dir: Option<PathBuf>,
 }
 
-/// The answer for one path. A path can be in a project, in a greenfield
-/// directory, in both (a repository directly under the projects root with
-/// no manifest yet) or in neither.
+/// The answer for one path.
 pub struct Resolution {
     /// The path asked about, absolute and with symlinks resolved.
     pub path: PathBuf,
+    /// The longest part of `path` that may exist. Nothing below it is
+    /// looked for.
+    there: PathBuf,
     pub project: Option<Membership>,
-    /// The greenfield directory the path is in.
-    pub greenfield: Option<PathBuf>,
 }
 
 /// The project a path belongs to, and the worktree it is in.
@@ -76,6 +87,9 @@ pub struct Membership {
     /// The worktree's top folder, with symlinks resolved.
     pub worktree: PathBuf,
     pub kind: WorktreeKind,
+    /// The repository's identity: its git common directory, with symlinks
+    /// resolved, the same for every worktree of the repository.
+    pub repository: PathBuf,
 }
 
 impl Resolver {
@@ -87,12 +101,12 @@ impl Resolver {
         let (registry, source) = snapshot::load(roots, snapshot)?;
         let listed = registry
             .entries
-            .into_iter()
+            .iter()
             .map(|entry| {
                 let place = real_path(&entry.path);
                 let common_dir = worktree_at(&place).map(|worktree| worktree.common_dir);
                 Listed {
-                    id: entry.id,
+                    id: entry.id.clone(),
                     place,
                     common_dir,
                 }
@@ -100,14 +114,21 @@ impl Resolver {
             .collect();
         Ok(Resolver {
             root: real_path(&registry.projects_root),
-            ignore: registry.ignore,
+            registry,
             listed,
             symlinked_children: OnceCell::new(),
-            checkout: real_path(roots.checkout),
-            checkout_common_dir: worktree_at(&real_path(roots.checkout))
-                .map(|worktree| worktree.common_dir),
+            checkout: roots.checkout.to_path_buf(),
+            real_checkout: OnceCell::new(),
+            real_paths: RefCell::default(),
+            worktrees: RefCell::default(),
             source,
         })
+    }
+
+    /// Every project, sorted by ID, with its description: what
+    /// `babylon ls` lists, from the registry this resolver already read.
+    pub fn projects(&self) -> Vec<Project> {
+        Projects::find(&self.registry, Manifests::Read).projects
     }
 
     /// Which registry this resolver was built from.
@@ -121,27 +142,50 @@ impl Resolver {
     /// makes it a project (ADR 0009).
     pub fn in_checkout(&self, resolution: &Resolution) -> bool {
         let path = &resolution.path;
-        path.starts_with(&self.checkout)
-            || self.checkout_common_dir.as_ref().is_some_and(|common_dir| {
-                worktrees_above(path).any(|worktree| &worktree.common_dir == common_dir)
+        let (checkout, common_dir) = self.real_checkout.get_or_init(|| {
+            let checkout = real_path(&self.checkout);
+            let common_dir = worktree_at(&checkout).map(|worktree| worktree.common_dir);
+            (checkout, common_dir)
+        });
+        path.starts_with(checkout)
+            || common_dir.as_ref().is_some_and(|common_dir| {
+                resolution
+                    .there
+                    .ancestors()
+                    .filter_map(|folder| self.worktree(folder))
+                    .any(|worktree| &worktree.common_dir == common_dir)
             })
     }
 
     /// Resolves `path`, which should be absolute: a relative path is taken
     /// from this process's working directory. The path need not exist.
     pub fn resolve(&self, path: &Path) -> Resolution {
-        let path = real_path(path);
+        let RealPath { path, there } = self.real_paths.borrow_mut().resolve(path, on_disk);
         // The nearest worktree that belongs to a project answers. A nearer
         // repository that is no project (a submodule, a nested `git init`,
         // a broken `.git`) is passed over, so a path inside a project is
         // never left out of it (ADR 0010: over-approximate).
-        let project = worktrees_above(&path).find_map(|worktree| self.project_of(worktree));
-        let greenfield = self.greenfield_of(&path);
+        let project = there
+            .ancestors()
+            .filter_map(|folder| self.worktree(folder))
+            .find_map(|worktree| self.project_of(worktree));
         Resolution {
             path,
+            there,
             project,
-            greenfield,
         }
+    }
+
+    /// The worktree whose top is `folder`, looked up once.
+    fn worktree(&self, folder: &Path) -> Option<Worktree> {
+        if let Some(known) = self.worktrees.borrow().get(folder) {
+            return known.clone();
+        }
+        let found = worktree_at(folder);
+        self.worktrees
+            .borrow_mut()
+            .insert(folder.to_path_buf(), found.clone());
+        found
     }
 
     /// The project whose repository `worktree` belongs to, if any.
@@ -153,6 +197,7 @@ impl Resolver {
             id,
             worktree: worktree.root,
             kind: worktree.kind,
+            repository: worktree.common_dir,
         })
     }
 
@@ -178,25 +223,24 @@ impl Resolver {
         let direct = (repository.parent() == Some(self.root.as_path()))
             .then(|| repository.file_name()?.to_str())
             .flatten();
+        let usable = |name: &&str| {
+            let ignored = self.registry.ignore.iter().any(|ignored| ignored == name);
+            let taken = self
+                .listed
+                .iter()
+                .any(|listed| listed.common_dir.is_some() && listed.id == *name);
+            !ignored && !taken
+        };
         // Any symlink directly under the root that leads to the folder.
-        let place = super::location(repository);
-        let linked = self
-            .symlinked_children()
-            .iter()
-            .filter(|child| Some(child.place) == place)
-            .map(|child| child.name.as_str());
-        direct
-            .into_iter()
-            .chain(linked)
-            .find(|name| {
-                let ignored = self.ignore.iter().any(|ignored| ignored == name);
-                let taken = self
-                    .listed
-                    .iter()
-                    .any(|listed| listed.common_dir.is_some() && listed.id == *name);
-                !ignored && !taken
-            })
-            .map(str::to_string)
+        let linked = || {
+            let place = super::location(repository);
+            self.symlinked_children()
+                .iter()
+                .filter(|child| Some(child.place) == place)
+                .map(|child| child.name.as_str())
+                .find(usable)
+        };
+        direct.filter(usable).or_else(linked).map(str::to_string)
     }
 
     /// The symlinks directly under the projects root, sorted by name. Read
@@ -225,9 +269,10 @@ impl Resolver {
     /// The greenfield directory `path` is in: the projects root itself, or
     /// the direct child of it that the path is in, unless that child is
     /// ignored, listed or has a manifest at its root. The child need not
-    /// exist yet.
-    fn greenfield_of(&self, path: &Path) -> Option<PathBuf> {
-        let below = path.strip_prefix(&self.root).ok()?;
+    /// exist yet. A path in a project can be in one too: a repository
+    /// directly under the projects root with no manifest yet.
+    pub fn greenfield_of(&self, resolution: &Resolution) -> Option<PathBuf> {
+        let below = resolution.path.strip_prefix(&self.root).ok()?;
         let Some(Component::Normal(name)) = below.components().next() else {
             // The path is the projects root itself.
             return Some(self.root.clone());
@@ -239,7 +284,7 @@ impl Resolver {
         }
         let ignored = name
             .to_str()
-            .is_some_and(|name| self.ignore.iter().any(|ignored| ignored == name));
+            .is_some_and(|name| self.registry.ignore.iter().any(|ignored| ignored == name));
         let listed = self.listed.iter().any(|listed| listed.place == child);
         if ignored || listed || manifest::exists(&child) {
             return None;
@@ -252,6 +297,33 @@ impl Resolver {
 mod tests {
     use super::*;
     use crate::testing::Temp;
+
+    /// Each folder is a lookup, which can be slow: of a path that is mostly
+    /// not there, only the folders that are, and those once.
+    #[test]
+    fn only_folders_that_exist_are_looked_at_for_a_worktree() {
+        let temp = Temp::new();
+        temp.write(
+            "babylon/config/projects.toml",
+            "projects_root = \"~/Projects\"\n",
+        );
+        temp.write("babylon/.git/HEAD", "ref: refs/heads/main\n");
+        temp.write("Elsewhere/a.txt", "");
+        let checkout = temp.join("babylon");
+        let roots = Roots {
+            checkout: &checkout,
+            home: temp.path(),
+        };
+        let resolver = Resolver::load(roots, Use::LiveOnly).expect("registry loads");
+        let elsewhere = real_path(&temp.join("Elsewhere"));
+        for name in ["new/a/b.txt", "new/c/d/e.txt"] {
+            let missing = resolver.resolve(&elsewhere.join(name));
+            assert!(!resolver.in_checkout(&missing));
+        }
+        let mut looked_at: Vec<PathBuf> = resolver.worktrees.into_inner().into_keys().collect();
+        looked_at.sort_by_key(|folder| std::cmp::Reverse(folder.as_os_str().len()));
+        assert_eq!(looked_at, elsewhere.ancestors().collect::<Vec<_>>());
+    }
 
     /// ADR 0009: the canonical checkout is in scope however the registry
     /// treats it. Here it lies outside the projects root and is unlisted, so

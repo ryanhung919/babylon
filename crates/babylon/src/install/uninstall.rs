@@ -11,6 +11,7 @@ use crate::checkout;
 use crate::files::{self, Lock};
 use crate::projects::{self, Projects, Roots, SnapshotUse};
 use crate::provider::{Provider, Unregistered};
+use crate::resolver::Store;
 use crate::self_test;
 use crate::statusline_slot;
 use crate::upkeep::job;
@@ -154,6 +155,10 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     // What an install killed during its self-test left.
     self_test::clear(&layout.self_test)?;
     remove_with_leftovers(&record)?;
+    // Every agent's state, once the record is gone and no hook writes any.
+    // A hook still running may be writing its last: what is left then holds
+    // nothing an installation would trust, so it stops nothing.
+    let _ = fs::remove_dir_all(Store::new(home).folder());
     // A handler that runs Babylon under another spelling is not a managed
     // hook entry, so it stays, naming a program that is gone.
     for provider in Provider::ALL {

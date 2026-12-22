@@ -16,7 +16,61 @@
 | Version in a payload | no | no |
 | Fixtures | `crates/babylon/tests/fixtures/claude-code/` | `crates/babylon/tests/fixtures/codex/` |
 
+## Exit status 2 on an event that guards nothing
+
+On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event (no entry is registered on `SubagentStop` or `PreCompact`):
+
+| Event | Claude Code (its hooks reference) | Codex 0.179.0 (**source**) |
+| --- | --- | --- |
+| Response boundary | `PostToolBatch`: ends the turn before the next model call | `PreModelRequest`: the run is marked failed, nothing else |
+| `Stop`, `SubagentStop` | the agent goes on working, up to eight times in a row | the agent goes on working, with standard error as its prompt |
+| `PreCompact` | does not compact | nothing |
+
+Any other failing exit status does nothing on these events, unless the entry carries `"onFailure": "block"`, which on Codex's `Stop` also sends the agent back to work.
+
+Cut short means that the input ends before its JSON does, and that `hook_event_name` came whole before that and stands exactly once in the raw bytes: at any depth, inside text too, and in any spelling JSON allows for it (`\u0068ook_event_name`). Any other payload that is not one JSON object exits 2, whatever event it seems to name, because it may be a tool call's (ADR 0005): with other damage, text from inside a tool's input can look like the event's name, and the call's real name is then a second one. Two limits follow:
+
+- A tool call damaged both ways, so that text from its input reads as the event's name and the input ends before its real name, cannot be told from a silent event cut short. It exits 0, and the call is not blocked.
+- A silent event cut short whose own text holds `hook_event_name`, such as a `Stop` whose last message quotes it, exits 2, and the provider then acts as the table says.
+
+## What a hook cannot see
+
+A hook is told nothing of how its provider was launched, so Babylon computes each chain from the configuration files alone. Configuration given any other way is invisible to it, and a chain Babylon computes can then differ from the one the provider loads:
+
+- Claude Code: a `--settings` file given at launch, which can set the Project instructions setting and `claudeMdExcludes` for one session; managed settings an MDM profile or the server delivers.
+- Codex: a value given at launch with `-c`; a profile chosen at launch with `--profile` (a `profile` key in the system or user `config.toml` is read); the macOS managed preferences and the enterprise bundle.
+
+An agent is not told either when an instruction file it holds was deleted, or was put back to a version it already holds. It learns that at its next context epoch.
+
+A hook is not told either what the provider did with its answer. When several `PreToolUse` hooks block one call, Codex 0.179.0 gives the model the reason of the first in configured order only (`codex-rs/hooks/src/events/pre_tool_use.rs`, `run`; **source**, not observed). Babylon's group is the last of its event in `~/.codex/hooks.json`, so when another of the owner's hooks there blocks the same call, the model sees that hook's reason and not the chain Babylon's refusal of a file write held. Babylon then counts the chain as delivered at the agent's next tool call or stop after the response boundary, although the model did not see it. It is delivered again in the agent's next context epoch, or when a file of it changes.
+
+Nor is it told that its answer was thrown away because the owner interrupted. Babylon records what it emitted once its answer is written, and an answer the provider then discards never reaches the model. So each emission keeps a receipt, which the boundary that answers its call names too:
+
+- Claude Code: the call's `tool_use_id`. `PostToolBatch` lists every call of its batch in `tool_calls` (its hooks reference; that refused calls are in the list, beside allowed ones or alone, was seen live on 2.1.355). An interrupted batch makes no such event, as it sends no next request.
+- Codex: the `turn_id`, which a call shares with the model requests of its turn, and which the next prompt changes (`codex-rs/core/src/hook_runtime.rs:249`, `codex-rs/core/src/hook_runtime/sampling.rs:91`; **source**).
+
+A boundary that names receipts and not this one ends the emission, and the chain is given again. Five limits remain:
+
+- An interrupt can also discard nothing: the call was answered, and a sibling was still running. The model then gets the chain twice. On Claude Code the first change after any interrupt is refused with the reminder, and the chain comes with the one after it, because no boundary came in between.
+- A version is given up as lost once in an epoch. After that any boundary confirms it: otherwise a provider that stopped naming its calls would have every change refused for ever. So a second interrupt at the same instant, on the same version in the same epoch, is missed.
+- A payload that does not say its receipts (no `tool_use_id` or `turn_id`; a `tool_calls` that is missing, empty or not readable) names none, and any later boundary confirms, as if there were no receipts.
+- A boundary hook that fails or times out leaves the chain unconfirmed. On Claude Code that can cost two more refusals: one with the reminder, and one with the chain again, because the next boundary names other calls.
+- A hook killed after it recorded its answer and before it exits has recorded an answer the provider may not have taken, and the next boundary can confirm it.
+
+## The gate, observed on Claude Code 2.1.355
+
+Recorded on 2026-12-22 with `claude -p` sessions started outside every project, against the installed hook:
+
+- A first shell command ran, the model quoted the instructions that came with its result, and a write in its next response passed with no refusal.
+- A first write was refused with the instructions, and its retry passed.
+- A second shell command in the same project brought nothing.
+- After `/compact` in the same session, the next shell command there brought the instructions again.
+
+The same on Codex is not yet seen live (#65).
+
 ## Observed on Codex 0.179.0
+
+What Codex does with repository instructions, and what its other hook events let the resolver see and say, is in [`codex-resolver-facts.md`](codex-resolver-facts.md).
 
 Recorded on 2026-12-21 with `codex exec` in scratch `CODEX_HOME` folders, and read in the source at tag `rust-v0.179.0`.
 
@@ -74,19 +128,20 @@ Seen live, with a hook whose entry is trusted:
 
 ### What Babylon does about trust
 
-- `babylon install` writes its two entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says the owner must approve it in Codex ("Trust all and continue" when Codex next starts) and that Codex runs unguarded until then.
+- `babylon install` writes its five entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says so, in the same words each time: until the owner approves the entries, Codex may run without Babylon, or may refuse file changes in projects, depending on which entries it already trusts. Install does not say which, because the approvals that count can stand where it does not look: in another `CODEX_HOME`, or in a profile's file. With no approved `PreToolUse` entry Codex runs without Babylon. With one approved before and an unapproved `PreModelRequest` entry, as after an upgrade from a release that did not register it, the gate runs and never gets its proof of delivery, so Babylon refuses Codex's file changes in every project whose instructions Codex did not load itself when the session started. The report then says what to do: run `CODEX_HOME=~/.codex codex` and choose "Trust all and continue" if it asks.
 - The `codex-hooks` health check reads the two files, at session start in every provider's session and in `babylon doctor`. It fails for a managed hook entry that is missing, repeated or written another way, a `hooks.json` that cannot be read or has a top-level key Codex drops the file for, an entry with no trust record at its position or with `enabled = false`, and `[features] hooks = false`. It computes no hash, so a record left at the position of an entry that has since changed passes.
-- `babylon doctor` then asks Codex itself, once the files give nothing to report: it starts `codex app-server` with `CODEX_HOME` naming `~/.codex`, in that folder, sends `initialize` (id 1), waits for the answer, sends `initialized` and `hooks/list` with `{"cwds": ["<the folder>"]}` (id 2), and reads `result.data[0].hooks[]`. Of each entry whose `command` is exactly Babylon's managed command it reads `eventName` (`preToolUse`, `sessionStart`), `trustStatus`, `enabled` and `sourcePath`. The check fails for an event of the hook table with no such entry, and for any such entry that is not `trusted` or not enabled, which is how `modified` is caught. Lines that are not the answer (notifications, requests to the client) are passed over.
+- `babylon doctor` then asks Codex itself, once the files give nothing to report: it starts `codex app-server` with `CODEX_HOME` naming `~/.codex`, in that folder, sends `initialize` (id 1), waits for the answer, sends `initialized` and `hooks/list` with `{"cwds": ["<the folder>"]}` (id 2), and reads `result.data[0].hooks[]`. Of each entry whose `command` is exactly Babylon's managed command it reads `eventName` (`preToolUse`, `sessionStart`, `sessionEnd`, `preModelRequest`, `stop`), `trustStatus`, `enabled` and `sourcePath`. The check fails for an event of the hook table with no such entry, and for any such entry that is not `trusted` or not enabled, which is how `modified` is caught. Lines that are not the answer (notifications, requests to the client) are passed over.
 - With `CODEX_HOME` naming another folder, `doctor` asks again with that folder, after `~/.codex` passed. Babylon never writes there.
 - One deadline of 10 seconds covers the exchange with one `codex app-server`, at most 1 MiB of what it prints is read, and it is killed and waited for whatever happens. A `codex` that is not on `PATH`, cannot be started, ends early, answers with an error or in another shape, or runs out of either limit is one problem that starts "could not ask Codex".
 - Session start never starts `codex`. Upkeep asks it the same question about `~/.codex` each time it starts, and records the answer in the upkeep record with the modification times of `hooks.json` and `config.toml` just before it asked. Session start reads that answer: once the files give nothing to report, it reports a recorded answer that is not "trusted", unless either file has changed since. A recorded "could not ask" is silent there.
 
 ### Orca
 
-Read from Orca 1.4.316's files; no Orca session was started for it.
+Read from Orca 1.4.316's files, and the last point from Orca's code on 2026-12-22; none of it was observed in an Orca session.
 
 - Orca starts Codex with `CODEX_HOME` set to a folder of its own per account. That folder's `hooks.json` holds the handlers of `~/.codex/hooks.json` in another order, written when the source changed, not at every session.
 - Its `config.toml` holds the same trust records under that folder's own path, so trust is carried over. Orca's code computes a hash itself when none is stored, without `onFailure`. Whether an entry with `"onFailure": "block"` stays trusted in an Orca session is **not verified**.
+- When Orca rebuilds an account's folder, it copies every event of `~/.codex/hooks.json` and the trust recorded in `~/.codex/config.toml`. An approval given inside an Orca session is saved only in that account's folder. So approve once with `CODEX_HOME=~/.codex codex`, then open a new session in Orca.
 
 ### Running Codex headless
 

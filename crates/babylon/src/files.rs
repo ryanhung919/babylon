@@ -33,8 +33,12 @@ pub use whole::{NotWhole, when_whole};
 /// not that anything is wrong with the one waiting.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a waiting command sleeps between two tries at the lock.
-const LOCK_RETRY: Duration = Duration::from_millis(20);
+/// How long a command or hook waiting for a lock sleeps between two tries.
+/// Nothing queues the ones that wait, so where others keep taking the lock
+/// the chance to get it grows with the number of tries. A try is one system
+/// call, and a hook that waits for another's change, which takes well under
+/// a millisecond, should not wait much longer than that.
+const LOCK_RETRY: Duration = Duration::from_millis(1);
 
 /// How many times [`update`] starts again after finding the file changed
 /// underneath it.
@@ -43,11 +47,12 @@ const ATTEMPTS: usize = 5;
 /// How many symlinks [`follow_symlinks`] follows before calling it a loop.
 const SYMLINK_LIMIT: usize = 40;
 
-/// The exclusive lock on a folder. It is held for as long as this value
-/// lives; the operating system drops it when the process dies, so a killed
-/// run never leaves it stale, and it creates no file.
+/// The lock on a folder, or on a lock file ([`Lock::wait_file`]): exclusive,
+/// except where it was taken as shared.
+/// It is held for as long as this value lives; the operating system drops
+/// it when the process dies, so a killed run never leaves it stale.
 pub struct Lock {
-    /// The open folder. Closing it, which dropping this value does,
+    /// The open folder or file. Closing it, which dropping this value does,
     /// releases the lock.
     _handle: fs::File,
 }
@@ -56,7 +61,7 @@ pub struct Lock {
 pub enum Untaken {
     /// Another holder still had it when the wait ran out.
     Held,
-    /// The folder could not be opened.
+    /// The folder or file could not be opened.
     Open(io::Error),
     /// The operating system refused the lock.
     Refused(io::Error),
@@ -94,12 +99,35 @@ impl Lock {
     /// The caller says what an [`Untaken`] means for its command. With a
     /// wait of zero the lock is tried once.
     pub fn wait(folder: &Path, wait: Duration) -> Result<Lock, Untaken> {
-        let handle = fs::File::open(folder).map_err(Untaken::Open)?;
+        let folder = fs::File::open(folder).map_err(Untaken::Open)?;
+        Lock::hold(folder, wait, fs::File::try_lock)
+    }
+
+    /// As [`Lock::wait`], on the lock file at `path`, created empty when it
+    /// is not there. Nothing may ever delete or replace a lock file: two
+    /// holders could then each hold the lock on a file of their own.
+    pub fn wait_file(path: &Path, wait: Duration) -> Result<Lock, Untaken> {
+        Lock::hold(open_lock_file(path)?, wait, fs::File::try_lock)
+    }
+
+    /// As [`Lock::wait_file`], but shared: any number hold it at once, and
+    /// nobody holds it exclusively meanwhile.
+    pub fn wait_file_shared(path: &Path, wait: Duration) -> Result<Lock, Untaken> {
+        Lock::hold(open_lock_file(path)?, wait, fs::File::try_lock_shared)
+    }
+
+    /// Takes the lock on the open `handle` with `try_lock`, trying again
+    /// until `wait` has passed.
+    fn hold(
+        handle: fs::File,
+        wait: Duration,
+        try_lock: fn(&fs::File) -> Result<(), TryLockError>,
+    ) -> Result<Lock, Untaken> {
         let started = Instant::now();
         loop {
-            // `try_lock` returns at once: with the lock, or with
-            // `WouldBlock` when another handle holds it.
-            match handle.try_lock() {
+            // It returns at once: with the lock, or with `WouldBlock` when
+            // another handle holds it.
+            match try_lock(&handle) {
                 Ok(()) => return Ok(Lock { _handle: handle }),
                 Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
                     thread::sleep(LOCK_RETRY);
@@ -109,6 +137,16 @@ impl Lock {
             }
         }
     }
+}
+
+/// Opens the lock file at `path`, created empty when it is not there.
+fn open_lock_file(path: &Path) -> Result<fs::File, Untaken> {
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(Untaken::Open)
 }
 
 /// What went wrong, other than another holder, when `folder` was not
@@ -249,10 +287,25 @@ fn sync_folder(folder: &Path) {
     }
 }
 
+/// Whether a written file must survive a power cut.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keep {
+    /// It is on disk when the write returns, which takes milliseconds.
+    OnDisk,
+    /// The operating system may still hold it in memory. A process killed
+    /// at any instant loses nothing by that; only a power cut does.
+    InMemory,
+}
+
 /// Writes `contents` to a new temporary file beside `target`, with exactly
-/// the permission bits `mode`, and returns its path. The contents are on
-/// disk when this returns.
-fn write_temporary(target: &Path, contents: &[u8], mode: u32) -> Result<PathBuf, String> {
+/// the permission bits `mode`, and returns its path. With [`Keep::OnDisk`]
+/// the contents are on disk when this returns.
+fn write_temporary(
+    target: &Path,
+    contents: &[u8],
+    mode: u32,
+    keep: Keep,
+) -> Result<PathBuf, String> {
     let name = file_name(target)?;
     let folder = target.parent().unwrap_or(Path::new("/"));
     let temporary = folder.join(temporary_name(&name, std::process::id()));
@@ -268,7 +321,10 @@ fn write_temporary(target: &Path, contents: &[u8], mode: u32) -> Result<PathBuf,
         // setting it afterwards is exact.
         file.set_permissions(fs::Permissions::from_mode(mode))?;
         file.write_all(contents)?;
-        file.sync_all()
+        match keep {
+            Keep::OnDisk => file.sync_all(),
+            Keep::InMemory => Ok(()),
+        }
     })();
     match written {
         Ok(()) => Ok(temporary),
@@ -291,13 +347,49 @@ pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let temporary = write_temporary(path, contents, mode)?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("cannot write {}: {error}", path.display()));
-    }
+    Prepared::write(path, contents, mode, Keep::OnDisk)?.commit()?;
     sync_folder(path.parent().unwrap_or(Path::new("/")));
     Ok(true)
+}
+
+/// A file's next contents, whole in a temporary file beside it, and not in
+/// its place yet. Dropping it leaves the file as it was.
+pub struct Prepared {
+    temporary: PathBuf,
+    target: PathBuf,
+}
+
+impl Prepared {
+    /// Prepares `contents`, with the permission bits `mode`, for the file at
+    /// `path`, without waiting for the disk. A process killed at any instant
+    /// still leaves the whole old file or the whole new one. After a power
+    /// cut the file may be the old one, empty or damaged, so this is only for
+    /// a file whose reader discards one it cannot trust, and that nothing
+    /// needs once the machine has restarted.
+    pub fn in_memory(path: &Path, contents: &[u8], mode: u32) -> Result<Prepared, String> {
+        clear_leftovers(path)?;
+        Prepared::write(path, contents, mode, Keep::InMemory)
+    }
+
+    fn write(path: &Path, contents: &[u8], mode: u32, keep: Keep) -> Result<Prepared, String> {
+        Ok(Prepared {
+            temporary: write_temporary(path, contents, mode, keep)?,
+            target: path.to_path_buf(),
+        })
+    }
+
+    /// Puts the contents in the file's place, in one step.
+    pub fn commit(self) -> Result<(), String> {
+        // After the rename there is no temporary file left for the drop.
+        fs::rename(&self.temporary, &self.target)
+            .map_err(|error| format!("cannot write {}: {error}", self.target.display()))
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temporary);
+    }
 }
 
 /// Replaces the file `target`, which must still hold `expected`, with
@@ -315,7 +407,7 @@ pub fn replace(target: &Path, expected: &[u8], contents: &[u8]) -> Result<bool, 
         .permissions()
         .mode()
         & 0o7777;
-    let temporary = write_temporary(target, contents, mode)?;
+    let temporary = write_temporary(target, contents, mode, Keep::OnDisk)?;
     swap_in(&temporary, target, || {
         Ok(read(target)?.as_deref() == Some(expected))
     })
@@ -534,7 +626,7 @@ fn update_with(
             // A new settings file may come to hold secrets: private.
             None => 0o600,
         };
-        let temporary = write_temporary(&target, new.as_bytes(), mode)?;
+        let temporary = write_temporary(&target, new.as_bytes(), mode, Keep::OnDisk)?;
         let swapped = swap_in(&temporary, &target, || {
             if let Some(bytes) = &seen {
                 put(backup, bytes, 0o600)?;

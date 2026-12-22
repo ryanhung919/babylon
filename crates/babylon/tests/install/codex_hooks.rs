@@ -47,9 +47,10 @@ impl Machine {
     /// entry of Codex's, written by hand.
     pub(super) fn approval_owed(&self) -> String {
         format!(
-            "Babylon's managed hook entries in {} are new or changed, and Codex skips them until \
-             you approve them: choose \"Trust all and continue\" when Codex next starts. Until \
-             then Codex runs unguarded\n",
+            "Babylon's managed hook entries in {} are new or changed. Until you approve them, \
+             Codex may run without Babylon, or may refuse file changes in projects, depending on \
+             which entries it already trusts. Run `CODEX_HOME=~/.codex codex` and choose \"Trust \
+             all and continue\" if it asks\n",
             self.home.join(HOOKS).display()
         )
     }
@@ -198,12 +199,12 @@ fn install_and_uninstall_leave_every_trust_record_byte_for_byte() {
 fn a_duplicate_a_misshapen_and_a_stale_entry_are_repaired_where_they_stand() {
     // Babylon's `PreToolUse` entry twice, the first with another timeout
     // and between the owner's groups; a `SessionStart` entry with no
-    // timeout; and one under `Stop`, an event the hook table does not have.
+    // timeout; and one under `Interrupt`, an event the hook table does not have.
     let owners = r#"{"matcher":"Bash","hooks":[{"type":"command","command":"afplay tink.aiff"}]}"#;
     let slow = PRE_TOOL_USE.replace("\"timeout\":5", "\"timeout\":60");
     let bare = SESSION_START.replace(",\"timeout\":5", "");
     let start = format!(
-        "{{\"hooks\":{{\"PreToolUse\":[{slow},{owners},{PRE_TOOL_USE}],\"SessionStart\":[{bare}],\"Stop\":[{bare}]}}}}\n"
+        "{{\"hooks\":{{\"PreToolUse\":[{slow},{owners},{PRE_TOOL_USE}],\"SessionStart\":[{bare}],\"Interrupt\":[{bare}]}}}}\n"
     );
     assert_eq!(start.matches(COMMAND).count(), 4);
     let machine = Machine::with_codex_hooks(&start);
@@ -226,7 +227,9 @@ fn a_duplicate_a_misshapen_and_a_stale_entry_are_repaired_where_they_stand() {
     assert_eq!(
         after["hooks"],
         json(&format!(
-            "{{\"PreToolUse\":[{PRE_TOOL_USE},{owners}],\"SessionStart\":[{SESSION_START}]}}"
+            "{{\"PreToolUse\":[{PRE_TOOL_USE},{owners}],\"SessionStart\":[{SESSION_START}],\
+             \"SessionEnd\":[{SESSION_START}],\"PreModelRequest\":[{SESSION_START}],\
+             \"Stop\":[{SESSION_START}]}}"
         ))
     );
     assert_eq!(
@@ -306,10 +309,7 @@ fn a_created_file_the_owner_added_a_hook_to_is_kept_with_that_hook() {
     let home = &machine.home;
     ok(machine.install());
     let owners = r#"{"hooks":[{"type":"command","command":"afplay glass.aiff"}]}"#;
-    let theirs = CREATED_FILE.replace(
-        "    \"SessionStart\": [",
-        &format!("    \"Stop\": [{owners}],\n    \"SessionStart\": ["),
-    );
+    let theirs = CREATED_FILE.replace("    \"Stop\": [", &format!("    \"Stop\": [{owners},"));
     assert_ne!(theirs, CREATED_FILE);
     home.write(HOOKS, &theirs);
 
@@ -317,7 +317,7 @@ fn a_created_file_the_owner_added_a_hook_to_is_kept_with_that_hook() {
 
     assert_eq!(
         home.read(HOOKS),
-        format!("{{\n  \"hooks\": {{\n    \"Stop\": [{owners}]\n  }}\n}}\n")
+        format!("{{\n  \"hooks\": {{\n    \"Stop\": [{owners}\n    ]\n  }}\n}}\n")
     );
     // Nothing is remembered once Babylon is out: the file is the owner's.
     assert!(!home.join(CREATED).exists());
@@ -486,4 +486,55 @@ fn uninstall_warns_about_a_codex_handler_that_runs_babylon_under_another_spellin
         )
     );
     assert_eq!(home.read(HOOKS), theirs);
+}
+
+/// An installation from before `SessionEnd` was registered, in both
+/// providers' files: install adds that entry and moves nothing, a second
+/// one writes nothing, and uninstall takes out every entry and what hooks
+/// kept about agents.
+#[test]
+fn an_older_installation_gains_the_session_end_entry_and_uninstall_leaves_nothing() {
+    let without_session_end = |text: &str| {
+        let mut file = json(text);
+        file["hooks"]
+            .as_object_mut()
+            .expect("events")
+            .remove("SessionEnd")
+            .expect("the entry of this release");
+        file
+    };
+    let machine = Machine::with_codex_hooks("{}");
+    let home = &machine.home;
+    ok(machine.install());
+    let files = [HOOKS, ".claude/settings.json"];
+    let current = files.map(|file| home.read(file));
+    let older = [0, 1].map(|n| without_session_end(&current[n]));
+    for (file, older) in files.iter().zip(&older) {
+        home.write(file, &older.to_string());
+    }
+
+    ok(machine.install());
+
+    for (n, file) in files.iter().enumerate() {
+        let installed = home.read(file);
+        assert_eq!(json(&installed), json(&current[n]), "{file}");
+        assert_eq!(without_session_end(&installed), older[n], "{file}");
+    }
+    // Codex refuses `onFailure` on this event.
+    assert_eq!(
+        json(&home.read(HOOKS))["hooks"]["SessionEnd"],
+        json(&format!("[{SESSION_START}]"))
+    );
+    let before = files.map(|file| home.read(file));
+    ok(machine.install());
+    assert_eq!(files.map(|file| home.read(file)), before);
+
+    let agents = ".local/state/babylon/agents";
+    home.write(&format!("{agents}/sessions/codex/s/main.json"), "{}");
+    ok(machine.uninstall());
+    for file in files {
+        let left = fs::read_to_string(home.join(file)).unwrap_or_default();
+        assert!(!left.contains("babylon hook"), "{file}: {left}");
+    }
+    assert!(!home.join(agents).exists());
 }

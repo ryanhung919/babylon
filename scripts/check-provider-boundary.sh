@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fails when a tracked Rust file under crates/babylon/src/ outside provider/
-# names a provider's module, or when one under crates/babylon/src/install/
-# names a provider at all, naming the file and the line. Run it through
+# names a provider's module, when one under crates/babylon/src/install/
+# names a provider at all, or when one in the resolver core names
+# `Provider` or a provider, naming the file and the line. Run it through
 # `just lint`.
 #
 # The first check: a provider's module.
@@ -63,6 +64,31 @@
 #   - `use Provider::*;` or an alias, then the bare variant
 #   - a test module that is followed by more code, which is read as tests
 #   - install.rs, the module's own file beside the folder
+#
+# The third check: a provider in the resolver core.
+#
+# The resolver core, crates/babylon/src/resolver.rs and everything under
+# crates/babylon/src/resolver/, decides from events, capabilities and
+# dialect descriptions, and never knows which provider it serves (ADR
+# 0022). A line there is reported when it has:
+#   - `Provider` as a word:                 Provider, Provider::ALL
+#   - a provider module (claude, codex, ...) in any case, anywhere in
+#     the line, inside an identifier too:   is_claude, CODEX_REFUSAL,
+#                                           ClaudeCaps, CLAUDE_MD
+# A provider module here is a folder under provider/ named for a variant of
+# `pub enum Provider`, in snake case, as the second check reads them. A
+# folder the providers share, such as hook_entries, names no provider, so
+# the core may name it.
+# There is no word boundary on a module's name, so a word that merely
+# contains one is reported too; the core has no use for such a word.
+# Comments and tests are checked like code: the core's prose names no
+# provider either.
+#
+# What it does not catch: a provider told apart by its data, such as a
+# namespace string compared with a literal that is not a provider's name.
+#
+# The second and third checks fail when they find no file to check: a
+# folder renamed or moved would otherwise pass as a check of nothing.
 #
 # Written for the bash 3.2 and awk macOS ship.
 set -euo pipefail
@@ -178,7 +204,11 @@ named_in_install() {
             [[ -f "${file}" ]] || continue
             files+=("${file}")
         done
-        (( ${#files[@]} > 0 )) || return 0
+        # No file means the folder moved, and a check of nothing passes.
+        if (( ${#files[@]} == 0 )); then
+            echo "error: no tracked Rust file found under ${install}/, so it cannot be checked for a provider's name" >&2
+            return 1
+        fi
         awk -v variants="${variants}" '
             BEGIN {
                 # Each variant in snake case: OpenCode becomes open_code.
@@ -204,11 +234,81 @@ named_in_install() {
     }
 }
 
-found="$(named_in_install)"
+found="$(named_in_install)" || exit 1
 
 if [[ -n "${found}" ]]; then
     echo "error: these lines name a provider under ${install}/:" >&2
     printf '%s\n' "${found}" >&2
     echo "Install and uninstall take every provider in a loop over \`Provider::ALL\`. What differs between providers is data or a method of \`Provider\` in ${boundary}.rs (ADR 0021)." >&2
+    exit 1
+fi
+
+# The third check: no provider is named in the resolver core.
+core="${source_root}/resolver"
+
+# The provider modules: the folders under provider/ named for a variant of
+# `Provider`, in snake case, joined for a regular expression: claude|codex.
+# A variant with no such folder fails the check: its module would go
+# unchecked, so the core could name it and pass.
+provider_modules="$(
+    awk -v names="${names}" -v variants="${variants}" -v boundary="${boundary}" '
+        BEGIN {
+            count = split(names, folder, "|")
+            for (f = 1; f <= count; f++) is_folder[folder[f]] = 1
+            count = split(variants, variant, "|")
+            for (v = 1; v <= count; v++) {
+                snake = ""
+                for (i = 1; i <= length(variant[v]); i++) {
+                    c = substr(variant[v], i, 1)
+                    if (c ~ /[A-Z]/ && i > 1) snake = snake "_"
+                    snake = snake tolower(c)
+                }
+                if (snake in is_folder) {
+                    printf "%s%s", (found++ ? "|" : ""), snake
+                } else {
+                    printf "error: `Provider::%s` has no module folder %s/%s/, so the resolver core cannot be checked for its name; name the folder for the variant in snake case\n", variant[v], boundary, snake > "/dev/stderr"
+                    missing = 1
+                }
+            }
+            exit missing
+        }
+    '
+)" || exit 1
+if [[ -z "${provider_modules}" ]]; then
+    echo "error: no folder under ${boundary}/ is named for a variant of \`Provider\`, so the resolver core cannot be checked for a provider's name" >&2
+    exit 1
+fi
+
+# Prints each offending line of the tracked files of the core.
+named_in_core() {
+    git ls-files -- "${core}.rs" "${core}/*.rs" | {
+        files=()
+        while IFS= read -r file; do
+            [[ -f "${file}" ]] || continue
+            files+=("${file}")
+        done
+        if (( ${#files[@]} == 0 )); then
+            echo "error: no tracked Rust file found in the resolver core, ${core}.rs or ${core}/, so it cannot be checked for a provider's name" >&2
+            return 1
+        fi
+        awk -v names="${provider_modules}" '
+            {
+                line = tolower($0)
+                # `Provider` the type, as a word; a provider module in any
+                # case, anywhere in the line, inside an identifier too.
+                if ($0 ~ /(^|[^A-Za-z0-9_])Provider([^A-Za-z0-9_]|$)/ || line ~ ("(" names ")")) {
+                    printf "  %s:%d: %s\n", FILENAME, FNR, $0
+                }
+            }
+        ' "${files[@]}"
+    }
+}
+
+found="$(named_in_core)" || exit 1
+
+if [[ -n "${found}" ]]; then
+    echo "error: these lines name a provider in the resolver core, ${core}/:" >&2
+    printf '%s\n' "${found}" >&2
+    echo "The core decides from events, capabilities and dialect descriptions, never from which provider it serves. Provider-specific values go in the adapter's declaration under ${boundary}/<name>/ (ADR 0022)." >&2
     exit 1
 fi

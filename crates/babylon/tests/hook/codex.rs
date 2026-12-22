@@ -11,8 +11,9 @@ use serde_json::{Value, json};
 
 use super::support::{self, Home, Outcome};
 use super::{
-    DEADLINE, assert_blocks, assert_silent, hook_writing_to, installed, is_one_json_line, with,
-    without,
+    DEADLINE, assert_blocks, assert_blocks_without_an_agent, assert_same_answer, assert_silent,
+    hook_writing_to, installed, is_one_json_line, of_the_wrong_type, with,
+    with_a_repeated_identity, without,
 };
 
 /// Codex's recorded payloads, from `tests/fixtures/codex/`.
@@ -60,7 +61,7 @@ fn hook_codex_answers_every_recorded_payload_in_and_outside_a_project_with_no_ou
     ] {
         let cwd = home.join(dir);
         for name in CODEX_FIXTURES {
-            let out = hook_codex(&home, codex_fixture(&home, name, &cwd));
+            let out = hook_codex(&home, codex_fixture(&home, name, &cwd)).without_index();
             assert_silent(&out, &format!("{name} in {dir}"));
         }
     }
@@ -132,6 +133,62 @@ fn hook_codex_blocks_what_it_cannot_read_but_a_session_start() {
         &hook_codex(&home, without(&start, &["cwd"]).to_string()),
         "session start without cwd",
     );
+}
+
+/// As on Claude Code: a payload that does not say its agent blocks a Codex
+/// tool call, and a Codex session start still gets its notice.
+#[test]
+fn hook_codex_a_payload_that_does_not_say_its_agent_blocks_a_tool_call_only() {
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let start =
+        serde_json::from_str::<Value>(&codex_fixture(&home, "session-start", &cwd)).expect("JSON");
+    let expected = hook_codex(&home, start.to_string());
+    assert_codex_notice(&expected, support::BROKEN_UNINSTALL);
+    for (case, payload) in of_the_wrong_type(&start) {
+        assert_same_answer(&hook_codex(&home, payload.to_string()), &expected, case);
+    }
+
+    let (home, _) = installed();
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let cwd = home.join(dir);
+        let bash = serde_json::from_str::<Value>(&codex_fixture(&home, "pre-tool-use-bash", &cwd))
+            .expect("JSON");
+        for (case, payload) in of_the_wrong_type(&bash) {
+            assert_blocks_without_an_agent(
+                &hook_codex(&home, payload.to_string()),
+                &format!("{case} in {dir}"),
+            );
+        }
+    }
+}
+
+/// As on Claude Code: a `session_id` or `agent_id` sent twice blocks a Codex
+/// tool call, and a Codex session start still gets its notice.
+#[test]
+fn hook_codex_a_repeated_identity_blocks_a_tool_call_only() {
+    let home = Home::new();
+    let cwd = home.folder("anywhere");
+    let start =
+        serde_json::from_str::<Value>(&codex_fixture(&home, "session-start", &cwd)).expect("JSON");
+    let expected = hook_codex(&home, start.to_string());
+    assert_codex_notice(&expected, support::BROKEN_UNINSTALL);
+    for (case, payload) in with_a_repeated_identity(&start) {
+        assert_same_answer(&hook_codex(&home, payload), &expected, case);
+    }
+
+    let (home, _) = installed();
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let cwd = home.join(dir);
+        let bash = serde_json::from_str::<Value>(&codex_fixture(&home, "pre-tool-use-bash", &cwd))
+            .expect("JSON");
+        for (case, payload) in with_a_repeated_identity(&bash) {
+            assert_blocks_without_an_agent(
+                &hook_codex(&home, payload),
+                &format!("{case} in {dir}"),
+            );
+        }
+    }
 }
 
 /// Asserts `out` is the broken-Babylon notice as Codex reads it: the
@@ -257,7 +314,7 @@ fn hook_codex_with_nothing_to_say_does_not_mind_a_closed_standard_output() {
     let (home, _) = installed();
     let cwd = home.join("Projects/dragunov");
 
-    for name in CODEX_FIXTURES {
+    for name in CODEX_TOOL_FIXTURES {
         let out = home
             .babylon_after("exec >&-", ["hook", "codex"])
             .stdin(codex_fixture(&home, name, &cwd))
@@ -310,6 +367,7 @@ fn hook_codex_standard_output_is_always_empty_or_one_complete_json_document() {
             documents += 1;
         }
     }
-    // The two session starts on a broken Babylon each gave a notice.
-    assert_eq!(documents, 2);
+    // Each session start gave one: the project index on a healthy Babylon,
+    // and a notice on a broken one.
+    assert_eq!(documents, 3);
 }

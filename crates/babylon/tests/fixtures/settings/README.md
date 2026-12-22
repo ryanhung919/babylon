@@ -22,13 +22,13 @@ Everything personal is replaced: environment values, private paths,
 plugin names and the other tool's hook script.
 
 `owner.installed.json` is that file after `babylon install`, written by
-hand: Babylon's group is added at the end of `PreToolUse` and of
-`SessionStart`, and nothing else differs. The command in it is the
+hand: Babylon's group is added at the end of every event of the hook
+table, and nothing else differs. The command in it is the
 managed command string, `~/.local/bin/babylon hook claude`, which is the
 same on every machine. The `statusLine` is not Babylon's, and install was not given
 `--replace-statusline`, so it stays.
 
 `owner.former.json` is `owner.installed.json` as a release before ADR 0021
-left it, written by hand: the two entries run the former command,
-`~/.local/bin/babylon hook`, which named no provider, and nothing else
-differs. It is the file an upgrade starts from.
+left it, written by hand: its two entries run the former command,
+`~/.local/bin/babylon hook`, which named no provider, it has no entry for
+any other event, which no such release registered, and nothing else differs. It is the file an upgrade starts from.

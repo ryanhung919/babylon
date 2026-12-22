@@ -239,6 +239,7 @@ fn claude_code_expands_a_leading_tilde_in_a_hook_command() {
 #[ignore = "live suite: starts a Claude Code session and costs tokens; run `just live`"]
 fn a_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
     let case = Case::new("unrelated");
+    // This home has no project, so there is no project index to give.
     let settings = case.scratch_install_settings();
     let prompt = format!("{TOUCH}\nThen answer this. {ASK_FOR_NOTICE}");
     let session = case.run(&settings, &prompt);
@@ -268,7 +269,7 @@ fn a_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
 
 #[test]
 #[ignore = "live suite: starts a Claude Code session and costs tokens; run `just live`"]
-fn a_healthy_install_gives_a_session_in_a_project_no_notice() {
+fn a_healthy_install_gives_a_session_in_a_project_the_project_index_and_no_health_notice() {
     let case = Case::new("notice-healthy");
     let settings = case.scratch_install_settings();
     let project = case.project();
@@ -279,12 +280,23 @@ fn a_healthy_install_gives_a_session_in_a_project_no_notice() {
         !responses.is_empty(),
         "babylon hook never ran at session start"
     );
+    let index = format!(
+        "Babylon's project index: the projects on this machine, one per line, as ID, path and \
+         description.\ndemo\t{}",
+        project.display()
+    );
     for response in responses {
-        assert_silent(response, "SessionStart");
+        let stdout = response["stdout"].as_str().unwrap_or_default();
+        let output: Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
+        assert_eq!(
+            output["hookSpecificOutput"]["additionalContext"],
+            json!(index),
+            "{response}"
+        );
     }
     session.assert_finished();
     case.pass(&format!(
-        "the SessionStart hook exited 0 and wrote nothing; the model said: {}",
+        "the SessionStart hook gave the project index alone; the model said: {}",
         one_line(&session.reply())
     ));
 }

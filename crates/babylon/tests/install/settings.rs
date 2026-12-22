@@ -86,6 +86,39 @@ fn a_machine_without_claude_settings_gets_a_private_file_with_the_hooks_and_the_
           }}
         ]
       }}
+    ],
+    "SessionEnd": [
+      {{
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "{command}",
+            "timeout": 5
+          }}
+        ]
+      }}
+    ],
+    "PostToolBatch": [
+      {{
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "{command}",
+            "timeout": 5
+          }}
+        ]
+      }}
+    ],
+    "Stop": [
+      {{
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "{command}",
+            "timeout": 5
+          }}
+        ]
+      }}
     ]
   }},
   "statusLine": {{
@@ -152,6 +185,39 @@ fn a_changed_managed_entry_is_updated_where_it_stands() {
             {{
                 "hooks": [
                     {{ "type": "command", "command": "greet" }},
+                    {{
+                        "type": "command",
+                        "command": "{command}",
+                        "timeout": 5
+                    }}
+                ]
+            }}
+        ],
+        "SessionEnd": [
+            {{
+                "hooks": [
+                    {{
+                        "type": "command",
+                        "command": "{command}",
+                        "timeout": 5
+                    }}
+                ]
+            }}
+        ],
+        "PostToolBatch": [
+            {{
+                "hooks": [
+                    {{
+                        "type": "command",
+                        "command": "{command}",
+                        "timeout": 5
+                    }}
+                ]
+            }}
+        ],
+        "Stop": [
+            {{
+                "hooks": [
                     {{
                         "type": "command",
                         "command": "{command}",
@@ -228,7 +294,7 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
         installed
             .matches(&format!("\"command\": \"{command}\""))
             .count(),
-        2
+        5
     );
 
     // Uninstall leaves them too, and warns about each one that runs
@@ -303,7 +369,7 @@ fn odd_but_valid_settings_survive_install_and_uninstall_byte_for_byte() {
     for odd in [
         // One line, a number too big for any machine number, escapes, and
         // things under `hooks` that are not shaped like hooks at all.
-        r#"{"big":12345678901234567890123456789,"e":1.50e+3,"s":"\u00e9\ud83d\ude00\/","hooks":{"Stop":5,"PreToolUse":[1,"x",{"hooks":3},{"hooks":[null,5,{"command":7}]}]},"list":[ ]}"#,
+        r#"{"big":12345678901234567890123456789,"e":1.50e+3,"s":"\u00e9\ud83d\ude00\/","hooks":{"Notification":5,"PreToolUse":[1,"x",{"hooks":3},{"hooks":[null,5,{"command":7}]}]},"list":[ ]}"#,
         // Tabs, Windows line endings, no final line break.
         "{\r\n\t\"model\": \"m\",\r\n\t\"permissions\": {\r\n\t\t\"allow\": []\r\n\t}\r\n}",
         // A key written twice: the last one counts.
@@ -320,7 +386,7 @@ fn odd_but_valid_settings_survive_install_and_uninstall_byte_for_byte() {
             serde_json::json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]),
             "{installed}"
         );
-        assert_eq!(installed.matches(command).count(), 2, "{installed}");
+        assert_eq!(installed.matches(command).count(), 5, "{installed}");
 
         ok(machine.uninstall());
         assert_eq!(home.read(SETTINGS), odd);
@@ -496,7 +562,7 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
     // Three in PreToolUse, and one under an event the hook table does not
     // have.
     home.claude_settings(&format!(
-        "{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {group},\n      {group},\n      {group}\n    ],\n    \"Stop\": [\n      {group}\n    ]\n  }}\n}}\n"
+        "{{\n  \"hooks\": {{\n    \"PreToolUse\": [\n      {group},\n      {group},\n      {group}\n    ],\n    \"Notification\": [\n      {group}\n    ]\n  }}\n}}\n"
     ));
 
     let outcome = machine.install();
@@ -519,6 +585,15 @@ fn surplus_registrations_in_the_settings_are_removed_and_reported() {
                     { "type": "command", "command": command, "timeout": 5, "onFailure": "block" }
                 ] }],
                 "SessionStart": [{ "hooks": [
+                    { "type": "command", "command": command, "timeout": 5 }
+                ] }],
+                "SessionEnd": [{ "hooks": [
+                    { "type": "command", "command": command, "timeout": 5 }
+                ] }],
+                "PostToolBatch": [{ "hooks": [
+                    { "type": "command", "command": command, "timeout": 5 }
+                ] }],
+                "Stop": [{ "hooks": [
                     { "type": "command", "command": command, "timeout": 5 }
                 ] }],
             },

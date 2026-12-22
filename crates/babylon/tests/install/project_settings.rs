@@ -80,7 +80,7 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_
     // call when an enforcement hook's program is missing. A handler whose
     // command is exactly the managed one is Babylon's wherever it stands,
     // so uninstall takes it out of those files too, and says so. A second
-    // file holds both entries, in the owner's own layout.
+    // file holds every entry, in the owner's own layout.
     let shared = home.write("Projects/app/.claude/settings.json", OWNER_INSTALLED);
 
     let stdout = ok(machine.uninstall());
@@ -98,7 +98,7 @@ fn a_registration_in_a_projects_own_settings_is_reported_by_install_and_removed_
             "{}{}{}",
             removed_from(
                 &shared,
-                "PreToolUse, SessionStart",
+                "PostToolBatch, PreToolUse, SessionEnd, SessionStart, Stop",
                 &project_backup(home, OWNER_INSTALLED)
             ),
             removed_from(

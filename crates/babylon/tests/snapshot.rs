@@ -222,14 +222,18 @@ fn a_hook_writes_the_snapshot_once_and_an_unchanged_registry_causes_no_write() {
         &hook(
             &home,
             fixture(&home, "session-start", &home.join("Projects/dragunov")),
-        ),
+        )
+        .without_index(),
         "session start",
     );
     let ls = home.installed_babylon(["ls"]).run();
     assert_eq!((ls.code, ls.stderr.as_str()), (Some(0), ""), "{ls:?}");
 
     // Equal stamps: not even the same bytes were written again.
-    assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
+    assert_eq!(
+        besides_agents(changes(&before, &home.files())),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -285,6 +289,12 @@ fn ls_and_why_never_write_the_snapshot() {
     assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
 }
 
+/// `changes` without the state hooks keep for each agent.
+fn besides_agents(mut changes: Vec<String>) -> Vec<String> {
+    changes.retain(|line| !line.contains(".local/state/babylon/agents"));
+    changes
+}
+
 #[test]
 fn an_invalid_registry_never_replaces_the_snapshot() {
     let (home, checkout) = installed_with_snapshot();
@@ -294,7 +304,10 @@ fn an_invalid_registry_never_replaces_the_snapshot() {
     assert_silent(&read_hook(&home, "Projects/dragunov"), "hook");
     assert_eq!(home.installed_babylon(["ls"]).run().code, Some(0));
 
-    assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
+    assert_eq!(
+        besides_agents(changes(&before, &home.files())),
+        Vec::<String>::new()
+    );
 }
 
 /// Valid TOML that breaks a registry rule is no better than broken TOML.
@@ -396,7 +409,7 @@ fn with_an_invalid_registry_hooks_use_the_snapshot_in_every_directory() {
         }
         // Degraded mode is a failed health check: a session start in scope
         // gets the one-line notice (ADR 0016), and still exits 0.
-        let start = hook(&home, fixture(&home, "session-start", &home.join(dir)));
+        let start = hook(&home, fixture(&home, "session-start", &home.join(dir))).without_index();
         assert_eq!((start.code, start.stderr.as_str()), (Some(0), ""), "{dir}");
         if dir == "Elsewhere/unrelated" {
             assert_eq!(start.stdout, "", "session start in {dir}");
@@ -468,8 +481,9 @@ fn with_an_invalid_registry_why_answers_from_the_snapshot_with_a_warning() {
         out.stdout,
         format!(
             "path: {}\nproject: nodal\nworktree: {}\nworktree kind: main checkout\n\
-             greenfield directory: none\n",
+             repository: {}/.git\ngreenfield directory: none\nclaude chain: none\n",
             nodal.display(),
+            home.join("SMU/x-men").display(),
             home.join("SMU/x-men").display()
         )
     );

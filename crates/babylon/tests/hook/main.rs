@@ -13,7 +13,12 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod agent_state;
 mod codex;
+mod concurrency;
+mod gate;
+mod project_index;
+mod targets;
 
 use std::fs;
 use std::io::Write;
@@ -135,7 +140,7 @@ fn every_recorded_payload_outside_any_project_exits_0_with_no_output() {
     let unrelated = home.join("Elsewhere/unrelated");
 
     for name in ALL_FIXTURES {
-        let out = hook(&home, fixture(&home, name, &unrelated));
+        let out = hook(&home, fixture(&home, name, &unrelated)).without_index();
         assert_silent(&out, name);
     }
 }
@@ -147,7 +152,7 @@ fn every_recorded_payload_in_a_project_or_greenfield_directory_is_allowed_with_n
     for dir in ["Projects/dragunov", "SMU/x-men", "Projects/scratch"] {
         let cwd = home.join(dir);
         for name in ALL_FIXTURES {
-            let out = hook(&home, fixture(&home, name, &cwd));
+            let out = hook(&home, fixture(&home, name, &cwd)).without_index();
             assert_silent(&out, &format!("{name} in {dir}"));
         }
     }
@@ -273,7 +278,8 @@ fn the_install_record_is_followed_when_the_override_names_a_checkout_with_an_inv
             .babylon(["hook", "claude"])
             .dev_override(&other)
             .stdin(fixture(&home, name, &cwd))
-            .run_within(DEADLINE);
+            .run_within(DEADLINE)
+            .without_index();
         assert_silent(&out, name);
     }
 }
@@ -491,6 +497,134 @@ fn a_malformed_session_start_that_names_its_event_exits_0_silently() {
     }
 }
 
+/// `payload` with its `source`, `session_id` or `agent_id` given a value
+/// that cannot be used, or with no `session_id`.
+fn of_the_wrong_type(payload: &Value) -> Vec<(&'static str, Value)> {
+    vec![
+        ("source 5", with(payload, "source", json!(5))),
+        ("session_id 7", with(payload, "session_id", json!(7))),
+        ("agent_id a list", with(payload, "agent_id", json!(["a"]))),
+        ("no session_id", without(payload, &["session_id"])),
+        (
+            "session_id a path",
+            with(payload, "session_id", json!("../../s")),
+        ),
+        ("agent_id a path", with(payload, "agent_id", json!("/a"))),
+        ("agent_id empty", with(payload, "agent_id", json!(""))),
+    ]
+}
+
+/// Asserts that `out` is byte for byte `expected`.
+#[track_caller]
+fn assert_same_answer(out: &Outcome, expected: &Outcome, case: &str) {
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            expected.code,
+            expected.stdout.as_str(),
+            expected.stderr.as_str()
+        ),
+        "{case}"
+    );
+}
+
+/// Asserts the answer to a tool call whose payload is wrong as `case` says.
+/// One whose agent cannot be told cannot be decided, so it is blocked,
+/// wherever it is; anything else wrong is read as unknown.
+#[track_caller]
+fn assert_blocks_without_an_agent(out: &Outcome, case: &str) {
+    if case.contains("_id") {
+        assert_blocks(out, case);
+    } else {
+        assert_silent(out, case);
+    }
+}
+
+/// A payload that does not say its agent, by a `session_id` or `agent_id`
+/// that is missing, of the wrong type or not usable in a path, blocks a
+/// tool call. A session start is a lifecycle event, so it still gets its
+/// notice, and a `source` of the wrong type is only unknown.
+#[test]
+fn a_payload_that_does_not_say_its_agent_blocks_a_tool_call_only() {
+    let home = Home::new();
+    let start = fixture_json(&home, "session-start", &home.folder("anywhere"));
+    let expected = hook(&home, start.to_string());
+    support::assert_broken_notice(&expected, support::BROKEN_UNINSTALL);
+    for (case, payload) in of_the_wrong_type(&start) {
+        assert_same_answer(&hook(&home, payload.to_string()), &expected, case);
+    }
+
+    let (home, _) = installed();
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let read = fixture_json(&home, "pre-tool-use-read", &home.join(dir));
+        for (case, payload) in of_the_wrong_type(&read) {
+            assert_blocks_without_an_agent(
+                &hook(&home, payload.to_string()),
+                &format!("{case} in {dir}"),
+            );
+        }
+    }
+}
+
+/// `payload`'s text with `key` sent twice, first as `first` and then as
+/// `second`, which a JSON value cannot hold.
+fn repeated(payload: &Value, key: &str, first: Value, second: Value) -> String {
+    let rest = without(payload, &[key]).to_string();
+    let rest = rest.strip_prefix('{').expect("a JSON object");
+    format!("{{\"{key}\":{first},\"{key}\":{second},{rest}")
+}
+
+/// `payload` with each field read on its own (the identity fields, a
+/// session start's `source` and a model request's `kind`) sent twice.
+fn with_a_repeated_identity(payload: &Value) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "two kinds",
+            repeated(payload, "kind", json!("sampling"), json!("sampling")),
+        ),
+        (
+            "two sources",
+            repeated(payload, "source", json!("startup"), json!("resume")),
+        ),
+        (
+            "two session_ids",
+            repeated(payload, "session_id", json!("a"), json!("b")),
+        ),
+        (
+            "two agent_ids",
+            repeated(payload, "agent_id", json!("a"), json!("b")),
+        ),
+    ]
+}
+
+/// A `source` or `kind` sent twice is read as unknown, as one of the wrong
+/// type is. A `session_id` or `agent_id` sent twice does not say the agent,
+/// so it blocks a tool call; a session start still gets its notice. A `cwd`
+/// sent twice is a payload that cannot be read.
+#[test]
+fn a_repeated_identity_blocks_a_tool_call_only() {
+    let home = Home::new();
+    let start = fixture_json(&home, "session-start", &home.folder("anywhere"));
+    let expected = hook(&home, start.to_string());
+    support::assert_broken_notice(&expected, support::BROKEN_UNINSTALL);
+    for (case, payload) in with_a_repeated_identity(&start) {
+        assert_same_answer(&hook(&home, payload), &expected, case);
+    }
+
+    let (home, _) = installed();
+    for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
+        let read = fixture_json(&home, "pre-tool-use-read", &home.join(dir));
+        for (case, payload) in with_a_repeated_identity(&read) {
+            assert_blocks_without_an_agent(&hook(&home, payload), &format!("{case} in {dir}"));
+        }
+        let cwd = json!(home.join(dir));
+        assert_blocks(
+            &hook(&home, repeated(&read, "cwd", cwd.clone(), cwd)),
+            &format!("two cwds in {dir}"),
+        );
+    }
+}
+
 #[test]
 fn an_unknown_event_exits_0_silently() {
     let (home, _) = installed();
@@ -501,6 +635,58 @@ fn an_unknown_event_exits_0_silently() {
         json!({"hook_event_name": "pretooluse", "cwd": "/"}),
     ] {
         assert_silent(&hook(&home, payload.to_string()), &payload.to_string());
+    }
+}
+
+/// Every payload of the contract folders, all of lifecycle events, is
+/// answered with exit status 0 and nothing written, in a project, outside one, and without an install record.
+#[test]
+fn every_lifecycle_event_of_the_contract_exits_0_silently() {
+    let (home, _) = installed();
+    let bare = Home::new();
+    for (provider, folder) in [
+        ("claude", "claude-code/2.1.352"),
+        ("codex", "codex/0.179.0"),
+    ] {
+        let contract = format!(
+            "{}/tests/fixtures/{folder}/contract",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut names: Vec<PathBuf> = fs::read_dir(&contract)
+            .expect("read the contract folder")
+            .map(|entry| entry.expect("entry").path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+            .collect();
+        names.sort();
+        assert!(names.len() >= 9, "{contract}");
+        for path in names {
+            let text = fs::read_to_string(&path).expect("read fixture");
+            for (home, dir) in [
+                (&home, "Projects/dragunov"),
+                (&home, "Elsewhere/unrelated"),
+                (&bare, "Projects/dragunov"),
+            ] {
+                let payload = text
+                    .replace("{CWD}", home.join(dir).to_str().expect("UTF-8 path"))
+                    .replace("{HOME}", home.path().to_str().expect("UTF-8 path"));
+                let value: Value = serde_json::from_str(&payload).expect("a JSON fixture");
+                let out = home
+                    .babylon(["hook", provider])
+                    .stdin(payload)
+                    .run_within(DEADLINE);
+                assert_silent(&out, &format!("{} in {dir}", path.display()));
+                // A `kind` sent twice, read leniently, changes nothing.
+                let twice = repeated(&value, "kind", json!("sampling"), json!("sampling"));
+                let out = home
+                    .babylon(["hook", provider])
+                    .stdin(twice)
+                    .run_within(DEADLINE);
+                assert_silent(&out, &format!("{} with two kinds in {dir}", path.display()));
+            }
+        }
     }
 }
 
@@ -610,7 +796,7 @@ fn a_hook_with_nothing_to_say_does_not_mind_a_closed_standard_output() {
     let (home, _) = installed();
     let cwd = home.join("Projects/dragunov");
 
-    for name in ALL_FIXTURES {
+    for name in TOOL_FIXTURES {
         let out = home
             .babylon_after("exec >&-", ["hook", "claude"])
             .stdin(fixture(&home, name, &cwd))
@@ -678,8 +864,9 @@ fn standard_output_is_always_empty_or_one_complete_json_document() {
             documents += 1;
         }
     }
-    // The two session starts on a broken Babylon each gave a notice.
-    assert_eq!(documents, 2);
+    // Each session start gave one: the project index on a healthy Babylon,
+    // and a notice on a broken one.
+    assert_eq!(documents, 3);
 }
 
 #[test]
@@ -749,7 +936,7 @@ fn hook_with_no_provider_is_still_answered_as_claude_codes() {
     for dir in ["Projects/dragunov", "Elsewhere/unrelated"] {
         let cwd = home.join(dir);
         for name in ALL_FIXTURES {
-            let out = hook_alone(&home, fixture(&home, name, &cwd));
+            let out = hook_alone(&home, fixture(&home, name, &cwd)).without_index();
             assert_silent(&out, &format!("{name} in {dir}"));
         }
     }
