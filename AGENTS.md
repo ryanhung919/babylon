@@ -16,7 +16,7 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
 ## Orchestrating a spec
 
-Running implement-spec, or delegating slices to subagents: read `docs/agents/orchestration.md`.  
+Running implement-spec, or delegating slices to subagents: read `docs/agents/orchestrator.md`.  
 Pick up only `ready-for-agent` tickets.
 
 
