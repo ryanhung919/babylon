@@ -119,7 +119,7 @@ A project's own `.claude/settings.json` or `.claude/settings.local.json` can hol
 
 Install registers Babylon's five hook entries in `~/.codex/hooks.json`, and uninstall takes them out before the programs they run; the file is removed only if install created it and nothing else is in it. The `PreToolUse` entry carries `"onFailure": "block"`, so a hook that fails blocks the call, as on Claude Code.
 
-**Codex runs a hook entry only once you have approved it, and skips it without a word until then.** Babylon never approves itself: it writes no trust record ([ADR 0021](docs/adr/0021-providers-behind-one-boundary.md)). So after an install that added or changed a Codex entry, which install says in its report, start Codex the way you usually do and choose **Trust all and continue** in the dialog it opens. Until you do, Codex runs unguarded. An install that changes nothing asks for nothing. Babylon's group is the last of each event's list because Codex keys an approval by the entry's position: put first, it would revoke the approval of every entry after it.
+**Codex runs a hook entry only once you have approved it, and skips it without a word until then.** Babylon never approves itself: it writes no trust record ([ADR 0021](docs/adr/0021-providers-behind-one-boundary.md)). So after an install that added or changed a Codex entry, which install says in its report, start Codex the way you usually do and choose **Trust all and continue** in the dialog it opens. Until you do, one of two things happens, and install says which when Codex's trust records show it. After a first install no entry runs, so **Codex runs unguarded**. After an upgrade that adds entries, the `PreToolUse` entry you approved before still runs, but without the new `PreModelRequest` entry Babylon never learns that Codex has read the instructions it gave, so **Codex's file changes are refused** in every project whose instructions Codex did not load itself when the session started. Approving ends both. An install that changes nothing asks for nothing. Babylon's group is the last of each event's list because Codex keys an approval by the entry's position: put first, it would revoke the approval of every entry after it.
 
 The `codex-hooks` check of `babylon doctor` says when that approval is missing. It has two halves:
 
@@ -152,7 +152,18 @@ That needs the current binary to start. If `~/.local/bin/babylon` cannot start, 
 
 Either one also removes the upkeep job file. Add `--launchd` to unload the job as well; without it, uninstall prints the `launchctl bootout` command to paste whenever it removed a job file or `just install` had loaded the job: launchd loads the job file at login by itself, so the job may be loaded even when nothing asked it to. A broken `babylon` started by the job harms nothing: upkeep only runs the live suite and records the result, and a `babylon` that cannot start does neither.
 
-The last resort, when no Babylon binary runs at all: open `~/.claude/settings.json` in an editor and delete the five entries whose `command` is `~/.local/bin/babylon hook claude` (`~/.local/bin/babylon hook` if an older release wrote them), one each under `PreToolUse`, `SessionStart`, `SessionEnd`, `PostToolBatch` and `Stop`. The settings as they were before Babylon last changed them are in `~/.local/state/babylon/claude-settings.backup.json`. Then unload the upkeep job and delete its file:
+The last resort, when no Babylon binary runs at all, is to take Babylon's hook entries out by hand, in an editor. Each provider has five, one under each event, and each blocks or fails until it is gone:
+
+| File | Delete every entry whose `command` is | Under |
+| --- | --- | --- |
+| `~/.claude/settings.json` | `~/.local/bin/babylon hook claude`, or `~/.local/bin/babylon hook` if an older release wrote it | `PreToolUse`, `SessionStart`, `SessionEnd`, `PostToolBatch`, `Stop` |
+| `~/.codex/hooks.json`, if you use Codex | `~/.local/bin/babylon hook codex` | `PreToolUse`, `SessionStart`, `SessionEnd`, `PreModelRequest`, `Stop` |
+
+Delete the whole group, `{"hooks": [ … ]}`, when Babylon's entry is all it holds, and leave the file valid JSON. The `PreToolUse` entry is the one that blocks every tool call. Then search both files for `babylon hook`: nothing may be left. A project's own `.claude/settings.json` or `.claude/settings.local.json` that holds the Claude Code entry needs the same. Start a new session.
+
+Do not count on a backup instead. `~/.local/state/babylon/claude-settings.backup.json` and `~/.local/state/babylon/codex-hooks.backup.json` hold each file as it was before Babylon *last* changed it, which after an upgrade already has Babylon's older entries in it. Restoring one then leaves that provider blocked, and also undoes what you or another program changed since. If you do restore one, delete Babylon's entries from it the same way.
+
+Then unload the upkeep job and delete its file:
 
 ```sh
 launchctl bootout gui/$(id -u)/<label>

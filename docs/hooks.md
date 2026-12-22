@@ -18,7 +18,7 @@
 
 ## Exit status 2 on an event that guards nothing
 
-On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event:
+On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event (no entry is registered on `SubagentStop` or `PreCompact` yet):
 
 | Event | Claude Code (its hooks reference) | Codex 0.179.0 (**source**) |
 | --- | --- | --- |
@@ -28,7 +28,7 @@ On some lifecycle events exit status 2 makes the provider act, so Babylon's entr
 
 Any other failing exit status does nothing on these events, unless the entry carries `"onFailure": "block"`, which on Codex's `Stop` also sends the agent back to work.
 
-A payload too damaged to name its event still exits 2, because it may be a tool call's (ADR 0005).
+Cut short means that the input ends before its JSON does, and that `hook_event_name` came whole, once, before that. Any other payload that is not one JSON object exits 2, whatever event it seems to name, because it may be a tool call's (ADR 0005): with other damage, text from inside a tool's input can look like the event's name.
 
 ## What a hook cannot see
 
@@ -36,6 +36,8 @@ A hook is told nothing of how its provider was launched, so Babylon computes eac
 
 - Claude Code: a `--settings` file given at launch, which can set the Project instructions setting and `claudeMdExcludes` for one session; managed settings an MDM profile or the server delivers.
 - Codex: a value given at launch with `-c`; a profile chosen at launch with `--profile` (a `profile` key in the system or user `config.toml` is read); the macOS managed preferences and the enterprise bundle.
+
+A hook is not told either what the provider did with its answer. When several `PreToolUse` hooks block one call, Codex 0.179.0 gives the model the reason of the first in configured order only (`codex-rs/hooks/src/events/pre_tool_use.rs`, `run`; **source**, not observed). Babylon's group is the last of its event in `~/.codex/hooks.json`, so when another of the owner's hooks there blocks the same call, the model sees that hook's reason and not the chain Babylon's refusal held. Babylon then counts the chain as delivered at the agent's next tool call or stop after the response boundary, although the model did not see it. It is delivered again in the agent's next context epoch, or when a file of it changes.
 
 ## Observed on Codex 0.179.0
 
@@ -97,7 +99,7 @@ Seen live, with a hook whose entry is trusted:
 
 ### What Babylon does about trust
 
-- `babylon install` writes its five entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says the owner must approve it in Codex ("Trust all and continue" when Codex next starts) and that Codex runs unguarded until then.
+- `babylon install` writes its five entries into `~/.codex/hooks.json`, each as the last group of its event, so no other entry's position, and so no other entry's trust, changes. It writes no trust record. When it added or changed an entry, its report says the owner must approve it in Codex ("Trust all and continue" when Codex next starts) and what happens until then, as far as the trust records show it. With no approved `PreToolUse` entry Codex runs unguarded. With one approved before and an unapproved `PreModelRequest` entry, as after an upgrade from a release that did not register it, the gate runs and never gets its proof of delivery, so Babylon refuses Codex's file changes in every project whose instructions Codex did not load itself when the session started.
 - The `codex-hooks` health check reads the two files, at session start in every provider's session and in `babylon doctor`. It fails for a managed hook entry that is missing, repeated or written another way, a `hooks.json` that cannot be read or has a top-level key Codex drops the file for, an entry with no trust record at its position or with `enabled = false`, and `[features] hooks = false`. It computes no hash, so a record left at the position of an entry that has since changed passes.
 - `babylon doctor` then asks Codex itself, once the files give nothing to report: it starts `codex app-server` with `CODEX_HOME` naming `~/.codex`, in that folder, sends `initialize` (id 1), waits for the answer, sends `initialized` and `hooks/list` with `{"cwds": ["<the folder>"]}` (id 2), and reads `result.data[0].hooks[]`. Of each entry whose `command` is exactly Babylon's managed command it reads `eventName` (`preToolUse`, `sessionStart`, `sessionEnd`, `preModelRequest`, `stop`), `trustStatus`, `enabled` and `sourcePath`. The check fails for an event of the hook table with no such entry, and for any such entry that is not `trusted` or not enabled, which is how `modified` is caught. Lines that are not the answer (notifications, requests to the client) are passed over.
 - With `CODEX_HOME` naming another folder, `doctor` asks again with that folder, after `~/.codex` passed. Babylon never writes there.
