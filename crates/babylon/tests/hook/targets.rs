@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use super::agent_state::{sent, start};
-use super::gate::{Session, each, refused, silent};
+use super::gate::{Session, UNPROVEN, attached, each, refused, silent};
 use super::support::{Home, Outcome};
 
 /// The folder outside every project that calls are made from.
@@ -45,9 +45,10 @@ fn furnish(home: &Home, agent: &Session) {
     std::os::unix::fs::symlink(home.join(DRAGUNOV), link).expect("a symlink");
 }
 
-/// Reads and writes alike: a command is never sorted into one or the other.
+/// Reads and writes alike: a command is never sorted into one or the other,
+/// and never refused.
 #[test]
-fn a_command_that_names_a_project_is_refused_in_every_form() {
+fn a_command_that_names_a_project_gets_its_chain_in_every_form() {
     each(|home, agent| {
         furnish(home, agent);
         let absolute = home.join(DRAGUNOV).display().to_string();
@@ -79,38 +80,62 @@ fn a_command_that_names_a_project_is_refused_in_every_form() {
         ];
         for (number, (cwd, command)) in named.iter().enumerate() {
             let out = shell(agent, &format!("a{number}"), cwd, command);
-            assert_eq!(out.code, Some(2), "{command}");
-            refused(&out, &["Rules.", "project `dragunov`"]);
+            assert_ne!(out.stdout, "", "{command}");
+            attached(&out, &["Rules.", "project `dragunov`"]);
         }
         let out = shell(agent, "tree", OUTSIDE, "cat tree/a.txt");
-        refused(&out, &["Tree.", "project `dragunov`"]);
-        assert!(!out.stderr.contains("Rules."), "{}", out.stderr);
+        let text = attached(&out, &["Tree.", "project `dragunov`"]);
+        assert!(!text.contains("Rules."), "{text}");
         // Down to the folder of the path it names.
         let out = shell(agent, "api", OUTSIDE, "cat link/api/a.txt");
-        refused(&out, &[&format!("--- api/{} ---", agent.adapter.file)]);
+        attached(&out, &[&format!("--- api/{} ---", agent.adapter.file)]);
     });
 }
 
+/// One command brings the chain of each project it names, and runs. What
+/// else is called in that response gets no second copy: a command runs, and
+/// a write is refused, since the model has seen nothing yet. After the
+/// response boundary the write passes.
 #[test]
-fn a_command_that_names_several_projects_is_refused_once_with_each_chain() {
+fn a_command_gets_each_projects_chain_and_a_write_waits_for_the_boundary() {
     each(|home, agent| {
         furnish(home, agent);
+        let agent = &Session {
+            subagent: Some("a"),
+            ..*agent
+        };
         let command = format!("diff ~/{DRAGUNOV}/a ~/{NODAL}/b tree/c");
         let ask = || shell(agent, "a", OUTSIDE, &command);
-        refused(&ask(), &["Rules.", "Nodal.", "Tree."]);
-        let boundary = json!({"kind": "sampling", "agent_id": "a"});
-        let (name, event) = (agent.adapter.name, agent.adapter.boundary);
-        let cwd = home.join(OUTSIDE);
-        silent(&sent(home, name, event, "s", &cwd, boundary));
+        attached(&ask(), &["Rules.", "Nodal.", "Tree."]);
         silent(&ask());
         silent(&shell(agent, "a", NODAL, "make test"));
+        let writes = [DRAGUNOV, NODAL].map(|project| format!("{project}/a.txt"));
+        for file in &writes {
+            let out = agent.write(file);
+            refused(&out, &[UNPROVEN]);
+            for text in ["Rules.", "Nodal."] {
+                assert!(!out.stderr.contains(text), "{}", out.stderr);
+            }
+        }
+        agent.boundary();
+        writes.iter().for_each(|file| silent(&agent.write(file)));
+        silent(&ask());
+        // The other way round: the write's refusal brings the chain.
+        let other = Session {
+            subagent: Some("b"),
+            ..*agent
+        };
+        refused(&other.write(&writes[0]), &["Rules."]);
+        silent(&shell(agent, "b", DRAGUNOV, "make test"));
+        other.boundary();
+        silent(&other.write(&writes[0]));
     });
 }
 
 /// The strings of its input are what an MCP or an unknown tool names, at
 /// any depth.
 #[test]
-fn an_mcp_tool_and_an_unknown_tool_are_refused_for_a_path_in_their_input() {
+fn an_mcp_tool_and_an_unknown_tool_get_the_chain_for_a_path_in_their_input() {
     each(|home, agent| {
         let path = home.join(DRAGUNOV).display().to_string();
         for (number, tool) in ["mcp__s__t", "SomeTool"].into_iter().enumerate() {
@@ -123,10 +148,10 @@ fn an_mcp_tool_and_an_unknown_tool_are_refused_for_a_path_in_their_input() {
             .enumerate()
             {
                 let out = call(agent, &format!("a{number}{deeper}"), OUTSIDE, tool, input);
-                refused(&out, &["Rules."]);
+                attached(&out, &["Rules."]);
             }
             let who = format!("in{number}");
-            refused(&call(agent, &who, DRAGUNOV, tool, json!({})), &["Rules."]);
+            attached(&call(agent, &who, DRAGUNOV, tool, json!({})), &["Rules."]);
             // A key names nothing, and no input is invalid.
             for input in [
                 json!({}),
@@ -171,15 +196,17 @@ fn a_command_whose_path_cannot_be_seen_or_that_names_none_is_silent() {
 
 /// A patch that Codex finds inside a shell command comes as a call of its
 /// own, which carries `parent_tool_use_id` (facts B6): the files it names
-/// decide, as for a direct one, and not the folder it is made in.
+/// decide, as for a direct one, and not the folder it is made in. The
+/// command itself comes first, and its chain is not yet seen by then.
 #[test]
 fn a_patch_inside_a_shell_command_is_gated_by_the_files_it_names() {
     each(|home, agent| {
         if agent.adapter.reads {
             return;
         }
+        let text = |file: &str| format!("*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch");
         let patch = |who: &str, cwd: &str, file: &str| {
-            let text = format!("*** Begin Patch\n*** Add File: {file}\n+x\n*** End Patch");
+            let text = text(file);
             let call = json!({
                 "tool_name": "apply_patch",
                 "tool_input": {"command": text},
@@ -194,6 +221,9 @@ fn a_patch_inside_a_shell_command_is_gated_by_the_files_it_names() {
         silent(&patch("b", OUTSIDE, "a.txt"));
         silent(&patch("c", DRAGUNOV, "../../Elsewhere/a.txt"));
         refused(&patch("d", DRAGUNOV, "a.txt"), &["Rules."]);
+        let command = format!("apply_patch <<'EOF'\n{}\nEOF", text("a.txt"));
+        attached(&shell(agent, "e", DRAGUNOV, &command), &["Rules."]);
+        refused(&patch("e", DRAGUNOV, "a.txt"), &[UNPROVEN]);
     });
 }
 
@@ -214,11 +244,11 @@ fn a_rule_for_some_paths_comes_with_a_command_that_names_one() {
             sent(home, agent.adapter.name, "PreToolUse", "s", &cwd, input)
         };
         silent(&ask("touch new.txt"));
-        refused(&ask("touch new.rs"), &["Rust rule."]);
+        attached(&ask("touch new.rs"), &["Rust rule."]);
     });
 }
 
-/// However long the command, a project named early is gated. How long the
+/// However long the command, a project named early gives its chain. How long the
 /// rest is looked at is tested in `src/hook.rs`, on a clock of its own.
 #[test]
 fn a_very_long_command_hides_no_project_named_early() {
@@ -237,7 +267,7 @@ fn a_very_long_command_hides_no_project_named_early() {
         {
             let command = format!("cat ../../{DRAGUNOV}/a{rest}");
             let out = shell(agent, &format!("a{number}"), OUTSIDE, &command);
-            refused(&out, &["Rules."]);
+            attached(&out, &["Rules."]);
         }
     });
 }

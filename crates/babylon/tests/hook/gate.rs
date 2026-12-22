@@ -21,6 +21,9 @@ pub struct Adapter {
     pub reads: bool,
     /// Whether its instruction files can import others.
     pub imports: bool,
+    /// Whether the limit of 10,000 on attached text counts bytes, and not
+    /// characters.
+    pub counts_bytes: bool,
 }
 
 pub const ADAPTERS: [Adapter; 2] = [
@@ -30,6 +33,7 @@ pub const ADAPTERS: [Adapter; 2] = [
         boundary: "PostToolBatch",
         reads: true,
         imports: true,
+        counts_bytes: false,
     },
     Adapter {
         name: "codex",
@@ -37,6 +41,7 @@ pub const ADAPTERS: [Adapter; 2] = [
         boundary: "PreModelRequest",
         reads: false,
         imports: false,
+        counts_bytes: true,
     },
 ];
 
@@ -85,6 +90,14 @@ impl Session<'_> {
         )
     }
 
+    fn shell(&self, command: &str) -> Outcome {
+        let input = json!({"command": command});
+        self.event(
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_input": input}),
+        )
+    }
+
     #[track_caller]
     pub fn boundary(&self) {
         let out = self.event(self.adapter.boundary, json!({"kind": "sampling"}));
@@ -104,6 +117,19 @@ pub fn refused(out: &Outcome, says: &[&str]) {
     for text in says {
         assert!(out.stderr.contains(text), "{text}: {}", out.stderr);
     }
+}
+
+/// The text attached to the call `out` let run, which holds all of `says`.
+#[track_caller]
+pub fn attached(out: &Outcome, says: &[&str]) -> String {
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+    let text = answer["hookSpecificOutput"]["additionalContext"].as_str();
+    let text = text.expect("text").to_string();
+    for said in says {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    text
 }
 
 pub const CHAIN: [&str; 3] = [
@@ -200,16 +226,11 @@ fn a_first_read_or_search_gets_the_chain_and_the_next_is_silent() {
             return;
         }
         let out = agent.read("Grep", "path", &format!("{DRAGUNOV}/api"));
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-        assert!(out.stdout.contains("--- CLAUDE.md ---"), "{}", out.stdout);
-        assert!(!out.stdout.contains("api/CLAUDE.md"), "{}", out.stdout);
+        let text = attached(&out, &["--- CLAUDE.md ---"]);
+        assert!(!text.contains("api/CLAUDE.md"), "{text}");
         silent(&agent.read("Glob", "path", DRAGUNOV));
         let out = agent.read("Read", "file_path", &format!("{DRAGUNOV}/api/a"));
-        assert!(
-            out.stdout.contains("--- api/CLAUDE.md ---"),
-            "{}",
-            out.stdout
-        );
+        attached(&out, &["--- api/CLAUDE.md ---"]);
         silent(&agent.read("Read", "file_path", &format!("{DRAGUNOV}/api/a")));
         refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &[UNPROVEN]);
         agent.boundary();
@@ -229,20 +250,30 @@ fn a_session_started_inside_a_project_is_not_refused_and_others_stay_unloaded() 
     });
 }
 
-/// Nothing can be recorded: a write is refused with what to do, a read
-/// still gets the chain, and an ungated tool is left alone.
+/// Nothing can be recorded: a write is refused with what to do, and any
+/// other call runs, each time with one line that names the files and not
+/// their text. One that touches no project is left alone.
 #[test]
-fn a_write_is_refused_with_a_way_forward_while_state_cannot_be_kept() {
+fn while_state_cannot_be_kept_a_write_is_refused_and_other_calls_name_the_files() {
     each(|home, agent| {
         home.write(AGENTS, "");
         let out = agent.write(&format!("{DRAGUNOV}/a.txt"));
         refused(&out, &["cannot record", "Retry it once", "ask the owner"]);
+        let file = |folder: &str| home.join(&format!("{DRAGUNOV}/{folder}{}", agent.adapter.file));
+        let files = format!("{}, {}", file("").display(), file("api/").display());
+        let one_line = |out: &Outcome| {
+            let text = attached(out, &["cannot record", "Read them yourself", &files]);
+            assert!(!text.contains("Rules."), "{text}");
+            assert_eq!(text.lines().count(), 1, "{text}");
+        };
+        for _ in 0..2 {
+            one_line(&agent.shell(&format!("cat ~/{DRAGUNOV}/api/a")));
+        }
+        let path = home.join(&format!("{DRAGUNOV}/api/a"));
+        let call = json!({"tool_name": "mcp__s__t", "tool_input": {"path": path}});
+        one_line(&agent.event("PreToolUse", call));
         if agent.adapter.reads {
-            let out = agent.read("Read", "file_path", &format!("{DRAGUNOV}/a"));
-            assert_eq!(out.code, Some(0));
-            for said in ["cannot record", "Rules."] {
-                assert!(out.stdout.contains(said), "{said}: {}", out.stdout);
-            }
+            one_line(&agent.read("Read", "file_path", &format!("{DRAGUNOV}/api/a")));
         }
         silent(&agent.event("PreToolUse", json!({"tool_name": "mcp__s__t"})));
     });
@@ -291,6 +322,9 @@ fn a_write_is_refused_while_the_state_is_locked_or_no_identity_is_trusted() {
         assert_ne!(another, record);
         home.write(INSTALL_RECORD, &another);
         refused(&agent.write(&file), &["cannot record", "install record"]);
+        let command = format!("cat {}", home.join(&file).display());
+        let out = agent.shell(&command);
+        attached(&out, &["cannot record", "install record"]);
         home.write(INSTALL_RECORD, &record);
 
         silent(&agent.event("PreToolUse", json!({"tool_name": "mcp__s__t"})));
@@ -301,6 +335,8 @@ fn a_write_is_refused_while_the_state_is_locked_or_no_identity_is_trusted() {
             .collect();
         locks.iter().for_each(|lock| lock.lock().expect("hold it"));
         refused(&agent.write(&file), &["holds the lock", "Retry it once"]);
+        let text = attached(&agent.shell(&command), &["holds the lock"]);
+        assert!(!text.contains("Rules."), "{text}");
         drop(locks);
         refused(&agent.write(&file), &CHAIN);
     });
@@ -340,7 +376,7 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
 }
 
 /// An import that is not delivered is named once, with why, before the
-/// files (ADR 0007), on a refusal and on a read. Where instruction files
+/// files (ADR 0007), on a refusal and on an attached chain. Where instruction files
 /// import nothing, the same text is only text.
 #[test]
 fn an_import_that_is_not_delivered_is_named_with_the_reason() {
@@ -362,17 +398,12 @@ fn an_import_that_is_not_delivered_is_named_with_the_reason() {
         } else {
             assert!(!out.stderr.contains("Not delivered"), "{}", out.stderr);
         }
-        if agent.adapter.reads {
-            let subagent = Session {
-                subagent: Some("a"),
-                ..*agent
-            };
-            let out = subagent.read("Read", "file_path", &format!("{DRAGUNOV}/a"));
-            let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
-            let context = &answer["hookSpecificOutput"]["additionalContext"];
-            let context = context.as_str().expect("text");
-            assert!(context.contains(named), "{context}");
-        }
+        let subagent = Session {
+            subagent: Some("a"),
+            ..*agent
+        };
+        let text = attached(&subagent.shell(&format!("cat ~/{DRAGUNOV}/a")), &["Rules."]);
+        assert_eq!(text.contains(named), agent.adapter.imports, "{text}");
     });
 }
 
@@ -445,11 +476,16 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
             assert!(!out.stderr.contains("xxx"));
             agent.boundary();
         }
+        let named = |out: &Outcome| {
+            let text = attached(out, &["Read them yourself", &file]);
+            assert!(!text.contains("xxx"), "{text}");
+        };
+        for _ in 0..2 {
+            named(&agent.shell(&format!("ls ~/{DRAGUNOV}")));
+            agent.boundary();
+        }
         if agent.adapter.reads {
-            let out = agent.read("Read", "file_path", &format!("{DRAGUNOV}/a"));
-            assert_eq!(out.code, Some(0));
-            assert!(out.stdout.contains("Read them yourself"), "{}", out.stdout);
-            assert!(!out.stdout.contains("xxx"));
+            named(&agent.read("Read", "file_path", &format!("{DRAGUNOV}/a")));
         }
         // A patch that names two projects gets each chain that fits.
         if !agent.adapter.reads {
@@ -458,6 +494,56 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
             let call = agent.write_call(&[&both[0], &both[1]]);
             refused(&agent.event("PreToolUse", call), &["Nodal."]);
         }
+    });
+}
+
+/// A command names two projects whose chains do not fit in one message. It
+/// runs with the one that fits and the files of the other, whose chain comes
+/// with the next call there, where it fits alone. Such a message is within
+/// the limit too, for each length of the first chain near it.
+#[test]
+fn a_command_gets_the_chains_that_fit_and_the_files_of_the_rest() {
+    each(|home, agent| {
+        let nodal = format!("SMU/x-men/{}", agent.adapter.file);
+        home.write(&nodal, &"n".repeat(6_000));
+        let command = format!("diff ~/{DRAGUNOV}/a ~/SMU/x-men/b");
+        home.write(
+            &format!("{DRAGUNOV}/{}", agent.adapter.file),
+            &"d".repeat(6_000),
+        );
+        let text = attached(
+            &agent.shell(&command),
+            &["ddd", "Read them yourself", &nodal],
+        );
+        assert!(!text.contains("nnn"), "{text}");
+        attached(&agent.shell("ls ~/SMU/x-men"), &["nnn"]);
+        agent.boundary();
+        silent(&agent.write("SMU/x-men/a.txt"));
+        silent(&agent.write(&format!("{DRAGUNOV}/a.txt")));
+
+        home.write(&nodal, &"N".repeat(12_000));
+        for length in (7_600..9_400).step_by(100) {
+            let rules = "D".repeat(length);
+            home.write(&format!("{DRAGUNOV}/{}", agent.adapter.file), &rules);
+            let text = attached(&agent.shell(&command), &["Read them yourself", &nodal]);
+            assert!(!text.contains("NNN"), "{text}");
+            assert!(text.len() <= 10_000, "{length}: {}", text.len());
+        }
+    });
+}
+
+/// 6,000 characters of two bytes each fit where the limit of attached text
+/// counts characters, and not where it counts bytes.
+#[test]
+fn an_attached_chain_is_measured_as_the_provider_measures_it() {
+    each(|home, agent| {
+        let file = format!("{DRAGUNOV}/{}", agent.adapter.file);
+        home.write(&file, &"\u{e9}".repeat(6_000));
+        let out = agent.shell(&format!("ls ~/{DRAGUNOV}"));
+        let text = attached(&out, &[]);
+        let whole = text.contains(&"\u{e9}".repeat(6_000));
+        assert_eq!(whole, !agent.adapter.counts_bytes, "{text}");
+        assert_eq!(text.contains("Read them yourself"), !whole, "{text}");
     });
 }
 

@@ -372,14 +372,15 @@ impl Fixture {
     }
 
     /// Has each provider's agent given the project's instructions, as an
-    /// earlier call would have: a first call is refused with them, and a
+    /// earlier call would have: a first call gets them attached, and a
     /// response boundary follows. The next call is the proof that they were
     /// delivered. Fails unless the call after that is let through in
     /// silence, so what is measured is a call in a project whose
     /// instructions the agent has: every call but the first few.
     fn deliver(&self, hook: &Path) -> Result<(), String> {
         for case in [Case::Claude, Case::Codex] {
-            let run = |payload: &Path, expected: i32| {
+            // Whether a hook run says what the call must be told.
+            let run = |payload: &Path, tells: bool| {
                 let mut command = Command::new(hook);
                 command
                     .args(case.args())
@@ -387,13 +388,14 @@ impl Fixture {
                     .env("HOME", &self.home)
                     .stdin(File::open(payload).map_err(|error| error.to_string())?);
                 let output = output_within(&mut command, RUN_DEADLINE)?;
-                if output.status.code() == Some(expected) && output.stdout.is_empty() {
+                if output.status.success() && output.stdout.is_empty() != tells {
                     return Ok(());
                 }
                 Err(format!(
-                    "{}: a hook run to give the instructions ended with {:?}, not {expected}: {}",
+                    "{}: a hook run to give the instructions ended with {:?} and wrote `{}`: {}",
                     case.label(),
                     output.status.code(),
+                    String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 ))
             };
@@ -410,10 +412,10 @@ impl Fixture {
                      \"hook_event_name\":\"{event}\",\"kind\":\"sampling\"}}"
                 ),
             )?;
-            run(self.payload(case), 2)?;
-            run(&boundary, 0)?;
-            run(self.payload(case), 0)?;
-            run(self.payload(case), 0)?;
+            run(self.payload(case), true)?;
+            run(&boundary, false)?;
+            run(self.payload(case), false)?;
+            run(self.payload(case), false)?;
         }
         Ok(())
     }
