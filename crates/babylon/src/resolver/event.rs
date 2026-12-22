@@ -84,6 +84,11 @@ pub struct Event {
     /// The working directory the event happened in.
     pub cwd: PathBuf,
     pub kind: EventKind,
+    /// What ties a tool call to the boundary that answers it (ADR 0002): on
+    /// a tool call its own receipt, on a response boundary those of the
+    /// calls it says were answered. Empty when the payload does not say, and
+    /// on any other event.
+    pub receipts: Vec<String>,
 }
 
 /// What happened.
@@ -306,6 +311,7 @@ mod tests {
             agent: None,
             cwd: PathBuf::from("/outside"),
             kind: EventKind::ToolUse { tool },
+            receipts: Vec::new(),
         }
     }
 

@@ -179,6 +179,7 @@ fn check(provider: Provider, step: Step, expect: Expect) {
                 ),
                 cwd: PathBuf::from(CWD),
                 kind,
+                receipts: event.receipts.clone(),
             };
             assert_eq!(event, expected, "{case}");
             answers(provider, &event, reading, &case);
@@ -365,6 +366,19 @@ fn a_response_boundary() {
             Expect::IfSent(Who::Main, EventKind::ResponseBoundary),
         );
         check(provider, Step::CompactionRequest, Expect::Nothing);
+        // It names the receipt a call of the response it answers has.
+        let receipts = |step| {
+            let payload = (provider.contract().payload)(step)?
+                .replace("{CWD}", CWD)
+                .replace("{HOME}", HOME);
+            match provider.parse(payload.as_bytes()) {
+                Parsed::Event { event, .. } => Some(event.receipts),
+                _ => None,
+            }
+        };
+        let call = receipts(Step::Tool(Call::Write("/work/project/a"))).expect("a tool call");
+        assert_eq!(call.len(), 1, "{provider:?}: a call's own receipt");
+        assert_eq!(receipts(Step::ResponseBoundary), Some(call), "{provider:?}");
     }
 }
 

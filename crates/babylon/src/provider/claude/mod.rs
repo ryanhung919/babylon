@@ -18,8 +18,8 @@ use serde_json::value::RawValue;
 
 use super::protocol::{
     self, Ending, Envelope, Hook, Parsed, Reading, Response, compaction_finished,
-    compaction_starting, field, mcp_or_other, response_boundary, response_finished, session_ended,
-    session_started, subagent_started, tool_input,
+    compaction_starting, field, mcp_or_other, receipt, response_boundary, response_finished,
+    session_ended, session_started, subagent_started, tool_input,
 };
 use crate::hook::HookKind;
 use crate::resolver::{Decision, EventClass, EventKind, Tool};
@@ -149,7 +149,27 @@ const SILENCED: &[&str] = &["PostToolBatch", "Stop", "SubagentStop", "PreCompact
 /// Reads a hook payload against Claude's reading table: the complete
 /// standard input Claude gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS, SILENCED)
+    protocol::parse(input, NAMESPACE, READINGS, SILENCED, receipts)
+}
+
+/// A tool call's receipt is its `tool_use_id`. `PostToolBatch` lists every
+/// call of the batch, a blocked one too, by that id (Claude Code's hooks
+/// reference). A list with an entry that names no call says nothing.
+fn receipts(envelope: &Envelope) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Called<'a> {
+        #[serde(borrow)]
+        tool_use_id: Option<&'a RawValue>,
+    }
+    let Some(calls) = envelope.tool_calls() else {
+        return receipt(envelope.tool_use_id()).into_iter().collect();
+    };
+    let calls: Vec<Called> = serde_json::from_str(calls.get()).unwrap_or_default();
+    calls
+        .iter()
+        .map(|call| receipt(call.tool_use_id))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by

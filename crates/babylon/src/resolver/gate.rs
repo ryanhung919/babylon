@@ -34,6 +34,8 @@ pub struct Kept<'a> {
     pub store: &'a Store,
     pub installation: &'a InstallationId,
     pub agent: &'a Agent,
+    /// The call's receipt, if it has one.
+    pub receipt: Option<&'a str>,
 }
 
 /// The gate's answer: the decision, and what to record once the whole of it
@@ -100,7 +102,7 @@ pub fn decide(
         return (too_long(channel, limit, &missing), None);
     }
     for id in sent {
-        held.state.emit(id);
+        held.state.emit(id, kept.receipt);
     }
     match held.prepare() {
         Ok(record) => (carried(channel, text), Some(record)),

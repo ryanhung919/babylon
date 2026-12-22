@@ -12,18 +12,18 @@ use super::agent_state::{holds, home, sent, start};
 use super::support::mode::Mode;
 use super::support::{Home, INSTALL_RECORD, Outcome, REGISTRY};
 
-struct Adapter {
-    name: &'static str,
+pub struct Adapter {
+    pub name: &'static str,
     /// The name of the file its instruction versions come from.
-    file: &'static str,
-    boundary: &'static str,
+    pub file: &'static str,
+    pub boundary: &'static str,
     /// Whether it has structured read and search tools.
-    reads: bool,
+    pub reads: bool,
     /// Whether its instruction files can import others.
     imports: bool,
 }
 
-const ADAPTERS: [Adapter; 2] = [
+pub const ADAPTERS: [Adapter; 2] = [
     Adapter {
         name: "claude",
         file: "CLAUDE.md",
@@ -40,14 +40,14 @@ const ADAPTERS: [Adapter; 2] = [
     },
 ];
 
-const DRAGUNOV: &str = "Projects/dragunov";
-const AGENTS: &str = ".local/state/babylon/agents";
+pub const DRAGUNOV: &str = "Projects/dragunov";
+pub const AGENTS: &str = ".local/state/babylon/agents";
 
 /// One agent of session `s`, working from a folder outside every project.
-struct Session<'a> {
-    home: &'a Home,
-    adapter: &'a Adapter,
-    subagent: Option<&'a str>,
+pub struct Session<'a> {
+    pub home: &'a Home,
+    pub adapter: &'a Adapter,
+    pub subagent: Option<&'a str>,
 }
 
 impl Session<'_> {
@@ -59,7 +59,7 @@ impl Session<'_> {
         sent(self.home, self.adapter.name, event, "s", &cwd, more)
     }
 
-    fn write_call(&self, files: &[&str]) -> Value {
+    pub fn write_call(&self, files: &[&str]) -> Value {
         let paths: Vec<_> = files.iter().map(|file| self.home.join(file)).collect();
         if self.adapter.name == "claude" {
             let input = json!({"file_path": paths[0], "content": ""});
@@ -93,25 +93,25 @@ impl Session<'_> {
 }
 
 #[track_caller]
-fn silent(out: &Outcome) {
+pub fn silent(out: &Outcome) {
     let said = (out.code, out.stdout.as_str(), out.stderr.as_str());
     assert_eq!(said, (Some(0), "", ""));
 }
 
 #[track_caller]
-fn refused(out: &Outcome, says: &[&str]) {
+pub fn refused(out: &Outcome, says: &[&str]) {
     assert_eq!((out.code, out.stdout.as_str()), (Some(2), ""));
     for text in says {
         assert!(out.stderr.contains(text), "{text}: {}", out.stderr);
     }
 }
 
-const CHAIN: [&str; 3] = [
+pub const CHAIN: [&str; 3] = [
     "Rules.",
     "project `dragunov`",
     "retry it in your next response",
 ];
-const UNPROVEN: &str = "has no proof yet that you have read them";
+pub const UNPROVEN: &str = "has no proof yet that you have read them";
 
 fn each(scenario: impl Fn(&Home, &Session)) {
     for adapter in &ADAPTERS {
@@ -298,7 +298,7 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
         drop(read_only);
         home.write(&format!("Projects/babylon/{REGISTRY}"), "[[");
         both();
-        home.write(&format!("{folder}/main.json"), "{\"schema\":2,");
+        home.write(&format!("{folder}/main.json"), "{\"schema\":3,");
         both();
         std::fs::remove_dir_all(home.join(AGENTS)).expect("remove the state");
         home.write(AGENTS, "");

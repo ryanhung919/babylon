@@ -1,0 +1,487 @@
+//! Delivery under concurrency and failure (ADR 0002, 0005): ordered
+//! payloads of whole model responses, with the ids each provider sends,
+//! replayed through every adapter. [`Talk`] plays the provider.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::agent_state::{holds, home, sent, start};
+use super::gate::{ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, refused, silent};
+use super::support::mode::Mode;
+use super::support::{Home, Outcome};
+
+const NODAL: &str = "SMU/x-men";
+
+/// One agent's conversation: its turns, its model requests and the calls of
+/// each response.
+struct Talk<'a> {
+    agent: Session<'a>,
+    session: &'static str,
+    turn: AtomicU32,
+    attempt: AtomicU32,
+    calls: AtomicU32,
+    /// The ids of the calls made since the last request.
+    batch: Mutex<Vec<String>>,
+}
+
+impl<'a> Talk<'a> {
+    fn new(home: &'a Home, adapter: &'a Adapter, session: &'static str) -> Talk<'a> {
+        let agent = Session {
+            home,
+            adapter,
+            subagent: None,
+        };
+        Talk {
+            agent,
+            session,
+            turn: AtomicU32::new(0),
+            attempt: AtomicU32::new(0),
+            calls: AtomicU32::new(0),
+            batch: Mutex::default(),
+        }
+    }
+
+    fn subagent(&self, id: &'a str) -> Talk<'a> {
+        let mut talk = Talk::new(self.agent.home, self.agent.adapter, self.session);
+        talk.agent.subagent = Some(id);
+        talk
+    }
+
+    fn turn_id(&self) -> String {
+        let agent = self.agent.subagent.unwrap_or("main");
+        format!("turn-{agent}-{}", self.turn.load(Relaxed))
+    }
+
+    /// `more` as the payload of `event`, with what this provider adds.
+    fn payload(&self, event: &str, mut more: Value) -> Value {
+        more["hook_event_name"] = json!(event);
+        more["session_id"] = json!(self.session);
+        more["cwd"] = json!(self.agent.home.join("Elsewhere/unrelated"));
+        if let Some(id) = self.agent.subagent {
+            more["agent_id"] = json!(id);
+        }
+        if self.agent.adapter.name == "codex" {
+            more["turn_id"] = json!(self.turn_id());
+        }
+        more
+    }
+
+    fn send(&self, event: &str, more: Value) -> Outcome {
+        let cwd = self.agent.home.join("Elsewhere/unrelated");
+        let payload = self.payload(event, more);
+        let name = self.agent.adapter.name;
+        sent(self.agent.home, name, event, self.session, &cwd, payload)
+    }
+
+    /// The owner's prompt: a new turn, which begins with a request. What an
+    /// interrupted response left unfinished gets no boundary of its own.
+    fn prompt(&self) {
+        self.turn.fetch_add(1, Relaxed);
+        self.batch.lock().expect("the batch").clear();
+        self.request();
+    }
+
+    /// The payload of the boundary the next model request brings, if any.
+    fn boundary(&self) -> Option<Value> {
+        let batch = std::mem::take(&mut *self.batch.lock().expect("the batch"));
+        let more = if self.agent.adapter.name == "codex" {
+            let attempt = self.attempt.fetch_add(1, Relaxed) + 1;
+            json!({"kind": "sampling", "request_id": "r", "attempt_number": attempt})
+        } else if batch.is_empty() {
+            return None;
+        } else {
+            let calls: Vec<_> = batch
+                .iter()
+                .map(|id| json!({"tool_name": "Write", "tool_input": {}, "tool_use_id": id}))
+                .collect();
+            json!({"tool_calls": calls})
+        };
+        Some(self.payload(self.agent.adapter.boundary, more))
+    }
+
+    /// The next model request, with the results of every call so far.
+    #[track_caller]
+    fn request(&self) {
+        if let Some(boundary) = self.boundary() {
+            silent(&self.send(self.agent.adapter.boundary, boundary));
+        }
+    }
+
+    fn call(&self, mut call: Value) -> Value {
+        let id = format!("call-{}", self.calls.fetch_add(1, Relaxed));
+        call["tool_use_id"] = json!(id);
+        self.batch.lock().expect("the batch").push(id);
+        call
+    }
+
+    fn write(&self, folder: &str) -> Outcome {
+        let call = self.agent.write_call(&[&format!("{folder}/a.txt")]);
+        self.send("PreToolUse", self.call(call))
+    }
+
+    fn read(&self, folder: &str) -> Outcome {
+        let path = self.agent.home.join(&format!("{folder}/a.txt"));
+        let call = json!({"tool_name": "Read", "tool_input": {"file_path": path}});
+        self.send("PreToolUse", self.call(call))
+    }
+
+    /// A shell command's call. The caller sends its two events.
+    fn shell(&self) -> Value {
+        self.call(json!({"tool_name": "Bash", "tool_input": {"command": "true"}}))
+    }
+
+    /// How the agent stands to the project's top version.
+    fn top(&self) -> Value {
+        let Session { home, adapter, .. } = self.agent;
+        holds(home, adapter.name, self.session, self.agent.subagent)[1][0][1].clone()
+    }
+
+    /// Writes in one response after another until one passes, and returns
+    /// what refused it: a way forward takes no more than three.
+    #[track_caller]
+    fn until_it_passes(&self) -> Vec<String> {
+        let mut refusals = Vec::new();
+        for _ in 0..4 {
+            let out = self.write(DRAGUNOV);
+            if out.code == Some(0) {
+                silent(&out);
+                self.request();
+                assert_eq!(self.top(), "delivered");
+                return refusals;
+            }
+            refused(&out, &["did not run"]);
+            refusals.push(out.stderr);
+            self.request();
+        }
+        panic!("it never passes: {refusals:#?}");
+    }
+
+    /// As [`Talk::until_it_passes`], where the chain must come once more.
+    #[track_caller]
+    fn passes_only_with(&self, text: &str) {
+        let refusals = self.until_it_passes();
+        let gave = refusals.iter().filter(|said| said.contains(text)).count();
+        assert_eq!(gave, 1, "{text}: {refusals:#?}");
+    }
+
+    /// A new epoch, in which the first write was refused with the chain.
+    fn refused_once(&self) {
+        let Session { home, adapter, .. } = self.agent;
+        start(home, adapter.name, self.session, "clear");
+        self.prompt();
+        refused(&self.write(DRAGUNOV), &CHAIN);
+    }
+
+    /// Runs `payload`'s hook and kills it `after` it was sent.
+    fn killed(&self, payload: &Value, after: Duration) {
+        let home = self.agent.home;
+        let mut hook = Command::new(home.join(".local/bin/babylon"))
+            .env_clear()
+            .env("HOME", home.path())
+            .args(["hook", self.agent.adapter.name])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the hook runs");
+        let mut stdin = hook.stdin.take().expect("piped");
+        stdin
+            .write_all(payload.to_string().as_bytes())
+            .expect("send");
+        drop(stdin);
+        std::thread::sleep(after);
+        let _ = hook.kill();
+        hook.wait().expect("it ends");
+    }
+}
+
+fn each(scenario: impl Fn(&Home, &Talk)) {
+    for adapter in &ADAPTERS {
+        let home = home();
+        home.write(&format!("{NODAL}/{}", adapter.file), "Nodal.\n");
+        scenario(&home, &Talk::new(&home, adapter, "s"));
+    }
+}
+
+/// Two shell calls overlap and finish, and only then does a sibling write
+/// start: it was made in the same response as the refused one.
+#[test]
+fn a_call_that_starts_after_its_siblings_finished_is_still_refused() {
+    each(|_, agent| {
+        agent.prompt();
+        refused(&agent.write(DRAGUNOV), &CHAIN);
+        let shells = [agent.shell(), agent.shell()];
+        for event in ["PreToolUse", "PostToolUse"] {
+            for shell in &shells {
+                silent(&agent.send(event, shell.clone()));
+            }
+        }
+        refused(&agent.write(DRAGUNOV), &[UNPROVEN]);
+        if agent.agent.adapter.reads {
+            silent(&agent.read(DRAGUNOV));
+            refused(&agent.write(DRAGUNOV), &[UNPROVEN]);
+        }
+        assert_eq!(agent.top(), "emitted");
+        agent.request();
+        silent(&agent.write(DRAGUNOV));
+        assert_eq!(agent.top(), "delivered");
+    });
+}
+
+/// A response whose stream failed is asked for again, with the outputs of
+/// the calls it had made. That boundary confirms what they were refused
+/// with, and nothing refused after it.
+#[test]
+fn a_retried_request_confirms_what_came_before_it_and_nothing_after() {
+    each(|_, agent| {
+        agent.prompt();
+        for refusal in [CHAIN[0], UNPROVEN] {
+            refused(&agent.write(DRAGUNOV), &[refusal]);
+        }
+        agent.request();
+        agent.request();
+        refused(&agent.write(NODAL), &["Nodal."]);
+        silent(&agent.write(DRAGUNOV));
+        refused(&agent.write(NODAL), &[UNPROVEN]);
+        agent.request();
+        silent(&agent.write(NODAL));
+    });
+}
+
+#[test]
+fn of_first_touches_of_any_kind_at_once_one_delivers() {
+    each(|_, agent| {
+        agent.prompt();
+        let reads = agent.agent.adapter.reads;
+        let outcomes = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..6)
+                .map(|n| {
+                    scope.spawn(move || match reads && n % 2 == 0 {
+                        true => agent.read(DRAGUNOV),
+                        false => agent.write(DRAGUNOV),
+                    })
+                })
+                .collect();
+            calls
+                .into_iter()
+                .map(|call| call.join().expect("a hook"))
+                .collect::<Vec<_>>()
+        });
+        let gave = |out: &&Outcome| format!("{}{}", out.stdout, out.stderr).contains("Rules.");
+        assert_eq!(outcomes.iter().filter(gave).count(), 1);
+        agent.request();
+        silent(&agent.write(DRAGUNOV));
+    });
+}
+
+#[test]
+fn a_boundary_is_its_own_agents_only() {
+    each(|_, main| {
+        let (one, two) = (main.subagent("a"), main.subagent("b"));
+        for agent in [main, &one, &two] {
+            agent.prompt();
+            refused(&agent.write(DRAGUNOV), &CHAIN);
+        }
+        one.request();
+        refused(&main.write(DRAGUNOV), &[UNPROVEN]);
+        refused(&two.write(DRAGUNOV), &[UNPROVEN]);
+        silent(&one.write(DRAGUNOV));
+        main.request();
+        refused(&two.write(DRAGUNOV), &[UNPROVEN]);
+        silent(&main.write(DRAGUNOV));
+        two.request();
+        silent(&two.write(DRAGUNOV));
+    });
+}
+
+/// Four sessions of one machine, two of each provider under the same ids,
+/// each one event behind the one before it.
+#[test]
+fn sessions_interleaved_event_by_event_stay_independent() {
+    let home = home();
+    let talks: Vec<_> = ADAPTERS
+        .iter()
+        .flat_map(|adapter| ["s", "t"].map(|session| Talk::new(&home, adapter, session)))
+        .collect();
+    for round in 0..9 {
+        for (behind, talk) in talks.iter().enumerate() {
+            match round - behind as i32 {
+                0 => talk.prompt(),
+                1 => refused(&talk.write(DRAGUNOV), &CHAIN),
+                2 => refused(&talk.write(DRAGUNOV), &[UNPROVEN]),
+                3 => talk.request(),
+                4 => silent(&talk.write(DRAGUNOV)),
+                _ => {}
+            }
+        }
+    }
+    talks
+        .iter()
+        .for_each(|talk| assert_eq!(talk.top(), "delivered"));
+}
+
+/// The boundary hook cannot get the lock, or cannot write: the chain stays
+/// emitted, and the agent still gets through.
+#[test]
+fn a_boundary_that_fails_leaves_the_chain_emitted() {
+    each(|home, agent| {
+        for lock in [true, false] {
+            agent.refused_once();
+            let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
+                .expect("the locks")
+                .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
+                .collect();
+            let session = format!("{AGENTS}/sessions/{}/s", agent.agent.adapter.name);
+            let session = home.join(&session);
+            let read_only = (!lock).then(|| Mode::set(&session, 0o500, 0o700));
+            if lock {
+                locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+            }
+            agent.request();
+            drop((locks, read_only));
+            assert_eq!(agent.top(), "emitted");
+            refused(&agent.write(DRAGUNOV), &[UNPROVEN]);
+            agent.request();
+            agent.until_it_passes();
+        }
+    });
+}
+
+/// A hook killed at any moment, of a boundary or of a first write, leaves
+/// state the next hook uses, and no credit.
+#[test]
+fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
+    each(|_, agent| {
+        for step in 0..12 {
+            let after = Duration::from_micros(400 * step);
+            agent.refused_once();
+            let boundary = agent.boundary().expect("a boundary");
+            agent.killed(&boundary, after);
+            assert_eq!(agent.top(), "emitted", "{after:?}");
+            agent.until_it_passes();
+
+            let Session { home, adapter, .. } = agent.agent;
+            start(home, adapter.name, "s", "clear");
+            agent.prompt();
+            let call = agent.agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
+            let call = agent.payload("PreToolUse", agent.call(call));
+            agent.killed(&call, after);
+            assert_ne!(agent.top(), "delivered", "{after:?}");
+            agent.until_it_passes();
+        }
+    });
+}
+
+/// Whenever the state is damaged, emitted, past its boundary or delivered,
+/// the chain comes again before a write passes.
+#[test]
+fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
+    each(|home, agent| {
+        let session = format!("{AGENTS}/sessions/{}/s", agent.agent.adapter.name);
+        for (file, damage) in [
+            ("main.json", ""),
+            ("main.json", "{\"schema\":3,"),
+            ("main.json", "\u{0}\u{0}"),
+            ("main.epoch", ""),
+            ("main.epoch", "{\"number\":1,\"nonce\":1}"),
+        ] {
+            for stage in 0..3 {
+                agent.refused_once();
+                if stage > 0 {
+                    agent.request();
+                }
+                if stage > 1 {
+                    silent(&agent.write(DRAGUNOV));
+                }
+                home.write(&format!("{session}/{file}"), damage);
+                agent.passes_only_with("Rules.");
+            }
+        }
+    });
+}
+
+/// An epoch that starts, or a file that changes, at any stage: what was
+/// emitted, past its boundary or delivered before it counts for nothing.
+#[test]
+fn every_transition_counts_only_for_its_epoch_and_its_content() {
+    each(|home, agent| {
+        let file = format!("{DRAGUNOV}/{}", agent.agent.adapter.file);
+        for stage in 0..3 {
+            for clear in [true, false] {
+                let before = format!("Before {stage} {clear}.");
+                home.write(&file, &before);
+                start(home, agent.agent.adapter.name, "s", "clear");
+                agent.prompt();
+                refused(&agent.write(DRAGUNOV), &[&before]);
+                if stage > 0 {
+                    agent.request();
+                }
+                if stage > 1 {
+                    silent(&agent.write(DRAGUNOV));
+                }
+                if clear {
+                    start(home, agent.agent.adapter.name, "s", "clear");
+                    agent.passes_only_with(&before);
+                } else {
+                    let after = format!("After {stage}.");
+                    home.write(&file, &after);
+                    agent.passes_only_with(&after);
+                }
+            }
+        }
+    });
+}
+
+/// The owner interrupts while the hook of a first touch answers: the
+/// provider throws the answer away, and the model never sees it. No later
+/// boundary may count it as seen.
+#[test]
+fn an_answer_lost_to_an_interrupt_is_given_again() {
+    each(|_, agent| {
+        agent.refused_once();
+        agent.prompt();
+        agent.passes_only_with("Rules.");
+        if agent.agent.adapter.reads {
+            let reader = agent.subagent("a");
+            reader.prompt();
+            assert!(reader.read(DRAGUNOV).stdout.contains("Rules."));
+            reader.prompt();
+            silent(&reader.read(DRAGUNOV));
+            reader.request();
+            assert!(reader.read(DRAGUNOV).stdout.contains("Rules."));
+            reader.request();
+            silent(&reader.write(DRAGUNOV));
+        }
+    });
+}
+
+/// A provider whose boundaries never name the refused call gets the chain
+/// once more and no more often, and is never refused for ever.
+#[test]
+fn a_boundary_that_never_names_the_call_costs_one_more_copy() {
+    each(|_, agent| {
+        agent.prompt();
+        let mut refusals = Vec::new();
+        loop {
+            let out = agent.write(DRAGUNOV);
+            if out.code == Some(0) {
+                break;
+            }
+            refusals.push(out.stderr);
+            assert!(refusals.len() < 5, "it never passes: {refusals:#?}");
+            // The turn goes on under another id, or the batch lists others.
+            agent.turn.fetch_add(1, Relaxed);
+            *agent.batch.lock().expect("the batch") = vec!["another".to_string()];
+            agent.request();
+        }
+        assert_eq!(refusals.len(), 2, "{refusals:#?}");
+        refusals
+            .iter()
+            .for_each(|said| assert!(said.contains("Rules."), "{said}"));
+    });
+}
