@@ -264,6 +264,41 @@ fn a_registry_description_is_kept_to_one_line_without_tabs() {
     assert_eq!(json.code, Some(0));
 }
 
+/// macOS allows any character but `/` in a folder's name, and an ID may
+/// hold any that is not a space. JSON escapes them in its own way, so there
+/// the names are whole.
+#[test]
+fn a_control_character_in_an_id_or_a_path_is_shown_escaped() {
+    let (home, checkout) = home_with_registry(
+        "projects_root = \"~/Projects\"\n\n\
+         [[project]]\nid = \"od\\u001bd\"\npath = \"~/SMU/x\\r\\nmen\"\n\
+         description = \"Odd\"\n",
+    );
+    home.git_repo("SMU/x\r\nmen");
+    home.git_repo("Projects/two\nlines\tand \u{1b}[1mé\\");
+
+    let text = home.babylon(["ls"]).dev_override(&checkout).run();
+    let json = home.babylon(["ls", "--json"]).dev_override(&checkout).run();
+
+    let h = home.path().display();
+    assert_eq!((text.code, text.stderr.as_str()), (Some(0), ""));
+    assert_eq!(
+        text.stdout,
+        format!(
+            "babylon\t{h}/Projects/babylon\n\
+             od\\u{{1b}}d\t{h}/SMU/x\\r\\nmen\tOdd\n\
+             two\\nlines\\tand \\u{{1b}}[1mé\\\t\
+             {h}/Projects/two\\nlines\\tand \\u{{1b}}[1mé\\\n"
+        )
+    );
+    let printed: serde_json::Value = serde_json::from_str(&json.stdout).expect("valid JSON");
+    assert_eq!(printed["projects"][1]["id"], json!("od\u{1b}d"));
+    assert_eq!(
+        printed["projects"][2]["path"],
+        json!(format!("{h}/Projects/two\nlines\tand \u{1b}[1mé\\"))
+    );
+}
+
 #[test]
 fn a_listed_path_that_does_not_exist_is_reported_and_the_rest_are_listed() {
     let (home, checkout) = home_with_registry(

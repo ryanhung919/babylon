@@ -221,9 +221,9 @@ fn the_registered_command_answers_a_hook_and_never_crashes_on_a_damaged_installa
         machine.checkout.display()
     );
 
-    // Installed: in a project, no objection and nothing said.
+    // Installed: in a project, no objection and nothing wrong.
     for payload in [&tool_use, &session_start] {
-        let outcome = hook(payload);
+        let outcome = hook(payload).without_index();
         assert_eq!(
             (outcome.code, outcome.stdout.as_str()),
             (Some(0), ""),

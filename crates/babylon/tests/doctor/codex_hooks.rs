@@ -101,7 +101,8 @@ fn untrusted(home: &Home, events: &str, plural: bool) -> String {
     )
 }
 
-/// The session-start hook as Codex runs it, in `Projects/dragunov`.
+/// The session-start hook as Codex runs it, in `Projects/dragunov`, and its
+/// answer without the project index.
 pub(super) fn codex_session_start(home: &Home) -> Outcome {
     let cwd = home.join("Projects/dragunov");
     let payload = fs::read_to_string(concat!(
@@ -115,6 +116,7 @@ pub(super) fn codex_session_start(home: &Home) -> Outcome {
         .env("PATH", home.join("stubs"))
         .stdin(payload)
         .run_within(DEADLINE)
+        .without_index()
 }
 
 /// The one-line context of the session-start notice in a Codex session.

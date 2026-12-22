@@ -68,6 +68,7 @@ implementation, testing, or review, max 3 at a time.
 
 - When operating under Codex, also read and apply  
 `~/Projects/babylon/core/codex.md`.
+- When Babylon is not active (no project index at session start), read a repository's own `AGENTS.md` or `CLAUDE.md` before working in it.
 <!-- CODEGRAPH_START -->
 ## CodeGraph
 

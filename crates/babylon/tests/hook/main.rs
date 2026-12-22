@@ -16,6 +16,7 @@ mod support;
 mod agent_state;
 mod codex;
 mod gate;
+mod project_index;
 
 use std::fs;
 use std::io::Write;
@@ -137,7 +138,7 @@ fn every_recorded_payload_outside_any_project_exits_0_with_no_output() {
     let unrelated = home.join("Elsewhere/unrelated");
 
     for name in ALL_FIXTURES {
-        let out = hook(&home, fixture(&home, name, &unrelated));
+        let out = hook(&home, fixture(&home, name, &unrelated)).without_index();
         assert_silent(&out, name);
     }
 }
@@ -149,7 +150,7 @@ fn every_recorded_payload_in_a_project_or_greenfield_directory_is_allowed_with_n
     for dir in ["Projects/dragunov", "SMU/x-men", "Projects/scratch"] {
         let cwd = home.join(dir);
         for name in ALL_FIXTURES {
-            let out = hook(&home, fixture(&home, name, &cwd));
+            let out = hook(&home, fixture(&home, name, &cwd)).without_index();
             assert_silent(&out, &format!("{name} in {dir}"));
         }
     }
@@ -275,7 +276,8 @@ fn the_install_record_is_followed_when_the_override_names_a_checkout_with_an_inv
             .babylon(["hook", "claude"])
             .dev_override(&other)
             .stdin(fixture(&home, name, &cwd))
-            .run_within(DEADLINE);
+            .run_within(DEADLINE)
+            .without_index();
         assert_silent(&out, name);
     }
 }
@@ -792,7 +794,7 @@ fn a_hook_with_nothing_to_say_does_not_mind_a_closed_standard_output() {
     let (home, _) = installed();
     let cwd = home.join("Projects/dragunov");
 
-    for name in ALL_FIXTURES {
+    for name in TOOL_FIXTURES {
         let out = home
             .babylon_after("exec >&-", ["hook", "claude"])
             .stdin(fixture(&home, name, &cwd))
@@ -860,8 +862,9 @@ fn standard_output_is_always_empty_or_one_complete_json_document() {
             documents += 1;
         }
     }
-    // The two session starts on a broken Babylon each gave a notice.
-    assert_eq!(documents, 2);
+    // Each session start gave one: the project index on a healthy Babylon,
+    // and a notice on a broken one.
+    assert_eq!(documents, 3);
 }
 
 #[test]
@@ -931,7 +934,7 @@ fn hook_with_no_provider_is_still_answered_as_claude_codes() {
     for dir in ["Projects/dragunov", "Elsewhere/unrelated"] {
         let cwd = home.join(dir);
         for name in ALL_FIXTURES {
-            let out = hook_alone(&home, fixture(&home, name, &cwd));
+            let out = hook_alone(&home, fixture(&home, name, &cwd)).without_index();
             assert_silent(&out, &format!("{name} in {dir}"));
         }
     }

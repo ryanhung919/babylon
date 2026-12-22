@@ -12,8 +12,8 @@ pub enum Decision {
     AllowWithContext(String),
     /// The operation does not run, and the text says why.
     Refuse(String),
-    /// No objection, and one line for the agent, such as the session-start
-    /// health notice.
+    /// No objection, and text for the agent that belongs to no tool call:
+    /// at a session start, the health notice and the project index.
     Notice(String),
 }
 

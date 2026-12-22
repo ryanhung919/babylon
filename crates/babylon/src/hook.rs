@@ -27,7 +27,8 @@ use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
-use crate::projects::{Resolver, Roots, SnapshotUse};
+use crate::project_index;
+use crate::projects::{Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
 use crate::resolver::{
     self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Kept, Place, Record, Store,
@@ -120,21 +121,7 @@ fn run(args: &[OsString]) -> Ended {
     drop(input);
 
     let agent_state = AgentState::of(&event);
-    if matches!(event.kind, EventKind::SessionEnded) {
-        // Wherever the session ended, and whatever state Babylon is in.
-        if let Some(agent_state) = &agent_state {
-            let _ = agent_state.store.end_session(&agent_state.agent);
-        }
-        return provider.silent().into();
-    }
-    // Wherever they happen, and whatever state Babylon is in: an agent can
-    // work in a project from a folder outside every one, and a boundary lost
-    // to a broken registry would leave it refused.
-    if matches!(
-        event.kind,
-        EventKind::ResponseBoundary | EventKind::ResponseFinished
-    ) {
-        agent_state.iter().for_each(|state| state.advance(&event));
+    if only_recorded(&event, agent_state.as_ref()) {
         return provider.silent().into();
     }
     // Before anything that can fail or take time, and wherever the new
@@ -179,31 +166,82 @@ fn run(args: &[OsString]) -> Ended {
     if !in_scope(&event, &installation.resolver) {
         // An epoch start that could not be recorded is Babylon's business
         // wherever it is: the record it could not replace is still there.
-        return match with_unrecorded(provider, &event, Decision::Allow, unrecorded) {
+        // The project index is for every session, wherever it starts.
+        let decision = with_unrecorded(provider, &event, Decision::Allow, unrecorded);
+        return match with_index(provider, &event, decision, &installation.resolver) {
             Decision::Allow => provider.silent(),
             decision => answer(provider, &decision, &event, reading),
         }
         .into();
     }
     if let EventKind::ToolUse { tool } = &event.kind {
-        let Some(agent_state) = &agent_state else {
-            let problem = "it cannot tell which agent makes the call";
-            return fail(provider, Some(reading.kind), problem).into();
-        };
-        let (decision, record) = agent_state.gate(provider, tool, &event, &installation);
-        return match provider.answer(&decision, event.kind.class(), reading) {
-            Ok(ending) => Ended { ending, record },
-            // Nothing of the decision is said, so nothing is recorded.
-            Err(_) => answer(provider, &decision, &event, reading).into(),
-        };
+        return gated(
+            provider,
+            tool,
+            &event,
+            reading,
+            &installation,
+            agent_state.as_ref(),
+        );
     }
     if let Some(agent_state) = &agent_state {
         let tracked = agent_state.track(provider, &event, &installation, epoch);
         unrecorded = unrecorded.or(tracked.err());
     }
 
-    let decision = with_unrecorded(provider, &event, decide(&event, installation), unrecorded);
+    let Installation {
+        home,
+        installed,
+        resolver,
+    } = installation;
+    let decision = decide(&event, home, installed, resolver.source());
+    let decision = with_unrecorded(provider, &event, decision, unrecorded);
+    let decision = with_index(provider, &event, decision, &resolver);
     answer(provider, &decision, &event, reading).into()
+}
+
+/// Whether `event` is one whose only effect is on the agent's state, which
+/// is then brought up to date: a response boundary, a finished response or
+/// the end of a session. Wherever it happens, and whatever state Babylon is
+/// in: an agent can work in a project from a folder outside every one, and
+/// a boundary lost to a broken registry would leave it refused.
+fn only_recorded(event: &Event, agent_state: Option<&AgentState>) -> bool {
+    match event.kind {
+        EventKind::SessionEnded => {
+            if let Some(agent_state) = agent_state {
+                let _ = agent_state.store.end_session(&agent_state.agent);
+            }
+        }
+        EventKind::ResponseBoundary | EventKind::ResponseFinished => {
+            if let Some(agent_state) = agent_state {
+                agent_state.advance(event);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// How the hook ends on `event`, a call of `tool` that is in scope, once
+/// the gate has decided it.
+fn gated(
+    provider: Provider,
+    tool: &Tool,
+    event: &Event,
+    reading: &Reading,
+    installation: &Installation,
+    agent_state: Option<&AgentState>,
+) -> Ended {
+    let Some(agent_state) = agent_state else {
+        let problem = "it cannot tell which agent makes the call";
+        return fail(provider, Some(reading.kind), problem).into();
+    };
+    let (decision, record) = agent_state.gate(provider, tool, event, installation);
+    match provider.answer(&decision, event.kind.class(), reading) {
+        Ok(ending) => Ended { ending, record },
+        // Nothing of the decision is said, so nothing is recorded.
+        Err(_) => answer(provider, &decision, event, reading).into(),
+    }
 }
 
 /// `decision` on `event`, an epoch start, which also says that the start
@@ -226,6 +264,29 @@ fn with_unrecorded(
         Decision::Notice(notice) => Decision::Notice(format!("{notice} {unrecorded}")),
         Decision::Allow => Decision::Notice(unrecorded),
         other => other,
+    }
+}
+
+/// `decision` on `event`, with the project index after its notice when the
+/// event is a session start that can carry one. The two together stay
+/// within the provider's limit, and the notice is never what gives way.
+fn with_index(
+    provider: Provider,
+    event: &Event,
+    decision: Decision,
+    resolver: &Resolver,
+) -> Decision {
+    let capabilities = provider.capabilities();
+    let due = matches!(event.kind, EventKind::SessionStarted { .. })
+        && capabilities.can_carry(event.kind.class(), DecisionClass::Notice);
+    let notice = match &decision {
+        Decision::Allow if due => "",
+        Decision::Notice(notice) if due => notice,
+        _ => return decision,
+    };
+    match project_index::after(notice, &resolver.projects(), capabilities.context_limit) {
+        Some(text) => Decision::Notice(text),
+        None => decision,
     }
 }
 
@@ -525,14 +586,10 @@ fn in_scope(event: &Event, resolver: &Resolver) -> bool {
 /// Babylon's decision for an in-scope event. A session start says, in
 /// one line, what is wrong with Babylon, if anything: only the checks cheap
 /// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
-fn decide(event: &Event, installation: Installation) -> Decision {
+fn decide(event: &Event, home: PathBuf, installed: Located, registry: &Source) -> Decision {
     match event.kind {
         EventKind::SessionStarted { .. } => {
-            let context = health::hook_context(
-                installation.home,
-                installation.installed,
-                installation.resolver.source(),
-            );
+            let context = health::hook_context(home, installed, registry);
             match health::notice(&health::run(&context, health::Checks::SessionStart)) {
                 Some(notice) => Decision::Notice(notice),
                 None => Decision::Allow,
