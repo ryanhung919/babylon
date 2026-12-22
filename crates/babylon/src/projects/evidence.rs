@@ -51,8 +51,8 @@ impl Ecosystem {
         }
     }
 
-    /// Babylon's own default for a project that declares none, if there is
-    /// one. A task runner is optional, so its absence there is no silence to
+    /// Babylon's own default for a project that declares none, or a folder
+    /// with a manifest that is not one yet, if there is one. A task runner is optional, so its absence there is no silence to
     /// fill.
     pub(super) fn project_default(self) -> Option<PackageManager> {
         match self {
@@ -139,6 +139,9 @@ pub enum Evidence {
     /// Nothing in the repository: Babylon's default, in the project with
     /// this ID.
     ProjectDefault(String),
+    /// Nothing in this folder, which has a manifest and is in no repository:
+    /// Babylon's default.
+    FolderDefault(PathBuf),
 }
 
 impl fmt::Display for Evidence {
@@ -153,6 +156,9 @@ impl fmt::Display for Evidence {
                 folder.display()
             ),
             Evidence::ProjectDefault(id) => write!(f, "Babylon's default in project `{id}`"),
+            Evidence::FolderDefault(folder) => {
+                write!(f, "Babylon's default in the folder {}", folder.display())
+            }
         }
     }
 }

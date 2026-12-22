@@ -106,11 +106,11 @@ _Avoid_: Acknowledgement
 
 
 **Command policy**:
-Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. Evidence always wins; where a project or greenfield directory has none for an ecosystem, Babylon's default stands in: pnpm and uv, and in a greenfield directory `just` too. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. It never rewrites a command.
+Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. Evidence always wins; where a project or greenfield directory has none for an ecosystem, Babylon's default stands in: pnpm and uv, and in a greenfield directory `just` too. A folder directly under the projects root that has a manifest and is in no repository yet, unless ignored or listed, is policed as a project is, though it is not one. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. It never rewrites a command.
 _Avoid_: Linting, standards
 
 **Git conduct rule**:
-One of the owner's rules about Git identity and attribution. A command that breaks one is refused, with what to remove named, in every project and greenfield directory, whatever the repository declares. Commit-message style is not one: the convention is the repository's.
+One of the owner's rules about Git identity and attribution. A command that breaks one is refused, with what to remove named, everywhere command policy applies, whatever the repository declares. Commit-message style is not one: the convention is the repository's.
 _Avoid_: Git policy
 
 **Projects root**:

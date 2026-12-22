@@ -286,24 +286,52 @@ impl Resolver {
             // A file directly in the root is in the root.
             return Some(self.root.clone());
         }
-        let ignored = name
-            .to_str()
-            .is_some_and(|name| self.registry.ignore.iter().any(|ignored| ignored == name));
-        let listed = self.listed.iter().any(|listed| listed.place == child);
-        if ignored || listed || manifest::exists(&child) {
-            return None;
-        }
-        Some(child)
+        (self.is_open(&child) && !manifest::exists(&child)).then_some(child)
     }
 
-    /// Whether command policy applies where `resolution` is: in a project or
-    /// a greenfield directory, but not in another repository nested below
-    /// one, such as a submodule or a clone, which is no project itself.
-    pub fn polices(&self, resolution: &Resolution) -> bool {
-        let greenfield = self.greenfield_of(resolution);
-        let Some(nearest) = self.repository_of(resolution) else {
-            return greenfield.is_some();
+    /// The direct child of the projects root that `path` is in, when that
+    /// has a manifest and neither it nor the path is in any repository: what
+    /// a new folder is between its first manifest and `git init`. It is no
+    /// greenfield directory and no project, but command policy applies there
+    /// as in a project. Never one that is ignored or listed.
+    fn unversioned_of(&self, resolution: &Resolution) -> Option<PathBuf> {
+        let below = resolution.path.strip_prefix(&self.root).ok()?;
+        let Some(Component::Normal(name)) = below.components().next() else {
+            return None;
         };
+        if self.repository_of(resolution).is_some() {
+            return None;
+        }
+        let child = self.root.join(name);
+        (self.is_open(&child) && manifest::exists(&child)).then_some(child)
+    }
+
+    /// Whether the registry leaves `child`, directly under the projects
+    /// root, to be judged by what it holds: neither ignored nor listed.
+    fn is_open(&self, child: &Path) -> bool {
+        let name = child.file_name();
+        let is_ignored = |ignored: &String| name == Some(ignored.as_ref());
+        !self.registry.ignore.iter().any(is_ignored)
+            && !self.listed.iter().any(|listed| listed.place == child)
+    }
+
+    /// Whether `resolution` is in one of the places Babylon governs: a
+    /// project, a greenfield directory, or a folder with a manifest that is
+    /// in no repository yet.
+    pub fn governs(&self, resolution: &Resolution) -> bool {
+        resolution.project.is_some()
+            || self.greenfield_of(resolution).is_some()
+            || self.unversioned_of(resolution).is_some()
+    }
+
+    /// Whether command policy applies where `resolution` is: in a place
+    /// Babylon governs, but not in another repository nested below one, such
+    /// as a submodule or a clone, which is no project itself.
+    pub fn polices(&self, resolution: &Resolution) -> bool {
+        let Some(nearest) = self.repository_of(resolution) else {
+            return self.governs(resolution);
+        };
+        let greenfield = self.greenfield_of(resolution);
         let project = resolution.project.as_ref();
         project.is_some_and(|project| project.worktree == nearest.root)
             || greenfield.is_some_and(|greenfield| !nearest.root.starts_with(greenfield))
@@ -326,7 +354,8 @@ impl Resolver {
     /// directory when that is nearer. Where there is neither evidence nor a
     /// sign of other tooling, Babylon's default stands in: in a greenfield
     /// directory, and in a project for the ecosystems that have a default
-    /// there, but not in another repository nested below either.
+    /// there, but not in another repository nested below either. A folder
+    /// with a manifest that is in no repository yet is treated as a project.
     pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
         // The nearest repository, even one that is no project: neither the
         // override nor the evidence around a submodule says what the
@@ -344,12 +373,16 @@ impl Resolver {
             });
         }
         let greenfield = self.greenfield_of(resolution);
+        let unversioned = match greenfield {
+            Some(_) => None,
+            None => self.unversioned_of(resolution),
+        };
         let top = nearest.as_ref().map(|worktree| &worktree.root);
         // Both hold the path, so the one inside the other is the nearer.
         let limit = match (top, &greenfield) {
             (Some(top), Some(greenfield)) if greenfield.starts_with(top) => greenfield,
             (Some(top), _) => top,
-            (None, greenfield) => greenfield.as_ref()?,
+            (None, greenfield) => greenfield.as_ref().or(unversioned.as_ref())?,
         };
         let folders = || {
             resolution
@@ -376,11 +409,12 @@ impl Resolver {
             ),
             None => {
                 let project = resolution.project.as_ref();
-                let project = project.filter(|project| Some(&project.worktree) == top)?;
-                (
-                    ecosystem.project_default()?,
-                    Evidence::ProjectDefault(project.id.clone()),
-                )
+                let project = project.filter(|project| Some(&project.worktree) == top);
+                let evidence = match (&unversioned, project) {
+                    (Some(folder), _) => Evidence::FolderDefault(folder.clone()),
+                    (None, project) => Evidence::ProjectDefault(project?.id.clone()),
+                };
+                (ecosystem.project_default()?, evidence)
             }
         };
         // Lists each folder, so it is asked last.

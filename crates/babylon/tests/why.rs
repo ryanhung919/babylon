@@ -427,7 +427,9 @@ fn a_direct_child_with_a_manifest_is_not_a_greenfield_directory() {
             "path: {h}/Projects/rusty\n\
              project: none\n\
              greenfield directory: none\n\
-             package managers: none\n"
+             package managers:\n\
+             \x20 javascript: pnpm (Babylon's default in the folder {h}/Projects/rusty)\n\
+             \x20 python: uv (Babylon's default in the folder {h}/Projects/rusty)\n"
         ),
     );
     assert_prints(
@@ -436,7 +438,9 @@ fn a_direct_child_with_a_manifest_is_not_a_greenfield_directory() {
             "path: {h}/Projects/snake/main.py\n\
              project: none\n\
              greenfield directory: none\n\
-             package managers: none\n"
+             package managers:\n\
+             \x20 javascript: pnpm (Babylon's default in the folder {h}/Projects/snake)\n\
+             \x20 python: uv (Babylon's default in the folder {h}/Projects/snake)\n"
         ),
     );
 }
