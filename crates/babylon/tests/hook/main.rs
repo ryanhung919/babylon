@@ -15,6 +15,7 @@ mod support;
 
 mod agent_state;
 mod codex;
+mod gate;
 mod project_index;
 
 use std::fs;
@@ -635,11 +636,10 @@ fn an_unknown_event_exits_0_silently() {
     }
 }
 
-/// Every event Babylon reads but does not register yet is answered as an
-/// unregistered event was before it was read: exit status 0 and nothing
-/// written, in a project, outside one, and without an install record.
+/// Every payload of the contract folders, all of lifecycle events, is
+/// answered with exit status 0 and nothing written, in a project, outside one, and without an install record.
 #[test]
-fn every_event_read_but_not_registered_exits_0_silently() {
+fn every_lifecycle_event_of_the_contract_exits_0_silently() {
     let (home, _) = installed();
     let bare = Home::new();
     for (provider, folder) in [

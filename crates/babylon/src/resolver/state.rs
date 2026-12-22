@@ -42,6 +42,10 @@
 //!   reader therefore opens the mark for writing too, and trusts no state
 //!   when it cannot. The gate (#28) must take that as an agent that holds
 //!   nothing, and must not look for the state another way.
+//! - **A version is emitted, then delivered** (ADR 0002). An emission is
+//!   recorded after it was written to the provider. A response boundary
+//!   marks it, and the agent's next tool call or finished response, which
+//!   only a later response can bring, makes it delivered.
 //! - **A hook that changes nothing writes nothing.** The modification time
 //!   of a session's folder says when the session was last seen, so a hook of
 //!   any of its agents that finds it a day old brings it up to date.
@@ -60,8 +64,11 @@ use serde::{Deserialize, Serialize};
 use super::discovery::Version;
 use super::event::Agent;
 use crate::checkout::InstallationId;
-use crate::files::{self, Lock, Untaken, fnv1a64};
+use crate::files::{self, Lock, Prepared, Untaken, fnv1a64};
 use crate::nonce::nonce;
+
+#[cfg(test)]
+mod tests;
 
 /// The folder of all agents' state, inside the home directory.
 const FOLDER: &str = ".local/state/babylon/agents";
@@ -70,7 +77,7 @@ const FOLDER: &str = ".local/state/babylon/agents";
 /// an older or newer build would read differently, and when a build credits
 /// by other rules: during an install, a hook of the older build can write a
 /// state under the newer one's identity (`checkout::running_release`).
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 
 /// The largest state file read. A version takes about 200 bytes, so this
 /// holds thousands.
@@ -126,6 +133,8 @@ pub enum Holding {
     NativeHeld,
     /// Babylon delivered it.
     Delivered,
+    /// Babylon produced it, and nothing shows yet that the model saw it.
+    Emitted,
     /// Neither: as far as Babylon knows, it is not in the agent's context.
     NotHeld,
 }
@@ -149,8 +158,17 @@ pub struct State {
     subagent: Option<String>,
     epoch: Epoch,
     native_held: Vec<VersionId>,
-    /// Filled by the gate (#28); nothing is delivered yet.
     delivered: Vec<VersionId>,
+    emitted: Vec<Emission>,
+}
+
+/// A version produced for the agent and not delivered yet (ADR 0002).
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Emission {
+    version: VersionId,
+    /// Whether a response boundary came after it: the model's next request
+    /// has it, so the next event of a response to that request proves it.
+    boundary_passed: bool,
 }
 
 impl State {
@@ -171,6 +189,7 @@ impl State {
             epoch,
             native_held,
             delivered: Vec::new(),
+            emitted: Vec::new(),
         }
     }
 
@@ -185,9 +204,78 @@ impl State {
             Holding::NativeHeld
         } else if self.delivered.contains(version) {
             Holding::Delivered
+        } else if self.emitted.iter().any(|one| one.version == *version) {
+            Holding::Emitted
         } else {
             Holding::NotHeld
         }
+    }
+
+    /// Takes in an event of a model response: every emission a boundary
+    /// came after is delivered. Returns whether there was one.
+    pub fn confirm(&mut self) -> bool {
+        let (proven, waiting) = std::mem::take(&mut self.emitted)
+            .into_iter()
+            .partition(|one: &Emission| one.boundary_passed);
+        self.emitted = waiting;
+        let proven: Vec<Emission> = proven;
+        self.delivered
+            .extend(proven.iter().map(|one| one.version.clone()));
+        !proven.is_empty()
+    }
+
+    /// Adds `version` as emitted, with no boundary after it yet.
+    pub fn emit(&mut self, version: VersionId) {
+        self.emitted.push(Emission {
+            version,
+            boundary_passed: false,
+        });
+    }
+
+    /// Takes in a response boundary. Returns whether an emission waited.
+    fn pass_boundary(&mut self) -> bool {
+        let mut waited = false;
+        for one in &mut self.emitted {
+            waited |= !std::mem::replace(&mut one.boundary_passed, true);
+        }
+        waited
+    }
+}
+
+/// An agent's state with its locks held: no other hook changes it.
+pub struct Held<'s> {
+    store: &'s Store,
+    agent: &'s Agent,
+    pub state: State,
+    locks: [Lock; 2],
+}
+
+impl Held<'_> {
+    /// Makes the state ready to be recorded, without recording it. An error
+    /// means it cannot be.
+    pub fn prepare(self) -> Result<Record, String> {
+        Ok(Record {
+            file: self.store.prepare(self.agent, &self.state)?,
+            _locks: self.locks,
+        })
+    }
+}
+
+/// A state ready to be recorded, its agent's locks still held. Dropping it
+/// records nothing.
+///
+/// What a hook emits is recorded after its answer is written. The other way
+/// round, a hook killed in between would leave credit for instructions the
+/// model never saw.
+pub struct Record {
+    // Dropped before the locks, as it removes the temporary file.
+    file: Prepared,
+    _locks: [Lock; 2],
+}
+
+impl Record {
+    pub fn commit(self) -> Result<(), String> {
+        self.file.commit()
     }
 }
 
@@ -247,23 +335,77 @@ impl Store {
         self.write(agent, &State::new(installation, agent, epoch, native_held))
     }
 
-    /// Makes sure `agent` has state `installation` can trust: an agent not
-    /// seen before, or whose state is damaged or of an earlier epoch, gets
-    /// one that holds nothing.
+    /// Makes sure `agent`, which made a tool call, has state `installation`
+    /// can trust: an agent not seen before, or whose state is damaged or of
+    /// an earlier epoch, gets one that holds nothing. The call also confirms
+    /// what a boundary came after.
     pub fn ensure(&self, installation: &InstallationId, agent: &Agent) -> Result<(), String> {
-        if self.read(installation, agent).is_some() {
+        let current = self.read(installation, agent);
+        if current.is_some_and(|mut state| !state.confirm()) {
+            return Ok(());
+        }
+        self.hold(installation, agent)?.prepare()?.commit()
+    }
+
+    /// Takes the locks of `agent`, which made a tool call, and its state as
+    /// it is then, with what a boundary came after confirmed: the trusted
+    /// one, or one that holds nothing.
+    pub fn hold<'s>(
+        &'s self,
+        installation: &InstallationId,
+        agent: &'s Agent,
+    ) -> Result<Held<'s>, String> {
+        let locks = self.lock(agent)?;
+        let state = match self.read(installation, agent) {
+            Some(mut state) => {
+                state.confirm();
+                state
+            }
+            None => {
+                let epoch = match self.mark(agent) {
+                    Some(epoch) => epoch,
+                    None => self.write_mark(agent, 1)?,
+                };
+                State::new(installation, agent, epoch, Vec::new())
+            }
+        };
+        Ok(Held {
+            store: self,
+            agent,
+            state,
+            locks,
+        })
+    }
+
+    /// Records a response boundary of `agent`.
+    pub fn boundary(&self, agent: &Agent) -> Result<(), String> {
+        self.advance(agent, State::pass_boundary)
+    }
+
+    /// Records that `agent` finished a response, which confirms what a
+    /// boundary came after.
+    pub fn finished(&self, agent: &Agent) -> Result<(), String> {
+        self.advance(agent, State::confirm)
+    }
+
+    /// Changes the state of `agent`'s epoch with `change`, which says
+    /// whether it changed anything. With no such state, or no change, it
+    /// takes no lock and writes nothing. The state keeps the installation
+    /// it names, so this needs none, and works while Babylon's own
+    /// installation cannot be read.
+    fn advance(&self, agent: &Agent, change: fn(&mut State) -> bool) -> Result<(), String> {
+        let changed = || {
+            let mut state = self.intact(agent)?;
+            (self.mark(agent) == Some(state.epoch) && change(&mut state)).then_some(state)
+        };
+        if changed().is_none() {
             return Ok(());
         }
         let _locks = self.lock(agent)?;
-        // Another hook of this agent may have written it meanwhile.
-        if self.read(installation, agent).is_some() {
-            return Ok(());
+        match changed() {
+            Some(state) => self.write(agent, &state),
+            None => Ok(()),
         }
-        let epoch = match self.mark(agent) {
-            Some(epoch) => epoch,
-            None => self.write_mark(agent, 1)?,
-        };
-        self.write(agent, &State::new(installation, agent, epoch, Vec::new()))
     }
 
     /// Records that `agent`'s session, if anything is kept about it, was
@@ -407,18 +549,25 @@ impl Store {
 
     /// Writes `state` as `agent`'s. The caller holds the agent's lock.
     fn write(&self, agent: &Agent, state: &State) -> Result<(), String> {
+        self.prepare(agent, state)?.commit()
+    }
+
+    /// Makes `state` ready to be `agent`'s. The caller holds the agent's
+    /// lock. Whatever would stop the commit is found, or cleared, here.
+    fn prepare(&self, agent: &Agent, state: &State) -> Result<Prepared, String> {
         let path = self.file(agent);
         let text = serde_json::to_vec(state)
             .map_err(|error| format!("cannot write an agent's state as JSON: {error}"))?;
         files::create_folder(&self.session(agent), 0o700)?;
-        let written = files::put_in_memory(&path, &text, 0o600);
-        if written.is_err() {
-            // Something that is no file may be in the way, such as a
-            // folder. Either way what is there is out of date.
+        let prepared = Prepared::in_memory(&path, &text, 0o600)?;
+        let replaceable = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+            && fs::OpenOptions::new().write(true).open(&path).is_ok();
+        if !replaceable {
+            // Nothing, something that is no file, or one the system may
+            // refuse to replace.
             remove(&path)?;
-            files::put_in_memory(&path, &text, 0o600)?;
         }
-        Ok(())
+        Ok(prepared)
     }
 
     /// The folder of `agent`'s session.
@@ -537,295 +686,4 @@ fn is_stale(session: &Path) -> bool {
 fn age(path: &Path) -> Option<Duration> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     Some(modified.elapsed().unwrap_or_default())
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
-
-    use super::*;
-    use crate::testing::Temp;
-
-    fn installation() -> InstallationId {
-        InstallationId::new("0.1.0-test", 7)
-    }
-
-    fn agent(session: &str) -> Agent {
-        Agent::new("stand-in", session.to_string(), None).expect("an agent")
-    }
-
-    fn version(path: &str) -> VersionId {
-        VersionId {
-            repository: "/repo/.git".to_string(),
-            path: path.to_string(),
-            hash: "00".to_string(),
-        }
-    }
-
-    /// Starts an epoch of `agent` that holds `held`, as a hook does.
-    fn begin(store: &Store, agent: &Agent, held: &[&str]) -> Epoch {
-        let epoch = store.start_epoch(agent).expect("start");
-        let held = held.iter().map(|path| version(path)).collect();
-        store
-            .credit(&installation(), agent, epoch, held)
-            .expect("credit");
-        epoch
-    }
-
-    /// How `agent` stands to the version `a`, if it has trusted state.
-    fn holds_a(store: &Store, agent: &Agent) -> Option<Holding> {
-        store
-            .read(&installation(), agent)
-            .map(|state| state.holding(&version("a")))
-    }
-
-    /// Makes `session` look unused for 31 days.
-    fn make_stale(store: &Store, session: &str) {
-        fs::File::open(store.session(&agent(session)))
-            .and_then(|folder| {
-                folder.set_modified(SystemTime::now() - Duration::from_secs(31 * 86_400))
-            })
-            .expect("set the time");
-    }
-
-    fn sessions(temp: &Temp) -> usize {
-        temp.names(&format!("{FOLDER}/sessions/stand-in")).len()
-    }
-
-    #[test]
-    fn a_delivered_version_is_told_from_a_native_held_one() {
-        let epoch = Epoch {
-            number: 1,
-            nonce: 0,
-        };
-        let mut state = State::new(&installation(), &agent("s"), epoch, vec![version("a")]);
-        state.delivered.push(version("b"));
-        assert_eq!(state.holding(&version("a")), Holding::NativeHeld);
-        assert_eq!(state.holding(&version("b")), Holding::Delivered);
-        assert_eq!(state.holding(&version("c")), Holding::NotHeld);
-    }
-
-    /// A start killed at any step after it has emptied the old mark leaves
-    /// no credit from the old epoch, and the next hook goes on from there.
-    #[test]
-    fn a_start_killed_part_way_leaves_no_credit() {
-        let whole = r#"{"number":2,"nonce":7}"#;
-        for written in 0..=whole.len() {
-            let temp = Temp::new();
-            let (store, agent) = (Store::new(temp.path()), agent("s"));
-            begin(&store, &agent, &["a"]);
-            assert_eq!(holds_a(&store, &agent), Some(Holding::NativeHeld));
-            fs::write(store.mark_file(&agent), &whole[..written]).expect("the mark");
-            assert_eq!(holds_a(&store, &agent), None, "{written} bytes");
-            store.ensure(&installation(), &agent).expect("a tool call");
-            assert_eq!(
-                holds_a(&store, &agent),
-                Some(Holding::NotHeld),
-                "{written} bytes"
-            );
-            begin(&store, &agent, &["a"]);
-            assert_eq!(holds_a(&store, &agent), Some(Holding::NativeHeld));
-        }
-    }
-
-    /// A hook that read the old state with the lock held writes it back
-    /// after the next epoch started, in every order that can come in: before
-    /// the new epoch's credit, after it, and where the start never credits.
-    #[test]
-    fn an_old_state_written_back_after_a_start_is_not_trusted() {
-        let temp = Temp::new();
-        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
-        begin(&store, &agent, &["a"]);
-        let lock = store.lock(&agent).expect("the hook's lock");
-        let old = store.read(&id, &agent).expect("the old state");
-        // The start does not wait for the hook.
-        let epoch = store.start_epoch(&agent).expect("start");
-        assert_eq!(holds_a(&store, &agent), None);
-        store.write(&agent, &old).expect("write it back");
-        assert_eq!(holds_a(&store, &agent), None);
-        drop(lock);
-        store
-            .credit(&id, &agent, epoch, Vec::new())
-            .expect("credit");
-        assert_eq!(holds_a(&store, &agent), Some(Holding::NotHeld));
-        store.write(&agent, &old).expect("write it back again");
-        assert_eq!(holds_a(&store, &agent), None);
-        store.ensure(&id, &agent).expect("a tool call");
-        assert_eq!(holds_a(&store, &agent), Some(Holding::NotHeld));
-    }
-
-    /// Of two starts that overlap, the later one's credit counts, whichever
-    /// is recorded last.
-    #[test]
-    fn an_earlier_start_that_credits_late_changes_nothing() {
-        let temp = Temp::new();
-        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
-        let earlier = store.start_epoch(&agent).expect("start");
-        begin(&store, &agent, &[]);
-        store
-            .credit(&id, &agent, earlier, vec![version("a")])
-            .expect("a late credit");
-        let state = store.read(&id, &agent).expect("the later epoch's state");
-        assert_eq!(state.holding(&version("a")), Holding::NotHeld);
-        assert_eq!(state.epoch(), 2);
-    }
-
-    /// Whatever is in the mark's place, a start puts a mark there.
-    #[test]
-    fn a_start_replaces_whatever_is_where_its_mark_goes() {
-        let temp = Temp::new();
-        let (store, agent) = (Store::new(temp.path()), agent("s"));
-        let mark = store.mark_file(&agent);
-        begin(&store, &agent, &["a"]);
-        for make in ["mkdir", "mkfifo"] {
-            remove(&mark).expect("remove the mark");
-            let made = std::process::Command::new(make).arg(&mark).status();
-            assert!(made.expect("run it").success());
-            assert_eq!(holds_a(&store, &agent), None, "{make}");
-            begin(&store, &agent, &[]);
-            assert_eq!(holds_a(&store, &agent), Some(Holding::NotHeld), "{make}");
-        }
-        // A symlink is replaced, and what it leads to is left alone.
-        let target = temp.write("target", "mine");
-        remove(&mark).expect("remove the mark");
-        std::os::unix::fs::symlink(&target, &mark).expect("symlink");
-        begin(&store, &agent, &[]);
-        assert_eq!(holds_a(&store, &agent), Some(Holding::NotHeld));
-        assert_eq!(fs::read_to_string(target).expect("the target"), "mine");
-    }
-
-    /// A hook killed while it wrote leaves a half-written temporary file
-    /// beside the old state, which still counts. The next write clears it.
-    #[test]
-    fn a_write_cut_short_leaves_the_old_state() {
-        let temp = Temp::new();
-        let (store, agent) = (Store::new(temp.path()), agent("s"));
-        begin(&store, &agent, &["a"]);
-        let folder = format!("{FOLDER}/sessions/stand-in/s");
-        fs::write(
-            temp.join(&format!("{folder}/.main.json.babylon-999999.tmp")),
-            "{\"schema\":1,",
-        )
-        .expect("the leftover");
-        assert_eq!(holds_a(&store, &agent), Some(Holding::NativeHeld));
-        begin(&store, &agent, &[]);
-        assert_eq!(temp.names(&folder), ["main.epoch", "main.json"]);
-    }
-
-    /// Hooks that write one agent's state at once: a reader finds one of the
-    /// whole states every time, and nothing is left behind. The writers wait
-    /// for the lock as long as it takes, since how long one may wait is not
-    /// what this shows.
-    #[test]
-    fn a_reader_racing_writers_always_finds_a_whole_state() {
-        let temp = Temp::new();
-        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
-        let epoch = begin(&store, &agent, &["a"]);
-        let write = |held: usize| {
-            let held = (0..held).map(|n| version(&n.to_string())).collect();
-            let _locks = store.lock_within(&agent, Duration::MAX)?;
-            store.write(&agent, &State::new(&id, &agent, epoch, held))
-        };
-        let done = AtomicBool::new(false);
-        thread::scope(|scope| {
-            let writers: Vec<_> = (1..=4)
-                .map(|n| scope.spawn(move || (0..50).try_for_each(|_| write(n * 100))))
-                .collect();
-            let reader = scope.spawn(|| {
-                while !done.load(Ordering::Relaxed) {
-                    let state = store.read(&id, &agent).expect("a whole state");
-                    let held = state.native_held.len();
-                    assert!(held == 1 || held % 100 == 0, "{held}");
-                }
-            });
-            let written: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
-            done.store(true, Ordering::Relaxed);
-            for one in written {
-                assert_eq!(one.expect("a writer"), Ok(()));
-            }
-            reader.join().expect("the reader");
-        });
-        let folder = format!("{FOLDER}/sessions/stand-in/s");
-        assert_eq!(temp.names(&folder), ["main.epoch", "main.json"]);
-    }
-
-    /// Starts and tool calls of one agent at once. As soon as a start is
-    /// made, nothing an earlier one credited is trusted.
-    #[test]
-    fn starts_racing_each_other_and_tool_calls_leave_no_earlier_credit() {
-        let temp = Temp::new();
-        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
-        thread::scope(|scope| {
-            for thread in 0..4 {
-                let (store, id, agent) = (&store, &id, &agent);
-                scope.spawn(move || {
-                    for turn in 0..25 {
-                        let epoch = store.start_epoch(agent).expect("start");
-                        if let Some(state) = store.read(id, agent) {
-                            for earlier in 0..turn {
-                                let version = version(&format!("{thread}-{earlier}"));
-                                assert_eq!(state.holding(&version), Holding::NotHeld);
-                            }
-                        }
-                        // Not getting the lock is allowed; it costs credit.
-                        let held = vec![version(&format!("{thread}-{turn}"))];
-                        let _ = store.credit(id, agent, epoch, held);
-                        if thread % 2 == 0 {
-                            let _ = store.ensure(id, agent);
-                        }
-                    }
-                });
-            }
-        });
-        begin(&store, &agent, &["a"]);
-        assert_eq!(holds_a(&store, &agent), Some(Holding::NativeHeld));
-    }
-
-    /// One start looks at no more than 64 sessions, and later starts reach
-    /// the rest.
-    #[test]
-    fn a_prune_is_bounded_and_later_ones_reach_every_stale_session() {
-        let temp = Temp::new();
-        let (store, id) = (Store::new(temp.path()), installation());
-        // As many in use, so that one start's share can hold no stale one.
-        for n in 0..100 {
-            store
-                .ensure(&id, &agent(&format!("new-{n}")))
-                .expect("state");
-        }
-        for n in 0..150 {
-            let session = format!("old-{n}");
-            store.ensure(&id, &agent(&session)).expect("state");
-            make_stale(&store, &session);
-        }
-        store.prune(&agent("first"));
-        assert!(sessions(&temp) >= 250 - 64);
-        for n in 0..100 {
-            store.prune(&agent(&format!("later-{n}")));
-        }
-        assert_eq!(sessions(&temp), 100);
-    }
-
-    /// Whoever holds a stale session's lock is using it: a prune leaves it,
-    /// and any other change waits, then gives up without making it.
-    #[test]
-    fn a_session_whose_lock_is_held_is_not_pruned_or_changed() {
-        let temp = Temp::new();
-        let (store, id) = (Store::new(temp.path()), installation());
-        store.ensure(&id, &agent("s")).expect("state");
-        make_stale(&store, "s");
-        let lock = store.lock(&agent("s")).expect("the lock");
-        store.prune(&agent("other"));
-        assert!(store.read(&id, &agent("s")).is_some());
-        assert!(store.end_session(&agent("s")).is_err());
-        assert!(store.read(&id, &agent("s")).is_some());
-        // Being seen needs no lock.
-        store.seen(&agent("s"));
-        assert!(!is_stale(&store.session(&agent("s"))));
-        make_stale(&store, "s");
-        drop(lock);
-        store.prune(&agent("other"));
-        assert_eq!(store.read(&id, &agent("s")), None);
-    }
 }

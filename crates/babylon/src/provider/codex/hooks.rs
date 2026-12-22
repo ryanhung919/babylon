@@ -49,10 +49,25 @@ pub const HOOKS: &[Hook] = &[
         // default of 600 seconds.
         timeout_seconds: Some(5),
     },
-    // A lifecycle entry gets no `onFailure`, which Codex refuses for this
-    // event (`docs/codex-resolver-facts.md`, B5).
+    // A lifecycle entry gets no `onFailure`. Codex skips an entry that has
+    // one on `SessionEnd` or `PreModelRequest`, and with one on `Stop` a
+    // failing hook would send the agent back to work
+    // (`docs/codex-resolver-facts.md`, B4).
     Hook {
         event: "SessionEnd",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
+    // The response boundary (ADR 0022). Neither event takes a matcher.
+    Hook {
+        event: "PreModelRequest",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
+    Hook {
+        event: "Stop",
         matcher: None,
         kind: HookKind::Lifecycle,
         timeout_seconds: Some(5),
@@ -72,9 +87,10 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
-    }, // Read, not registered: each is registered by the ticket that first
-    // needs it, with the owner's trust approval (ADR 0022). Their payloads
-    // are in `tests/fixtures/codex/0.179.0/contract/`.
+    }, // The payloads of the events below are in
+    // `tests/fixtures/codex/0.179.0/contract/`. One that is not in `HOOKS`
+    // is registered by the ticket that first needs it, with the owner's
+    // trust approval (ADR 0022).
     Reading {
         event: "SubagentStart",
         kind: HookKind::Lifecycle,
@@ -112,10 +128,17 @@ pub const READINGS: &[Reading] = &[
     },
 ];
 
+/// The lifecycle events whose entry stays silent when its payload is cut
+/// short, because exit status 2 there makes Codex do something: send the
+/// agent back to work with the reason as its prompt
+/// (`codex-rs/hooks/src/events/stop.rs:332-337`), or, on a model request,
+/// mark the run failed (`codex-rs/hooks/src/events/model_request.rs:278-282`).
+const SILENCED: &[&str] = &["Stop", "SubagentStop", "PreModelRequest"];
+
 /// Reads a hook payload against Codex's reading table: the complete
 /// standard input Codex gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS)
+    protocol::parse(input, NAMESPACE, READINGS, SILENCED)
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by
@@ -189,9 +212,13 @@ fn read_tool_use(envelope: &Envelope) -> Result<Option<EventKind>, String> {
 ///
 /// A retried request keeps its `request_id` and raises `attempt_number`.
 /// It is read exactly as its first attempt, so the request id is not
-/// carried: a boundary marks what the model has been sent, a retry sends
-/// nothing the first attempt did not, and the response is proven by the
-/// agent's next tool call or stop, never by a second boundary.
+/// carried. A retry can send more than the first attempt did: Codex waits
+/// for the tools the failed response started, records their output, and
+/// builds the retry from the history as it is then
+/// (`codex-rs/core/src/session/turn.rs:2301-2314`, `:3322-3347`). So it is
+/// a boundary in its own right, for what a failed response's own calls
+/// emitted: the agent's next tool call or stop comes from a response to
+/// that newer history.
 ///
 /// A compaction request (`foreground_compaction`,
 /// `background_compaction`), or a kind Babylon does not know, is no
@@ -312,7 +339,7 @@ mod tests {
 
     /// The registrations the spec asks for, written out by hand.
     #[test]
-    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_the_session_events_as_lifecycle()
+    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_every_other_event_as_lifecycle()
      {
         let table: Vec<_> = HOOKS
             .iter()
@@ -324,8 +351,25 @@ mod tests {
                 ("PreToolUse", Some("*"), HookKind::Enforcement, Some(5)),
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
                 ("SessionEnd", None, HookKind::Lifecycle, Some(5)),
+                ("PreModelRequest", None, HookKind::Lifecycle, Some(5)),
+                ("Stop", None, HookKind::Lifecycle, Some(5)),
             ]
         );
+    }
+
+    /// Codex acts on exit status 2 on these events, so a payload cut short
+    /// after it named one is let through. Written by hand.
+    #[test]
+    fn a_payload_cut_short_after_it_named_an_event_codex_acts_on_is_a_lifecycle_failure() {
+        for (event, kind) in [
+            ("PreModelRequest", Some(HookKind::Lifecycle)),
+            ("Stop", Some(HookKind::Lifecycle)),
+            ("SubagentStop", Some(HookKind::Lifecycle)),
+            ("PreToolUse", None),
+            ("SessionStart", None),
+        ] {
+            protocol::damaged_payloads_are_read_as(parse, event, kind);
+        }
     }
 
     /// The reading row of `event`.

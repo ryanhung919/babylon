@@ -9,19 +9,8 @@ pub enum Decision {
     Allow,
     /// No objection, and text the model reads with the tool call: the
     /// instruction chain on a first touch.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the gate (#28) attaches the chain to a first touch"
-        )
-    )]
     AllowWithContext(String),
     /// The operation does not run, and the text says why.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the gate (#28) refuses a first touch")
-    )]
     Refuse(String),
     /// No objection, and text for the agent that belongs to no tool call:
     /// at a session start, the health notice and the project index.

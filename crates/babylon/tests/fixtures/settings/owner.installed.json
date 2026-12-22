@@ -35,6 +35,15 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "PreToolUse": [
@@ -150,6 +159,17 @@
       }
     ],
     "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.local/bin/babylon hook claude",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolBatch": [
       {
         "hooks": [
           {

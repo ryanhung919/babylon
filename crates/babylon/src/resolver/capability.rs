@@ -86,13 +86,6 @@ impl Capabilities {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the gate (#28) and delivery (#30) apply these rules"
-    )
-)]
 impl Capabilities {
     /// How the chain is delivered on the first touch of a tool of class
     /// `tool`, for a governed provider. A read or a search is allowed with

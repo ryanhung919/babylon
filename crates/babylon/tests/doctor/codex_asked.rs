@@ -42,7 +42,8 @@ answer="$answers/${CODEX_HOME##*/}"
 
 /// What only the owner can do about an entry of `~/.codex/hooks.json` that
 /// Codex does not trust.
-const APPROVE: &str = "only the owner can act: start Codex and choose \"Trust all and continue\"";
+const APPROVE: &str =
+    "only the owner can act: run `CODEX_HOME=~/.codex codex` and choose \"Trust all and continue\"";
 
 /// Where the stand-in notes what it was asked.
 const ASKED: &str = "stubs/codex.asked";
@@ -110,6 +111,8 @@ pub(super) fn trusting_codex(home: &Home) {
             listed(&source, "preToolUse", "trusted", true),
             listed(&source, "sessionStart", "trusted", true),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
         ]),
     );
 }
@@ -221,6 +224,8 @@ fn lines_that_are_not_the_answer_are_passed_over() {
         listed(&source, "preToolUse", "trusted", true),
         listed(&source, "sessionStart", "trusted", true),
         listed(&source, "sessionEnd", "trusted", true),
+        listed(&source, "preModelRequest", "trusted", true),
+        listed(&source, "stop", "trusted", true),
         listed_running("~/bin/audit", &source, "preToolUse", "untrusted", true),
         listed_running(
             "~/bin/babylon hook codex",
@@ -273,6 +278,8 @@ fn an_entry_codex_does_not_trust_or_has_turned_off_fails_and_only_the_owner_can_
             listed(&source, "preToolUse", "modified", true),
             listed(&source, "sessionStart", "trusted", true),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -294,6 +301,8 @@ fn an_entry_codex_does_not_trust_or_has_turned_off_fails_and_only_the_owner_can_
             listed(&source, "preToolUse", "untrusted", true),
             listed(&source, "sessionStart", "trusted", false),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -338,6 +347,8 @@ fn any_other_status_and_a_second_copy_of_an_entry_fail_too() {
             listed(&source, "preToolUse", "managed", true),
             listed(&source, "sessionStart", "on\nhold", true),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -370,8 +381,10 @@ fn any_other_status_and_a_second_copy_of_an_entry_fail_too() {
             listed(&source, "preToolUse", "trusted", true),
             listed(&source, "sessionStart", "trusted", true),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
             listed(&elsewhere, "sessionStart", "untrusted", true),
-            listed(&elsewhere, "stop", "untrusted", true),
+            listed(&elsewhere, "interrupt", "untrusted", true),
         ]),
     );
     assert_eq!(
@@ -387,7 +400,7 @@ fn any_other_status_and_a_second_copy_of_an_entry_fail_too() {
             ),
             (
                 &format!(
-                    "Codex reports the managed hook entry for `stop` in {} as `untrusted`, \
+                    "Codex reports the managed hook entry for `interrupt` in {} as `untrusted`, \
                      not `trusted`, and skips it",
                     elsewhere.display()
                 ),
@@ -413,6 +426,8 @@ fn an_entry_the_files_hold_and_codex_does_not_list_fails() {
         &answer(&[
             listed(&source, "sessionStart", "trusted", true),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -438,6 +453,14 @@ fn an_entry_the_files_hold_and_codex_does_not_list_fails() {
             ),
             (
                 "Codex does not list a managed hook entry for `SessionEnd`, so it runs none",
+                &fix
+            ),
+            (
+                "Codex does not list a managed hook entry for `PreModelRequest`, so it runs none",
+                &fix
+            ),
+            (
+                "Codex does not list a managed hook entry for `Stop`, so it runs none",
                 &fix
             ),
         ])
@@ -524,6 +547,8 @@ fn what_codex_says_against_the_copy_names_the_folder_and_who_can_fix_it() {
         &answer(&[
             listed(&copied, "sessionStart", "trusted", true),
             listed(&copied, "sessionEnd", "trusted", true),
+            listed(&copied, "preModelRequest", "trusted", true),
+            listed(&copied, "stop", "trusted", true),
             listed(&copied, "preToolUse", "modified", true),
         ]),
     );
@@ -551,6 +576,8 @@ fn what_codex_says_against_the_copy_names_the_folder_and_who_can_fix_it() {
         &answer(&[
             listed(&copied, "sessionStart", "trusted", true),
             listed(&copied, "sessionEnd", "trusted", true),
+            listed(&copied, "preModelRequest", "trusted", true),
+            listed(&copied, "stop", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -859,6 +886,8 @@ fn a_codex_that_answers_and_keeps_running_as_the_real_one_does_is_killed_once_it
             listed(&source, "preToolUse", "trusted", true),
             listed(&source, "sessionStart", "trusted", true),
             listed(&source, "sessionEnd", "trusted", true),
+            listed(&source, "preModelRequest", "trusted", true),
+            listed(&source, "stop", "trusted", true),
         ]),
     );
     // The stand-in, which then serves on instead of ending.

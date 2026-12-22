@@ -339,19 +339,6 @@ fn write_temporary(
 /// `mode`, atomically. Returns whether anything was written: a file that
 /// already holds exactly that is left untouched.
 pub fn put(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
-    put_kept(path, contents, mode, Keep::OnDisk)
-}
-
-/// As [`put`], without waiting for the disk. A process killed at any
-/// instant still leaves the whole old file or the whole new one. After a
-/// power cut the file may be the old one, empty or damaged, so this is only
-/// for a file whose reader discards one it cannot trust, and that nothing
-/// needs once the machine has restarted.
-pub fn put_in_memory(path: &Path, contents: &[u8], mode: u32) -> Result<bool, String> {
-    put_kept(path, contents, mode, Keep::InMemory)
-}
-
-fn put_kept(path: &Path, contents: &[u8], mode: u32, keep: Keep) -> Result<bool, String> {
     clear_leftovers(path)?;
     if let Ok(metadata) = fs::symlink_metadata(path)
         && metadata.is_file()
@@ -360,15 +347,49 @@ fn put_kept(path: &Path, contents: &[u8], mode: u32, keep: Keep) -> Result<bool,
     {
         return Ok(false);
     }
-    let temporary = write_temporary(path, contents, mode, keep)?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("cannot write {}: {error}", path.display()));
-    }
-    if keep == Keep::OnDisk {
-        sync_folder(path.parent().unwrap_or(Path::new("/")));
-    }
+    Prepared::write(path, contents, mode, Keep::OnDisk)?.commit()?;
+    sync_folder(path.parent().unwrap_or(Path::new("/")));
     Ok(true)
+}
+
+/// A file's next contents, whole in a temporary file beside it, and not in
+/// its place yet. Dropping it leaves the file as it was.
+pub struct Prepared {
+    temporary: PathBuf,
+    target: PathBuf,
+}
+
+impl Prepared {
+    /// Prepares `contents`, with the permission bits `mode`, for the file at
+    /// `path`, without waiting for the disk. A process killed at any instant
+    /// still leaves the whole old file or the whole new one. After a power
+    /// cut the file may be the old one, empty or damaged, so this is only for
+    /// a file whose reader discards one it cannot trust, and that nothing
+    /// needs once the machine has restarted.
+    pub fn in_memory(path: &Path, contents: &[u8], mode: u32) -> Result<Prepared, String> {
+        clear_leftovers(path)?;
+        Prepared::write(path, contents, mode, Keep::InMemory)
+    }
+
+    fn write(path: &Path, contents: &[u8], mode: u32, keep: Keep) -> Result<Prepared, String> {
+        Ok(Prepared {
+            temporary: write_temporary(path, contents, mode, keep)?,
+            target: path.to_path_buf(),
+        })
+    }
+
+    /// Puts the contents in the file's place, in one step.
+    pub fn commit(self) -> Result<(), String> {
+        // After the rename there is no temporary file left for the drop.
+        fs::rename(&self.temporary, &self.target)
+            .map_err(|error| format!("cannot write {}: {error}", self.target.display()))
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.temporary);
+    }
 }
 
 /// Replaces the file `target`, which must still hold `expected`, with

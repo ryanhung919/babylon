@@ -280,8 +280,9 @@ fn claude_codes_candidates_follow_its_project_instructions_setting() {
 fn every_registered_hook_is_read_with_its_registered_kind() {
     for provider in Provider::ALL {
         for hook in provider.hooks() {
+            // `kind` is what Codex's model request is for.
             let payload = format!(
-                r#"{{"session_id":"s","hook_event_name":"{}","cwd":"/work","tool_name":"x","tool_input":{{}}}}"#,
+                r#"{{"session_id":"s","hook_event_name":"{}","cwd":"/work","tool_name":"x","tool_input":{{}},"kind":"sampling"}}"#,
                 hook.event
             );
             let Parsed::Event { reading, .. } = provider.parse(payload.as_bytes()) else {

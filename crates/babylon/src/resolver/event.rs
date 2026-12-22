@@ -189,7 +189,6 @@ pub enum Tool {
 
 /// The class of a tool call, without its arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "the gate (#28) decides by it"))]
 pub enum ToolClass {
     Read,
     Search,
@@ -246,7 +245,6 @@ impl EventClass {
 
 impl Tool {
     /// The tool's class, without its arguments.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the gate (#28) decides by it"))]
     pub fn class(&self) -> ToolClass {
         match self {
             Tool::Read { .. } => ToolClass::Read,
@@ -270,6 +268,22 @@ impl Tool {
 }
 
 impl Event {
+    /// The paths a file tool works on: those it names, or the working
+    /// directory for a search that names none. None for any other event.
+    pub fn file_targets(&self) -> Vec<PathBuf> {
+        match &self.kind {
+            EventKind::ToolUse {
+                tool: Tool::Search { root: None },
+            } => vec![self.cwd.clone()],
+            EventKind::ToolUse { tool } => tool
+                .paths()
+                .into_iter()
+                .map(|path| self.cwd.join(path))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// The paths the event touches, which its targets are taken from: the
     /// working directory, and every path a tool names, taken from the
     /// working directory when it is relative.

@@ -5,7 +5,7 @@
 
 use std::os::unix::fs::symlink;
 
-use super::{ContentHash, NativeLoad, Place, Version, chain};
+use super::{ContentHash, NativeLoad, Part, Place, Version, chain};
 use crate::resolver::dialect::{Dialect, Group, Held, Imports, NativeHeld, Root, Take, When};
 use crate::testing::Temp;
 
@@ -259,6 +259,10 @@ fn a_versions_hash_covers_its_imports_so_a_changed_import_changes_it() {
             native: NativeLoad::Whole,
             path_scoped: false,
             not_delivered: Vec::new(),
+            parts: parts(&[
+                ("RULES.md", "Rules.\n@docs/more.md\n"),
+                ("docs/more.md", "More.\n")
+            ]),
         }]
     );
 
@@ -389,6 +393,7 @@ fn a_symlinked_instruction_file_is_read_through_and_named_by_the_link() {
             native: NativeLoad::Whole,
             path_scoped: false,
             not_delivered: Vec::new(),
+            parts: parts(&[("RULES.md", "Read the docs first.\n")]),
         }]
     );
 }
@@ -403,4 +408,36 @@ fn a_version_is_the_same_in_another_worktree_with_the_same_content() {
         temp.write("repo/docs/more.md", "More.\n");
     }
     assert_eq!(versions(&dialect, &one, ""), versions(&dialect, &other, ""));
+}
+
+/// The files of a version, each path with its text.
+fn parts(files: &[(&str, &str)]) -> Vec<Part> {
+    files
+        .iter()
+        .map(|(path, text)| Part {
+            path: (*path).to_string(),
+            text: text.as_bytes().to_vec(),
+        })
+        .collect()
+}
+
+/// A version is delivered whole: every import it resolves, once, each before
+/// the imports of its own, and a file that is not UTF-8 as its bytes.
+#[test]
+fn a_version_carries_the_text_of_its_file_and_of_every_import_in_the_order_reached() {
+    let temp = repo();
+    let dialect = dialect(ONE, Root::Repository, Some(Imports::At { hops: 4 }));
+    temp.write("repo/RULES.md", "@a.md @b.md\n");
+    temp.write("repo/a.md", "A @deep.md @RULES.md\n");
+    temp.write("repo/deep.md", "Deep.\n");
+    let not_text = temp.write("repo/b.md", "");
+    std::fs::write(not_text, b"B \xff").expect("write");
+    let mut expected = parts(&[
+        ("RULES.md", "@a.md @b.md\n"),
+        ("a.md", "A @deep.md @RULES.md\n"),
+        ("deep.md", "Deep.\n"),
+        ("b.md", ""),
+    ]);
+    expected[3].text = b"B \xff".to_vec();
+    assert_eq!(versions(&dialect, &temp, "")[0].parts, expected);
 }

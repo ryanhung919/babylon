@@ -23,7 +23,7 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// An installed home with both providers, whose project has a chain at its
 /// top and one more version under `api/`.
-fn home() -> Home {
+pub fn home() -> Home {
     let (home, _) = installed();
     home.folder(".codex");
     for folder in ["", "api/"] {
@@ -45,7 +45,7 @@ fn send(home: &Home, provider: &str, event: &str, session: &str, cwd: &Path, mor
     }
 }
 
-fn sent(
+pub fn sent(
     home: &Home,
     provider: &str,
     event: &str,
@@ -62,7 +62,7 @@ fn sent(
         .run()
 }
 
-fn start(home: &Home, provider: &str, session: &str, source: &str) {
+pub fn start(home: &Home, provider: &str, session: &str, source: &str) {
     let source = json!({"source": source});
     send(
         home,
@@ -85,7 +85,7 @@ fn tool(home: &Home, provider: &str, session: &str, cwd: &Path, subagent: Option
 
 /// The agent's epoch, `null` with no state, and each version of the chain
 /// for `api/` with how the agent stands to it.
-fn holds(home: &Home, provider: &str, session: &str, subagent: Option<&str>) -> Value {
+pub fn holds(home: &Home, provider: &str, session: &str, subagent: Option<&str>) -> Value {
     let target = home.join(&format!("{PROJECT}/api"));
     let mut args = vec!["why", target.to_str().expect("UTF-8"), "--json"];
     args.extend(["--provider", provider, "--session", session]);
@@ -461,7 +461,7 @@ fn state_that_cannot_be_trusted_is_discarded_and_replaced() {
             "[]",
             "\u{0}\u{0}",
             &whole[..whole.len() / 2],
-            &whole.replace(r#""schema":1"#, r#""schema":2"#),
+            &whole.replace(r#""schema":2"#, r#""schema":1"#),
             &whole.replace(r#""installation":""#, r#""installation":"x"#),
             &anothers,
             &"[".repeat(100_000),

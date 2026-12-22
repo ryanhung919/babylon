@@ -17,6 +17,7 @@
 
 use std::fmt;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -218,10 +219,93 @@ impl<'de: 'a, 'a> Visitor<'de> for IdentityVisitor<'a> {
     }
 }
 
+/// Reads the top-level `hook_event_name` of `input` into its field, as far
+/// as `input` can be read: what was found before it ends stays there.
+struct EventNameVisitor<'n, 'a>(&'n mut Sent<'a>);
+
+/// The one top-level key [`EventNameVisitor`] looks at.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum EventNameKey {
+    HookEventName,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de: 'a, 'a> Visitor<'de> for EventNameVisitor<'_, 'a> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a hook payload, a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+        while let Some(key) = map.next_key::<EventNameKey>()? {
+            match key {
+                EventNameKey::HookEventName => self.0.add(map.next_value()?),
+                EventNameKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The event `input`, a payload cut short, names before it ends, when that
+/// is the only place its bytes hold the key.
+///
+/// A tool call's text that was not escaped can close its own field and name
+/// an event, and leave the input without its end. The call's real name is
+/// then a second one, wherever the damage put it, so the bytes are counted
+/// and not the fields read.
+fn named_before_the_end(input: &[u8]) -> Option<String> {
+    let spelled = (0..input.len()).filter(|&at| spells_event_name(&input[at..]));
+    if spelled.take(2).count() != 1 {
+        return None;
+    }
+    let mut name = Sent::Never;
+    // The error is the missing end, already known of.
+    let _ =
+        serde_json::Deserializer::from_slice(input).deserialize_map(EventNameVisitor(&mut name));
+    lenient_field(name.once())
+}
+
+/// Whether `text` starts with `hook_event_name` as JSON may spell it: each
+/// character as itself or as its `\u` escape, its hexadecimal digits in
+/// either case. No character of it has a shorter escape.
+fn spells_event_name(mut text: &[u8]) -> bool {
+    b"hook_event_name".iter().all(|letter| {
+        let rest = match text {
+            [first, rest @ ..] if first == letter => rest,
+            [b'\\', b'u', a, b, c, d, rest @ ..]
+                if [*a, *b, *c, *d].eq_ignore_ascii_case(format!("{letter:04x}").as_bytes()) =>
+            {
+                rest
+            }
+            _ => return false,
+        };
+        text = rest;
+        true
+    })
+}
+
 /// Reads a hook payload, the complete standard input the provider gave the
 /// hook, against the adapter's reading table `readings`. The event's agent
 /// is in the adapter's `namespace`. Never panics, whatever the input.
-pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [Reading]) -> Parsed {
+///
+/// `silenced` names the lifecycle events whose entry must stay silent when
+/// its payload is cut short. A payload that cannot be read blocks, for it
+/// may be a tool call's. Only one that is whole up to where its input ends,
+/// and holds the event's name once, is still believed about it: with any
+/// other damage, what looks like the name can be text from inside another
+/// field.
+pub(super) fn parse(
+    input: &[u8],
+    namespace: &'static str,
+    readings: &'static [Reading],
+    silenced: &[&str],
+) -> Parsed {
     // Serde would also read the envelope from a JSON array, taking its
     // items as the fields in order. A payload is always an object.
     let first = input.iter().find(|byte| !b" \t\n\r".contains(byte));
@@ -234,8 +318,14 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
     let mut envelope: Envelope = match serde_json::from_slice(input) {
         Ok(envelope) => envelope,
         Err(error) => {
+            let kind = error
+                .is_eof()
+                .then(|| named_before_the_end(input))
+                .flatten()
+                .filter(|name| silenced.contains(&name.as_str()))
+                .map(|_| HookKind::Lifecycle);
             return Parsed::Malformed {
-                kind: None,
+                kind,
                 problem: format!("it is not a JSON object: {error}"),
             };
         }
@@ -426,17 +516,22 @@ pub enum Ending {
 impl Ending {
     /// Ends the hook: writes what it says and gives the exit status. The
     /// one place a hook's ending is written.
-    pub fn exit(self) -> ExitCode {
+    pub fn exit(self) -> Exit {
         match self {
-            Ending::Status { status, stderr } => {
-                if !stderr.is_empty() {
-                    eprint!("{stderr}");
-                }
-                ExitCode::from(status)
-            }
+            Ending::Status { status, stderr } => Exit {
+                status: ExitCode::from(status),
+                written: stderr.is_empty() || write_whole(io::stderr(), stderr.as_bytes()).is_ok(),
+            },
             Ending::Answer { stdout, kind } => write_answer(&stdout, kind),
         }
     }
+}
+
+/// How a hook ended.
+pub struct Exit {
+    pub status: ExitCode,
+    /// Whether all of what the ending says reached its stream.
+    pub written: bool,
 }
 
 /// Refuses `decision` on an event of class `event` when the adapter's
@@ -528,68 +623,136 @@ pub(super) fn silent() -> Ending {
 /// enforcement event; on a lifecycle event it exits 1, which is non-zero
 /// (so whatever did reach standard output is not taken as an answer) but
 /// never blocks.
-fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
+fn write_answer(response: &[u8], kind: HookKind) -> Exit {
     // With nothing to say, exit status 0 alone is the answer, and standard
     // output is not touched.
     let written = if response.is_empty() {
         Ok(())
     } else {
-        write_whole(response)
+        write_whole(io::stdout(), response)
     };
-    match (written, kind) {
-        (Ok(()), _) => ExitCode::SUCCESS,
+    let failed = match (written, kind) {
+        (Ok(()), _) => {
+            return Exit {
+                status: ExitCode::SUCCESS,
+                written: true,
+            };
+        }
         (Err(error), HookKind::Enforcement) => block(&format!(
             "Babylon blocked this operation because it cannot write its answer: {error}"
-        ))
-        .exit(),
+        )),
         (Err(error), HookKind::Lifecycle) => Ending::Status {
             status: 1,
             stderr: format!("babylon hook: cannot write the answer to standard output: {error}\n"),
-        }
-        .exit(),
+        },
+    };
+    Exit {
+        written: false,
+        ..failed.exit()
     }
 }
 
-/// Writes all of `response` to standard output, or says why it could not.
-fn write_whole(response: &[u8]) -> io::Result<()> {
-    if stdout_was_closed() {
+/// Writes all of `text` to `stream`, standard output or standard error, or
+/// says why it could not. It never panics, as `eprint!` does.
+fn write_whole(mut stream: impl Write + AsFd, text: &[u8]) -> io::Result<()> {
+    if was_closed(&stream) {
         return Err(io::Error::other("it was closed when the hook started"));
     }
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(response)?;
-    stdout.flush()
+    stream.write_all(text)?;
+    stream.flush()
 }
 
-/// Whether this program was started with standard output closed, so that
+/// Whether this program was started with the standard stream `stream` closed, so that
 /// nobody can receive what is written to it.
 ///
 /// A write would not show it. When a standard stream is closed at startup,
 /// Rust's runtime opens the null device in its place, for reading and
 /// writing, so that a file opened later cannot land on the stream's number
 /// and be written to by mistake. Every write then succeeds and reaches
-/// nobody. So this looks at what standard output is: the null device, open
+/// nobody. So this looks at what the stream is: the null device, open
 /// for reading too, is the runtime's stand-in. A shell's `> /dev/null`
 /// opens it for writing only, which is someone's choice to discard the
 /// answer and no failure. When it cannot tell, it says no, and the write
 /// decides.
-fn stdout_was_closed() -> bool {
+fn was_closed(stream: &impl AsFd) -> bool {
     use std::fs::{self, File};
     use std::io::Read;
-    use std::os::fd::AsFd;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     // A second handle on the same open file, so that dropping it does not
-    // close standard output itself.
-    let Ok(copy) = io::stdout().as_fd().try_clone_to_owned() else {
+    // close the stream itself.
+    let Ok(copy) = stream.as_fd().try_clone_to_owned() else {
         return false;
     };
     let mut copy = File::from(copy);
-    let (Ok(stdout), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
+    let (Ok(found), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
         return false;
     };
-    stdout.file_type().is_char_device()
-        && stdout.rdev() == null.rdev()
+    found.file_type().is_char_device()
+        && found.rdev() == null.rdev()
         // Reading the null device gives end-of-file at once; a stream open
         // for writing only refuses the read.
         && copy.read(&mut [0u8; 1]).is_ok()
+}
+
+/// Asserts `parse` reads a payload cut short anywhere after it named
+/// `event` as malformed and of `kind`, and one that is damaged in any other
+/// way, or does not name it for certain, as malformed and of no known kind.
+#[cfg(test)]
+#[track_caller]
+pub(super) fn damaged_payloads_are_read_as(
+    parse: fn(&[u8]) -> Parsed,
+    event: &str,
+    kind: Option<HookKind>,
+) {
+    let kind_of = |payload: &[u8]| match parse(payload) {
+        Parsed::Malformed { kind, .. } => kind,
+        _ => panic!("{} was read", String::from_utf8_lossy(payload)),
+    };
+    let named = format!(r#"{{"cwd":"/","hook_event_name":"{event}","#);
+    // The rest of a payload, cut at every byte, the middle of a character
+    // and of an escape included.
+    let rest = "\"tool_calls\":[{\"a\":\"b\\u00e9é\",\"n\":[12,true,null]}],\"tool_input\":{}}";
+    let whole = format!("{named}{rest}").into_bytes();
+    for end in named.len()..whole.len() {
+        let cut = &whole[..end];
+        assert_eq!(kind_of(cut), kind, "{}", String::from_utf8_lossy(cut));
+    }
+    let mut not_utf8 = format!("{named}\"tool_name\":\"").into_bytes();
+    not_utf8.extend(b"\xff\"}");
+    assert_eq!(kind_of(&not_utf8), None, "{event}: not UTF-8");
+    for payload in [
+        format!("{named}\"cwd\":\"/\"}}"),
+        format!("{named}x}}"),
+        format!("{named}\"a\":1}} {{}}"),
+        // A tool call whose input holds an unescaped quote, so that its
+        // text closes the payload with an event name of its own.
+        format!(
+            r#"{{"tool_input":"","hook_event_name":"{event}"}},"cwd":"/","hook_event_name":"PreToolUse","tool_name":"Write"}}"#
+        ),
+        // The same, where the text opens an object the payload's own end
+        // closes, so that the input ends early: whole, then cut after its
+        // real name, then with the forged key spelled another way.
+        format!(
+            r#"{{"tool_input":"","hook_event_name":"{event}","x":{{"a":"","cwd":"/","hook_event_name":"PreToolUse","tool_name":"Write"}}"#
+        ),
+        format!(
+            r#"{{"tool_input":"","hook_event_name":"{event}","x":{{"a":"","cwd":"/","hook_event_name":"Pre"#
+        ),
+        format!(
+            r#"{{"tool_input":"","\u0068ook\u005fevent\u005Fname":"{event}","x":{{"a":"","hook_event_name":"PreToolUse"}}"#
+        ),
+        // The other name first, and spelled another way.
+        format!(
+            r#"{{"x":{{"hook_event_nam\u0065":"PreToolUse"}},"hook_event_name":"{event}","a":"#
+        ),
+        format!(r#"{{"cwd":"/","hook_event_name":"{event}"#),
+        format!(r#"{{"cwd":x,"hook_event_name":"{event}"}}"#),
+        format!(r#"{{"tool_input":{{"hook_event_name":"{event}"}},"#),
+        format!("{named}\"hook_event_name\":\"PreToolUse\","),
+        format!(r#"{{"hook_event_name":"PreToolUse","hook_event_name":"{event}","#),
+        format!("[{named}"),
+    ] {
+        assert_eq!(kind_of(payload.as_bytes()), None, "{payload}");
+    }
 }

@@ -47,9 +47,10 @@ impl Machine {
     /// entry of Codex's, written by hand.
     pub(super) fn approval_owed(&self) -> String {
         format!(
-            "Babylon's managed hook entries in {} are new or changed, and Codex skips them until \
-             you approve them: choose \"Trust all and continue\" when Codex next starts. Until \
-             then Codex runs unguarded\n",
+            "Babylon's managed hook entries in {} are new or changed. Until you approve them, \
+             Codex may run without Babylon, or may refuse file changes in projects, depending on \
+             which entries it already trusts. Run `CODEX_HOME=~/.codex codex` and choose \"Trust \
+             all and continue\" if it asks\n",
             self.home.join(HOOKS).display()
         )
     }
@@ -198,12 +199,12 @@ fn install_and_uninstall_leave_every_trust_record_byte_for_byte() {
 fn a_duplicate_a_misshapen_and_a_stale_entry_are_repaired_where_they_stand() {
     // Babylon's `PreToolUse` entry twice, the first with another timeout
     // and between the owner's groups; a `SessionStart` entry with no
-    // timeout; and one under `Stop`, an event the hook table does not have.
+    // timeout; and one under `Interrupt`, an event the hook table does not have.
     let owners = r#"{"matcher":"Bash","hooks":[{"type":"command","command":"afplay tink.aiff"}]}"#;
     let slow = PRE_TOOL_USE.replace("\"timeout\":5", "\"timeout\":60");
     let bare = SESSION_START.replace(",\"timeout\":5", "");
     let start = format!(
-        "{{\"hooks\":{{\"PreToolUse\":[{slow},{owners},{PRE_TOOL_USE}],\"SessionStart\":[{bare}],\"Stop\":[{bare}]}}}}\n"
+        "{{\"hooks\":{{\"PreToolUse\":[{slow},{owners},{PRE_TOOL_USE}],\"SessionStart\":[{bare}],\"Interrupt\":[{bare}]}}}}\n"
     );
     assert_eq!(start.matches(COMMAND).count(), 4);
     let machine = Machine::with_codex_hooks(&start);
@@ -227,7 +228,8 @@ fn a_duplicate_a_misshapen_and_a_stale_entry_are_repaired_where_they_stand() {
         after["hooks"],
         json(&format!(
             "{{\"PreToolUse\":[{PRE_TOOL_USE},{owners}],\"SessionStart\":[{SESSION_START}],\
-             \"SessionEnd\":[{SESSION_START}]}}"
+             \"SessionEnd\":[{SESSION_START}],\"PreModelRequest\":[{SESSION_START}],\
+             \"Stop\":[{SESSION_START}]}}"
         ))
     );
     assert_eq!(
@@ -307,10 +309,7 @@ fn a_created_file_the_owner_added_a_hook_to_is_kept_with_that_hook() {
     let home = &machine.home;
     ok(machine.install());
     let owners = r#"{"hooks":[{"type":"command","command":"afplay glass.aiff"}]}"#;
-    let theirs = CREATED_FILE.replace(
-        "    \"SessionStart\": [",
-        &format!("    \"Stop\": [{owners}],\n    \"SessionStart\": ["),
-    );
+    let theirs = CREATED_FILE.replace("    \"Stop\": [", &format!("    \"Stop\": [{owners},"));
     assert_ne!(theirs, CREATED_FILE);
     home.write(HOOKS, &theirs);
 
@@ -318,7 +317,7 @@ fn a_created_file_the_owner_added_a_hook_to_is_kept_with_that_hook() {
 
     assert_eq!(
         home.read(HOOKS),
-        format!("{{\n  \"hooks\": {{\n    \"Stop\": [{owners}]\n  }}\n}}\n")
+        format!("{{\n  \"hooks\": {{\n    \"Stop\": [{owners}\n    ]\n  }}\n}}\n")
     );
     // Nothing is remembered once Babylon is out: the file is the owner's.
     assert!(!home.join(CREATED).exists());
