@@ -84,7 +84,7 @@ fn tool(home: &Home, provider: &str, session: &str, cwd: &Path, subagent: Option
 
 /// The agent's epoch, `null` with no state, and each version of the chain
 /// for `api/` with how the agent stands to it.
-fn holds(home: &Home, provider: &str, session: &str, subagent: Option<&str>) -> Value {
+pub fn holds(home: &Home, provider: &str, session: &str, subagent: Option<&str>) -> Value {
     let target = home.join(&format!("{PROJECT}/api"));
     let mut args = vec!["why", target.to_str().expect("UTF-8"), "--json"];
     args.extend(["--provider", provider, "--session", session]);

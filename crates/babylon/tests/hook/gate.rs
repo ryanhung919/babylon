@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::agent_state::{home, sent, start};
+use super::agent_state::{holds, home, sent, start};
 use super::support::{Home, INSTALL_RECORD, Outcome};
 
 struct Adapter {
@@ -210,6 +210,63 @@ fn a_write_is_refused_with_a_way_forward_while_state_cannot_be_kept() {
     });
 }
 
+/// Siblings whose hooks run at once: one gives the chain, none passes, and
+/// `babylon why` says it is emitted until a later response proves it.
+#[test]
+fn of_parallel_first_writes_one_gives_the_chain_and_none_passes() {
+    each(|home, agent| {
+        let file = format!("{DRAGUNOV}/a.txt");
+        let calls = std::thread::scope(|scope| {
+            let calls: Vec<_> = (0..6).map(|_| scope.spawn(|| agent.write(&file))).collect();
+            calls
+                .into_iter()
+                .map(|call| call.join().expect("a hook"))
+                .collect::<Vec<_>>()
+        });
+        calls.iter().for_each(|out| refused(out, &["did not run"]));
+        let gave = calls.iter().filter(|out| out.stderr.contains("Rules."));
+        assert_eq!(gave.count(), 1);
+        let top = || holds(home, agent.adapter.name, "s", None)[1][0][1].clone();
+        assert_eq!(top(), "emitted");
+        agent.boundary();
+        assert_eq!(top(), "emitted");
+        // The call is the proof, even where that cannot be recorded.
+        let folder = format!("{AGENTS}/sessions/{}/s", agent.adapter.name);
+        home.set_mode(&folder, 0o500);
+        silent(&agent.write(&file));
+        home.set_mode(&folder, 0o700);
+        assert_eq!(top(), "emitted");
+        silent(&agent.write(&file));
+        assert_eq!(top(), "delivered");
+    });
+}
+
+/// Another process has the locks, or the install record names another
+/// release's installation: refused, and the chain comes once that is over.
+#[test]
+fn a_write_is_refused_while_the_state_is_locked_or_no_identity_is_trusted() {
+    each(|home, agent| {
+        let file = format!("{DRAGUNOV}/a.txt");
+        let record = home.read(INSTALL_RECORD);
+        let another = record.replace("0.1.0-", "0.1.1-");
+        assert_ne!(another, record);
+        home.write(INSTALL_RECORD, &another);
+        refused(&agent.write(&file), &["cannot record", "install record"]);
+        home.write(INSTALL_RECORD, &record);
+
+        silent(&agent.event("PreToolUse", json!({"tool_name": "mcp__s__t"})));
+        start(home, agent.adapter.name, "s", "clear");
+        let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
+            .expect("the locks")
+            .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
+            .collect();
+        locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+        refused(&agent.write(&file), &["holds the lock", "Retry it once"]);
+        drop(locks);
+        refused(&agent.write(&file), &CHAIN);
+    });
+}
+
 /// Too long for one message, a chain is never cut, nor counted as given.
 #[test]
 fn a_chain_over_the_limit_is_named_and_never_cut() {
@@ -221,6 +278,12 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
             refused(&out, &["shorten or split", &file]);
             assert!(!out.stderr.contains("xxx"));
             agent.boundary();
+        }
+        if agent.adapter.reads {
+            let out = agent.read("Read", "file_path", &format!("{DRAGUNOV}/a"));
+            assert_eq!(out.code, Some(0));
+            assert!(out.stdout.contains("Read them yourself"), "{}", out.stdout);
+            assert!(!out.stdout.contains("xxx"));
         }
         // A patch that names two projects gets each chain that fits.
         if !agent.adapter.reads {
