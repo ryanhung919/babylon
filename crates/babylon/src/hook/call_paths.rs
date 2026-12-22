@@ -127,18 +127,15 @@ impl Chains<'_> {
         } else {
             there.path
         };
-        let folder = match path.parent() {
-            Some(parent) if !path.is_dir() => parent,
-            _ => &path,
-        };
-        if self.folders.get(folder) == Some(&false) {
-            return;
-        }
         let place = Place {
             worktree: &project.worktree,
             path: &path,
             home: self.home,
         };
+        let folder = place.folder();
+        if self.folders.get(folder) == Some(&false) {
+            return;
+        }
         let found = resolver::find(&self.provider.dialect(self.home, &place), &place);
         self.folders.insert(folder.to_path_buf(), found.by_path);
         let chain: Vec<_> = found

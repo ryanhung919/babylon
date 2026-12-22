@@ -157,13 +157,8 @@ enum Trust {
 /// Intermediate directories are not consulted. A key names its folder
 /// through symlinks too. A later layer's entry wins.
 fn trust(layers: &[Table], place: &Place) -> Option<Trust> {
-    let working = if place.path.is_dir() {
-        place.path.to_path_buf()
-    } else {
-        place.path.parent()?.to_path_buf()
-    };
     let repository = main_checkout_of(place.worktree);
-    [Some(working), repository]
+    [Some(place.folder().to_path_buf()), repository]
         .into_iter()
         .flatten()
         .find_map(|folder| {

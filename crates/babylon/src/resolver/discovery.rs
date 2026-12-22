@@ -41,6 +41,16 @@ pub struct Place<'a> {
     pub home: &'a Path,
 }
 
+impl<'a> Place<'a> {
+    /// The path itself when it is a folder, else the folder it is in.
+    pub fn folder(&self) -> &'a Path {
+        match self.path.parent() {
+            Some(parent) if !self.path.is_dir() => parent,
+            _ => self.path,
+        }
+    }
+}
+
 /// One instruction version of a chain: the repository's identity is the
 /// chain's, so the version names its path and content. A chain lists its
 /// versions in the order the provider reads them, so a later one takes
@@ -250,11 +260,7 @@ fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
 /// to the target's. An adapter reads the provider's configuration layers
 /// that sit in these directories from here, so they follow the walk.
 pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
-    let bottom = if place.path.is_dir() {
-        place.path
-    } else {
-        place.path.parent().unwrap_or(place.path)
-    };
+    let bottom = place.folder();
     let top = top(root, place, bottom);
     let mut walked: Vec<PathBuf> = bottom
         .ancestors()
