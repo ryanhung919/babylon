@@ -3,14 +3,11 @@
 
 use serde_json::{Value, json};
 
-use super::agent_state::{sent, start};
-use super::gate::{Session, UNPROVEN, attached, each, refused, silent};
+use super::agent::*;
 use super::support::{Home, Outcome};
 
 /// The folder outside every project that calls are made from.
 const OUTSIDE: &str = "Elsewhere/unrelated";
-const DRAGUNOV: &str = "Projects/dragunov";
-const NODAL: &str = "SMU/x-men";
 
 /// A call of `tool` with `input` in `cwd`, by the agent `who`: each has
 /// state of its own, so each call is a first one.

@@ -10,69 +10,13 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
-use super::installed;
+use super::agent::*;
+use super::support::Home;
 use super::support::mode::Mode;
-use super::support::{Home, Outcome};
 
-const PROVIDERS: [&str; 2] = ["claude", "codex"];
-const PROJECT: &str = "Projects/dragunov";
 const SESSIONS: &str = ".local/state/babylon/agents/sessions";
-const LOCKS: &str = ".local/state/babylon/agents/locks";
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-
-/// An installed home with both providers, whose project has a chain at its
-/// top and one more version under `api/`.
-pub fn home() -> Home {
-    let (home, _) = installed();
-    home.folder(".codex");
-    for folder in ["", "api/"] {
-        home.write(&format!("{PROJECT}/{folder}AGENTS.md"), "Rules.\n");
-        home.write(&format!("{PROJECT}/{folder}CLAUDE.md"), "Rules.\n");
-    }
-    home
-}
-
-/// Runs the installed hook of `provider` with `event`, from session
-/// `session` in `cwd`, with `more` fields. It must exit 0, and say nothing
-/// but a session start's notice, which this home's settings can earn.
-#[track_caller]
-fn send(home: &Home, provider: &str, event: &str, session: &str, cwd: &Path, more: Value) {
-    let out = sent(home, provider, event, session, cwd, more);
-    assert_eq!(out.code, Some(0), "{event}: {}", out.stderr);
-    if event != "SessionStart" {
-        assert_eq!(out.stdout, "", "{event}");
-    }
-}
-
-pub fn sent(
-    home: &Home,
-    provider: &str,
-    event: &str,
-    session: &str,
-    cwd: &Path,
-    more: Value,
-) -> Outcome {
-    let mut payload = json!({"hook_event_name": event, "session_id": session, "cwd": cwd});
-    for (key, value) in more.as_object().expect("an object") {
-        payload[key] = value.clone();
-    }
-    home.installed_babylon(["hook", provider])
-        .stdin(payload.to_string())
-        .run()
-}
-
-pub fn start(home: &Home, provider: &str, session: &str, source: &str) {
-    let source = json!({"source": source});
-    send(
-        home,
-        provider,
-        "SessionStart",
-        session,
-        &home.join(PROJECT),
-        source,
-    );
-}
 
 /// A tool call no instructions apply to, from `subagent` if any: it writes a
 /// file outside every project, so all it can change is the agent's state.
@@ -89,25 +33,6 @@ fn tool(home: &Home, provider: &str, session: &str, cwd: &Path, subagent: Option
         call["agent_id"] = json!(id);
     }
     send(home, provider, "PreToolUse", session, cwd, call);
-}
-
-/// The agent's epoch, `null` with no state, and each version of the chain
-/// for `api/` with how the agent stands to it.
-pub fn holds(home: &Home, provider: &str, session: &str, subagent: Option<&str>) -> Value {
-    let target = home.join(&format!("{PROJECT}/api"));
-    let mut args = vec!["why", target.to_str().expect("UTF-8"), "--json"];
-    args.extend(["--provider", provider, "--session", session]);
-    args.extend(subagent.iter().flat_map(|id| ["--agent", id]));
-    let out = home.installed_babylon(args).run();
-    assert_eq!(out.code, Some(0), "{}", out.stderr);
-    let agent = &serde_json::from_str::<Value>(&out.stdout).expect("JSON")["agent"];
-    let versions: Vec<Value> = agent["versions"]
-        .as_array()
-        .expect("versions")
-        .iter()
-        .map(|version| json!([version["path"], version["holding"]]))
-        .collect();
-    json!([agent["epoch"], versions])
 }
 
 /// [`holds`] for an agent in `epoch` that stands to the top version as `top`.
@@ -165,7 +90,7 @@ fn a_session_start_credits_the_chain_of_its_working_directory_at_its_content() {
         );
     }
     for name in ["CLAUDE.md", "AGENTS.md"] {
-        home.write(&format!("{PROJECT}/{name}"), "Changed.\n");
+        home.write(&format!("{DRAGUNOV}/{name}"), "Changed.\n");
     }
     for provider in PROVIDERS {
         assert_eq!(
@@ -181,7 +106,7 @@ fn a_session_start_credits_the_chain_of_its_working_directory_at_its_content() {
 fn why_says_in_text_what_an_agent_holds() {
     let home = home();
     start(&home, "claude", "s", "startup");
-    let target = home.join(&format!("{PROJECT}/api"));
+    let target = home.join(&format!("{DRAGUNOV}/api"));
     let target = target.to_str().expect("UTF-8");
     let out = home
         .installed_babylon(["why", target, "--provider", "claude", "--session", "s"])
@@ -234,7 +159,7 @@ fn any_other_start_credits_nothing_and_drops_what_was_held() {
         for broken in [false, true] {
             start(&home, provider, "gone", "startup");
             let cwd = home.join(if broken {
-                PROJECT
+                DRAGUNOV
             } else {
                 "Elsewhere/unrelated"
             });
@@ -283,20 +208,13 @@ fn a_start_that_cannot_take_the_lock_ends_the_epoch_before_it() {
         for source in ["compact", "clear"] {
             start(&home, provider, "s", "startup");
             assert_eq!(holds(&home, provider, "s", None)[1][0][1], "native_held");
-            let locks: Vec<fs::File> = fs::read_dir(home.join(LOCKS))
-                .expect("the locks")
-                .map(|lock| fs::File::open(lock.expect("a lock").path()).expect("open it"))
-                .collect();
-            assert!(!locks.is_empty());
-            for lock in &locks {
-                lock.lock().expect("hold it");
-            }
-            unrecorded_start(&home, provider, source, PROJECT, "holds the lock");
+            let locks = every_lock(&home);
+            unrecorded_start(&home, provider, source, DRAGUNOV, "holds the lock");
             let nothing = standing(provider, Value::Null, "not_held");
             assert_eq!(holds(&home, provider, "s", None), nothing, "{source}");
             drop(locks);
             assert_eq!(holds(&home, provider, "s", None), nothing, "{source}");
-            tool(&home, provider, "s", &home.join(PROJECT), None);
+            tool(&home, provider, "s", &home.join(DRAGUNOV), None);
             assert_eq!(
                 holds(&home, provider, "s", None)[1][0][1],
                 "not_held",
@@ -315,8 +233,8 @@ fn a_start_that_cannot_write_says_so_and_no_credit_is_trusted() {
     let home = home();
     for provider in PROVIDERS {
         for (mark_mode, cwds) in [
-            (0o600, &[PROJECT][..]),
-            (0o400, &[PROJECT, "Elsewhere/unrelated"]),
+            (0o600, &[DRAGUNOV][..]),
+            (0o400, &[DRAGUNOV, "Elsewhere/unrelated"]),
         ] {
             start(&home, provider, "s", "startup");
             assert_eq!(holds(&home, provider, "s", None)[1][0][1], "native_held");
@@ -347,14 +265,14 @@ fn a_subagent_has_state_of_its_own_that_inherits_nothing() {
     let home = home();
     for provider in PROVIDERS {
         start(&home, provider, "s", "startup");
-        tool(&home, provider, "s", &home.join(PROJECT), Some("main"));
+        tool(&home, provider, "s", &home.join(DRAGUNOV), Some("main"));
         let started = json!({"agent_id": "b", "agent_type": "default"});
         send(
             &home,
             provider,
             "SubagentStart",
             "s",
-            &home.join(PROJECT),
+            &home.join(DRAGUNOV),
             started,
         );
         for id in ["main", "b"] {
@@ -369,7 +287,7 @@ fn a_subagent_has_state_of_its_own_that_inherits_nothing() {
             provider,
             "SubagentStart",
             "s",
-            &home.join(PROJECT),
+            &home.join(DRAGUNOV),
             json!({}),
         );
         assert_eq!(
@@ -385,17 +303,17 @@ fn a_subagent_has_state_of_its_own_that_inherits_nothing() {
 #[test]
 fn a_version_not_held_whole_at_the_start_is_not_credited() {
     let home = home();
-    home.write(&format!("{PROJECT}/AGENTS.md"), &"x".repeat(33 * 1024));
+    home.write(&format!("{DRAGUNOV}/AGENTS.md"), &"x".repeat(33 * 1024));
     start(&home, "codex", "s", "startup");
     assert_eq!(
         holds(&home, "codex", "s", None),
         standing("codex", json!(1), "not_held")
     );
 
-    home.write(&format!("{PROJECT}/.claude/rules/all.md"), "Unscoped.\n");
+    home.write(&format!("{DRAGUNOV}/.claude/rules/all.md"), "Unscoped.\n");
     let scoped = "---\npaths:\n  - \"**\"\n---\nScoped.\n";
-    home.write(&format!("{PROJECT}/.claude/rules/scoped.md"), scoped);
-    let api = home.join(&format!("{PROJECT}/api"));
+    home.write(&format!("{DRAGUNOV}/.claude/rules/scoped.md"), scoped);
+    let api = home.join(&format!("{DRAGUNOV}/api"));
     send(
         &home,
         "claude",
@@ -424,7 +342,7 @@ fn a_session_end_removes_its_state_and_no_other() {
     for provider in PROVIDERS {
         for session in ["s", "t"] {
             start(&home, provider, session, "startup");
-            tool(&home, provider, session, &home.join(PROJECT), Some("a"));
+            tool(&home, provider, session, &home.join(DRAGUNOV), Some("a"));
         }
         // Wherever it ends, and a second time.
         for _ in 0..2 {
@@ -482,7 +400,7 @@ fn state_that_cannot_be_trusted_is_discarded_and_replaced() {
                 standing(provider, Value::Null, "not_held"),
                 "{case}"
             );
-            tool(&home, provider, "s", &home.join(PROJECT), None);
+            tool(&home, provider, "s", &home.join(DRAGUNOV), None);
             assert_eq!(
                 holds(&home, provider, "s", None),
                 standing(provider, json!(1), "not_held"),
@@ -494,7 +412,7 @@ fn state_that_cannot_be_trusted_is_discarded_and_replaced() {
             fs::remove_file(&file).expect("remove it");
             let made = Command::new(make).arg(&file).status().expect("run it");
             assert!(made.success());
-            tool(&home, provider, "s", &home.join(PROJECT), None);
+            tool(&home, provider, "s", &home.join(DRAGUNOV), None);
             assert_eq!(
                 holds(&home, provider, "s", None),
                 standing(provider, json!(1), "not_held"),
@@ -512,13 +430,13 @@ fn a_state_folder_that_cannot_be_used_stops_no_hook() {
     home.write(".local/state/babylon/agents", "");
     for provider in PROVIDERS {
         start(&home, provider, "s", "startup");
-        tool(&home, provider, "s", &home.join(PROJECT), None);
+        tool(&home, provider, "s", &home.join(DRAGUNOV), None);
         send(
             &home,
             provider,
             "SessionEnd",
             "s",
-            &home.join(PROJECT),
+            &home.join(DRAGUNOV),
             json!({}),
         );
     }
@@ -544,7 +462,7 @@ fn a_tool_call_that_changes_nothing_writes_nothing() {
         };
         make_old(&home, provider, "s", Duration::from_secs(3600));
         let (files, time) = (home.files(), modified());
-        tool(&home, provider, "s", &home.join(PROJECT), None);
+        tool(&home, provider, "s", &home.join(DRAGUNOV), None);
         tool(
             &home,
             provider,
@@ -574,15 +492,15 @@ fn a_session_start_prunes_stale_sessions_and_never_an_active_one() {
         for session in ["stale", "quiet"].iter().chain(&used) {
             start(&home, provider, session, "startup");
         }
-        tool(&home, provider, "parent", &home.join(PROJECT), Some("a"));
+        tool(&home, provider, "parent", &home.join(DRAGUNOV), Some("a"));
         for session in ["stale"].iter().chain(&used) {
             make_old(&home, provider, session, 31 * DAY);
         }
         make_old(&home, provider, "quiet", 29 * DAY);
         let unrelated = home.join("Elsewhere/unrelated");
-        tool(&home, provider, "active", &home.join(PROJECT), None);
+        tool(&home, provider, "active", &home.join(DRAGUNOV), None);
         tool(&home, provider, "outside", &unrelated, None);
-        tool(&home, provider, "parent", &home.join(PROJECT), Some("a"));
+        tool(&home, provider, "parent", &home.join(DRAGUNOV), Some("a"));
         // A subagent that has no state and gets none.
         tool(&home, provider, "stateless", &unrelated, Some("a"));
         // A subagent's start that does not say which.
@@ -650,7 +568,7 @@ fn agents_of_one_session_racing_each_keep_their_own_state() {
                 let home = &home;
                 for _ in 0..2 {
                     scope.spawn(move || {
-                        tool(home, provider, "s", &home.join(PROJECT), Some(id));
+                        tool(home, provider, "s", &home.join(DRAGUNOV), Some(id));
                     });
                 }
             }

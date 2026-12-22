@@ -7,10 +7,9 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::DEADLINE;
+use super::agent::PROVIDERS;
 use super::support::mode::Mode;
 use super::support::{Home, Outcome};
-
-const PROVIDERS: [&str; 2] = ["claude", "codex"];
 
 const HEADER: &str = "Babylon's project index: the projects on this machine, one per line, as ID, \
                       path and description.\n";
