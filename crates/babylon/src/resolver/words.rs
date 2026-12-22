@@ -1,29 +1,39 @@
-//! A command line split into words, as a shell splits it: at blanks and
-//! operators, but not inside quotes. It knows nothing of what the words are
-//! for, and nothing is expanded: a variable or a substitution stays as it
-//! is written.
+//! The words of a command line for target resolution, which is generous
+//! (ADR 0010): a word counts wherever the scan of the line finds it, in a
+//! comment, a here-document, a substitution or behind a quote that is never
+//! closed too. They are bare: nothing says what a word is for.
 //!
-//! It is total: every input has an answer, a command that is no valid shell
-//! too, because a crash in an enforcement hook blocks the agent (ADR 0005).
-//! It reads a line once, so its time grows with the line's length and no
-//! faster.
+//! It is total, because a crash in an enforcement hook blocks the agent
+//! (ADR 0005), and takes time in proportion to the line's length.
 
 use std::borrow::Cow;
 
-/// What ends a word outside quotes: a blank, or a character of an operator
-/// (`;`, `&&`, `||`, `|`, `>`, `<`), of a subshell or of a substitution.
-const SEPARATORS: [char; 12] = [
-    ' ', '\t', '\n', '\r', ';', '&', '|', '<', '>', '(', ')', '`',
-];
+use super::command_scan::{Token, scan};
+use super::quoting::{SEPARATORS, next_word};
 
 /// The words of `line`, in order, each without its quotes and with its
 /// escaped characters as themselves. Where a word ends at an operator the
-/// operator is dropped.
+/// operator is dropped, and a substitution is split into its own words.
 ///
 /// A quote that is never closed is left out, and what follows it is read as
-/// if it were not there: an apostrophe in a comment hides no word after it.
-pub fn words(line: &str) -> Words<'_> {
-    Words { rest: line }
+/// if it were not there.
+pub fn words(line: &str) -> impl Iterator<Item = Cow<'_, str>> {
+    let mut tokens = scan(line);
+    // What is left of a token that is more than one plain word.
+    let mut rest = "";
+    std::iter::from_fn(move || {
+        loop {
+            if let Some(word) = next_word(&mut rest) {
+                return Some(word);
+            }
+            match tokens.next()? {
+                Token::Word(word) if !word.quoted && !word.expands => {
+                    return Some(Cow::Borrowed(word.raw));
+                }
+                token => rest = token.text(),
+            }
+        }
+    })
 }
 
 /// The parts of `text` between separators and quotes, which may hold a
@@ -33,105 +43,10 @@ pub fn parts(text: &str) -> impl Iterator<Item = &str> {
         .filter(|part| !part.is_empty())
 }
 
-pub struct Words<'a> {
-    rest: &'a str,
-}
-
-impl<'a> Iterator for Words<'a> {
-    type Item = Cow<'a, str>;
-
-    fn next(&mut self) -> Option<Cow<'a, str>> {
-        self.rest = self.rest.trim_start_matches(SEPARATORS);
-        if self.rest.is_empty() {
-            return None;
-        }
-        let mut word = Cow::Borrowed("");
-        loop {
-            let special = |c| SEPARATORS.contains(&c) || matches!(c, '\'' | '"' | '\\');
-            let plain = self.rest.find(special).unwrap_or(self.rest.len());
-            let (text, rest) = self.rest.split_at(plain);
-            add(&mut word, text);
-            // The character is one byte long, whichever it is.
-            let (mark, after) = match rest.chars().next() {
-                Some(mark @ ('\'' | '"' | '\\')) => (mark, &rest[1..]),
-                _ => {
-                    self.rest = rest;
-                    return Some(word);
-                }
-            };
-            self.rest = match mark {
-                '\\' => escaped(&mut word, after),
-                // The search for a closing quote goes to the end of the line
-                // in vain at most once for each kind: a later quote, met as
-                // one that opens, would have closed the earlier.
-                '\'' => match after.split_once('\'') {
-                    Some((quoted, after)) => {
-                        add(&mut word, quoted);
-                        after
-                    }
-                    None => after,
-                },
-                _ => match closing(after) {
-                    Some(end) => {
-                        unescape(&mut word, &after[..end]);
-                        &after[end + 1..]
-                    }
-                    None => after,
-                },
-            };
-        }
-    }
-}
-
-/// Adds `text` to `word`, which stays a slice of the line while it is one.
-fn add<'a>(word: &mut Cow<'a, str>, text: &'a str) {
-    if word.is_empty() {
-        *word = Cow::Borrowed(text);
-    } else if !text.is_empty() {
-        word.to_mut().push_str(text);
-    }
-}
-
-/// Adds the character `after` a backslash starts with, and gives what
-/// follows it. A line break there joins two lines and is no character.
-fn escaped<'a>(word: &mut Cow<'a, str>, after: &'a str) -> &'a str {
-    let length = after.chars().next().map_or(0, char::len_utf8);
-    let (character, rest) = after.split_at(length);
-    if character != "\n" {
-        add(word, character);
-    }
-    rest
-}
-
-/// Where the double quote that closes `text` is.
-fn closing(text: &str) -> Option<usize> {
-    let mut escaped = false;
-    text.bytes().position(|byte| {
-        let closes = byte == b'"' && !escaped;
-        escaped = byte == b'\\' && !escaped;
-        closes
-    })
-}
-
-/// Adds `quoted`, the text between two double quotes, to `word`. A
-/// backslash there escapes only `$`, a backtick, `"`, `\` and a line break.
-fn unescape<'a>(word: &mut Cow<'a, str>, mut quoted: &'a str) {
-    while let Some(at) = quoted.find('\\') {
-        let (text, after) = (&quoted[..at], &quoted[at + 1..]);
-        add(word, text);
-        quoted = if after.starts_with(['$', '`', '"', '\\', '\n']) {
-            escaped(word, after)
-        } else {
-            add(word, "\\");
-            after
-        };
-    }
-    add(word, quoted);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Numbers;
 
     fn split(line: &str) -> Vec<String> {
         words(line).map(Cow::into_owned).collect()
@@ -173,6 +88,28 @@ mod tests {
         }
     }
 
+    /// What a quote in a comment or a here-document hides ends with it.
+    #[test]
+    fn a_quote_in_prose_hides_no_word_after_the_prose() {
+        let cases: [(&str, &[&str]); 5] = [
+            ("# don't\ncat 'a b'", &["#", "dont", "cat", "a b"]),
+            (
+                "cat <<X\nit's ../a\nX\ncat 'b c'",
+                &["cat", "X", "its", "../a", "cat", "b c"],
+            ),
+            (
+                "say \"$(cat <<'X'\nit's\nX\n)\" 'b c'",
+                &["say", "$(cat <<'X'\nit's\nX\n)", "b c"],
+            ),
+            // Behind what the scan does not read too.
+            ("f() { cat ../a; }", &["f", "{", "cat", "../a", "}"]),
+            ("cat \"$(ls ../a", &["cat", "$", "ls", "../a"]),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(split(line), expected, "{line:?}");
+        }
+    }
+
     #[test]
     fn the_parts_of_a_quoted_command_or_of_prose_are_found() {
         let found = |text| parts(text).collect::<Vec<_>>();
@@ -182,25 +119,6 @@ mod tests {
             ["I", "don", "t", "use", "x", "it", "s"]
         );
         assert_eq!(found(" \n'\""), [] as [&str; 0]);
-    }
-
-    /// Numbers that look random and are the same on every run
-    /// (xorshift64).
-    struct Numbers(u64);
-
-    impl Numbers {
-        fn below(&mut self, end: usize) -> usize {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            usize::try_from(self.0 % end as u64).expect("below end")
-        }
-
-        fn text(&mut self, alphabet: &[char], longest: usize) -> String {
-            (0..self.below(longest + 1))
-                .map(|_| alphabet[self.below(alphabet.len())])
-                .collect()
-        }
     }
 
     const ALPHABET: [char; 20] = [

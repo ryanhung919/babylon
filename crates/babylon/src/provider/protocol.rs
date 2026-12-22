@@ -27,7 +27,7 @@ use serde_json::value::RawValue;
 
 use crate::hook::HookKind;
 use crate::resolver::{
-    Agent, Capabilities, Decision, Event, EventClass, EventKind, StartSource, Tool,
+    Agent, Capabilities, Decision, Event, EventClass, EventKind, StartSource, Tool, closing,
 };
 
 /// One hook registration, a row of a provider's hook table: what install
@@ -645,13 +645,9 @@ fn strings(json: &str) -> Vec<String> {
     let mut rest = json;
     while let Some(start) = rest.find('"') {
         rest = &rest[start..];
-        let mut escaped = false;
-        let end = rest.bytes().skip(1).position(|byte| {
-            let closes = byte == b'"' && !escaped;
-            escaped = byte == b'\\' && !escaped;
-            closes
-        });
-        let Some(end) = end else { break };
+        let Some(end) = closing(&rest[1..], b'"') else {
+            break;
+        };
         let (string, after) = rest.split_at(end + 2);
         rest = after;
         if !after.trim_start().starts_with(':') {

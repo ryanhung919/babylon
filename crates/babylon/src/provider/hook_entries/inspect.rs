@@ -10,13 +10,11 @@ use super::text::{as_value, wanted_group};
 use super::{Entries, Owned, handlers};
 use crate::files;
 use crate::provider::registration::OtherForm;
+use crate::resolver::{Step, steps, words};
 
 /// The names of the programs that run `babylon hook`: the stable symlink
 /// and the previous release's, and a release's own binary.
 const HOOK_PROGRAMS: [&str; 2] = ["babylon", "babylon-previous"];
-
-/// The shells whose `-c` argument is itself a command to look into.
-const SHELLS: [&str; 4] = ["sh", "bash", "zsh", "dash"];
 
 /// How many `<shell> -c` wrappers deep a command is looked into.
 const SHELL_DEPTH: usize = 3;
@@ -73,29 +71,40 @@ pub fn is_other_form(command: &str, home: &Path, owned: &Owned) -> bool {
 }
 
 /// Whether one of the simple commands in `command` has a program word that
-/// is Babylon's and `hook` as its next word. Words are split as a shell
-/// splits them, quotes removed, and a leading `~` or `$HOME` is expanded.
+/// is Babylon's and `hook` as its next word. Where the line cannot be read
+/// as commands, any two such words next to each other count: a finding too
+/// many is only read, and one too few leaves a second hook unnoticed.
 fn runs_hook(command: &str, home: &Path, depth: usize) -> bool {
-    let releases = home.join(".local/share/babylon/releases");
-    shell_commands(command).iter().any(|words| {
-        let Some(program) = words.first() else {
-            return false;
-        };
-        let program = expand_home(program, home);
-        let name = program.rsplit('/').next().unwrap_or_default();
-        if SHELLS.contains(&name) {
-            // `-c`, or options that include it such as `-lc`.
-            let script = words.iter().position(|word| {
-                word.starts_with('-') && !word.starts_with("--") && word.contains('c')
-            });
-            return depth < SHELL_DEPTH
-                && script
-                    .and_then(|at| words.get(at + 1))
-                    .is_some_and(|script| runs_hook(script, home, depth + 1));
+    steps(command).any(|step| match step {
+        Step::Command(command) => match command.script() {
+            Some(script) => depth < SHELL_DEPTH && runs_hook(&script.text(), home, depth + 1),
+            None => {
+                let mut words = command.words.iter().map(|word| word.text());
+                words
+                    .next()
+                    .is_some_and(|program| is_babylon(&program, home))
+                    && words.next().is_some_and(|word| word == "hook")
+            }
+        },
+        Step::Unknown(rest) => {
+            let mut after_babylon = false;
+            words(rest).any(|word| {
+                let found = after_babylon && word == "hook";
+                after_babylon = is_babylon(&word, home);
+                found
+            })
         }
-        let babylon = HOOK_PROGRAMS.contains(&name) || Path::new(&program).starts_with(&releases);
-        babylon && words.get(1).is_some_and(|word| word == "hook")
+        Step::Operator(_) | Step::Reserved(_) => false,
     })
+}
+
+/// Whether the program word `program` is Babylon's, by its name or by the
+/// release folder it is in. A leading `~` or `$HOME` is expanded.
+fn is_babylon(program: &str, home: &Path) -> bool {
+    let program = expand_home(program, home);
+    let name = program.rsplit('/').next().unwrap_or_default();
+    HOOK_PROGRAMS.contains(&name)
+        || Path::new(&program).starts_with(home.join(".local/share/babylon/releases"))
 }
 
 /// `word` with a leading `~/`, `$HOME` or `${HOME}` replaced by the home
@@ -110,60 +119,6 @@ fn expand_home(word: &str, home: &Path) -> String {
         }
     }
     word.to_string()
-}
-
-/// The simple commands in a shell command line, each as its words: quotes
-/// removed, and split at an unquoted `;`, `&` or `|`. A redirection such as
-/// `2>/dev/null` is a word of its own. Enough of the shell's rules to find
-/// the program and its first argument, not to run anything.
-fn shell_commands(line: &str) -> Vec<Vec<String>> {
-    let mut commands = vec![Vec::new()];
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut chars = line.chars();
-    let end_word = |commands: &mut Vec<Vec<String>>, word: &mut String, in_word: &mut bool| {
-        if *in_word {
-            if let Some(words) = commands.last_mut() {
-                words.push(std::mem::take(word));
-            }
-            *in_word = false;
-        }
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '\'' => {
-                in_word = true;
-                word.extend(chars.by_ref().take_while(|&c| c != '\''));
-            }
-            '"' => {
-                in_word = true;
-                while let Some(c) = chars.next() {
-                    match c {
-                        '"' => break,
-                        '\\' => word.extend(chars.next()),
-                        c => word.push(c),
-                    }
-                }
-            }
-            '\\' => {
-                in_word = true;
-                word.extend(chars.next());
-            }
-            ';' | '&' | '|' | '\n' => {
-                end_word(&mut commands, &mut word, &mut in_word);
-                if commands.last().is_some_and(|words| !words.is_empty()) {
-                    commands.push(Vec::new());
-                }
-            }
-            c if c.is_whitespace() => end_word(&mut commands, &mut word, &mut in_word),
-            c => {
-                in_word = true;
-                word.push(c);
-            }
-        }
-    }
-    end_word(&mut commands, &mut word, &mut in_word);
-    commands
 }
 
 /// Reads a file as JSON: `None` when it does not exist.
