@@ -142,8 +142,21 @@ pub enum Script {
     Next,
     /// It is the subcommand: `npm test`.
     Itself,
+    /// Where a subcommand would be, and is none: `yarn build`.
+    Named,
     /// In the equivalent already.
     Fixed,
+}
+
+/// Which tools an equivalent finds under the name the rival has for them.
+#[derive(Clone, Copy, PartialEq)]
+enum Finds {
+    Any,
+    /// Those the project has installed, by the name of the program: no
+    /// version, scope or address, and no package named beside it.
+    Installed,
+    /// Those of the registry, and no repository.
+    Published,
 }
 
 pub struct Equivalent {
@@ -161,6 +174,7 @@ pub struct Equivalent {
     pub dashes: bool,
     /// Whether it takes one name only.
     pub takes_one: bool,
+    finds: Finds,
 }
 
 /// Stands in [`Equivalent::flags`] for the extras of the project's own
@@ -178,6 +192,16 @@ impl Equivalent {
         let known = self.flags.iter().find(|(name, _)| *name == flag);
         known.map(|(_, own)| *own)
     }
+
+    /// Whether it runs `tool` as the rival does, which was given a package to
+    /// find it in if `has_package`.
+    pub fn runs(&self, tool: &str, has_package: bool) -> bool {
+        match self.finds {
+            Finds::Any => true,
+            Finds::Installed => !has_package && !tool.contains(['@', '/', ':']),
+            Finds::Published => tool.starts_with('@') || !tool.contains(['/', ':']),
+        }
+    }
 }
 
 const fn to(command: &'static str, flags: Flags) -> Equivalent {
@@ -188,6 +212,7 @@ const fn to(command: &'static str, flags: Flags) -> Equivalent {
         reads_requirements: false,
         dashes: false,
         takes_one: false,
+        finds: Finds::Any,
     }
 }
 
@@ -232,6 +257,8 @@ const fn runs(
 /// What a word that starts with `-` says to a rival's command.
 #[derive(Clone, Copy)]
 pub struct Flag<'a> {
+    /// Whether the table knows it, or each of several in one word.
+    pub is_known: bool,
     /// Its name, where it is known to take a value.
     pub name: Option<&'static str>,
     /// Whether its value is something to install.
@@ -253,6 +280,24 @@ pub enum Value<'a> {
     None,
     /// The table does not know the flag, so perhaps in the next word.
     Unsure,
+}
+
+impl Flag<'_> {
+    /// Whether `next`, the word after the flag, is its value.
+    pub fn takes(&self, next: &Word) -> bool {
+        matches!(self.value, Value::Next) && !next.text().starts_with('-')
+    }
+}
+
+/// What the arguments of a program ask for.
+pub struct Asked<'w, 'a> {
+    pub action: &'static Action,
+    /// The subcommand, or the script that stands in its place.
+    pub name: Cow<'a, str>,
+    /// The flags before it, with their values.
+    pub before: &'w [Word<'a>],
+    /// The words after it.
+    pub rest: &'w [Word<'a>],
 }
 
 impl Program {
@@ -284,38 +329,66 @@ impl Program {
 }
 
 impl Rival {
-    /// What the program does with `arguments`: the action, the name of the
-    /// subcommand and the words after it.
-    pub fn action<'w, 'a>(
-        &'static self,
-        arguments: &'w [Word<'a>],
-    ) -> Option<(&'static Action, Cow<'a, str>, &'w [Word<'a>])> {
-        let is_flag = |word: &Word| word.text().starts_with('-');
-        let (name, rest) = match arguments.split_first() {
-            Some((first, rest)) if !is_flag(first) => (first.text(), rest),
-            // A word after a flag could be its value or the subcommand.
-            _ if arguments.iter().all(is_flag) => (Cow::Borrowed(""), arguments),
-            _ => (Cow::Borrowed("-"), arguments),
+    /// What the program does with `arguments`. `None` when the table has no
+    /// entry for it.
+    pub fn asked<'w, 'a>(&'static self, arguments: &'w [Word<'a>]) -> Option<Asked<'w, 'a>> {
+        let mut commands = self.commands.iter();
+        if let Some(Command { action, .. }) = commands.find(|command| command.names.is_empty()) {
+            return Some(Asked {
+                action,
+                name: Cow::Borrowed(""),
+                before: &[],
+                rest: arguments,
+            });
+        }
+        let (before, rest) = arguments.split_at(self.subcommand(arguments)?);
+        let (name, rest) = match rest.split_first() {
+            Some((name, rest)) => (name.text(), rest),
+            None => (Cow::Borrowed(""), rest),
         };
         let has = |with: &[&str]| {
-            with.is_empty() || rest.iter().any(|word| with.contains(&&*word.text()))
+            let mut words = arguments.iter();
+            with.is_empty() || words.any(|word| with.contains(&&*word.text()))
         };
-        for command in self.commands {
-            if command.names.is_empty() {
-                return Some((&command.action, Cow::Borrowed(""), arguments));
-            }
-            if command.names.contains(&&*name) && has(command.with) {
-                return Some((&command.action, name, rest));
-            }
-        }
         let is_plain =
             |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.' | '/' | '@');
-        let is_script = name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && name.len() <= 100
-            && name.chars().all(is_plain)
-            && !self.program.own.contains(&&*name);
-        let script = self.script.as_ref().filter(|_| is_script)?;
-        Some((script, name, rest))
+        let is_script = || {
+            name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && name.len() <= 100
+                && name.chars().all(is_plain)
+                && !self.program.own.contains(&&*name)
+        };
+        let mut commands = self.commands.iter();
+        let command = commands.find(|one| one.names.contains(&&*name) && has(one.with));
+        let action = match command {
+            Some(command) => &command.action,
+            None => self.script.as_ref().filter(|_| is_script())?,
+        };
+        Some(Asked {
+            action,
+            name,
+            before,
+            rest,
+        })
+    }
+
+    /// Where the subcommand is in `arguments`: at their end when they are all
+    /// flags and values. `None` when a flag before it makes the command one
+    /// that passes, or is not known: the word after it could be its value.
+    fn subcommand(&self, arguments: &[Word]) -> Option<usize> {
+        let is_flag = |word: &&Word| word.text().starts_with('-');
+        if arguments.iter().all(|word| is_flag(&word)) {
+            return Some(arguments.len());
+        }
+        let mut at = 0;
+        while let Some(word) = arguments.get(at).filter(is_flag) {
+            let text = word.text();
+            let flag = self.flag(&text).filter(|flag| flag.is_known)?;
+            let is_value =
+                |next: &&Word| flag.takes(next) || (self.program.optional)(&text, &next.text());
+            at += 1 + usize::from(arguments.get(at + 1).is_some_and(|next| is_value(&next)));
+        }
+        Some(at)
     }
 
     /// Reads `word`, a flag as the command gets it. `None` when it exempts
@@ -331,6 +404,7 @@ impl Rival {
         // Several short flags can stand in one word (`-Dg`). The first that
         // takes a value ends them: what follows in the word is the value.
         let mut last = Flag {
+            is_known: word.len() > 1,
             name: None,
             adds: false,
             group: None,
@@ -342,7 +416,9 @@ impl Rival {
             }
             let end = at + letter.len_utf8();
             let joined = Some(&word[end..]).filter(|rest| !rest.is_empty());
+            let is_known = last.is_known;
             last = self.named(&word[at..end], None)?;
+            last.is_known &= is_known;
             if let Some(joined) = joined {
                 let is_optional = || (self.program.optional)(&format!("-{letter}"), joined);
                 if matches!(last.value, Value::Next) || is_optional() {
@@ -374,13 +450,12 @@ impl Rival {
             .flat_map(|instead| instead.flags);
         let adds = is_in(program.adding);
         let takes_value = find(program.adding).or_else(|| find(program.with_value));
+        let is_known = takes_value.is_some()
+            || is_in(program.switches)
+            || equivalents.any(|(flag, _)| flag[1..] == *name);
         let value = if takes_value.is_some() {
             joined.map_or(Value::Next, Value::Joined)
-        } else if joined.is_some()
-            || name == "-"
-            || is_in(program.switches)
-            || equivalents.any(|(flag, _)| flag[1..] == *name)
-        {
+        } else if joined.is_some() || name == "-" || is_known {
             // A value that a switch is given is none to carry over, and `--`
             // alone ends the flags.
             Value::None
@@ -389,6 +464,7 @@ impl Rival {
         };
         let group = find(program.groups).copied();
         Some(Flag {
+            is_known,
             name: takes_value.copied(),
             adds,
             group,

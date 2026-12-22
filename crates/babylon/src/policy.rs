@@ -19,7 +19,8 @@ mod rules;
 
 use commands::calls;
 use rules::{
-    Action, After, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script, Value, rivals,
+    Action, After, Asked, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script, Value,
+    rivals,
 };
 
 /// The most commands one refusal names. A line that holds more is refused
@@ -52,7 +53,7 @@ pub fn refusal(
             };
             let version = rival.program.version(call.program);
             let equivalent = |file: &str| equivalent(rival, arguments, Given { version, file });
-            let Some((name, rest, mut instead)) = equivalent(REQUIREMENTS) else {
+            let Some((name, mut instead)) = equivalent(REQUIREMENTS) else {
                 continue;
             };
             let ecosystem = rival.declared.ecosystem();
@@ -68,7 +69,7 @@ pub fn refusal(
                 continue;
             }
             if let Some(file) = elsewhere(&there.evidence, folder)
-                && let Some((_, _, there)) = equivalent(&file)
+                && let Some((_, there)) = equivalent(&file)
             {
                 instead = there;
             }
@@ -80,7 +81,8 @@ pub fn refusal(
                 command.push(' ');
                 command.push_str(word);
             }
-            let written = written(&command, rest.iter().map(|word| word.raw));
+            let all = line_of(call.program, call.arguments().iter().map(|word| word.raw));
+            let written = if fits(&all) { all } else { command };
             let clause = format!(
                 "run {instead}, not `{written}` ({} is declared here by {})",
                 there.manager.name(),
@@ -135,23 +137,22 @@ struct Given<'a> {
     file: &'a str,
 }
 
-/// Reads what `rival` does with `arguments`: the name of the subcommand, the
-/// words after it, and what to run instead, each command in backticks.
-/// `None` when it is no command the table has an equivalent for, or not one
-/// to refuse.
-fn equivalent<'w, 'a>(
+/// Reads what `rival` does with `arguments`: the name of the subcommand, and
+/// what to run instead, each command in backticks. `None` when it is no
+/// command the table has an equivalent for, or not one to refuse.
+fn equivalent<'a>(
     rival: &'static Rival,
-    arguments: &'w [Word<'a>],
+    arguments: &[Word<'a>],
     given: Given,
-) -> Option<(Cow<'a, str>, &'w [Word<'a>], String)> {
-    let (action, name, rest) = rival.action(arguments)?;
-    let instead = match action {
+) -> Option<(Cow<'a, str>, String)> {
+    let asked = rival.asked(arguments)?;
+    let instead = match asked.action {
         Action::Packages { bare, named } => {
-            packages(rival, bare.as_ref(), named.as_ref(), rest, given)?
+            packages(rival, bare.as_ref(), named.as_ref(), &asked, given)?
         }
-        Action::Runs { script, instead } => run(rival, *script, instead, &name, rest)?,
+        Action::Runs { script, instead } => run(rival, *script, instead, &asked)?,
     };
-    Some((name, rest, instead))
+    Some((asked.name, instead))
 }
 
 /// What to run instead of a command that works on packages: `bare` with
@@ -161,10 +162,10 @@ fn packages(
     rival: &Rival,
     bare: Option<&Equivalent>,
     named: Option<&Equivalent>,
-    arguments: &[Word],
+    asked: &Asked,
     given: Given,
 ) -> Option<String> {
-    let request = read(rival, arguments, given)?;
+    let request = read(rival, asked, given)?;
     let Some(named) = named.filter(|_| request.adds || request.may_add) else {
         return Some(format!("`{}`", said(bare?, &request, false)));
     };
@@ -192,24 +193,23 @@ fn packages(
 }
 
 /// What to run instead of a command that runs a script or a tool: any of
-/// `instead`. `name` is the subcommand and `words` what follows it. `None`
-/// when nothing certain is run, or the declared manager is.
-fn run(
-    rival: &Rival,
-    script: Script,
-    instead: &[Equivalent],
-    name: &str,
-    words: &[Word],
-) -> Option<String> {
-    let mut words = words.iter().peekable();
+/// `instead` that finds it. `None` when none does, nothing certain is run, or
+/// the declared manager is.
+fn run(rival: &Rival, script: Script, instead: &[Equivalent], asked: &Asked) -> Option<String> {
+    let mut before = asked.before.iter().peekable();
+    let mut words = asked.rest.iter().peekable();
+    let mut has_package = false;
     let mut flags: Vec<Written> = Vec::new();
     let mut tool: Option<&Word> = None;
     let mut arguments: Vec<&str> = Vec::new();
     let mut is_known = true;
     let mut is_unsure = false;
     loop {
+        // Only flags stand before the subcommand, and none is the script's.
+        let is_before = before.peek().is_some();
+        let words = if is_before { &mut before } else { &mut words };
         let has_tool = tool.is_some() || script != Script::Next;
-        if has_tool && rival.program.after != After::Flags {
+        if !is_before && has_tool && rival.program.after != After::Flags {
             let drops_dashes = rival.program.after == After::Dashes;
             words.next_if(|word| drops_dashes && word.raw == "--");
             arguments.extend(words.map(|word| word.raw));
@@ -230,10 +230,11 @@ fn run(
             let flag = rival.flag(&text)?;
             let value = flag.value;
             is_unsure = matches!(value, Value::Unsure);
+            has_package |= flag.adds;
             let is_next = matches!(value, Value::Next);
             let is_optional = |next: &&Word| (rival.program.optional)(&text, &next.text());
             is_known &= is_next || words.next_if(is_optional).is_none();
-            let next = words.next_if(|next| is_next && !next.text().starts_with('-'));
+            let next = words.next_if(|next| flag.takes(next));
             flags.push(Written::new(word, &flag, next));
         } else if mem::take(&mut is_unsure) {
             // Perhaps the value of the flag before it.
@@ -257,11 +258,16 @@ fn run(
             Name::Foreign | Name::Elsewhere => is_known = false,
         }
     }
-    let either = instead.iter().map(|one| {
+    let found = instead.iter().filter(|one| {
+        let mut tools = tool.iter();
+        tools.all(|tool| one.runs(&tool.text(), has_package))
+    });
+    let either = found.map(|one| {
         let command = match script {
-            Script::Itself => format!("{} {name}", one.command),
-            Script::Next | Script::Fixed => one.command.to_string(),
+            Script::Itself => format!("{} {}", one.command, asked.name),
+            Script::Next | Script::Named | Script::Fixed => one.command.to_string(),
         };
+        let named = (script == Script::Named).then_some(&*asked.name);
         let own: Option<Vec<_>> = flags.iter().map(|flag| flag.said_by(one)).collect();
         let Some(own) = own.filter(|_| is_known) else {
             return format!("`{command}`");
@@ -269,7 +275,8 @@ fn run(
         let own = own.into_iter().filter(|(flag, _)| !flag.is_empty());
         let mut words: Vec<_> = own.flat_map(|(flag, value)| [Some(flag), value]).collect();
         let dashes = one.dashes && !arguments.is_empty();
-        words.extend([prefix, tool.map(|tool| tool.raw), dashes.then_some("--")]);
+        let tool = tool.map(|tool| tool.raw).or(named);
+        words.extend([prefix, tool, dashes.then_some("--")]);
         let words = words.into_iter().flatten();
         format!(
             "`{}`",
@@ -355,17 +362,24 @@ impl<'a> Written<'a> {
     }
 }
 
-/// Reads `arguments`. `None` when one says that the command does not change
-/// the project.
-fn read<'a>(rival: &Rival, arguments: &[Word<'a>], given: Given<'a>) -> Option<Request<'a>> {
+/// Reads the arguments that are `asked`. `None` when one says that the command
+/// does not change the project.
+fn read<'a>(rival: &Rival, asked: &Asked<'_, 'a>, given: Given<'a>) -> Option<Request<'a>> {
     let program = rival.program;
     let mut request = Request {
         given,
         ..Request::default()
     };
     let mut is_unsure = false;
-    let mut words = arguments.iter().peekable();
-    while let Some(word) = words.next() {
+    let mut before = asked.before.iter().peekable();
+    let mut after = asked.rest.iter().peekable();
+    loop {
+        // A flag before the subcommand has no value after it.
+        let is_before = before.peek().is_some();
+        let words = if is_before { &mut before } else { &mut after };
+        let Some(word) = words.next() else {
+            break;
+        };
         let text = word.text();
         let may_be_value = mem::take(&mut is_unsure);
         if !text.starts_with('-') {
@@ -403,7 +417,7 @@ fn read<'a>(rival: &Rival, arguments: &[Word<'a>], given: Given<'a>) -> Option<R
             continue;
         }
         is_unsure = matches!(value, Value::Unsure);
-        let next = words.next_if(|next| is_next && !next.text().starts_with('-'));
+        let next = words.next_if(|next| flag.takes(next));
         if program.names_only {
             continue;
         }
@@ -581,15 +595,26 @@ fn is_package(target: &str, name: &str) -> bool {
 /// `command` with `arguments`, or alone when that is too long or does not
 /// fit in one line.
 fn written<'a>(command: &str, arguments: impl Iterator<Item = &'a str>) -> String {
+    let line = line_of(command, arguments);
+    if fits(&line) {
+        line
+    } else {
+        command.to_string()
+    }
+}
+
+fn line_of<'a>(command: &str, arguments: impl Iterator<Item = &'a str>) -> String {
     let mut line = command.to_string();
     for word in arguments {
         line.push(' ');
         line.push_str(word);
     }
-    if line.len() > LONGEST || line.contains(char::is_control) {
-        return command.to_string();
-    }
     line
+}
+
+/// Whether a refusal can hold `line`: it is not too long, and one line.
+fn fits(line: &str) -> bool {
+    line.len() <= LONGEST && !line.contains(char::is_control)
 }
 
 #[cfg(test)]

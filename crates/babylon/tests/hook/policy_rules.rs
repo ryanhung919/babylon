@@ -7,6 +7,8 @@ use super::agent::*;
 use super::policy::assert_verdicts;
 use super::support::Home;
 
+mod flags;
+
 /// The registry of the installed checkout.
 const REGISTRY: &str = "Projects/babylon/config/projects.toml";
 
@@ -48,7 +50,10 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("npm test", Some("pnpm test")),
                 ("npm t -- -g 'a b'", Some("pnpm test -g 'a b'")),
                 ("npm start --unheard-of", Some("pnpm start")),
-                ("npx eslint .", Some("pnpm dlx eslint .")),
+                (
+                    "npx eslint .",
+                    Some("pnpm exec eslint .` or `pnpm dlx eslint ."),
+                ),
                 (
                     "npx -y prettier@3 --check .",
                     Some("pnpm dlx prettier@3 --check ."),
@@ -57,9 +62,7 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                     "npx -p typescript tsc -g",
                     Some("pnpm dlx --package typescript tsc -g"),
                 ),
-                ("npx --unheard-of a b", Some("pnpm dlx")),
-                ("npm exec eslint -- --fix", Some("pnpm dlx eslint --fix")),
-                ("npm exec -- eslint --fix", Some("pnpm dlx eslint --fix")),
+                ("npx --unheard-of a b", Some("pnpm exec` or `pnpm dlx")),
                 ("yarn", Some("pnpm install")),
                 (
                     "yarn --frozen-lockfile",
@@ -167,6 +170,145 @@ fn an_npm_script_install_or_initializer_carries_only_the_flags_pnpm_reads_alike(
     });
 }
 
+/// `pnpm exec` runs the version that the project installed, which `pnpm dlx`
+/// ignores. It knows a tool only by the name of its program.
+#[test]
+fn a_tool_the_project_may_have_installed_is_also_run_from_there() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                ("npx tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
+                (
+                    "npx tsc -p .",
+                    Some("pnpm exec tsc -p .` or `pnpm dlx tsc -p ."),
+                ),
+                ("npx --yes tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
+                ("npm exec tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
+                ("npm x -y tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
+                (
+                    "npm exec eslint -- --fix",
+                    Some("pnpm exec eslint --fix` or `pnpm dlx eslint --fix"),
+                ),
+                (
+                    "npm exec -- eslint --fix",
+                    Some("pnpm exec eslint --fix` or `pnpm dlx eslint --fix"),
+                ),
+                ("npx tsc@5", Some("pnpm dlx tsc@5")),
+                ("npm exec tsc@latest", Some("pnpm dlx tsc@latest")),
+                (
+                    "npx -p typescript tsc",
+                    Some("pnpm dlx --package typescript tsc"),
+                ),
+                (
+                    "npx --package=typescript tsc",
+                    Some("pnpm dlx --package typescript tsc"),
+                ),
+                ("npx --unheard-of -p typescript tsc", Some("pnpm dlx")),
+                ("npx --unheard-of a tsc@5", Some("pnpm dlx")),
+                ("npx @angular/cli new", Some("pnpm dlx @angular/cli new")),
+                ("npx user/repo", Some("pnpm dlx user/repo")),
+                (
+                    "npm exec --package=typescript -- tsc -p .",
+                    Some("pnpm dlx --package typescript tsc -p ."),
+                ),
+                (
+                    "npm exec --package typescript tsc",
+                    Some("pnpm dlx --package typescript tsc"),
+                ),
+            ],
+        );
+    });
+}
+
+/// Each manager looks for a repository under another name once it has put
+/// `create-` in front.
+#[test]
+fn an_initializer_is_named_unless_it_is_a_repository() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        project(home, "Projects/b", &["package-lock.json"]);
+        project(home, "Projects/c", &["yarn.lock"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                (
+                    "yarn create vite app --framework vue",
+                    Some("pnpm create vite app --framework vue"),
+                ),
+                ("yarn create @scope", Some("pnpm create @scope")),
+                ("npm init @scope/a@1", Some("pnpm create @scope/a@1")),
+                ("npm create user/repo", None),
+                ("npm init github:user/repo", None),
+                ("npm create -y https://example.com/a.git", None),
+                ("npm create --unheard-of a user/repo", None),
+                ("yarn create user/repo", None),
+                ("yarn create", None),
+            ],
+        );
+        assert_verdicts(
+            agent,
+            "Projects/b",
+            &[
+                (
+                    "yarn create vite app --framework vue",
+                    Some("npm create vite -- app --framework vue"),
+                ),
+                ("pnpm create @scope/a", Some("npm create @scope/a")),
+                ("pnpm create user/repo", None),
+                ("yarn create ./a", None),
+            ],
+        );
+        assert_verdicts(agent, "Projects/c", &[("npm create vite", None)]);
+    });
+}
+
+#[test]
+fn a_yarn_install_for_production_stays_one() {
+    each(|home, agent| {
+        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        project(home, "Projects/b", &["package-lock.json"]);
+        assert_verdicts(
+            agent,
+            "Projects/a",
+            &[
+                ("yarn install --production", Some("pnpm install --prod")),
+                ("yarn --prod", Some("pnpm install --prod")),
+                (
+                    "yarn --production=true --frozen-lockfile",
+                    Some("pnpm install --prod --frozen-lockfile"),
+                ),
+                ("yarn install --production=false", Some("pnpm install")),
+                // `-W` allows the root, and does not go there.
+                (
+                    "yarn add -W axios",
+                    Some("pnpm add --ignore-workspace-root-check axios"),
+                ),
+                ("yarn remove -W axios", Some("pnpm remove axios")),
+            ],
+        );
+        assert_verdicts(
+            agent,
+            "Projects/b",
+            &[
+                ("yarn install --production", Some("npm install --omit=dev")),
+                (
+                    "yarn install --frozen-lockfile --production",
+                    Some("npm ci --omit=dev"),
+                ),
+                (
+                    "pnpm install --frozen-lockfile --prod",
+                    Some("npm ci --omit=dev"),
+                ),
+                ("yarn --production=true", Some("npm install --omit=dev")),
+            ],
+        );
+    });
+}
+
 #[test]
 fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
     each(|home, agent| {
@@ -178,7 +320,8 @@ fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
                 ("pnpm install", Some("npm install")),
                 ("pnpm i axios", Some("npm install axios")),
                 ("pnpm add -D vite", Some("npm install -D vite")),
-                ("pnpm add -w axios", Some("npm install axios")),
+                // Into the top package, from any folder.
+                ("pnpm add -w axios", Some("npm install")),
                 ("pnpm install --frozen-lockfile", Some("npm ci")),
                 ("pnpm ci", Some("npm ci")),
                 ("pnpm install --prod", Some("npm install --omit=dev")),

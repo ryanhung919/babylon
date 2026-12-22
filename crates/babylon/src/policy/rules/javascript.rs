@@ -31,6 +31,8 @@ const NPM_EXEMPT: &[&str] = &[
     "--no-install",
     "--no",
 ];
+/// The packages to find a tool in.
+const NPM_ADDING: &[&str] = &["--package"];
 const NPM_VALUES: &[&str] = &[
     "--omit",
     "--include",
@@ -94,6 +96,7 @@ const NPM_SWITCHES: &[&str] = &[
     "--no-bin-links",
     "--no-progress",
     "--no-color",
+    "--no-update-notifier",
     "--audit",
     "--fund",
     "--package-lock",
@@ -143,6 +146,7 @@ const NPM_SWITCHES: &[&str] = &[
 static NPM: Program = Program {
     names: &[&["npm"]],
     exempt: NPM_EXEMPT,
+    adding: NPM_ADDING,
     with_value: NPM_VALUES,
     switches: NPM_SWITCHES,
     optional: takes_boolean,
@@ -153,9 +157,8 @@ static NPM: Program = Program {
 static NPX: Program = Program {
     names: &[&["npx"]],
     exempt: NPM_EXEMPT,
+    adding: &["-p", "--package"],
     with_value: &[
-        "-p",
-        "--package",
         "-c",
         "--call",
         "-w",
@@ -179,6 +182,7 @@ const PNPM_EXEMPT: &[&str] = &[
     "--global",
     "-C",
     "--dir",
+    "--prefix",
     "-h",
     "--help",
     "-v",
@@ -197,6 +201,7 @@ const PNPM_VALUES: &[&str] = &[
     "--store-dir",
     "--state-dir",
     "--npmrc-auth-file",
+    "--userconfig",
     "--registry",
     "--https-proxy",
     "--http-proxy",
@@ -207,6 +212,9 @@ const PNPM_VALUES: &[&str] = &[
     "--filter",
     "--filter-prod",
     "--workspace-concurrency",
+    "--workspace-packages",
+    "--test-pattern",
+    "--changed-files-ignore-pattern",
     "--network-concurrency",
     "--fetch-timeout",
     "--node-linker",
@@ -225,6 +233,16 @@ const PNPM_SWITCHES: &[&str] = &[
     "--dev",
     "-r",
     "--recursive",
+    "-w",
+    "--workspace-root",
+    "--fail-if-no-match",
+    "--no-fail-if-no-match",
+    "--sort",
+    "--no-sort",
+    "--reverse",
+    "--no-bail",
+    "--aggregate-output",
+    "--use-stderr",
     "--ignore-workspace",
     "--ignore-pnpmfile",
     "--save-catalog",
@@ -392,6 +410,7 @@ static YARN: Program = Program {
     names: &[&["yarn"]],
     exempt: &["-g", "--global", "--cwd", "-h", "--help", "-v", "--version"],
     with_value: &[
+        "--use-yarnrc",
         "--cache-folder",
         "--global-folder",
         "--link-folder",
@@ -419,6 +438,16 @@ static YARN: Program = Program {
         "--ignore-optional",
         "--ignore-platform",
         "--check-files",
+        "--no-default-rc",
+        "--no-node-version-check",
+        "--skip-integrity-check",
+        "--update-checksums",
+        "--strict-semver",
+        "--link-duplicates",
+        "--har",
+        "--pnp",
+        "--enable-pnp",
+        "--disable-pnp",
         "--flat",
         "--pure-lockfile",
         "--no-lockfile",
@@ -557,12 +586,6 @@ const NPM_SILENT: Flags = &[
     ("-s", "--silent"),
     ("--silent", "--silent"),
 ];
-const NPX_FLAGS: Flags = &[
-    ("-y", ""),
-    ("--yes", ""),
-    ("-p", "--package"),
-    ("--package", "--package"),
-];
 const NO_PROMPT: Flags = &[("-y", ""), ("--yes", "")];
 const NO_FLAGS_FOR_YARN: Flags = &[("--no-audit", ""), ("--no-fund", "")];
 const PACKAGE: Flags = &[
@@ -576,6 +599,10 @@ const CI_FLAGS: Flags = &[
     ("--frozen-lockfile", ""),
     ("--immutable", ""),
     ("--ignore-scripts", "--ignore-scripts"),
+    ("-P", "--omit=dev"),
+    ("--prod", "--omit=dev"),
+    ("--production", "--omit=dev"),
+    ("--production=true", "--omit=dev"),
 ];
 const YARN_SILENT: Flags = &[("--silent", "--silent"), ("-s", "--silent")];
 
@@ -583,6 +610,26 @@ const YARN_SILENT: Flags = &[("--silent", "--silent"), ("-s", "--silent")];
 /// npx takes the name for the value of `--no`, and reads the flags of the
 /// tool as its own.
 const NPX_INSTALLED: Equivalent = to("npx --no --", &[]);
+
+/// What fetches a tool may not be what the project has installed: `pnpm dlx`
+/// ignores that, and `pnpm exec` runs nothing else.
+const PNPM_TOOL: &[Equivalent] = &[
+    Equivalent {
+        finds: Finds::Installed,
+        ..to("pnpm exec", NO_PROMPT)
+    },
+    to("pnpm dlx", PACKAGE),
+];
+/// Both managers put `create-` before the name of an initializer, and before
+/// a different part of the name of a repository.
+const PNPM_CREATE: &[Equivalent] = &[Equivalent {
+    finds: Finds::Published,
+    ..to("pnpm create", NO_PROMPT)
+}];
+const NPM_CREATE_WITH_DASHES: &[Equivalent] = &[Equivalent {
+    finds: Finds::Published,
+    ..with_dashes("npm create", &[("-y", "-y"), ("--yes", "--yes")])
+}];
 
 /// The script of a project, or a tool it has installed.
 const NPM_SCRIPT: &[Equivalent] = &[with_dashes("npm run", YARN_SILENT), NPX_INSTALLED];
@@ -656,22 +703,15 @@ pub static RIVALS: &[Rival] = &[
             runs(NPM_RUN, Script::Next, &[to("pnpm run", NPM_SILENT)]),
             runs(SCRIPTS, Script::Itself, PNPM_ITSELF),
             runs(&["t", "tst"], Script::Fixed, &[to("pnpm test", &[])]),
-            runs(NPM_CREATE, Script::Next, &[to("pnpm create", NO_PROMPT)]),
-            runs(
-                &["exec", "x"],
-                Script::Next,
-                &[to(
-                    "pnpm dlx",
-                    &[("-y", ""), ("--yes", ""), ("--package", "--package")],
-                )],
-            ),
+            runs(NPM_CREATE, Script::Next, PNPM_CREATE),
+            runs(&["exec", "x"], Script::Next, PNPM_TOOL),
         ],
         script: None,
     },
     Rival {
         declared: PackageManager::Pnpm,
         program: &NPX,
-        commands: &[runs(&[], Script::Next, &[to("pnpm dlx", NPX_FLAGS)])],
+        commands: &[runs(&[], Script::Next, PNPM_TOOL)],
         script: None,
     },
     Rival {
@@ -686,6 +726,9 @@ pub static RIVALS: &[Rival] = &[
                         ("--frozen-lockfile", "--frozen-lockfile"),
                         ("--immutable", "--frozen-lockfile"),
                         ("--ignore-scripts", "--ignore-scripts"),
+                        ("--production", "--prod"),
+                        ("--production=true", "--prod"),
+                        ("--prod", "--prod"),
                     ],
                 )),
                 None,
@@ -704,8 +747,11 @@ pub static RIVALS: &[Rival] = &[
                         ("--optional", "--save-optional"),
                         ("-P", "--save-peer"),
                         ("--peer", "--save-peer"),
-                        ("-W", "-w"),
-                        ("--ignore-workspace-root-check", "-w"),
+                        ("-W", "--ignore-workspace-root-check"),
+                        (
+                            "--ignore-workspace-root-check",
+                            "--ignore-workspace-root-check",
+                        ),
                     ],
                 )),
             ),
@@ -714,7 +760,7 @@ pub static RIVALS: &[Rival] = &[
                 None,
                 Some(to(
                     "pnpm remove",
-                    &[("-W", "-w"), ("--ignore-workspace-root-check", "-w")],
+                    &[("-W", ""), ("--ignore-workspace-root-check", "")],
                 )),
             ),
             packages(
@@ -726,9 +772,10 @@ pub static RIVALS: &[Rival] = &[
             runs(SCRIPTS, Script::Itself, PNPM_ITSELF),
             runs(&["exec"], Script::Next, &[to("pnpm exec", &[])]),
             runs(&["dlx"], Script::Next, &[to("pnpm dlx", PACKAGE)]),
+            runs(&["create"], Script::Next, PNPM_CREATE),
         ],
         script: Some(Action::Runs {
-            script: Script::Itself,
+            script: Script::Named,
             instead: PNPM_SCRIPT,
         }),
     },
@@ -775,17 +822,10 @@ pub static RIVALS: &[Rival] = &[
             ),
             runs(&["exec"], Script::Next, &[NPX_INSTALLED]),
             runs(&["dlx"], Script::Next, &[to("npx", PACKAGE)]),
-            runs(
-                &["create"],
-                Script::Next,
-                &[with_dashes(
-                    "npm create",
-                    &[("-y", "-y"), ("--yes", "--yes")],
-                )],
-            ),
+            runs(&["create"], Script::Next, NPM_CREATE_WITH_DASHES),
         ],
         script: Some(Action::Runs {
-            script: Script::Itself,
+            script: Script::Named,
             instead: NPM_SCRIPT,
         }),
     },
@@ -804,7 +844,12 @@ pub static RIVALS: &[Rival] = &[
                 &["install", ""],
                 Some(to(
                     "npm install",
-                    &[("--ignore-scripts", "--ignore-scripts")],
+                    &[
+                        ("--ignore-scripts", "--ignore-scripts"),
+                        ("--production", "--omit=dev"),
+                        ("--production=true", "--omit=dev"),
+                        ("--prod", "--omit=dev"),
+                    ],
                 )),
                 None,
             ),
@@ -844,9 +889,10 @@ pub static RIVALS: &[Rival] = &[
             runs(SCRIPTS, Script::Itself, &[with_dashes("npm", YARN_SILENT)]),
             runs(&["exec"], Script::Next, &[NPX_INSTALLED]),
             runs(&["dlx"], Script::Next, &[to("npx", PACKAGE)]),
+            runs(&["create"], Script::Next, NPM_CREATE_WITH_DASHES),
         ],
         script: Some(Action::Runs {
-            script: Script::Itself,
+            script: Script::Named,
             instead: NPM_SCRIPT,
         }),
     },
@@ -911,7 +957,7 @@ pub static RIVALS: &[Rival] = &[
             runs(&["exec"], Script::Next, &[to("yarn run", &[])]),
         ],
         script: Some(Action::Runs {
-            script: Script::Itself,
+            script: Script::Named,
             instead: &[to("yarn run", YARN_SILENT)],
         }),
     },
@@ -929,8 +975,6 @@ const PNPM_ADD_TO_NPM: Flags = &[
     ("-P", "-P"),
     ("--save-prod", "--save-prod"),
     ("--save-peer", "--save-peer"),
-    ("-w", ""),
-    ("--workspace-root", ""),
     ("--ignore-scripts", "--ignore-scripts"),
 ];
 const ADD_TO_YARN: Flags = &[

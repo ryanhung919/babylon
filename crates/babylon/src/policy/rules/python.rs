@@ -24,20 +24,6 @@ static PIP: Program = Program {
 static PIP_IN_POETRY: Program = Program {
     names: &[&["pip"], &["python", "-m", "pip"], &["uv", "pip"]],
     adding: &["-e", "--editable"],
-    with_value: &[
-        "-r",
-        "--requirement",
-        "--requirements-from-script",
-        "-c",
-        "--constraint",
-        "--group",
-        "-i",
-        "--index-url",
-        "--extra-index-url",
-        "-f",
-        "--find-links",
-        "--cache-dir",
-    ],
     ..PIP
 };
 
@@ -58,6 +44,9 @@ const PIP_EXEMPT: &[&str] = &[
     "-p",
 ];
 const PIP_VALUES: &[&str] = &[
+    "-r",
+    "--requirement",
+    "--requirements-from-script",
     "-c",
     "--constraint",
     "--build-constraint",
@@ -308,6 +297,7 @@ static UV: Program = Program {
         "--env-file",
         "--no-install-package",
         "--python-platform",
+        "--allow-insecure-host",
         "--output-format",
     ],
     switches: &[
@@ -331,6 +321,11 @@ static UV: Program = Program {
         "--offline",
         "--no-progress",
         "--no-config",
+        "--system-certs",
+        "--native-tls",
+        "--managed-python",
+        "--no-managed-python",
+        "--no-python-downloads",
         "-v",
         "--verbose",
         "--inexact",
