@@ -613,14 +613,13 @@ fn only_a_project_or_a_greenfield_directory_is_policed() {
 }
 
 #[test]
-fn a_project_that_declares_another_manager_or_none_clearly_is_left_alone() {
+fn a_project_that_declares_another_manager_or_contradicts_itself_is_left_alone() {
     each(|home, agent| {
         for (name, files) in [
             (
                 "npm",
                 vec![("package-lock.json", ""), ("requirements.txt", "")],
             ),
-            ("none", vec![("package.json", "{}")]),
             ("both", vec![("pnpm-lock.yaml", ""), ("yarn.lock", "")]),
             (
                 "broken",
@@ -633,10 +632,6 @@ fn a_project_that_declares_another_manager_or_none_clearly_is_left_alone() {
                 "list",
                 vec![("package.json", "[\"pnpm@9\"]"), ("pnpm-lock.yaml", "")],
             ),
-            (
-                "folder",
-                vec![("package.json", "{}"), ("pnpm-lock.yaml/a", "")],
-            ),
         ] {
             let project = format!("Projects/{name}");
             home.git_repo(&project);
@@ -645,8 +640,9 @@ fn a_project_that_declares_another_manager_or_none_clearly_is_left_alone() {
             }
             let commands = ["npm install axios", "npm ci", "pip install pandas"];
             let commands = commands.map(|command| (command, None));
-            // With no manifest `both` is greenfield, where uv is the default.
-            let count = if name == "both" { 2 } else { 3 };
+            // The conflict and the unreadable files are about JavaScript
+            // alone, so uv is the default beside them.
+            let count = if name == "npm" { 3 } else { 2 };
             assert_verdicts(agent, &project, &commands[..count]);
         }
         // Evidence that cannot be read declares nothing.
