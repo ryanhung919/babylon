@@ -14,9 +14,9 @@
 //!   ([`Command::script`]).
 //! - It stops at the first thing it cannot read confidently, and gives the
 //!   rest of the line as unknown: a quote, substitution or subshell that is
-//!   never closed, a `case`, a function, an array, a pattern in parentheses.
-//!   Many of these are good shell, but one misread end would make text look
-//!   like commands.
+//!   never closed, a `case`, a function, an array, a pattern in parentheses
+//!   outside `[[ … ]]`. Many of these are good shell, but one misread end
+//!   would make text look like commands.
 //!
 //! It is total: every input has an answer, because a crash in an enforcement
 //! hook blocks the agent (ADR 0005). Nesting is counted on a list, never by
@@ -68,6 +68,9 @@ pub fn steps(line: &str) -> Steps<'_> {
 pub enum Token<'a> {
     /// A word of a simple command.
     Word(Word<'a>),
+    /// A word of a `[[ … ]]` with characters that end a word anywhere else:
+    /// a pattern such as `^(a|b)$`.
+    Pattern(Word<'a>),
     /// A word of a redirection: the file, the delimiter of a here-document,
     /// or the number of what is redirected.
     Redirection(&'a str),
@@ -86,7 +89,7 @@ impl<'a> Token<'a> {
     /// The token as it is written; empty for an operator.
     pub fn text(&self) -> &'a str {
         match self {
-            Token::Word(word) => word.raw,
+            Token::Word(word) | Token::Pattern(word) => word.raw,
             Token::Operator(_) => "",
             Token::Redirection(text)
             | Token::Reserved(text)
@@ -125,10 +128,13 @@ pub enum Operator {
     Then,
     /// `&&` or `||`.
     AndOr,
-    /// `|` or `|&`. The commands on both sides run in shells of their own.
+    /// `|` or `|&`. Every command of a pipeline runs in a shell of its own,
+    /// but zsh runs the last one in the current shell.
     Pipe,
-    /// `&`. Everything since the last `Then`, `Background` or `Open` runs in
-    /// a shell of its own.
+    /// `&`. The list it ends runs in a shell of its own. A `{ … }`, `if` or
+    /// loop is in that list whole: `{ cd a; } & b` moves nothing, though its
+    /// last `Then` is inside the braces. Of a list joined by `&&` or `||`,
+    /// zsh runs all but the last pipeline in the current shell.
     Background,
     /// `(`, which starts a subshell.
     Open,
@@ -151,6 +157,9 @@ pub enum Step<'a> {
 
 /// A simple command: its words in order, at least one, without its
 /// redirections. The first is the command word, unless it is an assignment.
+///
+/// A `[[ … ]]` is one command, whose words are `[[`, `]]` and every word
+/// between them. The operators between them are left out.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Command<'a> {
     pub words: Vec<Word<'a>>,
@@ -163,15 +172,28 @@ impl<'a> Command<'a> {
     pub fn script(&self) -> Option<Word<'a>> {
         let (program, arguments) = self.words.split_first()?;
         let program = program.text();
-        if !SHELLS.contains(&program.rsplit('/').next()?) {
+        if !is_shell(&program) {
             return None;
         }
-        let option = arguments.iter().position(|word| {
-            let word = word.text();
-            word.starts_with('-') && !word.starts_with("--") && word.contains('c')
-        })?;
+        let option = arguments
+            .iter()
+            .position(|word| announces_script(&word.text()))?;
         arguments.get(option + 1).copied()
     }
+}
+
+/// Whether the command word `program` is a shell.
+pub fn is_shell(program: &str) -> bool {
+    program
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| SHELLS.contains(&name))
+}
+
+/// Whether the argument after `argument`, an argument of a shell, is a
+/// command line: `-c`, or options that include it such as `-lc`.
+pub fn announces_script(argument: &str) -> bool {
+    argument.starts_with('-') && !argument.starts_with("--") && argument.contains('c')
 }
 
 pub struct Steps<'a> {
@@ -191,7 +213,7 @@ impl<'a> Iterator for Steps<'a> {
         let mut start = None;
         loop {
             match self.scan.next() {
-                Some(Token::Word(word)) => {
+                Some(Token::Word(word) | Token::Pattern(word)) => {
                     start.get_or_insert(self.scan.at - word.raw.len());
                     words.push(word);
                 }
@@ -226,6 +248,14 @@ enum Place {
     Joined,
     /// After the first word of a command.
     Arguments,
+    /// Between `[[` and its `]]`.
+    Test {
+        /// How many parentheses that group conditions are open.
+        groups: usize,
+        /// Whether the last word compares with a pattern, so that a
+        /// parenthesis starts one.
+        compares: bool,
+    },
 }
 
 pub struct Scan<'a> {
@@ -275,8 +305,10 @@ impl<'a> Scan<'a> {
             }
             let start = self.at;
             let rest = &self.line.as_bytes()[start..];
-            let (length, operator) = match rest {
-                [] if self.subshells > 0 => return Err(Unreadable(start)),
+            match rest {
+                [] if self.subshells > 0 || matches!(self.place, Place::Test { .. }) => {
+                    return Err(Unreadable(start));
+                }
                 [] => return Ok(None),
                 [b' ' | b'\t' | b'\r', ..] => {
                     self.at += 1;
@@ -286,6 +318,19 @@ impl<'a> Scan<'a> {
                     self.at += 2;
                     continue;
                 }
+                [b'#', ..] => {
+                    self.at = line_end(self.line, start);
+                    return Ok(Some(Token::Comment(&self.line[start..self.at])));
+                }
+                _ => {}
+            }
+            if let Place::Test { groups, compares } = self.place {
+                match self.test(groups, compares)? {
+                    Some(word) => return Ok(Some(word)),
+                    None => continue,
+                }
+            }
+            let (length, operator) = match rest {
                 [b'\n', ..] => {
                     self.bodies_next = true;
                     if self.place == Place::Joined {
@@ -293,10 +338,6 @@ impl<'a> Scan<'a> {
                         continue;
                     }
                     (1, Operator::Then)
-                }
-                [b'#', ..] => {
-                    self.at = line_end(self.line, start);
-                    return Ok(Some(Token::Comment(&self.line[start..self.at])));
                 }
                 // The end of a branch of a `case`.
                 [b';', b';' | b'&', ..] => return Err(Unreadable(start)),
@@ -355,9 +396,56 @@ impl<'a> Scan<'a> {
                 self.place = Place::Start;
                 return Ok(Token::Reserved(raw));
             }
+            if raw == "[[" {
+                self.place = Place::Test {
+                    groups: 0,
+                    compares: false,
+                };
+                return Ok(Token::Word(word));
+            }
         }
         self.place = Place::Arguments;
         Ok(Token::Word(word))
+    }
+
+    /// The word of a `[[ … ]]` that starts here, or a step over one
+    /// character of an operator or a line break, which end no command there.
+    fn test(&mut self, groups: usize, compares: bool) -> Result<Option<Token<'a>>, Unreadable> {
+        let start = self.at;
+        let groups = match &self.line.as_bytes()[start..] {
+            [b'<' | b'>', b'(', ..] => return self.test_word(groups, compares).map(Some),
+            [b'(', ..] if !compares => groups + 1,
+            [b')', ..] => groups.checked_sub(1).ok_or(Unreadable(start))?,
+            [b'\n', ..] => {
+                self.bodies_next = true;
+                groups
+            }
+            [b';' | b'&' | b'|' | b'<' | b'>', ..] => groups,
+            _ => return self.test_word(groups, compares).map(Some),
+        };
+        self.at += 1;
+        self.place = Place::Test { groups, compares };
+        Ok(None)
+    }
+
+    fn test_word(&mut self, groups: usize, compares: bool) -> Result<Token<'a>, Unreadable> {
+        let start = self.at;
+        let word = read_word(self.line, start).ok_or(Unreadable(start))?;
+        if word.raw == "]]" && groups == 0 && !compares {
+            self.at += word.raw.len();
+            self.place = Place::Arguments;
+            return Ok(Token::Word(word));
+        }
+        let pattern = read_pattern(self.line, start).ok_or(Unreadable(start))?;
+        self.at += pattern.raw.len();
+        self.place = Place::Test {
+            groups,
+            compares: matches!(pattern.raw, "=~" | "==" | "=" | "!="),
+        };
+        Ok(match pattern == word {
+            true => Token::Word(word),
+            false => Token::Pattern(pattern),
+        })
     }
 
     /// Steps over the mark of a redirection. Gives the delimiter of a
@@ -430,6 +518,37 @@ fn read_word(line: &str, start: usize) -> Option<Word<'_>> {
             }
             _ => at + 1,
         };
+    }
+    Some(Word {
+        raw: &line[start..at],
+        quoted,
+        expands,
+    })
+}
+
+/// The word of a `[[ … ]]` that starts at `start` of `line`, where `|` and
+/// parentheses are part of a word, and so is all that is in the parentheses.
+/// `None` when something in it is not closed.
+fn read_pattern(line: &str, start: usize) -> Option<Word<'_>> {
+    let bytes = line.as_bytes();
+    let (mut quoted, mut expands) = (false, false);
+    let mut parentheses = 0_usize;
+    let mut at = start;
+    loop {
+        let part = read_word(line, at)?;
+        quoted |= part.quoted;
+        expands |= part.expands;
+        at += part.raw.len();
+        match &bytes[at..] {
+            [b'(', ..] => parentheses += 1,
+            [b')', ..] if parentheses > 0 => parentheses -= 1,
+            [] if parentheses > 0 => return None,
+            [_, ..] if parentheses > 0 => {}
+            [b'|', b'|', ..] => break,
+            [b'|', ..] => {}
+            _ => break,
+        }
+        at += 1;
     }
     Some(Word {
         raw: &line[start..at],
@@ -655,7 +774,9 @@ impl<'a> HereDocument<'a> {
             if text == self.delimiter && !joined {
                 return (at, after);
             }
-            joined = self.joins_lines && text.ends_with('\\');
+            // Of two backslashes the first escapes the second.
+            let backslashes = text.len() - text.trim_end_matches('\\').len();
+            joined = self.joins_lines && backslashes % 2 == 1;
             at = after;
         }
         (at, at)

@@ -10,7 +10,7 @@ use super::text::{as_value, wanted_group};
 use super::{Entries, Owned, handlers};
 use crate::files;
 use crate::provider::registration::OtherForm;
-use crate::resolver::{Step, steps, words};
+use crate::resolver::{Step, announces_script, is_shell, steps, words};
 
 /// The names of the programs that run `babylon hook`: the stable symlink
 /// and the previous release's, and a release's own binary.
@@ -72,12 +72,14 @@ pub fn is_other_form(command: &str, home: &Path, owned: &Owned) -> bool {
 
 /// Whether one of the simple commands in `command` has a program word that
 /// is Babylon's and `hook` as its next word. Where the line cannot be read
-/// as commands, any two such words next to each other count: a finding too
-/// many is only read, and one too few leaves a second hook unnoticed.
+/// as commands, any two such words next to each other count, and so does a
+/// script behind any shell's name: a finding too many is only read, and one
+/// too few leaves a second hook unnoticed.
 fn runs_hook(command: &str, home: &Path, depth: usize) -> bool {
+    let script_runs_hook = |script: &str| depth < SHELL_DEPTH && runs_hook(script, home, depth + 1);
     steps(command).any(|step| match step {
         Step::Command(command) => match command.script() {
-            Some(script) => depth < SHELL_DEPTH && runs_hook(&script.text(), home, depth + 1),
+            Some(script) => script_runs_hook(&script.text()),
             None => {
                 let mut words = command.words.iter().map(|word| word.text());
                 words
@@ -87,10 +89,12 @@ fn runs_hook(command: &str, home: &Path, depth: usize) -> bool {
             }
         },
         Step::Unknown(rest) => {
-            let mut after_babylon = false;
+            let (mut after_babylon, mut after_shell, mut is_script) = (false, false, false);
             words(rest).any(|word| {
-                let found = after_babylon && word == "hook";
+                let found = after_babylon && word == "hook" || is_script && script_runs_hook(&word);
                 after_babylon = is_babylon(&word, home);
+                is_script = after_shell && announces_script(&word);
+                after_shell = is_shell(&word) || after_shell && !is_script;
                 found
             })
         }

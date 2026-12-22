@@ -119,7 +119,6 @@ fn what_cannot_be_read_confidently_is_unknown() {
             "?function yarn { npm install; }",
         ),
         ("x=(npm install); a", "?x=(npm install); a"),
-        ("[[ $x =~ (npm|yarn) ]]", "?[[ $x =~ (npm|yarn) ]]"),
         ("((npm > 1)); a", "?((npm > 1)); a"),
         ("ls !(npm|yarn)", "?ls !(npm|yarn)"),
         // Where a substitution or a here-document ends is not sure.
@@ -190,6 +189,15 @@ fn a_here_document_holds_no_word_of_a_command() {
         ("a <<X\nnpm install", "[a] ;"),
         ("a <<X", "[a]"),
         ("(a <<X)\nnpm\nX\nb", "( [a] ) ; [b]"),
+        // A backslash that is itself escaped joins no lines.
+        ("a <<X\nC:\\\\\nX\nb", "[a] ; [b]"),
+        ("a <<X\nC:\\\\\\\nX\nnpm\nX\nb", "[a] ; [b]"),
+        ("a <<X\nc\\\n\\\\\nX\nb", "[a] ; [b]"),
+        ("a <<-X\n\tC:\\\\\n\tX\nb", "[a] ; [b]"),
+        (
+            "a $(b <<X\nC:\\\\\nX\n) d; e",
+            "[a][$$(b <<X\nC:\\\nX\n)][d] ; [e]",
+        ),
     ]);
 }
 
@@ -204,6 +212,7 @@ fn a_subshell_a_pipeline_and_a_background_list_differ_from_a_sequence() {
         ("cd a | b; c", "[cd][a] | [b] ; [c]"),
         ("cd a && b & c", "[cd][a] && [b] & [c]"),
         ("(cd a)\nb", "( [cd][a] ) ; [b]"),
+        ("{ cd a; } & b", ":{: [cd][a] ; :}: & [b]"),
     ]);
 }
 
@@ -225,6 +234,126 @@ fn a_command_starts_after_a_reserved_word_and_only_there() {
             "[echo][if][do][case][function][{][}]",
         ),
         ("'if' a; x=1 do", "['if][a] ; [x=1][do]"),
+    ]);
+}
+
+#[test]
+fn a_test_in_double_brackets_starts_no_command_before_its_end() {
+    check(&[
+        (
+            "[[ $pm =~ npm|yarn ]] && echo x",
+            "[[[][$$pm][=~][npm|yarn][]]] && [echo][x]",
+        ),
+        (
+            "[[ -n $a && npm == $b ]]; c",
+            "[[[][-n][$$a][npm][==][$$b][]]] ; [c]",
+        ),
+        ("[[ a ||\nb\n&& c ]]\nd", "[[[][a][b][c][]]] ; [d]"),
+        ("[[ a <b && c>d ]]", "[[[][a][b][c][d][]]]"),
+        ("[[ -n \"a ]]; b\" ]]; c", "[[[][-n]['a ]]; b][]]] ; [c]"),
+        // Parentheses that group, and those of a pattern.
+        (
+            "[[(-n a) && ((b) || (c && d))]]; e",
+            "[[[][-n][a][b][c][d][]]] ; [e]",
+        ),
+        (
+            "[[ $x =~ ^((npm|yarn)|(a b))+$ ]] && c",
+            "[[[][$$x][=~][$^((npm|yarn)|(a b))+$][]]] && [c]",
+        ),
+        (
+            "[[ $x != (a|b) && c = @(d|e) ]]; f",
+            "[[[][$$x][!=][(a|b)][c][=][@(d|e)][]]] ; [f]",
+        ),
+        // What follows its end has its usual meaning.
+        ("[[ a ]]&&b", "[[[][a][]]] && [b]"),
+        ("[[ a ]]|b", "[[[][a][]]] | [b]"),
+        ("[[ a ]]& b", "[[[][a][]]] & [b]"),
+        ("([[ a || b ]])", "( [[[][a][b][]]] )"),
+        ("[[ a ]]>log 2>&1 # c\nb", "[[[][a][]]] ; [b]"),
+        ("[[ a ]] <<X; b\nnpm\nX\nc", "[[[][a][]]] ; [b] ; [c]"),
+        // Wherever a command may start.
+        (
+            "if [[ a && b ]]; then c; fi",
+            ":if: [[[][a][b][]]] ; :then: [c] ; :fi:",
+        ),
+        (
+            "while ! [[ a || b ]]; do c; done",
+            ":while: :!: [[[][a][b][]]] ; :do: [c] ; :done:",
+        ),
+        ("a | [[ b || c ]] && d", "[a] | [[[][b][c][]]] && [d]"),
+    ]);
+}
+
+/// A `]]` in another word, a pattern, a comment or a here-document ends
+/// nothing.
+#[test]
+fn only_a_word_of_its_own_ends_a_test_in_double_brackets() {
+    check(&[
+        (
+            "[[ ]]a == a]] && b ]]; c",
+            "[[[][]]a][==][a]]][b][]]] ; [c]",
+        ),
+        (
+            "[[ $x == \"]]\" || b ]]; c",
+            "[[[][$$x][==][']]][b][]]] ; [c]",
+        ),
+        (
+            "[[ $x =~ (a)]] || b ]]; c",
+            "[[[][$$x][=~][(a)]]][b][]]] ; [c]",
+        ),
+        ("[[ $x =~ ]]|a ]]; b", "[[[][$$x][=~][]]|a][]]] ; [b]"),
+        (
+            "[[ $x =~ (a ]] b|;) && c ]]; d",
+            "[[[][$$x][=~][(a ]] b|;)][c][]]] ; [d]",
+        ),
+        ("[[ a && # npm ]]\nb ]]; c", "[[[][a][b][]]] ; [c]"),
+        ("[[ (a ||# npm ]]\nb) ]]; c", "[[[][a][b][]]] ; [c]"),
+        // In a pattern a `#` starts no comment.
+        (
+            "[[ $x =~ ^(#|$) ]] && a",
+            "[[[][$$x][=~][$^(#|$)][]]] && [a]",
+        ),
+        (
+            "[[ $x =~ (a #b)|#c ]]; d",
+            "[[[][$$x][=~][(a #b)|#c][]]] ; [d]",
+        ),
+        ("[[ -n *(#qN) ]]; a", "[[[][-n][*(#qN)][]]] ; [a]"),
+        (
+            "a <<X && [[ b &&\nnpm ]]; npm\nX\nc ]]; d",
+            "[a] && [[[][b][c][]]] ; [d]",
+        ),
+        (
+            "[[ $(a <<X\n]]; npm\nX\n) == b ]]; c",
+            "[[[][$$(a <<X\n]]; npm\nX\n)][==][b][]]] ; [c]",
+        ),
+    ]);
+}
+
+#[test]
+fn double_brackets_are_plain_words_where_no_command_starts() {
+    check(&[
+        ("echo [[ a; b", "[echo][[[][a] ; [b]"),
+        ("\"[[\" a && b ]]", "['[[][a] && [b][]]]"),
+        ("\\[[ a && b", "['[[][a] && [b]"),
+        ("[[a && b ]]", "[[[a] && [b][]]]"),
+        ("x=1 [[ a && b", "[x=1][[[][a] && [b]"),
+        ("a > [[ && b", "[a] && [b]"),
+        ("echo ]] && b", "[echo][]]] && [b]"),
+    ]);
+}
+
+#[test]
+fn a_test_in_double_brackets_that_never_ends_is_unknown() {
+    check(&[
+        ("[[", "?[["),
+        ("a; [[ b && npm c\nd", "[a] ; ?[[ b && npm c\nd"),
+        ("if [[ a]]; then b; fi", ":if: ?[[ a]]; then b; fi"),
+        ("[[ a =~ (b ]]; c", "?[[ a =~ (b ]]; c"),
+        ("[[ a =~ (b)]]; c", "?[[ a =~ (b)]]; c"),
+        ("[[ (a ]]; c", "?[[ (a ]]; c"),
+        ("[[ a) ]]; c", "?[[ a) ]]; c"),
+        ("[[ 'a ]]; c", "?[[ 'a ]]; c"),
+        ("[[ a # ]]; c", "?[[ a # ]]; c"),
     ]);
 }
 
@@ -265,11 +394,12 @@ fn the_script_given_to_a_shell_is_known_as_one() {
 /// Every part a generous reader looks inside is marked as what it is.
 #[test]
 fn a_token_says_what_it_is() {
-    let line = "a <<X 2>b # c\nd\nX\nif e 'f";
+    let line = "a <<X 2>b # c\nd\nX\n[[ g == (h|i) ]] && if e 'f";
     let found: Vec<(&str, &str)> = scan(line)
         .map(|token| {
             let kind = match &token {
                 Token::Word(_) => "word",
+                Token::Pattern(_) => "pattern",
                 Token::Redirection(_) => "redirection",
                 Token::Reserved(_) => "reserved",
                 Token::Operator(_) => "operator",
@@ -290,6 +420,12 @@ fn a_token_says_what_it_is() {
             ("comment", "# c"),
             ("operator", ""),
             ("here-document", "d\n"),
+            ("word", "[["),
+            ("word", "g"),
+            ("word", "=="),
+            ("pattern", "(h|i)"),
+            ("word", "]]"),
+            ("operator", ""),
             ("reserved", "if"),
             ("word", "e"),
             ("unknown", "'f"),
@@ -298,7 +434,7 @@ fn a_token_says_what_it_is() {
 }
 
 /// Pieces of a line that change how what follows them is read.
-const PIECES: [&str; 36] = [
+const PIECES: [&str; 39] = [
     "a",
     "b ",
     " ",
@@ -333,6 +469,9 @@ const PIECES: [&str; 36] = [
     "case ",
     "do ",
     "2",
+    "[[ ",
+    "=~ ",
+    " ]]",
     "\0",
     "\u{1f600}",
 ];
@@ -429,9 +568,10 @@ fn words_that_are_quoted_are_one_command() {
 fn a_very_long_or_deep_line_takes_time_in_proportion_to_its_length() {
     for piece in [
         "\"$(", "$(", "${", "\"${", "$((", "<(", "( ", "`", "'", "$'", "<<a ", "<<a\n", "<<\"$(",
-        "$(<<a\n", "$(<<a;", "a|", "do ", "\n", "#", ")", "\\\n",
+        "$(<<a\n", "$(<<a;", "a|", "do ", "\n", "#", ")", "\\\n", "[[ ", "[[ a ]];", " =~ (",
+        " ]]", "]]a ",
     ] {
-        for start in ["", "\"", "\"$("] {
+        for start in ["", "\"", "\"$(", "[[ ", "[[ a =~ ("] {
             let line = format!("{start}{}", piece.repeat(400_000 / piece.len()));
             assert!(steps(&line).count() <= line.len());
         }
