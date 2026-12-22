@@ -62,6 +62,14 @@ pub const HOOKS: &[Hook] = &[
         // Claude's default of 600 seconds.
         timeout_seconds: Some(5),
     },
+    Hook {
+        event: "SessionEnd",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        // Without one, Claude allows 1.5 seconds for a session's end, and
+        // the hook waits up to 1 for a lock.
+        timeout_seconds: Some(5),
+    },
 ];
 
 /// The reading table: every Claude event Babylon reads, and how. An event

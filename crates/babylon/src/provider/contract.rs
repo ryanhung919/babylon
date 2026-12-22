@@ -166,14 +166,17 @@ fn check(provider: Provider, step: Step, expect: Expect) {
                 panic!("{case}: not read as an event");
             };
             let expected = Event {
-                agent: Agent {
-                    namespace: provider.name(),
-                    session: Some(SESSION.to_string()),
-                    agent: match who {
-                        Who::Main => None,
-                        Who::Subagent => Some(SUBAGENT.to_string()),
-                    },
-                },
+                agent: Some(
+                    Agent::new(
+                        provider.name(),
+                        SESSION.to_string(),
+                        match who {
+                            Who::Main => None,
+                            Who::Subagent => Some(SUBAGENT.to_string()),
+                        },
+                    )
+                    .expect("the fixtures' ids name an agent"),
+                ),
                 cwd: PathBuf::from(CWD),
                 kind,
             };

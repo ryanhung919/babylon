@@ -49,6 +49,14 @@ pub const HOOKS: &[Hook] = &[
         // default of 600 seconds.
         timeout_seconds: Some(5),
     },
+    // A lifecycle entry gets no `onFailure`, which Codex refuses for this
+    // event (`docs/codex-resolver-facts.md`, B5).
+    Hook {
+        event: "SessionEnd",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
 ];
 
 /// The reading table: every Codex event Babylon reads, and how. An event

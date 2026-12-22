@@ -24,10 +24,6 @@ pub struct Dialect {
     /// The provider's size budget, if any.
     pub budget: Option<Budget>,
     /// What the provider holds by itself, case by case.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "read by native-held credit (#27, #33)")
-    )]
     pub native_held: NativeHeld,
 }
 

@@ -37,6 +37,8 @@ usage: babylon <command>
 commands:
   ls [--json]                                list the projects
   why <path> [--json]                        say which project and worktree a path belongs to
+      [--provider <claude|codex>             and, for a session, which versions of the path's
+       --session ID [--agent ID]]            chain its agent holds
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
@@ -63,6 +65,8 @@ enum Command {
     Why {
         path: PathBuf,
         json: bool,
+        /// The agent whose holdings are asked for, if any.
+        agent: Option<resolver::Agent>,
     },
     Add {
         path: PathBuf,
@@ -180,21 +184,50 @@ fn unexpected_argument(name: &str, arg: &OsString) -> String {
     format!("unexpected argument `{}` for {name}", arg.to_string_lossy())
 }
 
-/// `why` takes exactly one path and `--json`, in either order.
+/// `why` takes exactly one path, `--json`, and the agent to answer for, in
+/// any order. `--provider` and `--session` name an agent only together.
 fn parse_why(rest: &[OsString]) -> Result<Command, String> {
     let mut path = None;
     let mut json = false;
-    for arg in rest {
-        if arg.to_str() == Some("--json") && !json {
-            json = true;
-        } else if path.is_none() && arg.to_str() != Some("--json") {
-            path = Some(PathBuf::from(arg));
-        } else {
+    let (mut provider, mut session, mut subagent) = (None, None, None);
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let named = match arg.to_str() {
+            Some("--json") if !json => {
+                json = true;
+                continue;
+            }
+            Some("--provider") => &mut provider,
+            Some("--session") => &mut session,
+            Some("--agent") => &mut subagent,
+            Some("--json") => return Err(unexpected_argument("why", arg)),
+            _ if path.is_none() => {
+                path = Some(PathBuf::from(arg));
+                continue;
+            }
+            _ => return Err(unexpected_argument("why", arg)),
+        };
+        if named.is_some() {
             return Err(unexpected_argument("why", arg));
         }
+        let name = arg.to_string_lossy();
+        let value = rest.next().ok_or_else(|| format!("{name} needs a value"))?;
+        let value = value
+            .to_str()
+            .ok_or_else(|| format!("the value of {name} is not valid UTF-8"))?;
+        *named = Some(value.to_string());
     }
     let path = path.ok_or_else(|| "why needs a path".to_string())?;
-    Ok(Command::Why { path, json })
+    let agent = match (provider, session, subagent) {
+        (None, None, None) => None,
+        (Some(name), Some(session), subagent) => {
+            let provider = provider::Provider::named(&name)
+                .ok_or_else(|| format!("there is no provider `{name}`"))?;
+            Some(resolver::Agent::new(provider.name(), session, subagent)?)
+        }
+        _ => return Err("why needs --provider and --session together".to_string()),
+    };
+    Ok(Command::Why { path, json, agent })
 }
 
 fn parse_add(args: &[OsString]) -> Result<Command, String> {
@@ -250,7 +283,7 @@ fn run(command: Command) -> ExitCode {
     let outcome = match command {
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Ls { json } => ls(json),
-        Command::Why { path, json } => why(&path, json),
+        Command::Why { path, json, agent } => why(&path, json, agent),
         Command::Add {
             path,
             id,
@@ -296,7 +329,7 @@ fn ls(json: bool) -> Result<(), String> {
     print(&ls::render(&projects, json)?)
 }
 
-fn why(path: &Path, json: bool) -> Result<(), String> {
+fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), String> {
     let home = home()?;
     let located = agent_checkout(&home)?;
     let roots = Roots {
@@ -315,7 +348,9 @@ fn why(path: &Path, json: bool) -> Result<(), String> {
         .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
     let resolution = resolver.resolve(&path);
     let chains = why::chains(&resolution, &home);
-    print(&why::render(&resolution, &chains, json)?)
+    let installation = located.installation_id.as_ref();
+    let view = agent.map(|agent| why::agent_view(agent, installation, &resolution, &chains, &home));
+    print(&why::render(&resolution, &chains, view.as_ref(), json)?)
 }
 
 fn add(path: &Path, id: Option<&str>, description: Option<&str>) -> Result<(), String> {

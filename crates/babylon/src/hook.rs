@@ -26,7 +26,7 @@ use crate::checkout::{self, Located};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
 use crate::provider::{Ending, Parsed, Provider, Reading};
-use crate::resolver::{Decision, Event, EventKind};
+use crate::resolver::{self, Agent, Decision, Event, EventKind, Place, State, Store};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +80,20 @@ fn run(args: &[OsString]) -> Ending {
     // after this needs it.
     drop(input);
 
+    let agent_state = AgentState::of(&event);
+    if matches!(event.kind, EventKind::SessionEnded) {
+        // Wherever the session ended, and whatever state Babylon is in.
+        if let Some(agent_state) = &agent_state {
+            let _ = agent_state.store.end_session(&agent_state.agent);
+        }
+        return provider.silent();
+    }
+    // Before anything that can fail or take time, and wherever the new
+    // epoch begins: what the last one held is not held in it.
+    let ended = agent_state
+        .as_ref()
+        .and_then(|state| state.end_epoch(&event));
+
     // Scope first: an operation that touches no project or greenfield
     // directory is none of Babylon's business, and nothing else is tried.
     let installation = match read_installation() {
@@ -101,11 +115,113 @@ fn run(args: &[OsString]) -> Ending {
         }
     };
     if !in_scope(&event, &installation.resolver) {
+        if let Some(agent_state) = &agent_state {
+            let _ = agent_state.store.seen(&agent_state.agent);
+        }
         return provider.silent();
+    }
+    if let Some(agent_state) = &agent_state {
+        agent_state.track(provider, &event, &installation, ended);
     }
 
     let decision = decide(&event, installation);
     answer(provider, &decision, &event, reading)
+}
+
+/// Where the state of an event's agent is kept.
+///
+/// Nothing is gated on it yet, so a problem with it changes no answer: each
+/// is dropped here. Agent state that is missing holds nothing, so all a
+/// problem can cost is an instruction delivered again.
+struct AgentState {
+    store: Store,
+    home: PathBuf,
+    agent: Agent,
+}
+
+impl AgentState {
+    /// `None` when `event` does not say its agent, or there is no home
+    /// directory to keep state in. A subagent's start that does not name the
+    /// subagent says nothing of any agent: it is not the main agent's.
+    fn of(event: &Event) -> Option<AgentState> {
+        let agent = event.agent.clone()?;
+        if matches!(event.kind, EventKind::SubagentStarted) && agent.subagent().is_none() {
+            return None;
+        }
+        let home = crate::home().ok()?;
+        Some(AgentState {
+            store: Store::new(&home),
+            home,
+            agent,
+        })
+    }
+
+    /// Ends the agent's context epoch when `event` begins another, and
+    /// returns the state it had.
+    fn end_epoch(&self, event: &Event) -> Option<State> {
+        begins_epoch(event)
+            .then(|| self.store.end_epoch(&self.agent).ok().flatten())
+            .flatten()
+    }
+
+    /// Brings the agent's state up to date with `event`, which is in scope.
+    /// An event that begins an epoch credits what `provider` loaded by
+    /// itself; `ended` is the state the last one left. A tool call only
+    /// makes sure its agent has state. State is tagged with the
+    /// installation's identity, so without a trusted one none is written.
+    fn track(
+        &self,
+        provider: Provider,
+        event: &Event,
+        installation: &Installation,
+        ended: Option<State>,
+    ) {
+        let Some(id) = &installation.installed.installation_id else {
+            return;
+        };
+        if begins_epoch(event) {
+            let held = self.native_held(provider, event, &installation.resolver);
+            let _ = self.store.begin_epoch(id, &self.agent, ended, held);
+            self.store.prune(&self.agent);
+        } else if matches!(event.kind, EventKind::ToolUse { .. }) {
+            let _ = self.store.ensure(id, &self.agent);
+        }
+    }
+
+    /// The versions the agent holds natively in the epoch `event` begins in
+    /// its working directory. None when that is in no project.
+    fn native_held(
+        &self,
+        provider: Provider,
+        event: &Event,
+        resolver: &Resolver,
+    ) -> Vec<resolver::VersionId> {
+        let here = resolver.resolve(&event.cwd);
+        let Some(project) = &here.project else {
+            return Vec::new();
+        };
+        let place = Place {
+            worktree: &project.worktree,
+            target: &here.path,
+            home: &self.home,
+        };
+        let dialect = provider.dialect(&self.home, &place);
+        resolver::native_held(
+            &event.kind,
+            &self.agent,
+            &dialect,
+            &place,
+            &project.repository,
+        )
+    }
+}
+
+/// Whether `event` begins a context epoch of its agent.
+fn begins_epoch(event: &Event) -> bool {
+    matches!(
+        event.kind,
+        EventKind::SessionStarted { .. } | EventKind::SubagentStarted
+    )
 }
 
 /// Ends the hook with `decision` on `event`, read by `reading`. A decision
@@ -267,8 +383,7 @@ mod tests {
 
     /// A tool call, which every provider reads the same way: an MCP tool,
     /// whose input is not read.
-    const TOOL_CALL: &str =
-        r#"{"hook_event_name":"PreToolUse","cwd":"/","tool_name":"mcp__s__t","tool_input":{}}"#;
+    const TOOL_CALL: &str = r#"{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/","tool_name":"mcp__s__t","tool_input":{}}"#;
 
     const SESSION_START: &str = r#"{"hook_event_name":"SessionStart","cwd":"/"}"#;
 

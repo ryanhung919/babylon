@@ -5,29 +5,82 @@
 use std::path::PathBuf;
 
 /// The agent an event comes from: `(namespace, session id, agent id |
-/// main)`.
+/// main)`, the key of everything kept about it. Both ids name a file or a
+/// folder of the agent's state, so an `Agent` exists only with ids that can
+/// ([`Agent::new`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
-    /// The adapter's name for its provider, used as an opaque string: two
-    /// providers' sessions never share state, whatever their ids.
-    pub namespace: &'static str,
-    /// The session's id. Optional until per-agent state needs it (#27):
-    /// a payload without one, or with one of the wrong type, is still
-    /// read. #27 makes it required.
-    pub session: Option<String>,
+    namespace: &'static str,
+    session: String,
+    subagent: Option<String>,
+}
+
+/// The longest session or agent id taken. A file name holds 255 bytes, and
+/// a state file's temporary name adds a few to the id. Providers' own ids
+/// are about 36.
+const ID_LIMIT: usize = 128;
+
+impl Agent {
+    /// The agent `subagent` of session `session`, or the session's main
+    /// agent with `None`, of the provider whose adapter's name is
+    /// `namespace`: two providers' sessions never share state, whatever
+    /// their ids. The error names the id that cannot be used in a path.
+    pub fn new(
+        namespace: &'static str,
+        session: String,
+        subagent: Option<String>,
+    ) -> Result<Agent, String> {
+        check_id("session id", &session)?;
+        if let Some(subagent) = &subagent {
+            check_id("agent id", subagent)?;
+        }
+        Ok(Agent {
+            namespace,
+            session,
+            subagent,
+        })
+    }
+
+    pub fn namespace(&self) -> &'static str {
+        self.namespace
+    }
+
+    pub fn session(&self) -> &str {
+        &self.session
+    }
+
     /// The subagent's own id; `None` for the main agent.
-    pub agent: Option<String>,
+    pub fn subagent(&self) -> Option<&str> {
+        self.subagent.as_deref()
+    }
+}
+
+/// Refuses an id that could name another place than a file of its own:
+/// anything but visible ASCII characters, a `/`, or a `.` at the start.
+fn check_id(what: &str, id: &str) -> Result<(), String> {
+    let usable = (1..=ID_LIMIT).contains(&id.len())
+        && !id.starts_with('.')
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() && byte != b'/');
+    if usable {
+        Ok(())
+    } else {
+        Err(format!(
+            "the {what} cannot be used: it must be 1 to {ID_LIMIT} visible ASCII characters, \
+             with no `/` and no `.` at the start"
+        ))
+    }
 }
 
 /// Babylon's own event, whatever the provider.
 #[derive(Debug)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct Event {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "per-agent state (#27) keys its state by it")
-    )]
-    pub agent: Agent,
+    /// `None` when the payload did not say, or in a way that cannot be
+    /// used. Only an event that guards no operation is read without one:
+    /// it still gives its notice, and keeps no state.
+    pub agent: Option<Agent>,
     /// The working directory the event happened in.
     pub cwd: PathBuf,
     pub kind: EventKind,
@@ -40,13 +93,7 @@ pub enum EventKind {
     /// A session started. `source` is `None` when the payload did not say
     /// how, or said it in a way Babylon does not know: nothing is credited
     /// for an unknown start.
-    SessionStarted {
-        #[cfg_attr(
-            not(test),
-            expect(dead_code, reason = "context epochs (#32) start from it")
-        )]
-        source: Option<StartSource>,
-    },
+    SessionStarted { source: Option<StartSource> },
     /// A subagent started.
     SubagentStarted,
     /// A tool is about to run.
@@ -242,11 +289,7 @@ mod tests {
 
     fn tool_use(tool: Tool) -> Event {
         Event {
-            agent: Agent {
-                namespace: "stand-in",
-                session: None,
-                agent: None,
-            },
+            agent: None,
             cwd: PathBuf::from("/outside"),
             kind: EventKind::ToolUse { tool },
         }
@@ -297,6 +340,42 @@ mod tests {
             command: "cat /projects/a/b.rs".to_string(),
         });
         assert_eq!(shell.touched_paths(), [PathBuf::from("/outside")]);
+    }
+
+    /// Ids name files, so one that could name another place, or no file at
+    /// all, makes no agent.
+    #[test]
+    fn an_id_that_cannot_name_a_file_of_its_own_is_refused() {
+        let session = |id: &str| Agent::new("stand-in", id.to_string(), None);
+        let subagent = |id: &str| Agent::new("stand-in", "s".to_string(), Some(id.to_string()));
+        for id in [
+            "a",
+            "00000000-0000-0000-0000-000000000000",
+            "a3e6f245608b1a0d7",
+            "researcher@my-team",
+            "a..b",
+            &"x".repeat(128),
+        ] {
+            assert!(session(id).is_ok(), "session {id}");
+            assert!(subagent(id).is_ok(), "subagent {id}");
+        }
+        for id in [
+            "",
+            ".",
+            "..",
+            ".hidden",
+            "../other",
+            "/etc/passwd",
+            "a/b",
+            "a b",
+            "a\0b",
+            "a\nb",
+            "\u{e9}",
+            &"x".repeat(129),
+        ] {
+            assert!(session(id).is_err(), "session {id:?}");
+            assert!(subagent(id).is_err(), "subagent {id:?}");
+        }
     }
 
     #[test]
