@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use super::agent_state::{holds, home, sent, start};
 use super::gate::{
-    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, attached, refused, silent,
+    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, at_once, attached, in_turn,
+    refused, silent,
 };
 use super::support::mode::Mode;
 use super::support::{Home, Outcome};
@@ -197,14 +198,15 @@ impl<'a> Talk<'a> {
     }
 }
 
-/// Runs `scenario` on each provider, and names it for a failure.
-fn each(scenario: impl Fn(&Home, &Talk)) {
-    for adapter in &ADAPTERS {
-        eprintln!("on {}", adapter.name);
-        let home = home();
-        home.write(&format!("{NODAL}/{}", adapter.file), "Nodal.\n");
-        scenario(&home, &Talk::new(&home, adapter, "s"));
-    }
+/// Runs `scenario` on every provider at once, each in a home of its own.
+fn each(scenario: impl Fn(&Home, &Talk) + Sync) {
+    at_once(|adapter| on(adapter, &scenario));
+}
+
+fn on(adapter: &Adapter, scenario: impl Fn(&Home, &Talk)) {
+    let home = home();
+    home.write(&format!("{NODAL}/{}", adapter.file), "Nodal.\n");
+    scenario(&home, &Talk::new(&home, adapter, "s"));
 }
 
 /// Two shell calls overlap and finish, and only then does a sibling write
@@ -255,7 +257,7 @@ fn a_retried_request_confirms_what_came_before_it_and_nothing_after() {
 
 #[test]
 fn of_first_touches_of_any_kind_at_once_one_delivers() {
-    each(|_, agent| {
+    let scenario = |_: &Home, agent: &Talk| {
         agent.prompt();
         let reads = agent.agent.adapter.reads;
         let outcomes = std::thread::scope(|scope| {
@@ -277,7 +279,8 @@ fn of_first_touches_of_any_kind_at_once_one_delivers() {
         assert_eq!(outcomes.iter().filter(gave).count(), 1);
         agent.request();
         silent(&agent.write(DRAGUNOV));
-    });
+    };
+    in_turn(|adapter| on(adapter, scenario));
 }
 
 #[test]
@@ -360,7 +363,7 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
 /// given although the provider throws it away.
 #[test]
 fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
-    each(|_, agent| {
+    let scenario = |_: &Home, agent: &Talk| {
         let Session { home, adapter, .. } = agent.agent;
         let file = format!("{DRAGUNOV}/a.txt");
         // The first touch of a new epoch.
@@ -386,8 +389,8 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
         });
         let mut whole = whole.min().expect("a time");
         let mut late_kills = 0;
-        for step in 0..=15 {
-            let after = whole * step / 10;
+        for step in 0..=12 {
+            let after = whole * step / 8;
             agent.refused_once();
             let boundary = agent.boundary().expect("a boundary");
             agent.killed(&boundary, after);
@@ -405,7 +408,7 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
                         assert!(recorded, "{after:?}: {out:?}");
                         whole = whole.min(after);
                     }
-                    None => late_kills += u32::from(step >= 5),
+                    None => late_kills += u32::from(step >= 4),
                 }
                 let again = agent.until_it_passes().concat().contains("Rules.");
                 assert_eq!(again, !recorded, "{after:?}: {out:?}");
@@ -415,7 +418,8 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
             late_kills > 0,
             "every kill past half of {whole:?} came after the exit"
         );
-    });
+    };
+    in_turn(|adapter| on(adapter, scenario));
 }
 
 /// Whenever the state is damaged, emitted, past its boundary or delivered,

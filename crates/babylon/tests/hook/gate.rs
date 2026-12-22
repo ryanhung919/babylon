@@ -1,7 +1,7 @@
 //! The gate (ADR 0001, 0002): each scenario written once and replayed
 //! through every adapter. How providers differ is data in [`ADAPTERS`].
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -141,20 +141,45 @@ pub const CHAIN: [&str; 3] = [
 ];
 pub const UNPROVEN: &str = "has no proof yet that you have read them";
 
-/// Runs `scenario` on each provider, and names it for a failure.
-pub fn each(scenario: impl Fn(&Home, &Session)) {
+/// Runs `scenario` on every provider at once. A panic in any of them fails
+/// the test and names its provider.
+pub fn at_once(scenario: impl Fn(&Adapter) + Sync) {
+    let failed: Vec<_> = std::thread::scope(|scope| {
+        let runs = ADAPTERS.each_ref().map(|adapter| {
+            let thread = std::thread::Builder::new().name(adapter.name.to_string());
+            let run = thread.spawn_scoped(scope, || scenario(adapter));
+            (adapter.name, run.expect("a thread"))
+        });
+        let failed = runs
+            .into_iter()
+            .filter_map(|(name, run)| run.join().err().map(|_| name));
+        failed.collect()
+    });
+    assert!(failed.is_empty(), "it failed on {failed:?}");
+}
+
+/// As [`at_once`], one provider after the other: for a scenario that
+/// measures time, or that fills the machine by itself.
+pub fn in_turn(scenario: impl Fn(&Adapter)) {
     for adapter in &ADAPTERS {
         eprintln!("on {}", adapter.name);
-        let home = home();
-        scenario(
-            &home,
-            &Session {
-                home: &home,
-                adapter,
-                subagent: None,
-            },
-        );
+        scenario(adapter);
     }
+}
+
+/// Runs `scenario` on every provider at once, each in a home of its own.
+pub fn each(scenario: impl Fn(&Home, &Session) + Sync) {
+    at_once(|adapter| on(adapter, &scenario));
+}
+
+fn on(adapter: &Adapter, scenario: impl Fn(&Home, &Session)) {
+    let home = home();
+    let agent = Session {
+        home: &home,
+        adapter,
+        subagent: None,
+    };
+    scenario(&home, &agent);
 }
 
 /// A parallel sibling, a retry with no boundary and a response that ends
@@ -287,7 +312,7 @@ fn while_state_cannot_be_kept_a_write_is_refused_and_other_calls_name_the_files(
 /// `babylon why` says it is emitted until a later response proves it.
 #[test]
 fn of_parallel_first_writes_one_gives_the_chain_and_none_passes() {
-    each(|home, agent| {
+    let scenario = |home: &Home, agent: &Session| {
         let file = format!("{DRAGUNOV}/a.txt");
         let calls = std::thread::scope(|scope| {
             let calls: Vec<_> = (0..6).map(|_| scope.spawn(|| agent.write(&file))).collect();
@@ -312,7 +337,8 @@ fn of_parallel_first_writes_one_gives_the_chain_and_none_passes() {
         assert_eq!(top(), "emitted");
         silent(&agent.write(&file));
         assert_eq!(top(), "delivered");
-    });
+    };
+    in_turn(|adapter| on(adapter, scenario));
 }
 
 /// Another process has the locks, or the install record names another
@@ -618,6 +644,9 @@ fn an_answer_that_came_too_late_or_reached_nobody_is_not_recorded() {
         give_long_rules(home, agent);
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
+        // A hook the other provider starts at this moment can hold a copy of
+        // the reader until it ends.
+        while (&writer).write(b"x").is_ok() {}
         let status = first_write_to(home, agent, writer).wait().expect("it ends");
         assert_eq!(status.code(), Some(2));
         agent.boundary();
