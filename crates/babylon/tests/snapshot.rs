@@ -229,7 +229,10 @@ fn a_hook_writes_the_snapshot_once_and_an_unchanged_registry_causes_no_write() {
     assert_eq!((ls.code, ls.stderr.as_str()), (Some(0), ""), "{ls:?}");
 
     // Equal stamps: not even the same bytes were written again.
-    assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
+    assert_eq!(
+        besides_agents(changes(&before, &home.files())),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -285,6 +288,12 @@ fn ls_and_why_never_write_the_snapshot() {
     assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
 }
 
+/// `changes` without the state hooks keep for each agent.
+fn besides_agents(mut changes: Vec<String>) -> Vec<String> {
+    changes.retain(|line| !line.contains(".local/state/babylon/agents"));
+    changes
+}
+
 #[test]
 fn an_invalid_registry_never_replaces_the_snapshot() {
     let (home, checkout) = installed_with_snapshot();
@@ -294,7 +303,10 @@ fn an_invalid_registry_never_replaces_the_snapshot() {
     assert_silent(&read_hook(&home, "Projects/dragunov"), "hook");
     assert_eq!(home.installed_babylon(["ls"]).run().code, Some(0));
 
-    assert_eq!(changes(&before, &home.files()), Vec::<String>::new());
+    assert_eq!(
+        besides_agents(changes(&before, &home.files())),
+        Vec::<String>::new()
+    );
 }
 
 /// Valid TOML that breaks a registry rule is no better than broken TOML.

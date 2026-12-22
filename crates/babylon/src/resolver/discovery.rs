@@ -53,6 +53,9 @@ pub struct Version {
     pub hash: ContentHash,
     /// How much of the version the provider reads by itself, under its budget.
     pub native: NativeLoad,
+    /// Whether it is a rule that names the paths it applies to. The
+    /// provider loads one when a path is touched, never at the start.
+    pub path_scoped: bool,
     /// The imports the version names that are not delivered with it, in
     /// the order they are reached.
     pub not_delivered: Vec<NotDelivered>,
@@ -149,11 +152,12 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
             }
         }
         if let Some(rules) = &dialect.rules {
-            for rule in applying_rules(rules, directory, place.target, depth == 0) {
+            for (rule, path_scoped) in applying_rules(rules, directory, place.target, depth == 0) {
                 if excluded(&rule) {
                     continue;
                 }
-                if let Some(read) = read(&rule, dialect.imports.as_ref(), place, &mut loaded) {
+                if let Some(mut read) = read(&rule, dialect.imports.as_ref(), place, &mut loaded) {
+                    read.version.path_scoped = path_scoped;
                     read_so_far.push(read);
                 }
             }
@@ -218,30 +222,36 @@ pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
 }
 
 /// The rules in `directory` under `rules` that apply to `target`, in the
-/// order of their paths. `at_top` says whether `directory` is the top of
-/// the walk.
-fn applying_rules(rules: &Rules, directory: &Path, target: &Path, at_top: bool) -> Vec<PathBuf> {
+/// order of their paths, each with whether it names the paths it applies
+/// to. `at_top` says whether `directory` is the top of the walk.
+fn applying_rules(
+    rules: &Rules,
+    directory: &Path,
+    target: &Path,
+    at_top: bool,
+) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
     gather_rules(&directory.join(rules.directory), &mut seen, &mut found);
     found.sort();
     let from_directory = relative(target, directory);
-    found.retain(|rule| {
-        let unscoped = !at_top || rules.unscoped_at_top;
-        if !rules.path_scoped {
-            return unscoped;
-        }
-        let Ok(text) = fs::read(rule) else {
-            return false;
-        };
-        match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
-            None => unscoped,
-            Some(patterns) => patterns
-                .iter()
-                .any(|pattern| glob::matches(pattern, &from_directory)),
-        }
-    });
+    let unscoped = !at_top || rules.unscoped_at_top;
     found
+        .into_iter()
+        .filter_map(|rule| {
+            if !rules.path_scoped {
+                return unscoped.then_some((rule, false));
+            }
+            let text = fs::read(&rule).ok()?;
+            match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
+                None => unscoped.then_some((rule, false)),
+                Some(patterns) => patterns
+                    .iter()
+                    .any(|pattern| glob::matches(pattern, &from_directory))
+                    .then_some((rule, true)),
+            }
+        })
+        .collect()
 }
 
 /// Adds every `.md` file below `folder`, in its folders too, to `found`.
@@ -384,6 +394,7 @@ fn read(
             path: relative(file, place.worktree),
             hash: ContentHash(hasher.digest128()),
             native: NativeLoad::Whole,
+            path_scoped: false,
             not_delivered,
         },
         own: bytes.len(),

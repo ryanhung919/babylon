@@ -109,6 +109,7 @@ pub(super) fn trusting_codex(home: &Home) {
         &answer(&[
             listed(&source, "preToolUse", "trusted", true),
             listed(&source, "sessionStart", "trusted", true),
+            listed(&source, "sessionEnd", "trusted", true),
         ]),
     );
 }
@@ -219,6 +220,7 @@ fn lines_that_are_not_the_answer_are_passed_over() {
     let mut hooks = vec![
         listed(&source, "preToolUse", "trusted", true),
         listed(&source, "sessionStart", "trusted", true),
+        listed(&source, "sessionEnd", "trusted", true),
         listed_running("~/bin/audit", &source, "preToolUse", "untrusted", true),
         listed_running(
             "~/bin/babylon hook codex",
@@ -270,6 +272,7 @@ fn an_entry_codex_does_not_trust_or_has_turned_off_fails_and_only_the_owner_can_
         &answer(&[
             listed(&source, "preToolUse", "modified", true),
             listed(&source, "sessionStart", "trusted", true),
+            listed(&source, "sessionEnd", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -290,6 +293,7 @@ fn an_entry_codex_does_not_trust_or_has_turned_off_fails_and_only_the_owner_can_
         &answer(&[
             listed(&source, "preToolUse", "untrusted", true),
             listed(&source, "sessionStart", "trusted", false),
+            listed(&source, "sessionEnd", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -333,6 +337,7 @@ fn any_other_status_and_a_second_copy_of_an_entry_fail_too() {
         &answer(&[
             listed(&source, "preToolUse", "managed", true),
             listed(&source, "sessionStart", "on\nhold", true),
+            listed(&source, "sessionEnd", "trusted", true),
         ]),
     );
     assert_eq!(
@@ -364,6 +369,7 @@ fn any_other_status_and_a_second_copy_of_an_entry_fail_too() {
         &answer(&[
             listed(&source, "preToolUse", "trusted", true),
             listed(&source, "sessionStart", "trusted", true),
+            listed(&source, "sessionEnd", "trusted", true),
             listed(&elsewhere, "sessionStart", "untrusted", true),
             listed(&elsewhere, "stop", "untrusted", true),
         ]),
@@ -404,7 +410,10 @@ fn an_entry_the_files_hold_and_codex_does_not_list_fails() {
     answers(
         &home,
         ".codex",
-        &answer(&[listed(&source, "sessionStart", "trusted", true)]),
+        &answer(&[
+            listed(&source, "sessionStart", "trusted", true),
+            listed(&source, "sessionEnd", "trusted", true),
+        ]),
     );
     assert_eq!(
         checked(&home),
@@ -425,6 +434,10 @@ fn an_entry_the_files_hold_and_codex_does_not_list_fails() {
             ),
             (
                 "Codex does not list a managed hook entry for `SessionStart`, so it runs none",
+                &fix
+            ),
+            (
+                "Codex does not list a managed hook entry for `SessionEnd`, so it runs none",
                 &fix
             ),
         ])
@@ -510,6 +523,7 @@ fn what_codex_says_against_the_copy_names_the_folder_and_who_can_fix_it() {
         "home",
         &answer(&[
             listed(&copied, "sessionStart", "trusted", true),
+            listed(&copied, "sessionEnd", "trusted", true),
             listed(&copied, "preToolUse", "modified", true),
         ]),
     );
@@ -534,7 +548,10 @@ fn what_codex_says_against_the_copy_names_the_folder_and_who_can_fix_it() {
     answers(
         &home,
         "home",
-        &answer(&[listed(&copied, "sessionStart", "trusted", true)]),
+        &answer(&[
+            listed(&copied, "sessionStart", "trusted", true),
+            listed(&copied, "sessionEnd", "trusted", true),
+        ]),
     );
     assert_eq!(
         checked_with_codex_home(&home, &orca),
@@ -841,6 +858,7 @@ fn a_codex_that_answers_and_keeps_running_as_the_real_one_does_is_killed_once_it
         &answer(&[
             listed(&source, "preToolUse", "trusted", true),
             listed(&source, "sessionStart", "trusted", true),
+            listed(&source, "sessionEnd", "trusted", true),
         ]),
     );
     // The stand-in, which then serves on instead of ending.

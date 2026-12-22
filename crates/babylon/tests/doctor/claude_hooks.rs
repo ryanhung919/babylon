@@ -99,7 +99,8 @@ fn an_entry_still_running_the_former_command_is_one_written_another_way_that_ins
              `~/.local/bin/babylon hook claude`\n      {install}\n      \
              problem: the managed hook entry for `SessionStart` in {user} runs \
              `~/.local/bin/babylon hook`, the command an older release wrote; it should run \
-             `~/.local/bin/babylon hook claude`\n      {install}",
+             `~/.local/bin/babylon hook claude`\n      {install}\n      \
+             problem: {user} has no managed hook entry for `SessionEnd`\n      {install}",
             user = user.display()
         )
     );
@@ -110,6 +111,7 @@ fn an_entry_still_running_the_former_command_is_one_written_another_way_that_ins
     let mut mixed: Value = serde_json::from_str(FORMER_HOOKS).expect("JSON");
     mixed["hooks"]["SessionStart"][0]["hooks"][0]["command"] =
         serde_json::json!("~/.local/bin/babylon hook claude");
+    mixed["hooks"]["SessionEnd"] = mixed["hooks"]["SessionStart"].clone();
     home.claude_settings(&mixed.to_string());
     let text = section(&doctor(&home, &[]), "claude-hooks");
     assert_eq!(text.matches("problem: ").count(), 1, "{text}");

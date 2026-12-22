@@ -49,6 +49,14 @@ pub const HOOKS: &[Hook] = &[
         // default of 600 seconds.
         timeout_seconds: Some(5),
     },
+    // A lifecycle entry gets no `onFailure`, which Codex refuses for this
+    // event (`docs/codex-resolver-facts.md`, B5).
+    Hook {
+        event: "SessionEnd",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
 ];
 
 /// The reading table: every Codex event Babylon reads, and how. An event
@@ -304,7 +312,7 @@ mod tests {
 
     /// The registrations the spec asks for, written out by hand.
     #[test]
-    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_session_start_as_lifecycle()
+    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_the_session_events_as_lifecycle()
      {
         let table: Vec<_> = HOOKS
             .iter()
@@ -315,6 +323,7 @@ mod tests {
             [
                 ("PreToolUse", Some("*"), HookKind::Enforcement, Some(5)),
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
+                ("SessionEnd", None, HookKind::Lifecycle, Some(5)),
             ]
         );
     }
@@ -423,7 +432,7 @@ mod tests {
     /// The tool of a `PreToolUse` payload for `tool` with `input`.
     fn read(tool: &str, input: &str) -> Tool {
         let payload = format!(
-            r#"{{"hook_event_name":"PreToolUse","cwd":"/work","tool_name":"{tool}","tool_input":{input}}}"#
+            r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/work","tool_name":"{tool}","tool_input":{input}}}"#
         );
         match parse(payload.as_bytes()) {
             Parsed::Event {
@@ -508,7 +517,7 @@ mod tests {
     fn a_patch_without_its_text_is_malformed() {
         for input in ["{}", r#"{"command":7}"#, "\"patch\""] {
             let payload = format!(
-                r#"{{"hook_event_name":"PreToolUse","cwd":"/work","tool_name":"apply_patch","tool_input":{input}}}"#
+                r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/work","tool_name":"apply_patch","tool_input":{input}}}"#
             );
             assert!(
                 matches!(

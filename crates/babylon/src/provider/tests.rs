@@ -289,7 +289,7 @@ fn each_provider_has_its_recorded_payloads_a_hook_table_and_its_hook_arguments()
             assert!(text.contains("\"hook_event_name\""), "{name}");
         }
         let events: Vec<&str> = provider.hooks().iter().map(|hook| hook.event).collect();
-        assert_eq!(events, ["PreToolUse", "SessionStart"]);
+        assert_eq!(events, ["PreToolUse", "SessionStart", "SessionEnd"]);
     }
     // Every provider is named: none is the default (ADR 0021).
     assert_eq!(Provider::Claude.hook_arguments(), ["hook", "claude"]);

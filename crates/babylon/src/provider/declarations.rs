@@ -281,7 +281,7 @@ fn every_registered_hook_is_read_with_its_registered_kind() {
     for provider in Provider::ALL {
         for hook in provider.hooks() {
             let payload = format!(
-                r#"{{"hook_event_name":"{}","cwd":"/work","tool_name":"x","tool_input":{{}}}}"#,
+                r#"{{"session_id":"s","hook_event_name":"{}","cwd":"/work","tool_name":"x","tool_input":{{}}}}"#,
                 hook.event
             );
             let Parsed::Event { reading, .. } = provider.parse(payload.as_bytes()) else {
@@ -307,36 +307,32 @@ fn session_start(provider: Provider, fields: &str) -> Event {
 }
 
 /// Every event carries its agent: the provider's namespace, the session
-/// and the subagent. A payload without a session id, or with one of the
-/// wrong type, is still read until per-agent state needs one (ADR 0022).
+/// and the subagent. A session start whose payload does not say its agent
+/// is still read, without one, because a lifecycle hook fails open (ADR
+/// 0005, 0022).
 #[test]
 fn every_event_carries_its_agent_in_the_providers_namespace() {
     for provider in Provider::ALL {
         let named = session_start(provider, r#","session_id":"s-1","agent_id":"a-2""#);
         assert_eq!(
             named.agent,
-            Agent {
-                namespace: provider.name(),
-                session: Some("s-1".to_string()),
-                agent: Some("a-2".to_string()),
-            }
+            Agent::new(provider.name(), "s-1".to_string(), Some("a-2".to_string())).ok()
         );
         let main = session_start(provider, r#","session_id":"s-1","agent_id":null"#);
-        assert_eq!(main.agent.agent, None);
-        let anonymous = session_start(provider, "");
         assert_eq!(
-            anonymous.agent,
-            Agent {
-                namespace: provider.name(),
-                session: None,
-                agent: None,
-            }
+            main.agent,
+            Agent::new(provider.name(), "s-1".to_string(), None).ok()
         );
-
-        // Until #27 makes them required, one of the wrong type is read
-        // as unknown, never as malformed.
-        let wrong = session_start(provider, r#","session_id":7,"agent_id":["a"]"#);
-        assert_eq!(wrong.agent, anonymous.agent);
+        for unsaid in [
+            "",
+            r#","session_id":7"#,
+            r#","session_id":"../s""#,
+            // Never the main agent: that is another agent's state.
+            r#","session_id":"s-1","agent_id":["a"]"#,
+            r#","session_id":"s-1","agent_id":"""#,
+        ] {
+            assert_eq!(session_start(provider, unsaid).agent, None, "{unsaid}");
+        }
     }
     assert_eq!(Provider::Claude.name(), "claude");
     assert_eq!(Provider::Codex.name(), "codex");

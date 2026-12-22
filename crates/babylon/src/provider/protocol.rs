@@ -114,11 +114,10 @@ impl<'a> Envelope<'a> {
     }
 }
 
-/// The fields read leniently: `session_id`, `agent_id` and `source` until
-/// per-agent state needs them (#27), and a model request's `kind`. Each is
-/// read on its own, and any error in it, a wrong type or the key sent
-/// twice, makes it unknown and never the payload malformed, so a hook
-/// answers as it did before they were read.
+/// The fields read on their own, so that a key sent twice is an error in
+/// that field and never the payload malformed: a session start's `source`
+/// and a model request's `kind`, where any error is "unknown", and the
+/// agent's `session_id` and `agent_id`, which [`agent`] requires.
 #[derive(Default)]
 struct Identity<'a> {
     session_id: Sent<'a>,
@@ -150,6 +149,15 @@ impl<'a> Sent<'a> {
         match self {
             Sent::Once(value) => Some(value),
             Sent::Never | Sent::More => None,
+        }
+    }
+
+    /// The value, when the field was sent; an error when more than once.
+    fn at_most_once(&self, name: &str) -> Result<Option<&'a RawValue>, String> {
+        match self {
+            Sent::Never => Ok(None),
+            Sent::Once(value) => Ok(Some(value)),
+            Sent::More => Err(format!("it has more than one {name}")),
         }
     }
 
@@ -255,9 +263,14 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
     }
 }
 
-/// Builds `reading`'s event from the payload's fields: the agent and the
-/// working directory every event has, then what the row reads. `None` when
-/// the row reads the payload as nothing.
+/// Builds `reading`'s event from the payload's fields: the working
+/// directory every event has, what the row reads, then the agent. `None`
+/// when the row reads the payload as nothing.
+///
+/// A payload that does not say its agent is malformed on an enforcement
+/// event, which cannot be decided without the agent's state, so it fails
+/// closed (ADR 0005, 0022). A lifecycle event is read without an agent, so
+/// it fails open and a session start still gives its notice.
 fn event(
     reading: &Reading,
     namespace: &'static str,
@@ -268,17 +281,31 @@ fn event(
     if !cwd.is_absolute() {
         return Err(format!("cwd `{}` is not an absolute path", cwd.display()));
     }
-    let agent = Agent {
-        namespace,
-        // Read leniently until per-agent state needs them: nothing depends
-        // on them yet, so a hook answers as it did before they were read.
-        // #27 makes the identity fields required, and from then a tool call
-        // without them fails closed (ADR 0022).
-        session: lenient_field(envelope.identity.session_id.once()),
-        agent: lenient_field(envelope.identity.agent_id.once()),
+    let Some(kind) = (reading.read)(envelope)? else {
+        return Ok(None);
     };
-    let kind = (reading.read)(envelope)?;
-    Ok(kind.map(|kind| Event { agent, cwd, kind }))
+    let agent = match (agent(namespace, &envelope.identity), reading.kind) {
+        (Ok(agent), _) => Some(agent),
+        (Err(problem), HookKind::Enforcement) => return Err(problem),
+        (Err(_), HookKind::Lifecycle) => None,
+    };
+    Ok(Some(Event { agent, cwd, kind }))
+}
+
+/// The agent the payload names. The session id is required. A missing or
+/// `null` agent id is the session's main agent; one that is there but
+/// cannot be read is an error, never the main agent, whose state is not
+/// this agent's.
+fn agent(namespace: &'static str, identity: &Identity) -> Result<Agent, String> {
+    let session: String = field(
+        identity.session_id.at_most_once("session_id")?,
+        "session_id",
+    )?;
+    let subagent: Option<String> = match identity.agent_id.at_most_once("agent_id")? {
+        Some(raw) => field(Some(raw), "agent_id")?,
+        None => None,
+    };
+    Agent::new(namespace, session, subagent)
 }
 
 /// Reads a session start: how it started, from `source`, which both

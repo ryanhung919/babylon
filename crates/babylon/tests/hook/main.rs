@@ -13,6 +13,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod agent_state;
 mod codex;
 
 use std::fs;
@@ -491,13 +492,20 @@ fn a_malformed_session_start_that_names_its_event_exits_0_silently() {
     }
 }
 
-/// `payload` with each field it is read as unknown in, until per-agent
-/// state needs it (#27), given a value of the wrong type.
+/// `payload` with its `source`, `session_id` or `agent_id` given a value
+/// that cannot be used, or with no `session_id`.
 fn of_the_wrong_type(payload: &Value) -> Vec<(&'static str, Value)> {
     vec![
         ("source 5", with(payload, "source", json!(5))),
         ("session_id 7", with(payload, "session_id", json!(7))),
         ("agent_id a list", with(payload, "agent_id", json!(["a"]))),
+        ("no session_id", without(payload, &["session_id"])),
+        (
+            "session_id a path",
+            with(payload, "session_id", json!("../../s")),
+        ),
+        ("agent_id a path", with(payload, "agent_id", json!("/a"))),
+        ("agent_id empty", with(payload, "agent_id", json!(""))),
     ]
 }
 
@@ -515,12 +523,24 @@ fn assert_same_answer(out: &Outcome, expected: &Outcome, case: &str) {
     );
 }
 
-/// Until per-agent state needs them (#27), a `source`, `session_id` or
-/// `agent_id` of the wrong type is read as unknown, so the hook answers as
-/// it does a well-formed payload: a session start still gets its notice,
-/// and a tool call is decided on scope.
+/// Asserts the answer to a tool call whose payload is wrong as `case` says.
+/// One whose agent cannot be told cannot be decided, so it is blocked,
+/// wherever it is; anything else wrong is read as unknown.
+#[track_caller]
+fn assert_blocks_without_an_agent(out: &Outcome, case: &str) {
+    if case.contains("_id") {
+        assert_blocks(out, case);
+    } else {
+        assert_silent(out, case);
+    }
+}
+
+/// A payload that does not say its agent, by a `session_id` or `agent_id`
+/// that is missing, of the wrong type or not usable in a path, blocks a
+/// tool call. A session start is a lifecycle event, so it still gets its
+/// notice, and a `source` of the wrong type is only unknown.
 #[test]
-fn a_source_or_identity_of_the_wrong_type_changes_no_answer() {
+fn a_payload_that_does_not_say_its_agent_blocks_a_tool_call_only() {
     let home = Home::new();
     let start = fixture_json(&home, "session-start", &home.folder("anywhere"));
     let expected = hook(&home, start.to_string());
@@ -533,7 +553,7 @@ fn a_source_or_identity_of_the_wrong_type_changes_no_answer() {
     for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
         let read = fixture_json(&home, "pre-tool-use-read", &home.join(dir));
         for (case, payload) in of_the_wrong_type(&read) {
-            assert_silent(
+            assert_blocks_without_an_agent(
                 &hook(&home, payload.to_string()),
                 &format!("{case} in {dir}"),
             );
@@ -549,9 +569,8 @@ fn repeated(payload: &Value, key: &str, first: Value, second: Value) -> String {
     format!("{{\"{key}\":{first},\"{key}\":{second},{rest}")
 }
 
-/// `payload` with each field read leniently (the identity fields until
-/// per-agent state needs them, #27, and a model request's `kind`) sent
-/// twice.
+/// `payload` with each field read on its own (the identity fields, a
+/// session start's `source` and a model request's `kind`) sent twice.
 fn with_a_repeated_identity(payload: &Value) -> Vec<(&'static str, String)> {
     vec![
         (
@@ -573,12 +592,12 @@ fn with_a_repeated_identity(payload: &Value) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// A `source`, `session_id`, `agent_id` or `kind` sent twice is read as unknown,
-/// as one of the wrong type is: a session start still gets its notice, and
-/// a tool call is decided on scope. A `cwd` sent twice is still a payload
-/// that cannot be read.
+/// A `source` or `kind` sent twice is read as unknown, as one of the wrong
+/// type is. A `session_id` or `agent_id` sent twice does not say the agent,
+/// so it blocks a tool call; a session start still gets its notice. A `cwd`
+/// sent twice is a payload that cannot be read.
 #[test]
-fn a_repeated_source_or_identity_changes_no_answer() {
+fn a_repeated_identity_blocks_a_tool_call_only() {
     let home = Home::new();
     let start = fixture_json(&home, "session-start", &home.folder("anywhere"));
     let expected = hook(&home, start.to_string());
@@ -591,7 +610,7 @@ fn a_repeated_source_or_identity_changes_no_answer() {
     for dir in ["Elsewhere/unrelated", "Projects/dragunov"] {
         let read = fixture_json(&home, "pre-tool-use-read", &home.join(dir));
         for (case, payload) in with_a_repeated_identity(&read) {
-            assert_silent(&hook(&home, payload), &format!("{case} in {dir}"));
+            assert_blocks_without_an_agent(&hook(&home, payload), &format!("{case} in {dir}"));
         }
         let cwd = json!(home.join(dir));
         assert_blocks(

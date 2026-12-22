@@ -102,7 +102,7 @@ fn a_home_directory_with_a_space_gets_the_same_command_and_the_command_runs() {
     // The shell puts the home directory in place of `~` as one word, space
     // and all: the hook runs and has no objection.
     let payload = format!(
-        r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+        r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
         cwd = checkout.display()
     );
     let outcome = outer

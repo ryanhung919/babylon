@@ -26,7 +26,9 @@ use crate::checkout::{self, Located};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
 use crate::provider::{Ending, Parsed, Provider, Reading};
-use crate::resolver::{Decision, Event, EventKind};
+use crate::resolver::{
+    self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Place, Store,
+};
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +82,31 @@ fn run(args: &[OsString]) -> Ending {
     // after this needs it.
     drop(input);
 
+    let agent_state = AgentState::of(&event);
+    if matches!(event.kind, EventKind::SessionEnded) {
+        // Wherever the session ended, and whatever state Babylon is in.
+        if let Some(agent_state) = &agent_state {
+            let _ = agent_state.store.end_session(&agent_state.agent);
+        }
+        return provider.silent();
+    }
+    // Before anything that can fail or take time, and wherever the new
+    // epoch begins: what the last one held is not held in it.
+    let started = agent_state
+        .as_ref()
+        .filter(|state| state.begins_epoch(&event))
+        .map(|state| state.store.start_epoch(&state.agent));
+    // Any hook run is activity of its session, wherever it is and whatever
+    // comes of it.
+    if let Some(agent_state) = &agent_state {
+        agent_state.store.seen(&agent_state.agent);
+    }
+    let (epoch, mut unrecorded) = match started {
+        Some(Ok(epoch)) => (Some(epoch), None),
+        Some(Err(problem)) => (None, Some(problem)),
+        None => (None, None),
+    };
+
     // Scope first: an operation that touches no project or greenfield
     // directory is none of Babylon's business, and nothing else is tried.
     let installation = match read_installation() {
@@ -89,8 +116,9 @@ fn run(args: &[OsString]) -> Ending {
         // It still lets the session start.
         Err(problem) if matches!(event.kind, EventKind::SessionStarted { .. }) => {
             let home = crate::home().ok();
-            let notice = health::broken_notice(&problem, home.as_deref());
-            return answer(provider, &Decision::Notice(notice), &event, reading);
+            let notice = Decision::Notice(health::broken_notice(&problem, home.as_deref()));
+            let decision = with_unrecorded(provider, &event, notice, unrecorded);
+            return answer(provider, &decision, &event, reading);
         }
         Err(problem) => {
             return fail(
@@ -101,11 +129,138 @@ fn run(args: &[OsString]) -> Ending {
         }
     };
     if !in_scope(&event, &installation.resolver) {
-        return provider.silent();
+        // An epoch start that could not be recorded is Babylon's business
+        // wherever it is: the record it could not replace is still there.
+        return match with_unrecorded(provider, &event, Decision::Allow, unrecorded) {
+            Decision::Allow => provider.silent(),
+            decision => answer(provider, &decision, &event, reading),
+        };
+    }
+    if let Some(agent_state) = &agent_state {
+        let tracked = agent_state.track(provider, &event, &installation, epoch);
+        unrecorded = unrecorded.or(tracked.err());
     }
 
-    let decision = decide(&event, installation);
+    let decision = with_unrecorded(provider, &event, decide(&event, installation), unrecorded);
     answer(provider, &decision, &event, reading)
+}
+
+/// `decision` on `event`, an epoch start, which also says that the start
+/// could not be recorded because of `unrecorded`, if that is given and the
+/// event can carry a notice.
+fn with_unrecorded(
+    provider: Provider,
+    event: &Event,
+    decision: Decision,
+    unrecorded: Option<String>,
+) -> Decision {
+    let carried = provider
+        .capabilities()
+        .can_carry(event.kind.class(), DecisionClass::Notice);
+    let Some(problem) = unrecorded.filter(|_| carried) else {
+        return decision;
+    };
+    let unrecorded = health::unrecorded_notice(&problem);
+    match decision {
+        Decision::Notice(notice) => Decision::Notice(format!("{notice} {unrecorded}")),
+        Decision::Allow => Decision::Notice(unrecorded),
+        other => other,
+    }
+}
+
+/// Where the state of an event's agent is kept.
+///
+/// Nothing is gated on it yet, so no problem with it changes what an agent
+/// may do. A state that is missing, or of an epoch before the one its agent
+/// is in, holds nothing, so all a problem with writing one can cost is an
+/// instruction delivered again. An epoch start that cannot be marked could
+/// cost more, an instruction withheld on credit from before it, so
+/// [`Store::read`] trusts no state while that lasts. A start says in its
+/// notice when it could not be recorded.
+struct AgentState {
+    store: Store,
+    home: PathBuf,
+    agent: Agent,
+}
+
+impl AgentState {
+    /// `None` when `event` does not say its agent, or there is no home
+    /// directory to keep state in.
+    fn of(event: &Event) -> Option<AgentState> {
+        let agent = event.agent.clone()?;
+        let home = crate::home().ok()?;
+        Some(AgentState {
+            store: Store::new(&home),
+            home,
+            agent,
+        })
+    }
+
+    /// Whether `event` begins a context epoch of the agent. A subagent's
+    /// start that does not name the subagent does not: the agent it seems to
+    /// come from is the main agent, whose epoch goes on.
+    fn begins_epoch(&self, event: &Event) -> bool {
+        match event.kind {
+            EventKind::SessionStarted { .. } => true,
+            EventKind::SubagentStarted => self.agent.subagent().is_some(),
+            _ => false,
+        }
+    }
+
+    /// Brings the agent's state up to date with `event`, which is in scope.
+    /// An event that started `epoch` credits what `provider` loaded by
+    /// itself. A tool call only makes sure its agent has state. State is
+    /// tagged with the installation's identity, so without a trusted one
+    /// none is written. The error says why the start of an epoch could not
+    /// be recorded.
+    fn track(
+        &self,
+        provider: Provider,
+        event: &Event,
+        installation: &Installation,
+        epoch: Option<Epoch>,
+    ) -> Result<(), String> {
+        let Some(id) = &installation.installed.installation_id else {
+            return Ok(());
+        };
+        if let Some(epoch) = epoch {
+            let held = self.native_held(provider, event, &installation.resolver);
+            let credited = self.store.credit(id, &self.agent, epoch, held);
+            self.store.prune(&self.agent);
+            return credited;
+        } else if matches!(event.kind, EventKind::ToolUse { .. }) {
+            // The next tool call tries again.
+            let _ = self.store.ensure(id, &self.agent);
+        }
+        Ok(())
+    }
+
+    /// The versions the agent holds natively in the epoch `event` begins in
+    /// its working directory. None when that is in no project.
+    fn native_held(
+        &self,
+        provider: Provider,
+        event: &Event,
+        resolver: &Resolver,
+    ) -> Vec<resolver::VersionId> {
+        let here = resolver.resolve(&event.cwd);
+        let Some(project) = &here.project else {
+            return Vec::new();
+        };
+        let place = Place {
+            worktree: &project.worktree,
+            target: &here.path,
+            home: &self.home,
+        };
+        let dialect = provider.dialect(&self.home, &place);
+        resolver::native_held(
+            &event.kind,
+            &self.agent,
+            &dialect,
+            &place,
+            &project.repository,
+        )
+    }
 }
 
 /// Ends the hook with `decision` on `event`, read by `reading`. A decision
@@ -267,8 +422,7 @@ mod tests {
 
     /// A tool call, which every provider reads the same way: an MCP tool,
     /// whose input is not read.
-    const TOOL_CALL: &str =
-        r#"{"hook_event_name":"PreToolUse","cwd":"/","tool_name":"mcp__s__t","tool_input":{}}"#;
+    const TOOL_CALL: &str = r#"{"session_id":"s","hook_event_name":"PreToolUse","cwd":"/","tool_name":"mcp__s__t","tool_input":{}}"#;
 
     const SESSION_START: &str = r#"{"hook_event_name":"SessionStart","cwd":"/"}"#;
 

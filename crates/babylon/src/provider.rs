@@ -121,10 +121,6 @@ impl Provider {
     }
 
     /// What the provider's hooks can do, for the resolver core (ADR 0022).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the resolver's tickets (#25-#35) read it")
-    )]
     pub fn capabilities(self) -> &'static Capabilities {
         match self {
             Provider::Claude => &claude::CAPABILITIES,

@@ -29,21 +29,38 @@
 //! each import it gives that is not delivered with it, in the order it is
 //! reached, as the file spells it, and why.
 //!
+//! With `--provider <name> --session <id>`, and `--agent <id>` for a
+//! subagent, more lines say how that agent stands to each version of its
+//! provider's chain, as Babylon's state for it has it:
+//!
+//! ```text
+//! <provider> session <id>, main agent | subagent <id>: no state | epoch <n>
+//!   <n>. native-held | delivered | not held  <path>
+//! ```
+//!
+//! An agent with no state holds nothing. Nothing is written.
+//!
 //! `--json` prints the same on one line:
 //! `{"path", "project": {"id", "worktree", "worktree_kind": "main" |
 //! "linked", "repository", "chains": {<provider>: [{"path", "hash",
 //! "native": "whole" | "cut" | "skipped", "not_delivered": [{"import",
 //! "reason": "outside_worktree" | "not_found"}]}]}} | null,
 //! "greenfield_directory": <folder> | null}`. Each chain's array is in the
-//! same reading order, the first entry being version 1.
+//! same reading order, the first entry being version 1. For a named agent
+//! there is also `"agent": {"provider", "session", "subagent": <id> | null,
+//! "epoch": <n> | null, "versions": [{"path", "hash", "holding":
+//! "native_held" | "delivered" | "not_held"}]}`.
 
 use std::path::Path;
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
+use crate::checkout::InstallationId;
 use crate::projects::{Resolution, WorktreeKind};
 use crate::provider::Provider;
-use crate::resolver::{self, NativeLoad, NotDelivered, Place, Unresolved, Version};
+use crate::resolver::{
+    self, Agent, Holding, NativeLoad, NotDelivered, Place, Store, Unresolved, Version, VersionId,
+};
 
 /// One provider's instruction chain for the path.
 pub struct Chain {
@@ -74,12 +91,84 @@ pub fn chains(resolution: &Resolution, home: &Path) -> Vec<Chain> {
         .collect()
 }
 
+/// How one agent stands to its provider's chain for the path.
+pub struct AgentView {
+    agent: Agent,
+    /// Its context epoch; `None` when Babylon has no state for it.
+    epoch: Option<u64>,
+    /// The chain's versions, in its order.
+    versions: Vec<(Version, Holding)>,
+}
+
+/// How `agent` stands to its provider's chain in `chains`, by the state
+/// `home` has for it under `installation`. Without a trusted installation
+/// identity no state is trusted, so it is as if there were none.
+pub fn agent_view(
+    agent: Agent,
+    installation: Option<&InstallationId>,
+    resolution: &Resolution,
+    chains: &[Chain],
+    home: &Path,
+) -> AgentView {
+    let state = installation.and_then(|id| Store::new(home).read(id, &agent));
+    let versions = match &resolution.project {
+        Some(project) => chains
+            .iter()
+            .filter(|chain| chain.provider == agent.namespace())
+            .flat_map(|chain| &chain.versions)
+            .map(|version| {
+                let id = VersionId::new(&project.repository, version);
+                let holding = state
+                    .as_ref()
+                    .map_or(Holding::NotHeld, |state| state.holding(&id));
+                (version.clone(), holding)
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    AgentView {
+        epoch: state.map(|state| state.epoch()),
+        agent,
+        versions,
+    }
+}
+
+fn agent_lines(view: &AgentView) -> String {
+    let who = match view.agent.subagent() {
+        None => "main agent".to_string(),
+        Some(id) => format!("subagent {id}"),
+    };
+    let epoch = match view.epoch {
+        None => "no state".to_string(),
+        Some(epoch) => format!("epoch {epoch}"),
+    };
+    let mut out = format!(
+        "{} session {}, {who}: {epoch}\n",
+        view.agent.namespace(),
+        view.agent.session()
+    );
+    for (number, (version, holding)) in view.versions.iter().enumerate() {
+        let holding = match holding {
+            Holding::NativeHeld => "native-held",
+            Holding::Delivered => "delivered",
+            Holding::NotHeld => "not held",
+        };
+        out.push_str(&format!("  {}. {holding}  {}\n", number + 1, version.path));
+    }
+    out
+}
+
 /// Renders the answer as the complete text to write to standard output.
-pub fn render(resolution: &Resolution, chains: &[Chain], json: bool) -> Result<String, String> {
+pub fn render(
+    resolution: &Resolution,
+    chains: &[Chain],
+    agent: Option<&AgentView>,
+    json: bool,
+) -> Result<String, String> {
     if json {
-        render_json(resolution, chains)
+        render_json(resolution, chains, agent)
     } else {
-        Ok(render_text(resolution, chains))
+        Ok(render_text(resolution, chains) + &agent.map(agent_lines).unwrap_or_default())
     }
 }
 
@@ -146,6 +235,48 @@ struct JsonAnswer<'a> {
     path: String,
     project: Option<JsonProject<'a>>,
     greenfield_directory: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agent: Option<JsonAgent<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonAgent<'a> {
+    provider: &'a str,
+    session: &'a str,
+    subagent: Option<&'a str>,
+    epoch: Option<u64>,
+    versions: Vec<JsonHolding<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonHolding<'a> {
+    path: &'a str,
+    hash: String,
+    holding: &'static str,
+}
+
+impl<'a> JsonAgent<'a> {
+    fn new(view: &'a AgentView) -> JsonAgent<'a> {
+        JsonAgent {
+            provider: view.agent.namespace(),
+            session: view.agent.session(),
+            subagent: view.agent.subagent(),
+            epoch: view.epoch,
+            versions: view
+                .versions
+                .iter()
+                .map(|(version, holding)| JsonHolding {
+                    path: &version.path,
+                    hash: version.hash.to_string(),
+                    holding: match holding {
+                        Holding::NativeHeld => "native_held",
+                        Holding::Delivered => "delivered",
+                        Holding::NotHeld => "not_held",
+                    },
+                })
+                .collect(),
+        }
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -208,7 +339,11 @@ struct JsonNotDelivered<'a> {
     reason: &'static str,
 }
 
-fn render_json(resolution: &Resolution, chains: &[Chain]) -> Result<String, String> {
+fn render_json(
+    resolution: &Resolution,
+    chains: &[Chain],
+    agent: Option<&AgentView>,
+) -> Result<String, String> {
     let answer = JsonAnswer {
         path: text(&resolution.path),
         project: resolution.project.as_ref().map(|project| JsonProject {
@@ -222,6 +357,7 @@ fn render_json(resolution: &Resolution, chains: &[Chain]) -> Result<String, Stri
             chains: JsonChains(chains),
         }),
         greenfield_directory: resolution.greenfield.as_deref().map(text),
+        agent: agent.map(JsonAgent::new),
     };
     let mut out = serde_json::to_string(&answer)
         .map_err(|error| format!("cannot write the answer as JSON: {error}"))?;

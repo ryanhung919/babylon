@@ -226,7 +226,8 @@ fn a_duplicate_a_misshapen_and_a_stale_entry_are_repaired_where_they_stand() {
     assert_eq!(
         after["hooks"],
         json(&format!(
-            "{{\"PreToolUse\":[{PRE_TOOL_USE},{owners}],\"SessionStart\":[{SESSION_START}]}}"
+            "{{\"PreToolUse\":[{PRE_TOOL_USE},{owners}],\"SessionStart\":[{SESSION_START}],\
+             \"SessionEnd\":[{SESSION_START}]}}"
         ))
     );
     assert_eq!(
@@ -486,4 +487,55 @@ fn uninstall_warns_about_a_codex_handler_that_runs_babylon_under_another_spellin
         )
     );
     assert_eq!(home.read(HOOKS), theirs);
+}
+
+/// An installation from before `SessionEnd` was registered, in both
+/// providers' files: install adds that entry and moves nothing, a second
+/// one writes nothing, and uninstall takes out every entry and what hooks
+/// kept about agents.
+#[test]
+fn an_older_installation_gains_the_session_end_entry_and_uninstall_leaves_nothing() {
+    let without_session_end = |text: &str| {
+        let mut file = json(text);
+        file["hooks"]
+            .as_object_mut()
+            .expect("events")
+            .remove("SessionEnd")
+            .expect("the entry of this release");
+        file
+    };
+    let machine = Machine::with_codex_hooks("{}");
+    let home = &machine.home;
+    ok(machine.install());
+    let files = [HOOKS, ".claude/settings.json"];
+    let current = files.map(|file| home.read(file));
+    let older = [0, 1].map(|n| without_session_end(&current[n]));
+    for (file, older) in files.iter().zip(&older) {
+        home.write(file, &older.to_string());
+    }
+
+    ok(machine.install());
+
+    for (n, file) in files.iter().enumerate() {
+        let installed = home.read(file);
+        assert_eq!(json(&installed), json(&current[n]), "{file}");
+        assert_eq!(without_session_end(&installed), older[n], "{file}");
+    }
+    // Codex refuses `onFailure` on this event.
+    assert_eq!(
+        json(&home.read(HOOKS))["hooks"]["SessionEnd"],
+        json(&format!("[{SESSION_START}]"))
+    );
+    let before = files.map(|file| home.read(file));
+    ok(machine.install());
+    assert_eq!(files.map(|file| home.read(file)), before);
+
+    let agents = ".local/state/babylon/agents";
+    home.write(&format!("{agents}/sessions/codex/s/main.json"), "{}");
+    ok(machine.uninstall());
+    for file in files {
+        let left = fs::read_to_string(home.join(file)).unwrap_or_default();
+        assert!(!left.contains("babylon hook"), "{file}: {left}");
+    }
+    assert!(!home.join(agents).exists());
 }

@@ -53,6 +53,17 @@ fn placed(command: &str) -> String {
         ]
       }},
       {{ "hooks": [ {{ "type": "command", "command": "last" }} ] }}
+    ],
+    "SessionEnd": [
+      {{
+        "hooks": [
+          {{
+            "type": "command",
+            "command": "{command}",
+            "timeout": 5
+          }}
+        ]
+      }}
     ]
   }},
   "permissions": {{ "allow": [ "Bash(ls:*)" ] }}
@@ -66,7 +77,7 @@ fn placed(command: &str) -> String {
 /// payload.
 fn hook_as(machine: &Machine, command: &str) -> Outcome {
     let payload = format!(
-        r#"{{"hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
+        r#"{{"session_id":"s","hook_event_name":"PreToolUse","cwd":"{cwd}","tool_name":"Read","tool_input":{{"file_path":"{cwd}/README.md"}}}}"#,
         cwd = machine.checkout.display()
     );
     machine
@@ -84,7 +95,7 @@ fn a_fresh_install_writes_the_command_that_names_claude_code() {
     ok(machine.install());
     assert_eq!(home.read(SETTINGS), OWNER_INSTALLED);
     let settings: serde_json::Value = serde_json::from_str(&home.read(SETTINGS)).expect("JSON");
-    for event in ["PreToolUse", "SessionStart"] {
+    for event in ["PreToolUse", "SessionStart", "SessionEnd"] {
         let groups = settings["hooks"][event].as_array().expect("groups");
         assert_eq!(
             groups.last().expect("a group")["hooks"][0]["command"],
@@ -116,6 +127,11 @@ fn a_fresh_install_writes_the_command_that_names_claude_code() {
                 "onFailure": "block"
             }] }],
             "SessionStart": [{ "hooks": [{
+                "type": "command",
+                "command": "~/.local/bin/babylon hook claude",
+                "timeout": 5
+            }] }],
+            "SessionEnd": [{ "hooks": [{
                 "type": "command",
                 "command": "~/.local/bin/babylon hook claude",
                 "timeout": 5
@@ -232,6 +248,11 @@ fn a_former_entry_written_another_way_becomes_the_named_entry_as_the_hook_table_
                 }] }
             ],
             "SessionStart": [{ "hooks": [{
+                "type": "command",
+                "command": "~/.local/bin/babylon hook claude",
+                "timeout": 5
+            }] }],
+            "SessionEnd": [{ "hooks": [{
                 "type": "command",
                 "command": "~/.local/bin/babylon hook claude",
                 "timeout": 5
@@ -409,7 +430,7 @@ fn a_command_that_only_resembles_either_form_is_not_babylons() {
         installed
             .matches("\"command\": \"~/.local/bin/babylon hook claude\"")
             .count(),
-        2
+        3
     );
 
     // Uninstall leaves each one, and says so.
@@ -588,12 +609,16 @@ fn an_upgrade_racing_a_program_that_replaces_the_settings_never_loses_or_doubles
 
 /// The settings `text` are whole JSON in which `PreToolUse` and
 /// `SessionStart` each hold exactly one handler whose command is the
-/// managed command string or the former one.
+/// managed command string or the former one. So does `SessionEnd` once it is
+/// there: no release that wrote the former command registered it.
 #[track_caller]
 fn assert_one_entry_per_event(text: &str, case: &str) {
     let settings: serde_json::Value =
         serde_json::from_str(text).unwrap_or_else(|error| panic!("{case}: {error}: {text:?}"));
-    for event in ["PreToolUse", "SessionStart"] {
+    for event in ["PreToolUse", "SessionStart", "SessionEnd"] {
+        if event == "SessionEnd" && settings["hooks"][event].is_null() {
+            continue;
+        }
         let mine = settings["hooks"][event]
             .as_array()
             .unwrap_or_else(|| panic!("{case}: no `{event}` in {text}"))

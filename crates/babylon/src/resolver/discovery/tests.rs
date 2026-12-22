@@ -257,6 +257,7 @@ fn a_versions_hash_covers_its_imports_so_a_changed_import_changes_it() {
             path: "RULES.md".into(),
             hash: hash("dee9a8ecabe773fd0245ba05452e8356"),
             native: NativeLoad::Whole,
+            path_scoped: false,
             not_delivered: Vec::new(),
         }]
     );
@@ -386,6 +387,7 @@ fn a_symlinked_instruction_file_is_read_through_and_named_by_the_link() {
             path: "RULES.md".into(),
             hash: hash("84493db66e2177ea334d9520cfcfb666"),
             native: NativeLoad::Whole,
+            path_scoped: false,
             not_delivered: Vec::new(),
         }]
     );

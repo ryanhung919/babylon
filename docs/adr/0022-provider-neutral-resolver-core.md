@@ -122,7 +122,12 @@ A version the provider cuts or skips under its budget is not held whole, so it i
 
 ## Agent identity at runtime
 
-Real payloads from both providers always carry `session_id`. Until per-agent state exists (#27), a payload without one is still read, because nothing yet depends on it. A `source`, `session_id` or `agent_id` of the wrong type is read as unknown too, never as malformed, so the hook answers as it did before these fields were read. #27 makes the identity fields required, and from then a `PreToolUse` payload without one fails closed (ADR 0005).
+Real payloads from both providers always carry `session_id`, and `agent_id` for a subagent only. A payload does not say its agent when `session_id` is missing, when either id has the wrong type or is sent twice, or when an id cannot name a file: 1 to 128 visible ASCII characters, with no `/` and no `.` at the start.
+
+- On `PreToolUse` that fails closed, wherever the call is (ADR 0005): without the agent's state the call cannot be decided.
+- A lifecycle event is still read, without an agent. A session start still gives its notice, and no state is read or written.
+- An `agent_id` that cannot be read never stands for the main agent, whose state is another agent's.
+- `source` is no part of the identity. One Babylon cannot read is an unknown way to start, which credits nothing.
 
 ## Consequences
 
