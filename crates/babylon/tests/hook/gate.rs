@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use super::agent_state::{holds, home, sent, start};
+use super::agent_state::{every_lock, holds, home, sent, start};
 use super::support::mode::Mode;
 use super::support::{Home, INSTALL_RECORD, Outcome, REGISTRY};
 
@@ -359,11 +359,7 @@ fn a_write_is_refused_while_the_state_is_locked_or_no_identity_is_trusted() {
 
         silent(&agent.event("PreToolUse", json!({"tool_name": "mcp__s__t"})));
         start(home, agent.adapter.name, "s", "clear");
-        let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
-            .expect("the locks")
-            .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
-            .collect();
-        locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+        let locks = every_lock(home);
         refused(&agent.write(&file), &["holds the lock", "Retry it once"]);
         let text = attached(&agent.shell(&command), &["holds the lock"]);
         assert!(!text.contains("Rules."), "{text}");
@@ -383,11 +379,7 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
             silent(&agent.event("Stop", json!({})));
         };
         refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
-        let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
-            .expect("the locks")
-            .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
-            .collect();
-        locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+        let locks = every_lock(home);
         both();
         drop(locks);
         let folder = format!("{AGENTS}/sessions/{}/s", agent.adapter.name);

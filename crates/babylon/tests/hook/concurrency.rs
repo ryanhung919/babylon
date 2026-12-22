@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::agent_state::{holds, home, sent, start};
+use super::agent_state::{every_lock, holds, home, sent, start};
 use super::gate::{
     ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, at_once, attached, in_turn,
     refused, silent,
@@ -336,16 +336,10 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
     each(|home, agent| {
         for lock in [true, false] {
             agent.refused_once();
-            let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
-                .expect("the locks")
-                .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
-                .collect();
+            let locks = lock.then(|| every_lock(home));
             let session = format!("{AGENTS}/sessions/{}/s", agent.agent.adapter.name);
             let session = home.join(&session);
             let read_only = (!lock).then(|| Mode::set(&session, 0o500, 0o700));
-            if lock {
-                locks.iter().for_each(|lock| lock.lock().expect("hold it"));
-            }
             agent.request();
             drop((locks, read_only));
             assert_eq!(agent.top(), "emitted");

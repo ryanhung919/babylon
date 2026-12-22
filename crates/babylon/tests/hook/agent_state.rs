@@ -120,6 +120,20 @@ fn standing(provider: &str, epoch: Value, top: &str) -> Value {
     json!([epoch, [[name, top], [format!("api/{name}"), "not_held"]]])
 }
 
+/// Takes every lock of the agents' state, as another process would, and
+/// holds them for as long as the returned files live.
+pub fn every_lock(home: &Home) -> Vec<fs::File> {
+    let locks: Vec<_> = fs::read_dir(home.join(LOCKS))
+        .expect("the locks")
+        .map(|lock| fs::File::open(lock.expect("a lock").path()).expect("open it"))
+        .collect();
+    assert!(!locks.is_empty(), "there is no lock to take");
+    for lock in &locks {
+        lock.lock().expect("hold it");
+    }
+    locks
+}
+
 fn session_folder(home: &Home, provider: &str, session: &str) -> PathBuf {
     home.join(&format!("{SESSIONS}/{provider}/{session}"))
 }
@@ -283,14 +297,7 @@ fn a_start_that_cannot_take_the_lock_ends_the_epoch_before_it() {
         for source in ["compact", "clear"] {
             start(&home, provider, "s", "startup");
             assert_eq!(holds(&home, provider, "s", None)[1][0][1], "native_held");
-            let locks: Vec<fs::File> = fs::read_dir(home.join(LOCKS))
-                .expect("the locks")
-                .map(|lock| fs::File::open(lock.expect("a lock").path()).expect("open it"))
-                .collect();
-            assert!(!locks.is_empty());
-            for lock in &locks {
-                lock.lock().expect("hold it");
-            }
+            let locks = every_lock(&home);
             unrecorded_start(&home, provider, source, PROJECT, "holds the lock");
             let nothing = standing(provider, Value::Null, "not_held");
             assert_eq!(holds(&home, provider, "s", None), nothing, "{source}");
