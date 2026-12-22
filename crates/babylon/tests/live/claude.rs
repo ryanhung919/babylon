@@ -494,11 +494,16 @@ impl Case {
     }
 
     /// Runs `babylon install`, the release build, with the scratch home as
-    /// `HOME`, and returns the Claude settings it wrote there.
+    /// `HOME`, and returns the Claude settings it wrote there. The home turns
+    /// attribution off first, as the owner does: install never does it, and
+    /// doctor reports a home where it is on.
     fn installed_settings(&self) -> Value {
+        let file = self.home.join(".claude/settings.json");
+        fs::create_dir_all(self.home.join(".claude")).expect("make the settings folder");
+        fs::write(&file, r#"{"attribution": {"commit": "", "pr": ""}}"#)
+            .expect("write the owner's settings");
         self.install();
-        let text = fs::read_to_string(self.home.join(".claude/settings.json"))
-            .expect("read the settings install wrote");
+        let text = fs::read_to_string(&file).expect("read the settings install wrote");
         serde_json::from_str(&text).expect("install wrote JSON")
     }
 
