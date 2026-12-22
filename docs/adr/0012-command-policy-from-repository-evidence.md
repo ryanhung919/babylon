@@ -14,7 +14,7 @@ Being a project never turns Babylon's own defaults on. Inside a project, the nea
 ## Consequences
 
 - **Recognition.** A small quote-aware tokenizer splits compound commands and matches a package manager only in command position, so `echo "npm install"` passes. It looks through `env`, variable assignments, `command` and `time`. It does not inspect `sh -c` strings, substitutions or scripts.
-- **Effective directory.** A literal `cd` earlier in the same command moves it; otherwise it is the payload's working directory. If it cannot be determined, the command is allowed.
+- **Effective directory.** A literal `cd` earlier in the same command moves it; otherwise it is the payload's working directory. If it cannot be determined, the command is allowed. That includes a folder that is not there when the hook runs, because the line may be about to fill it (`git clone … && cd …`), and a `cd` in braces, an `if`, a loop, a pipeline or a background list, whose effect depends on control flow or on the shell.
 - **Robustness.** The tokenizer is total: no input may panic it, because a crash in an enforcement hook blocks the operation (ADR 0005). It is tested against a corpus of real commands with hand-written verdicts and by property tests over arbitrary input.
 - **No standards file.** The rules are a typed table in the binary and scaffold choices live in templates, so there is no third file to keep in sync with them.
 - **Refusal only.** Policy never rewrites a command.
