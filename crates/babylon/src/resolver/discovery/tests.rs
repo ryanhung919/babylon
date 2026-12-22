@@ -27,7 +27,7 @@ fn dialect(candidates: &'static [G], root: Root, imports: Option<Imports>) -> Di
     Dialect {
         candidates: candidates
             .iter()
-            .map(|group| Group::new(group.names, copy_take(&group.take), copy_when(&group.when)))
+            .map(|group| Group::new(group.names, group.take, group.when))
             .collect(),
         root,
         imports,
@@ -35,22 +35,6 @@ fn dialect(candidates: &'static [G], root: Root, imports: Option<Imports>) -> Di
         exclusions: Vec::new(),
         budget: None,
         native_held: NOTHING_HELD,
-    }
-}
-
-fn copy_take(take: &Take) -> Take {
-    match take {
-        Take::Every => Take::Every,
-        Take::FirstPresent => Take::FirstPresent,
-    }
-}
-
-fn copy_when(when: &When) -> When {
-    match when {
-        When::Always => When::Always,
-        When::NoEarlierGroupInChain => When::NoEarlierGroupInChain,
-        When::NotAlreadyLoaded => When::NotAlreadyLoaded,
-        When::BelowTop => When::BelowTop,
     }
 }
 
@@ -73,7 +57,7 @@ fn versions(dialect: &Dialect, temp: &Temp, target: &str) -> Vec<Version> {
         dialect,
         &Place {
             worktree: &worktree,
-            target: &worktree.join(target),
+            path: &worktree.join(target),
             home: temp.path(),
         },
     )
@@ -157,6 +141,18 @@ fn a_group_that_waits_for_no_earlier_group_is_taken_only_without_one() {
 
     temp.write("repo/RULES.local.md", "Local.\n");
     assert_eq!(paths(&dialect, &temp, "a.rs"), ["RULES.local.md"]);
+}
+
+/// The earlier group's file may be in any folder of the walk, also below
+/// the one the waiting group's file is in.
+#[test]
+fn an_earlier_group_in_a_nested_folder_keeps_a_waiting_group_out_above_it() {
+    let temp = repo();
+    let dialect = dialect(TWO_GROUPS, Root::Repository, None);
+    temp.write("repo/SHARED.md", "Shared.\n");
+    temp.write("repo/sub/RULES.md", "Rules.\n");
+    assert_eq!(paths(&dialect, &temp, "sub/a.rs"), ["sub/RULES.md"]);
+    assert_eq!(paths(&dialect, &temp, "a.rs"), ["SHARED.md"]);
 }
 
 #[test]

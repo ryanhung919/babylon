@@ -1,56 +1,17 @@
 //! `babylon why <path>`: say which project and worktree a path belongs to,
 //! whether it is in a greenfield directory, and the instruction chain each
-//! installed provider would load for it.
+//! installed provider would load for it. With an agent named, also how that
+//! agent stands to each version of its provider's chain, as Babylon's state
+//! for it has it. Nothing is written.
 //!
-//! Plain output is one `key: value` line per fact, so later answers
-//! (delivery state) can be added as more lines:
-//!
-//! ```text
-//! path: <the path, absolute, symlinks resolved>
-//! project: <project ID> | none
-//! worktree: <the worktree's top folder>               (only with a project)
-//! worktree kind: main checkout | linked worktree      (only with a project)
-//! repository: <the git common directory>              (only with a project)
-//! greenfield directory: <folder> | none
-//! <provider> chain: none | (nothing, then a line per version)
-//!   <n>. <content hash>  <path from the worktree's top folder>[  <budget>]
-//!     import not delivered: <import as written> (outside the worktree | not found)
-//! ```
-//!
-//! A chain is given for each installed provider, in [`Provider::ALL`]'s
-//! order and named alike, only with a project.
+//! Plain output is one `key: value` line per fact, so later answers can be
+//! added as more lines. `--json` prints the same on one line, in the shape
+//! of [`JsonAnswer`].
 //!
 //! A chain's versions are numbered from 1 in the order the provider reads
-//! them: a version with a later number is read later and takes precedence
-//! over one with an earlier number. `<budget>` is there only for a version
-//! the provider does not read whole by itself under its own size budget:
-//! `(the provider cuts it short)` or `(the provider skips it)`. Babylon
-//! still delivers such a version. Under a version, one indented line names
-//! each import it gives that is not delivered with it, in the order it is
-//! reached, as the file spells it, and why.
-//!
-//! With `--provider <name> --session <id>`, and `--agent <id>` for a
-//! subagent, more lines say how that agent stands to each version of its
-//! provider's chain, as Babylon's state for it has it:
-//!
-//! ```text
-//! <provider> session <id>, main agent | subagent <id>: no state | epoch <n>
-//!   <n>. native-held | delivered | emitted | not held  <path>
-//! ```
-//!
-//! An emitted version is one Babylon produced and has no proof yet that the
-//! model saw. An agent with no state holds nothing. Nothing is written.
-//!
-//! `--json` prints the same on one line:
-//! `{"path", "project": {"id", "worktree", "worktree_kind": "main" |
-//! "linked", "repository", "chains": {<provider>: [{"path", "hash",
-//! "native": "whole" | "cut" | "skipped", "not_delivered": [{"import",
-//! "reason": "outside_worktree" | "not_found"}]}]}} | null,
-//! "greenfield_directory": <folder> | null}`. Each chain's array is in the
-//! same reading order, the first entry being version 1. For a named agent
-//! there is also `"agent": {"provider", "session", "subagent": <id> | null,
-//! "epoch": <n> | null, "versions": [{"path", "hash", "holding":
-//! "native_held" | "delivered" | "emitted" | "not_held"}]}`.
+//! them, and a JSON array is in that order: a later version takes
+//! precedence over an earlier one. Babylon still delivers a version the
+//! provider cuts short or skips under its own size budget.
 
 use std::path::Path;
 
@@ -79,7 +40,7 @@ pub fn chains(resolution: &Resolution, home: &Path) -> Vec<Chain> {
     };
     let place = Place {
         worktree: &project.worktree,
-        target: &resolution.path,
+        path: &resolution.path,
         home,
     };
     Provider::ALL

@@ -28,6 +28,15 @@ pre-commit:
         - "GLOSSARY.md"
       run: just glossary
 
+    # The role files on their own, for a commit that changes no Rust.
+    - name: roles
+      glob:
+        - "docs/agents/roles.toml"
+        - "scripts/sync_agents.py"
+        - ".claude/agents/*"
+        - ".codex/agents/*"
+      run: just roles
+
 commit-msg:
   jobs:
     # A Conventional Commit title (a merge's is `merge: ...`, never git's

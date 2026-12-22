@@ -131,8 +131,6 @@ fn unescape<'a>(word: &mut Cow<'a, str>, mut quoted: &'a str) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     fn split(line: &str) -> Vec<String> {
@@ -282,21 +280,18 @@ mod tests {
         }
     }
 
-    /// Lines made to be searched again and again. Read once each,
-    /// they take a few seconds in a debug build; time that grew with the
-    /// square of the length would be minutes.
+    /// Lines made to be searched again and again. Time that grew with the
+    /// square of their length would outlast nextest's limit on one test.
     #[test]
     fn a_very_long_line_takes_time_in_proportion_to_its_length() {
-        let started = Instant::now();
         for piece in [
             "\"\\", "\\\"", "'", "\"", "\" '", "a\\ ", "\"a", "'\"", "\\", "ab ",
         ] {
             for start in ["", "\"", "'", "\"\\\""] {
-                let line = format!("{start}{}", piece.repeat(200_000 / piece.len()));
+                let line = format!("{start}{}", piece.repeat(100_000 / piece.len()));
                 assert!(words(&line).count() <= line.len());
                 assert!(parts(&line).count() <= line.len());
             }
         }
-        assert!(started.elapsed() < Duration::from_secs(30));
     }
 }

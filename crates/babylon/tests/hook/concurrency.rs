@@ -2,22 +2,18 @@
 //! payloads of whole model responses, with the ids each provider sends,
 //! replayed through every adapter. [`Talk`] plays the provider.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::agent_state::{holds, home, sent, start};
-use super::gate::{
-    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, Session, UNPROVEN, attached, refused, silent,
+use super::agent::{
+    ADAPTERS, AGENTS, Adapter, CHAIN, DRAGUNOV, NODAL, Session, UNPROVEN, at_once, attached,
+    every_lock, holds, home, in_turn, refused, sent, silent, start,
 };
 use super::support::mode::Mode;
 use super::support::{Home, Outcome};
-
-const NODAL: &str = "SMU/x-men";
 
 /// One agent's conversation: its turns, its model requests and the calls of
 /// each response.
@@ -184,35 +180,34 @@ impl<'a> Talk<'a> {
         refused(&self.write(DRAGUNOV), &CHAIN);
     }
 
-    /// Runs `payload`'s hook and kills it `after` it was sent.
-    fn killed(&self, payload: &Value, after: Duration) {
-        let home = self.agent.home;
-        let mut hook = Command::new(home.join(".local/bin/babylon"))
-            .env_clear()
-            .env("HOME", home.path())
-            .args(["hook", self.agent.adapter.name])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the hook runs");
-        let mut stdin = hook.stdin.take().expect("piped");
-        stdin
-            .write_all(payload.to_string().as_bytes())
-            .expect("send");
-        drop(stdin);
+    /// Runs `payload`'s hook, kills it `after` it was started if it still
+    /// runs then, and returns what it had written and how long it had until
+    /// the kill, which is longer than `after` when this process was held up.
+    /// The provider throws what it wrote away. Its status is `None` when the
+    /// kill came before it exited.
+    fn killed(&self, payload: &Value, after: Duration) -> (Outcome, Duration) {
+        let Session { home, adapter, .. } = self.agent;
+        let mut hook = home
+            .installed_babylon(["hook", adapter.name])
+            .stdin(payload.to_string())
+            .spawn();
+        let started = Instant::now();
         std::thread::sleep(after);
+        let had = started.elapsed();
         let _ = hook.kill();
-        hook.wait().expect("it ends");
+        (hook.wait_with_output().expect("it ends").into(), had)
     }
 }
 
-fn each(scenario: impl Fn(&Home, &Talk)) {
-    for adapter in &ADAPTERS {
-        let home = home();
-        home.write(&format!("{NODAL}/{}", adapter.file), "Nodal.\n");
-        scenario(&home, &Talk::new(&home, adapter, "s"));
-    }
+/// Runs `scenario` on every provider at once, each in a home of its own.
+fn each(scenario: impl Fn(&Home, &Talk) + Sync) {
+    at_once(|adapter| on(adapter, &scenario));
+}
+
+fn on(adapter: &Adapter, scenario: impl Fn(&Home, &Talk)) {
+    let home = home();
+    home.write(&format!("{NODAL}/{}", adapter.file), "Nodal.\n");
+    scenario(&home, &Talk::new(&home, adapter, "s"));
 }
 
 /// Two shell calls overlap and finish, and only then does a sibling write
@@ -263,7 +258,7 @@ fn a_retried_request_confirms_what_came_before_it_and_nothing_after() {
 
 #[test]
 fn of_first_touches_of_any_kind_at_once_one_delivers() {
-    each(|_, agent| {
+    let scenario = |_: &Home, agent: &Talk| {
         agent.prompt();
         let reads = agent.agent.adapter.reads;
         let outcomes = std::thread::scope(|scope| {
@@ -285,7 +280,8 @@ fn of_first_touches_of_any_kind_at_once_one_delivers() {
         assert_eq!(outcomes.iter().filter(gave).count(), 1);
         agent.request();
         silent(&agent.write(DRAGUNOV));
-    });
+    };
+    in_turn(|adapter| on(adapter, scenario));
 }
 
 #[test]
@@ -341,16 +337,10 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
     each(|home, agent| {
         for lock in [true, false] {
             agent.refused_once();
-            let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
-                .expect("the locks")
-                .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
-                .collect();
+            let locks = lock.then(|| every_lock(home));
             let session = format!("{AGENTS}/sessions/{}/s", agent.agent.adapter.name);
             let session = home.join(&session);
             let read_only = (!lock).then(|| Mode::set(&session, 0o500, 0o700));
-            if lock {
-                locks.iter().for_each(|lock| lock.lock().expect("hold it"));
-            }
             agent.request();
             drop((locks, read_only));
             assert_eq!(agent.top(), "emitted");
@@ -361,33 +351,72 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
     });
 }
 
-/// A hook killed at any of these moments, of a boundary, of a first write or
-/// of a first command, leaves state the next hook uses, and no credit. One killed between
-/// recording its answer and exiting is an accepted exception (ADR 0002).
+/// A hook killed at any moment of a boundary, of a first write or of a first
+/// command leaves state the next hook uses, and no credit: the chain comes
+/// again. The accepted exception (ADR 0002) is a kill between recording and
+/// exiting. The hook has then written its whole answer, which counts as
+/// given although the provider throws it away.
 #[test]
 fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
-    each(|_, agent| {
-        for step in 0..12 {
-            let after = Duration::from_micros(400 * step);
+    let scenario = |_: &Home, agent: &Talk| {
+        let Session { home, adapter, .. } = agent.agent;
+        let file = format!("{DRAGUNOV}/a.txt");
+        // The first touch of a new epoch.
+        let first = |is_write: bool| {
+            start(home, adapter.name, "s", "clear");
+            agent.prompt();
+            let call = if is_write {
+                agent.call(agent.agent.write_call(&[&file]))
+            } else {
+                agent.shell(&format!("cat ~/{file}"))
+            };
+            agent.payload("PreToolUse", call)
+        };
+        // How long a whole hook takes here, when nothing slows it: the kills
+        // are spread over that and half as much again. Each hook that ends
+        // before its kill corrects a time that other work had stretched, to
+        // the time it had: never below what a hook takes.
+        let whole = (0..6).map(|n| {
+            let call = first(n % 2 == 0);
+            let started = Instant::now();
+            let hook = home.installed_babylon(["hook", adapter.name]);
+            hook.stdin(call.to_string()).run();
+            started.elapsed()
+        });
+        let mut whole = whole.min().expect("a time");
+        let mut latest_kill = Duration::ZERO;
+        for step in 0..=12 {
+            let after = whole * step / 8;
             agent.refused_once();
             let boundary = agent.boundary().expect("a boundary");
             agent.killed(&boundary, after);
-            assert_eq!(agent.top(), "emitted", "{after:?}");
+            assert_eq!(agent.top(), "emitted", "a boundary, {after:?}");
             agent.until_it_passes();
 
-            let Session { home, adapter, .. } = agent.agent;
-            let write = agent.agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
-            let look = agent.shell(&format!("cat ~/{DRAGUNOV}/a.txt"));
-            for call in [write, look] {
-                start(home, adapter.name, "s", "clear");
-                agent.prompt();
-                let call = agent.payload("PreToolUse", agent.call(call));
-                agent.killed(&call, after);
-                assert_ne!(agent.top(), "delivered", "{after:?}");
-                agent.until_it_passes();
+            for is_write in [true, false] {
+                let (out, had) = agent.killed(&first(is_write), after);
+                let case = format!("a write: {is_write}, killed after {had:?}");
+                let answered = format!("{}{}", out.stdout, out.stderr).contains("Rules.");
+                let recorded = agent.top() == "emitted";
+                assert_ne!(agent.top(), "delivered", "{case}");
+                assert!(answered || !recorded, "{case}: {out:?}");
+                match out.code {
+                    Some(_) => {
+                        assert!(recorded, "{case}: {out:?}");
+                        whole = whole.min(had);
+                    }
+                    None => latest_kill = latest_kill.max(had),
+                }
+                let again = agent.until_it_passes().concat().contains("Rules.");
+                assert_eq!(again, !recorded, "{case}: {out:?}");
             }
         }
-    });
+        assert!(
+            latest_kill > whole / 2,
+            "every kill past half of {whole:?} came after the exit"
+        );
+    };
+    in_turn(|adapter| on(adapter, scenario));
 }
 
 /// Whenever the state is damaged, emitted, past its boundary or delivered,
@@ -395,7 +424,8 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
 #[test]
 fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
     each(|home, agent| {
-        let session = format!("{AGENTS}/sessions/{}/s", agent.agent.adapter.name);
+        let name = agent.agent.adapter.name;
+        let session = format!("{AGENTS}/sessions/{name}/s");
         for (file, damage) in [
             ("main.json", ""),
             ("main.json", "{\"schema\":3,"),
@@ -404,6 +434,7 @@ fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
             ("main.epoch", "{\"number\":1,\"nonce\":1}"),
         ] {
             for stage in 0..3 {
+                eprintln!("{name}: {file} is {damage:?} at stage {stage}");
                 agent.refused_once();
                 if stage > 0 {
                     agent.request();
@@ -423,12 +454,14 @@ fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
 #[test]
 fn every_transition_counts_only_for_its_epoch_and_its_content() {
     each(|home, agent| {
-        let file = format!("{DRAGUNOV}/{}", agent.agent.adapter.file);
+        let Adapter { name, file, .. } = agent.agent.adapter;
+        let file = format!("{DRAGUNOV}/{file}");
         for stage in 0..3 {
             for clear in [true, false] {
+                eprintln!("{name}: stage {stage}, cleared: {clear}");
                 let before = format!("Before {stage} {clear}.");
                 home.write(&file, &before);
-                start(home, agent.agent.adapter.name, "s", "clear");
+                start(home, name, "s", "clear");
                 agent.prompt();
                 refused(&agent.write(DRAGUNOV), &[&before]);
                 if stage > 0 {

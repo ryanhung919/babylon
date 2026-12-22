@@ -133,10 +133,13 @@ impl Provider {
     /// agent at `place`, with `home` the home directory.
     pub fn dialect(self, home: &Path, place: &Place) -> Dialect {
         match self {
-            Provider::Claude => claude::dialect(
-                claude::settings::project_instructions(home),
-                claude::settings::md_excludes(home, place.worktree),
-            ),
+            Provider::Claude => {
+                let layers = claude::settings::Layers::read(home, place.worktree);
+                claude::dialect(
+                    claude::settings::project_instructions(&layers),
+                    claude::settings::md_excludes(&layers),
+                )
+            }
             Provider::Codex => codex::dialect(codex::discovery_config::read(home, place)),
         }
     }
@@ -243,6 +246,17 @@ impl Provider {
         match self {
             Provider::Claude => claude::settings::user_settings(home),
             Provider::Codex => codex::config_file(home),
+        }
+    }
+
+    /// The folder this process's environment makes the provider read its
+    /// user-level configuration in, instead of its own in the home
+    /// directory. Babylon never writes there.
+    pub fn home_in_environment(self) -> Option<PathBuf> {
+        match self {
+            // Babylon supports none: install refuses to run with one set.
+            Provider::Claude => None,
+            Provider::Codex => codex::home_in_environment(),
         }
     }
 

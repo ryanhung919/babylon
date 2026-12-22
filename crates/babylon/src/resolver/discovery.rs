@@ -35,10 +35,20 @@ mod tests;
 pub struct Place<'a> {
     /// The worktree's top folder, with symlinks resolved.
     pub worktree: &'a Path,
-    /// The target, absolute and with symlinks resolved. It need not exist.
-    pub target: &'a Path,
+    /// The path it is for, absolute and with symlinks resolved. It need not exist.
+    pub path: &'a Path,
     /// The home directory, which an import starting with `~/` names.
     pub home: &'a Path,
+}
+
+impl<'a> Place<'a> {
+    /// The path itself when it is a folder, else the folder it is in.
+    pub fn folder(&self) -> &'a Path {
+        match self.path.parent() {
+            Some(parent) if !self.path.is_dir() => parent,
+            _ => self.path,
+        }
+    }
 }
 
 /// One instruction version of a chain: the repository's identity is the
@@ -122,6 +132,21 @@ impl fmt::Display for Unresolved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContentHash(u128);
 
+impl ContentHash {
+    fn of(file: &[u8], imported: &[Part]) -> ContentHash {
+        let mut hasher = Xxh3::new();
+        hasher.update(file);
+        for import in imported {
+            hasher.update(&[0]);
+            hasher.update(import.path.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&(import.text.len() as u64).to_le_bytes());
+            hasher.update(&import.text);
+        }
+        ContentHash(hasher.digest128())
+    }
+}
+
 impl fmt::Display for ContentHash {
     /// 32 lowercase hexadecimal digits.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -140,9 +165,9 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
     find(dialect, place).chain
 }
 
-/// What discovery finds at a place.
+/// The chain at a place, and what it depends on.
 #[derive(Default)]
-pub struct Found {
+pub struct FoundChain {
     /// The chain, in order.
     pub chain: Vec<Version>,
     /// Whether a rule on the way names the paths it applies to. Without
@@ -150,31 +175,33 @@ pub struct Found {
     pub by_path: bool,
 }
 
-/// The chain `dialect` gives at `place`, and what it depends on.
-pub fn find(dialect: &Dialect, place: &Place) -> Found {
+/// As [`chain`], with what the chain depends on.
+pub fn find(dialect: &Dialect, place: &Place) -> FoundChain {
     if turned_off(dialect) {
-        return Found::default();
+        return FoundChain::default();
     }
     let mut by_path = false;
     let walked = walk(&dialect.root, place);
     let excluded = |file: &Path| excluded(&dialect.exclusions, file);
+    let imports = dialect.imports.as_ref();
     let mut loaded = HashSet::new();
     let mut read_so_far = Vec::new();
+    // Decided before the walk: it depends on every folder walked, so its
+    // answer is the same in each.
+    let groups: Vec<&Group> = dialect
+        .candidates
+        .iter()
+        .enumerate()
+        .filter(|(index, group)| {
+            group.when != When::NoEarlierGroupInChain
+                || !any_present(&dialect.candidates[..*index], &walked)
+        })
+        .map(|(_, group)| group)
+        .collect();
     for (depth, directory) in walked.iter().enumerate() {
-        for (index, group) in dialect.candidates.iter().enumerate() {
+        for group in &groups {
             if group.when == When::BelowTop && depth == 0 {
                 continue;
-            }
-            if group.when == When::NoEarlierGroupInChain {
-                let earlier = &dialect.candidates[..index];
-                let suppressed = walked.iter().any(|folder| {
-                    earlier
-                        .iter()
-                        .any(|group| group.names.iter().any(|name| is_file(&folder.join(name))))
-                });
-                if suppressed {
-                    continue;
-                }
             }
             for name in present(directory, group) {
                 let file = directory.join(name);
@@ -183,28 +210,29 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
                 {
                     continue;
                 }
-                if let Some(read) = read(&file, dialect.imports.as_ref(), place, &mut loaded) {
-                    read_so_far.push(read);
-                }
+                let Ok(bytes) = fs::read(&file) else {
+                    continue;
+                };
+                read_so_far.push(version_of(&file, bytes, imports, place, &mut loaded));
             }
         }
         if let Some(rules) = &dialect.rules {
-            let applying = applying_rules(rules, directory, place.target, depth == 0, &mut by_path);
-            for (rule, path_scoped) in applying {
-                if excluded(&rule) {
+            let found = applying_rules(rules, directory, place.path, depth == 0);
+            by_path |= found.by_path;
+            for rule in found.applying {
+                if excluded(&rule.file) {
                     continue;
                 }
-                if let Some(mut read) = read(&rule, dialect.imports.as_ref(), place, &mut loaded) {
-                    read.version.path_scoped = path_scoped;
-                    read_so_far.push(read);
-                }
+                let mut read = version_of(&rule.file, rule.bytes, imports, place, &mut loaded);
+                read.version.path_scoped = rule.path_scoped;
+                read_so_far.push(read);
             }
         }
     }
     if let Some(budget) = &dialect.budget {
         mark_budget(budget, &mut read_so_far);
     }
-    Found {
+    FoundChain {
         chain: read_so_far.into_iter().map(|read| read.version).collect(),
         by_path,
     }
@@ -214,7 +242,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
 /// project, or a budget of zero where that turns discovery off.
 fn turned_off(dialect: &Dialect) -> bool {
     dialect.exclusions.iter().any(|exclusion| match exclusion {
-        Exclusion::UntrustedProject { untrusted } => *untrusted,
+        Exclusion::UntrustedProject => true,
         Exclusion::ZeroBudget => dialect
             .budget
             .as_ref()
@@ -228,7 +256,7 @@ fn turned_off(dialect: &Dialect) -> bool {
 /// excludes the file.
 fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
     let pattern_lists = exclusions.iter().any(
-        |exclusion| matches!(exclusion, Exclusion::Patterns { patterns, .. } if !patterns.is_empty()),
+        |exclusion| matches!(exclusion, Exclusion::Patterns { patterns } if !patterns.is_empty()),
     );
     if !pattern_lists {
         return false;
@@ -239,7 +267,7 @@ fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
         .filter_map(Path::to_str)
         .collect();
     exclusions.iter().any(|exclusion| match exclusion {
-        Exclusion::Patterns { patterns, .. } => patterns
+        Exclusion::Patterns { patterns } => patterns
             .iter()
             .any(|pattern| paths.iter().any(|path| glob::matches(pattern, path))),
         _ => false,
@@ -250,11 +278,7 @@ fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
 /// to the target's. An adapter reads the provider's configuration layers
 /// that sit in these directories from here, so they follow the walk.
 pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
-    let bottom = if place.target.is_dir() {
-        place.target
-    } else {
-        place.target.parent().unwrap_or(place.target)
-    };
+    let bottom = place.folder();
     let top = top(root, place, bottom);
     let mut walked: Vec<PathBuf> = bottom
         .ancestors()
@@ -268,42 +292,61 @@ pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
     walked
 }
 
-/// The rules in `directory` under `rules` that apply to `target`, in the
-/// order of their paths, each with whether it names the paths it applies
-/// to. `at_top` says whether `directory` is the top of the walk. `by_path`
-/// is set when any rule there names paths, whether or not it applies.
-fn applying_rules(
-    rules: &Rules,
-    directory: &Path,
-    target: &Path,
-    at_top: bool,
-    by_path: &mut bool,
-) -> Vec<(PathBuf, bool)> {
-    let mut found = Vec::new();
+/// The rules in one directory of the walk.
+struct DirectoryRules {
+    /// Those that apply to the target, in the order of their paths.
+    applying: Vec<Rule>,
+    /// Whether any rule there names the paths it applies to, whether or not
+    /// it applies.
+    by_path: bool,
+}
+
+/// A rule, as it was read.
+struct Rule {
+    file: PathBuf,
+    bytes: Vec<u8>,
+    /// Whether it names the paths it applies to.
+    path_scoped: bool,
+}
+
+/// The rules in `directory` under `rules`, for `target`. `at_top` says
+/// whether `directory` is the top of the walk. A rule that cannot be read
+/// is left out.
+fn applying_rules(rules: &Rules, directory: &Path, target: &Path, at_top: bool) -> DirectoryRules {
+    let mut files = Vec::new();
     let mut seen = HashSet::new();
-    gather_rules(&directory.join(rules.directory), &mut seen, &mut found);
-    found.sort();
+    gather_rules(&directory.join(rules.directory), &mut seen, &mut files);
+    files.sort();
     let from_directory = relative(target, directory);
     let unscoped = !at_top || rules.unscoped_at_top;
-    found
-        .into_iter()
-        .filter_map(|rule| {
-            if !rules.path_scoped {
-                return unscoped.then_some((rule, false));
-            }
-            let text = fs::read(&rule).ok()?;
-            match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
-                None => unscoped.then_some((rule, false)),
-                Some(patterns) => {
-                    *by_path = true;
-                    patterns
-                        .iter()
-                        .any(|pattern| glob::matches(pattern, &from_directory))
-                        .then_some((rule, true))
-                }
-            }
-        })
-        .collect()
+    let mut applying = Vec::new();
+    let mut by_path = false;
+    for file in files {
+        let Ok(bytes) = fs::read(&file) else {
+            continue;
+        };
+        let named = if rules.path_scoped {
+            self::rules::named_paths(&String::from_utf8_lossy(&bytes))
+        } else {
+            None
+        };
+        let path_scoped = named.is_some();
+        by_path |= path_scoped;
+        let applies = match named {
+            None => unscoped,
+            Some(patterns) => patterns
+                .iter()
+                .any(|pattern| glob::matches(pattern, &from_directory)),
+        };
+        if applies {
+            applying.push(Rule {
+                file,
+                bytes,
+                path_scoped,
+            });
+        }
+    }
+    DirectoryRules { applying, by_path }
 }
 
 /// Adds every `.md` file below `folder`, in its folders too, to `found`.
@@ -328,7 +371,7 @@ fn gather_rules(folder: &Path, seen: &mut HashSet<PathBuf>, found: &mut Vec<Path
 }
 
 /// Marks each version the provider would cut or skip under `budget`.
-fn mark_budget(budget: &Budget, read: &mut [Read]) {
+fn mark_budget(budget: &Budget, read: &mut [SizedVersion]) {
     match budget.over {
         OverBudget::CutDeepestFirst => {
             let mut left = budget.bytes;
@@ -398,13 +441,21 @@ fn present<'g>(directory: &Path, group: &'g Group) -> Vec<&'g str> {
     }
 }
 
+/// Whether a file of one of `groups` is present in any of `folders`.
+fn any_present(groups: &[Group], folders: &[PathBuf]) -> bool {
+    folders.iter().any(|folder| {
+        let mut names = groups.iter().flat_map(|group| &group.names);
+        names.any(|name| is_file(&folder.join(name)))
+    })
+}
+
 /// Whether `path` is a file or a symlink to one.
 fn is_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// A version read, with the sizes a budget is decided on.
-struct Read {
+struct SizedVersion {
     version: Version,
     /// The bytes of the file itself.
     own: usize,
@@ -416,77 +467,70 @@ struct Read {
     blank: bool,
 }
 
-/// The version `file` is, with every import it resolves under `imports`,
-/// each recorded in `loaded` by its real path. `None` when it cannot be
-/// read.
-fn read(
+/// The version `file`, which holds `bytes`, is, with every import it
+/// resolves under `imports`, each recorded in `loaded` by its real path.
+fn version_of(
     file: &Path,
+    bytes: Vec<u8>,
     imports: Option<&Imports>,
     place: &Place,
     loaded: &mut HashSet<PathBuf>,
-) -> Option<Read> {
-    let bytes = fs::read(file).ok()?;
-    let mut hasher = Xxh3::new();
-    hasher.update(&bytes);
+) -> SizedVersion {
     let real_file = real_path(file);
     loaded.insert(real_file.clone());
-    let mut not_delivered = Vec::new();
-    let mut imported = Vec::new();
-    let mut total = bytes.len();
-    let mut largest_import = 0;
+    let mut reached = Reached {
+        place,
+        loaded,
+        seen: HashSet::from([real_file]),
+        not_delivered: Vec::new(),
+        parts: Vec::new(),
+    };
     if let Some(Imports::At { hops }) = imports {
-        let mut seen = HashSet::from([real_file]);
-        let mut reached = Reached {
-            place,
-            hasher: &mut hasher,
-            loaded,
-            seen: &mut seen,
-            not_delivered: &mut not_delivered,
-            parts: &mut imported,
-            total: &mut total,
-            largest_import: &mut largest_import,
-        };
         reached.follow(&bytes, file, *hops);
     }
+    let imported = reached.parts;
+    let sizes: Vec<usize> = imported.iter().map(|import| import.text.len()).collect();
+    let own = bytes.len();
+    let total = own + sizes.iter().sum::<usize>();
+    let largest_import = sizes.into_iter().max().unwrap_or(0);
+    let blank = bytes.iter().all(u8::is_ascii_whitespace);
+    let hash = ContentHash::of(&bytes, &imported);
     let path = relative(file, place.worktree);
-    let (own, blank) = (bytes.len(), bytes.iter().all(u8::is_ascii_whitespace));
     let mut parts = vec![Part {
         path: path.clone(),
         text: bytes,
     }];
-    parts.append(&mut imported);
-    Some(Read {
+    parts.extend(imported);
+    SizedVersion {
         version: Version {
             path,
-            hash: ContentHash(hasher.digest128()),
+            hash,
             native: NativeLoad::Whole,
             path_scoped: false,
-            not_delivered,
+            not_delivered: reached.not_delivered,
             parts,
         },
         own,
         total,
         largest_import,
         blank,
-    })
+    }
 }
 
 /// The imports reached so far from one version.
-struct Reached<'a, 'p> {
-    place: &'a Place<'p>,
-    hasher: &'a mut Xxh3,
+struct Reached<'a> {
+    place: &'a Place<'a>,
+    /// Every file loaded for the chain so far, which outlives the version.
     loaded: &'a mut HashSet<PathBuf>,
     /// Every file reached from the version, itself included, so a cycle
     /// or a repeat is followed once.
-    seen: &'a mut HashSet<PathBuf>,
-    not_delivered: &'a mut Vec<NotDelivered>,
+    seen: HashSet<PathBuf>,
+    not_delivered: Vec<NotDelivered>,
     /// Each import resolved, as it was read.
-    parts: &'a mut Vec<Part>,
-    total: &'a mut usize,
-    largest_import: &'a mut usize,
+    parts: Vec<Part>,
 }
 
-impl Reached<'_, '_> {
+impl Reached<'_> {
     /// Follows the imports in `text`, the content of `from`, `hops` deep.
     fn follow(&mut self, text: &[u8], from: &Path, hops: usize) {
         if hops == 0 {
@@ -514,19 +558,11 @@ impl Reached<'_, '_> {
                 });
                 continue;
             };
-            self.hasher.update(&[0]);
-            let name = relative(&path, self.place.worktree);
-            self.hasher.update(name.as_bytes());
-            self.hasher.update(&[0]);
-            self.hasher.update(&(bytes.len() as u64).to_le_bytes());
-            self.hasher.update(&bytes);
-            *self.total += bytes.len();
-            *self.largest_import = (*self.largest_import).max(bytes.len());
             self.loaded.insert(path.clone());
             // Its place comes before its own imports'.
             let at = self.parts.len();
             self.parts.push(Part {
-                path: name,
+                path: relative(&path, self.place.worktree),
                 text: Vec::new(),
             });
             self.follow(&bytes, &path, hops - 1);

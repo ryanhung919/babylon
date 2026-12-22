@@ -21,10 +21,10 @@ use super::event::{Agent, ToolClass};
 use super::state::{Holding, Record, State, Store, VersionId};
 use crate::checkout::InstallationId;
 
-/// What a tool call touches in one project, and the chain that applies.
-pub struct Touched {
+/// A chain that applies to a tool call, and the project it is in.
+pub struct ProjectChain {
     /// The project's ID.
-    pub project: String,
+    pub id: String,
     pub worktree: PathBuf,
     /// The chain, in order.
     pub chain: Vec<(VersionId, Version)>,
@@ -43,19 +43,19 @@ pub struct Kept<'a> {
 /// is written.
 pub type Answer = (Decision, Option<Record>);
 
-/// Decides a call of a tool of class `class` that touches `touched`.
-/// `kept` is an error when no state can be kept.
+/// Decides a call of a tool of class `class` that touches the projects of
+/// `chains`. `kept` is an error when no state can be kept.
 pub fn decide(
     capabilities: &Capabilities,
     class: ToolClass,
-    touched: &[Touched],
+    chains: &[ProjectChain],
     kept: Result<Kept, String>,
 ) -> Answer {
     let channel = capabilities.first_touch(class);
     let limit = capabilities.limit(channel);
     let kept = match kept {
         Ok(kept) => kept,
-        Err(problem) => return unusable(channel, limit, &problem, &missing(touched, None)),
+        Err(problem) => return unusable(channel, limit, &problem, &missing(chains, None)),
     };
     let known = kept
         .store
@@ -67,24 +67,24 @@ pub fn decide(
             (state, proven)
         });
     if let Some((state, proven)) = &known
-        && missing(touched, Some(state)).is_empty()
+        && missing(chains, Some(state)).is_empty()
     {
         if *proven {
             let _ = kept.store.ensure(kept.installation, kept.agent);
         }
-        return (nothing_missing(channel, touched, state), None);
+        return (nothing_missing(channel, chains, state), None);
     }
     let mut held = match kept.store.hold(kept.installation, kept.agent) {
         Ok(held) => held,
         Err(problem) => {
             let known = known.as_ref().map(|(state, _)| state);
-            return unusable(channel, limit, &problem, &missing(touched, known));
+            return unusable(channel, limit, &problem, &missing(chains, known));
         }
     };
     // Another hook of the agent may have emitted meanwhile.
-    let missing = missing(touched, Some(&held.state));
+    let missing = missing(chains, Some(&held.state));
     if missing.is_empty() {
-        let decision = nothing_missing(channel, touched, &held.state);
+        let decision = nothing_missing(channel, chains, &held.state);
         let _ = held.prepare().and_then(Record::commit);
         return (decision, None);
     }
@@ -114,17 +114,17 @@ pub fn decide(
 /// The versions of one project an agent does not have.
 #[derive(Clone)]
 struct Missing<'a> {
-    touched: &'a Touched,
+    project: &'a ProjectChain,
     versions: Vec<&'a (VersionId, Version)>,
 }
 
 /// What `state` holds nothing of, each version once.
-fn missing<'a>(touched: &'a [Touched], state: Option<&State>) -> Vec<Missing<'a>> {
+fn missing<'a>(chains: &'a [ProjectChain], state: Option<&State>) -> Vec<Missing<'a>> {
     let mut seen: Vec<&VersionId> = Vec::new();
     let mut found = Vec::new();
-    for touched in touched {
+    for project in chains {
         let mut versions = Vec::new();
-        for version in &touched.chain {
+        for version in &project.chain {
             let held = state.is_some_and(|state| state.holding(&version.0) != Holding::NotHeld);
             if !held && !seen.contains(&&version.0) {
                 seen.push(&version.0);
@@ -132,30 +132,30 @@ fn missing<'a>(touched: &'a [Touched], state: Option<&State>) -> Vec<Missing<'a>
             }
         }
         if !versions.is_empty() {
-            found.push(Missing { touched, versions });
+            found.push(Missing { project, versions });
         }
     }
     found
 }
 
 /// The decision when every version is held or emitted.
-fn nothing_missing(channel: Channel, touched: &[Touched], state: &State) -> Decision {
-    let waiting = touched.iter().find(|touched| {
-        touched
+fn nothing_missing(channel: Channel, chains: &[ProjectChain], state: &State) -> Decision {
+    let waiting = chains.iter().find(|project| {
+        project
             .chain
             .iter()
             .any(|(id, _)| state.holding(id) == Holding::Emitted)
     });
     match (channel, waiting) {
         (Channel::Context, _) | (_, None) => Decision::Allow,
-        (Channel::Refusal, Some(touched)) => Decision::Refuse(format!(
+        (Channel::Refusal, Some(waiting)) => Decision::Refuse(format!(
             "This operation did not run: Babylon gave you the instructions of project `{}` with \
              an earlier operation, and has no proof yet that you have read them. Read them, then \
              retry it in your next response. If a call you make after reading them is refused \
              with this message again, do not keep retrying: stop, and ask the owner to run \
              `babylon doctor`, to approve Babylon's hooks if the provider asks, and to start a \
              new session.",
-            touched.project
+            waiting.id
         )),
     }
 }
@@ -205,7 +205,7 @@ fn too_long(channel: Channel, limit: Limit, missing: &[Missing]) -> Decision {
 fn name_files(mut text: String, missing: &[Missing], limit: Limit) -> String {
     const MORE: &str = ", and more";
     let files = missing.iter().flat_map(|one| {
-        let path = |version: &Version| one.touched.worktree.join(&version.path);
+        let path = |version: &Version| one.project.worktree.join(&version.path);
         one.versions.iter().map(move |(_, version)| path(version))
     });
     for (number, file) in files.enumerate() {
@@ -299,8 +299,8 @@ fn block(missing: &Missing) -> String {
          replaces any earlier text of the same file there. In another worktree they apply too, \
          unless you are given others. Where two files disagree, the one for the more specific \
          folder counts, otherwise the later one.",
-        missing.touched.project,
-        missing.touched.worktree.display()
+        missing.project.id,
+        missing.project.worktree.display()
     );
     for (_, version) in &missing.versions {
         for (number, import) in version.not_delivered.iter().enumerate() {

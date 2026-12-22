@@ -1,157 +1,18 @@
 //! The gate (ADR 0001, 0002): each scenario written once and replayed
 //! through every adapter. How providers differ is data in [`ADAPTERS`].
 
-use std::io::{PipeReader, PipeWriter, Read, Write};
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::{Child, Stdio};
+use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::agent_state::{holds, home, sent, start};
+use super::agent::*;
 use super::support::mode::Mode;
 use super::support::{Home, INSTALL_RECORD, Outcome, REGISTRY};
-
-pub struct Adapter {
-    pub name: &'static str,
-    /// The name of the file its instruction versions come from.
-    pub file: &'static str,
-    pub boundary: &'static str,
-    /// Whether it has structured read and search tools.
-    pub reads: bool,
-    /// Whether its instruction files can import others.
-    pub imports: bool,
-    /// Whether the limit of 10,000 on attached text counts bytes, and not
-    /// characters.
-    pub counts_bytes: bool,
-}
-
-pub const ADAPTERS: [Adapter; 2] = [
-    Adapter {
-        name: "claude",
-        file: "CLAUDE.md",
-        boundary: "PostToolBatch",
-        reads: true,
-        imports: true,
-        counts_bytes: false,
-    },
-    Adapter {
-        name: "codex",
-        file: "AGENTS.md",
-        boundary: "PreModelRequest",
-        reads: false,
-        imports: false,
-        counts_bytes: true,
-    },
-];
-
-pub const DRAGUNOV: &str = "Projects/dragunov";
-pub const AGENTS: &str = ".local/state/babylon/agents";
-
-/// One agent of session `s`, working from a folder outside every project.
-pub struct Session<'a> {
-    pub home: &'a Home,
-    pub adapter: &'a Adapter,
-    pub subagent: Option<&'a str>,
-}
-
-impl Session<'_> {
-    fn event(&self, event: &str, mut more: Value) -> Outcome {
-        if let Some(id) = self.subagent {
-            more["agent_id"] = json!(id);
-        }
-        let cwd = self.home.join("Elsewhere/unrelated");
-        sent(self.home, self.adapter.name, event, "s", &cwd, more)
-    }
-
-    pub fn write_call(&self, files: &[&str]) -> Value {
-        let paths: Vec<_> = files.iter().map(|file| self.home.join(file)).collect();
-        if self.adapter.name == "claude" {
-            let input = json!({"file_path": paths[0], "content": ""});
-            return json!({"tool_name": "Write", "tool_input": input});
-        }
-        let patch: String = paths
-            .iter()
-            .map(|path| format!("*** Add File: {}\n+x\n", path.display()))
-            .collect();
-        let command = format!("*** Begin Patch\n{patch}*** End Patch");
-        json!({"tool_name": "apply_patch", "tool_input": {"command": command}})
-    }
-
-    pub fn write(&self, file: &str) -> Outcome {
-        self.event("PreToolUse", self.write_call(&[file]))
-    }
-
-    fn read(&self, tool: &str, key: &str, path: &str) -> Outcome {
-        let input = json!({key: self.home.join(path), "pattern": "x"});
-        self.event(
-            "PreToolUse",
-            json!({"tool_name": tool, "tool_input": input}),
-        )
-    }
-
-    fn shell(&self, command: &str) -> Outcome {
-        let input = json!({"command": command});
-        self.event(
-            "PreToolUse",
-            json!({"tool_name": "Bash", "tool_input": input}),
-        )
-    }
-
-    #[track_caller]
-    pub fn boundary(&self) {
-        let out = self.event(self.adapter.boundary, json!({"kind": "sampling"}));
-        silent(&out);
-    }
-}
-
-#[track_caller]
-pub fn silent(out: &Outcome) {
-    let said = (out.code, out.stdout.as_str(), out.stderr.as_str());
-    assert_eq!(said, (Some(0), "", ""));
-}
-
-#[track_caller]
-pub fn refused(out: &Outcome, says: &[&str]) {
-    assert_eq!((out.code, out.stdout.as_str()), (Some(2), ""));
-    for text in says {
-        assert!(out.stderr.contains(text), "{text}: {}", out.stderr);
-    }
-}
-
-/// The text attached to the call `out` let run, which holds all of `says`.
-#[track_caller]
-pub fn attached(out: &Outcome, says: &[&str]) -> String {
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-    let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
-    let text = answer["hookSpecificOutput"]["additionalContext"].as_str();
-    let text = text.expect("text").to_string();
-    for said in says {
-        assert!(text.contains(said), "{said}: {text}");
-    }
-    text
-}
-
-pub const CHAIN: [&str; 3] = [
-    "Rules.",
-    "project `dragunov`",
-    "retry it in your next response",
-];
-pub const UNPROVEN: &str = "has no proof yet that you have read them";
-
-pub fn each(scenario: impl Fn(&Home, &Session)) {
-    for adapter in &ADAPTERS {
-        let home = home();
-        scenario(
-            &home,
-            &Session {
-                home: &home,
-                adapter,
-                subagent: None,
-            },
-        );
-    }
-}
 
 /// A parallel sibling, a retry with no boundary and a response that ends
 /// without one are refused with no second copy; after the boundary the
@@ -283,7 +144,7 @@ fn while_state_cannot_be_kept_a_write_is_refused_and_other_calls_name_the_files(
 /// `babylon why` says it is emitted until a later response proves it.
 #[test]
 fn of_parallel_first_writes_one_gives_the_chain_and_none_passes() {
-    each(|home, agent| {
+    let scenario = |home: &Home, agent: &Session| {
         let file = format!("{DRAGUNOV}/a.txt");
         let calls = std::thread::scope(|scope| {
             let calls: Vec<_> = (0..6).map(|_| scope.spawn(|| agent.write(&file))).collect();
@@ -308,7 +169,8 @@ fn of_parallel_first_writes_one_gives_the_chain_and_none_passes() {
         assert_eq!(top(), "emitted");
         silent(&agent.write(&file));
         assert_eq!(top(), "delivered");
-    });
+    };
+    in_turn(|adapter| on(adapter, scenario));
 }
 
 /// Another process has the locks, or the install record names another
@@ -329,11 +191,7 @@ fn a_write_is_refused_while_the_state_is_locked_or_no_identity_is_trusted() {
 
         silent(&agent.event("PreToolUse", json!({"tool_name": "mcp__s__t"})));
         start(home, agent.adapter.name, "s", "clear");
-        let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
-            .expect("the locks")
-            .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
-            .collect();
-        locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+        let locks = every_lock(home);
         refused(&agent.write(&file), &["holds the lock", "Retry it once"]);
         let text = attached(&agent.shell(&command), &["holds the lock"]);
         assert!(!text.contains("Rules."), "{text}");
@@ -353,11 +211,7 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
             silent(&agent.event("Stop", json!({})));
         };
         refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
-        let locks: Vec<_> = std::fs::read_dir(home.join(&format!("{AGENTS}/locks")))
-            .expect("the locks")
-            .map(|lock| std::fs::File::open(lock.expect("a lock").path()).expect("open it"))
-            .collect();
-        locks.iter().for_each(|lock| lock.lock().expect("hold it"));
+        let locks = every_lock(home);
         both();
         drop(locks);
         let folder = format!("{AGENTS}/sessions/{}/s", agent.adapter.name);
@@ -497,47 +351,68 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
     });
 }
 
+/// Gives two projects rules of these texts, and returns a command that names
+/// both.
+fn two_projects(home: &Home, agent: &Session, dragunov: &str, nodal: &str) -> String {
+    let file = agent.adapter.file;
+    home.write(&format!("{DRAGUNOV}/{file}"), dragunov);
+    home.write(&format!("SMU/x-men/{file}"), nodal);
+    format!("diff ~/{DRAGUNOV}/a ~/SMU/x-men/b")
+}
+
 /// A command names two projects whose chains do not fit in one message. It
 /// runs with the one that fits and the files of the other, whose chain comes
-/// with the next call there, where it fits alone. The first chain is whole
-/// and the message within the limit for each length of that chain near it.
+/// with the next call there, where it fits alone.
 #[test]
-fn a_command_gets_the_chains_that_fit_and_the_files_of_the_rest() {
+fn a_command_gets_the_chain_that_fits_and_the_files_of_the_other() {
     each(|home, agent| {
+        let command = two_projects(home, agent, &"d".repeat(6_000), &"n".repeat(6_000));
         let nodal = format!("SMU/x-men/{}", agent.adapter.file);
-        home.write(&nodal, &"n".repeat(6_000));
-        let command = format!("diff ~/{DRAGUNOV}/a ~/SMU/x-men/b");
-        home.write(
-            &format!("{DRAGUNOV}/{}", agent.adapter.file),
-            &"d".repeat(6_000),
-        );
-        let text = attached(
-            &agent.shell(&command),
-            &["ddd", "Read them yourself", &nodal],
-        );
+        let out = agent.shell(&command);
+        let text = attached(&out, &["ddd", "Read them yourself", &nodal]);
         assert!(!text.contains("nnn"), "{text}");
         attached(&agent.shell("ls ~/SMU/x-men"), &["nnn"]);
         agent.boundary();
         silent(&agent.write("SMU/x-men/a.txt"));
         silent(&agent.write(&format!("{DRAGUNOV}/a.txt")));
+    });
+}
 
-        home.write(&nodal, &"N".repeat(12_000));
-        for length in (7_600..9_400).step_by(100) {
+/// The other project's files are named for as long as the message, up to
+/// their names, is 8,900 long: the 1,100 left hold the longest path macOS
+/// takes. For each length near that the first chain is whole and the message
+/// within the limit.
+#[test]
+fn the_files_of_the_other_chain_are_named_while_the_longest_path_fits() {
+    each(|home, agent| {
+        let nodal = format!("SMU/x-men/{}", agent.adapter.file);
+        let given = |length: usize| {
             let rules = "D".repeat(length);
-            home.write(&format!("{DRAGUNOV}/{}", agent.adapter.file), &rules);
-            let text = attached(&agent.shell(&command), &[]);
-            assert!(!text.contains("NNN"), "{text}");
+            let command = two_projects(home, agent, &rules, &"N".repeat(12_000));
+            let text = attached(&agent.shell(&command), &[&rules]);
+            assert!(!text.contains("NNN"), "{length}: {text}");
             assert!(text.len() <= 10_000, "{length}: {}", text.len());
-            assert!(text.contains(&rules), "{length}: {text}");
-            assert!(text.contains(&nodal) || length > 8_000, "{length}: {text}");
+            text
+        };
+        let text = given(6_000);
+        let (before_names, _) = text.split_once(" The files:").expect("the files");
+        let around = before_names.len() + " The files:".len() - 6_000;
+        let last = 8_900 - around;
+        // Each length once: rules already given are not given again.
+        let sweep = (7_600..9_400).step_by(100);
+        let sweep = sweep.filter(|length| ![last, last + 1].contains(length));
+        for length in sweep.chain([last, last + 1]) {
+            let named = given(length).contains(&nodal);
+            assert_eq!(named, length <= last, "{length}, the last is {last}");
         }
+    });
+}
 
-        // Each fits alone, and neither beside the other's file names.
-        home.write(&nodal, &"m".repeat(8_800));
-        home.write(
-            &format!("{DRAGUNOV}/{}", agent.adapter.file),
-            &"e".repeat(8_800),
-        );
+/// Each chain fits alone, and neither beside the other's file names.
+#[test]
+fn of_two_chains_that_each_fill_a_message_the_second_comes_with_the_next_call() {
+    each(|home, agent| {
+        let command = two_projects(home, agent, &"e".repeat(8_800), &"m".repeat(8_800));
         attached(&agent.shell(&command), &["eee", "A later call gives them"]);
         attached(&agent.shell(&command), &["mmm"]);
         silent(&agent.shell(&command));
@@ -560,43 +435,33 @@ fn an_attached_chain_is_measured_as_the_provider_measures_it() {
 }
 
 /// Starts a first write whose standard error is `stderr`.
-fn first_write_to(home: &Home, agent: &Session, stderr: PipeWriter) -> Child {
+fn first_write_to(home: &Home, agent: &Session, stderr: impl Into<Stdio>) -> Child {
     let mut payload = agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
     payload["hook_event_name"] = json!("PreToolUse");
     payload["session_id"] = json!("s");
     payload["cwd"] = json!("/");
-    let mut hook = Command::new(home.join(".local/bin/babylon"))
-        .env_clear()
-        .env("HOME", home.path())
-        .args(["hook", agent.adapter.name])
-        .stdin(Stdio::piped())
+    home.installed_babylon(["hook", agent.adapter.name])
+        .stdin(payload.to_string())
         .stderr(stderr)
         .spawn()
-        .expect("the hook runs");
-    let mut stdin = hook.stdin.take().expect("piped");
-    stdin
-        .write_all(payload.to_string().as_bytes())
-        .expect("send");
-    hook
 }
 
-/// A first write whose hook waits, with the agent's lock held, to write its
-/// refusal into a full pipe.
-fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, PipeReader) {
-    let (mut reader, writer) = std::io::pipe().expect("a pipe");
-    let mut filler = writer.try_clone().expect("a second handle");
-    std::thread::spawn(move || filler.write_all(&vec![b'x'; 1 << 20]));
-    // The first byte is there, and the filler goes on until it is full.
-    reader.read_exact(&mut [0]).expect("the filler writes");
-    std::thread::sleep(Duration::from_millis(200));
-    let mut hook = first_write_to(home, agent, writer);
-    let started = Instant::now();
-    while !agent_lock_held(&home.join(&format!("{AGENTS}/locks"))) {
-        assert!(started.elapsed() < super::DEADLINE, "no lock was taken");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
+/// Makes the refusal of a first write longer than the 8 KiB macOS keeps of
+/// what was written to a socket and not yet read.
+fn give_long_rules(home: &Home, agent: &Session) {
+    let rules = format!("Rules.\n{}", "x".repeat(8_300));
+    home.write(&format!("{DRAGUNOV}/{}", agent.adapter.file), &rules);
+}
+
+/// A first write whose hook is stopped in the middle of its long refusal,
+/// with the agent's lock held: it has begun to write, and nobody reads on.
+fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, UnixStream) {
+    let (mut reader, writer) = UnixStream::pair().expect("a pair of sockets");
+    let deadline = Some(super::DEADLINE);
+    reader.set_read_timeout(deadline).expect("set it");
+    let hook = first_write_to(home, agent, OwnedFd::from(writer));
+    reader.read_exact(&mut [0]).expect("the refusal begins");
+    assert!(agent_lock_held(&home.join(&format!("{AGENTS}/locks"))));
     (hook, reader)
 }
 
@@ -605,9 +470,11 @@ fn stopped_while_writing(home: &Home, agent: &Session) -> (Child, PipeReader) {
 #[test]
 fn a_hook_killed_before_its_answer_is_whole_records_nothing() {
     each(|home, agent| {
+        give_long_rules(home, agent);
         let (mut hook, _reader) = stopped_while_writing(home, agent);
         hook.kill().expect("kill it");
-        hook.wait().expect("it ends");
+        let status = hook.wait().expect("it ends");
+        assert_eq!(status.code(), None, "it ended before the kill");
         agent.boundary();
         refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
     });
@@ -619,13 +486,18 @@ fn a_hook_killed_before_its_answer_is_whole_records_nothing() {
 #[test]
 fn an_answer_that_came_too_late_or_reached_nobody_is_not_recorded() {
     each(|home, agent| {
+        give_long_rules(home, agent);
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
+        // A hook the other provider starts at this moment can hold a copy of
+        // the reader until it ends.
+        while (&writer).write(b"x").is_ok() {}
         let status = first_write_to(home, agent, writer).wait().expect("it ends");
         assert_eq!(status.code(), Some(2));
         agent.boundary();
         let (mut hook, mut reader) = stopped_while_writing(home, agent);
         std::thread::sleep(Duration::from_secs(4));
+        assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
         std::io::copy(&mut reader, &mut std::io::sink()).expect("drain it");
         assert_eq!(hook.wait().expect("it ends").code(), Some(2));
         agent.boundary();

@@ -180,7 +180,6 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
     assert_eq!(
         claude.exclusions,
         [Exclusion::Patterns {
-            setting: "claudeMdExcludes",
             patterns: Vec::new()
         }]
     );
@@ -204,7 +203,7 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
     let nowhere = Path::new("/nonexistent");
     let place = crate::resolver::Place {
         worktree: nowhere,
-        target: nowhere,
+        path: nowhere,
         home: nowhere,
     };
     let codex = Provider::Codex.dialect(nowhere, &place);
@@ -219,13 +218,7 @@ fn each_provider_declares_the_dialect_adr_0022_describes() {
     assert_eq!(codex.root, Root::NearestMarker(vec![".git".to_string()]));
     assert_eq!(codex.imports, None);
     assert_eq!(codex.rules, None);
-    assert_eq!(
-        codex.exclusions,
-        [
-            Exclusion::UntrustedProject { untrusted: false },
-            Exclusion::ZeroBudget
-        ]
-    );
+    assert_eq!(codex.exclusions, [Exclusion::ZeroBudget]);
     assert_eq!(
         codex.budget,
         Some(Budget {

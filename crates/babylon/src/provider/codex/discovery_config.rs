@@ -65,11 +65,12 @@ impl Default for DiscoveryConfig {
 }
 
 /// The configuration Codex would resolve for an agent started at
-/// `place`'s target, with `home` the home directory. A file that is
+/// `place`'s path, with `home` the home directory. A file that is
 /// missing or not TOML sets nothing, and neither does a value of the wrong
 /// type.
 pub fn read(home: &Path, place: &Place) -> DiscoveryConfig {
-    let layers: Vec<Table> = [system_folder(), codex_home(home)]
+    let codex_home = super::home_in_environment().unwrap_or_else(|| super::folder(home));
+    let layers: Vec<Table> = [system_folder(), codex_home]
         .iter()
         .filter_map(|folder| table(&folder.join("config.toml")))
         .collect();
@@ -157,13 +158,8 @@ enum Trust {
 /// Intermediate directories are not consulted. A key names its folder
 /// through symlinks too. A later layer's entry wins.
 fn trust(layers: &[Table], place: &Place) -> Option<Trust> {
-    let working = if place.target.is_dir() {
-        place.target.to_path_buf()
-    } else {
-        place.target.parent()?.to_path_buf()
-    };
     let repository = main_checkout_of(place.worktree);
-    [Some(working), repository]
+    [Some(place.folder().to_path_buf()), repository]
         .into_iter()
         .flatten()
         .find_map(|folder| {
@@ -204,14 +200,6 @@ fn system_folder() -> PathBuf {
     PathBuf::from(SYSTEM_FOLDER)
 }
 
-/// Codex's home folder: the one `CODEX_HOME` names when it is set and not
-/// empty, else `~/.codex`. Babylon only reads it.
-fn codex_home(home: &Path) -> PathBuf {
-    std::env::var_os("CODEX_HOME")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| super::folder(home), PathBuf::from)
-}
-
 #[cfg(test)]
 mod tests {
     use toml::Table;
@@ -243,7 +231,7 @@ mod tests {
             &[user],
             &Place {
                 worktree: &project,
-                target: &project,
+                path: &project,
                 home: temp.path(),
             },
         )
