@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::Deserialize;
 
 use super::Roots;
+use super::evidence::PackageManager;
 use crate::toml_problem;
 
 /// The registry's path inside a Babylon checkout.
@@ -30,6 +31,8 @@ pub struct Entry {
     pub id: String,
     pub path: PathBuf,
     pub description: Option<String>,
+    /// Replaces the repository's own evidence for this manager's ecosystem.
+    pub package_manager: Option<PackageManager>,
 }
 
 /// The file as written. `deny_unknown_fields` turns a misspelt key into an
@@ -50,10 +53,6 @@ struct FileEntry {
     id: Option<String>,
     path: String,
     description: Option<String>,
-    #[expect(
-        dead_code,
-        reason = "accepted and type-checked now; command policy reads it later"
-    )]
     package_manager: Option<String>,
 }
 
@@ -153,10 +152,23 @@ fn parse(text: &str, home: &Path) -> Result<Registry, String> {
             return Err(format!("two projects have the path `{}`", entry.path));
         }
         let description = entry.description.as_deref().and_then(super::one_line);
+        let package_manager = entry
+            .package_manager
+            .map(|name| {
+                PackageManager::named(&name).ok_or_else(|| {
+                    format!(
+                        "project path `{}` has the package manager `{name}`; Babylon knows {}",
+                        entry.path,
+                        PackageManager::ALL.map(PackageManager::name).join(", ")
+                    )
+                })
+            })
+            .transpose()?;
         entries.push(Entry {
             id,
             path,
             description,
+            package_manager,
         });
     }
 

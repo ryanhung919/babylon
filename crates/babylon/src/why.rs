@@ -1,6 +1,7 @@
 //! `babylon why <path>`: say which project and worktree a path belongs to,
-//! whether it is in a greenfield directory, and the instruction chain each
-//! installed provider would load for it. With an agent named, also how that
+//! whether it is in a greenfield directory, the package managers declared
+//! there and what declares each, and the instruction chain each installed
+//! provider would load for it. With an agent named, also how that
 //! agent stands to each version of its provider's chain, as Babylon's state
 //! for it has it. Nothing is written.
 //!
@@ -18,7 +19,7 @@ use std::path::Path;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 
 use crate::checkout::InstallationId;
-use crate::projects::{Resolution, WorktreeKind};
+use crate::projects::{Declared, Resolution, WorktreeKind};
 use crate::provider::Provider;
 use crate::resolver::{
     self, Agent, Holding, NativeLoad, NotDelivered, Place, Store, Unresolved, Version, VersionId,
@@ -125,19 +126,25 @@ fn agent_lines(view: &AgentView) -> String {
 pub fn render(
     resolution: &Resolution,
     greenfield: Option<&Path>,
+    managers: &[Declared],
     chains: &[Chain],
     agent: Option<&AgentView>,
     json: bool,
 ) -> Result<String, String> {
     if json {
-        render_json(resolution, greenfield, chains, agent)
+        render_json(resolution, greenfield, managers, chains, agent)
     } else {
-        Ok(render_text(resolution, greenfield, chains)
+        Ok(render_text(resolution, greenfield, managers, chains)
             + &agent.map(agent_lines).unwrap_or_default())
     }
 }
 
-fn render_text(resolution: &Resolution, greenfield: Option<&Path>, chains: &[Chain]) -> String {
+fn render_text(
+    resolution: &Resolution,
+    greenfield: Option<&Path>,
+    managers: &[Declared],
+    chains: &[Chain],
+) -> String {
     let mut out = format!("path: {}\n", resolution.path.display());
     match &resolution.project {
         Some(project) => {
@@ -156,6 +163,18 @@ fn render_text(resolution: &Resolution, greenfield: Option<&Path>, chains: &[Cha
     }
     let greenfield = greenfield.map_or_else(|| "none".into(), Path::to_string_lossy);
     out.push_str(&format!("greenfield directory: {greenfield}\n"));
+    out.push_str(if managers.is_empty() {
+        "package managers: none\n"
+    } else {
+        "package managers:\n"
+    });
+    for Declared { manager, evidence } in managers {
+        out.push_str(&format!(
+            "  {}: {} ({evidence})\n",
+            manager.ecosystem().name(),
+            manager.name()
+        ));
+    }
     for chain in chains {
         if chain.versions.is_empty() {
             out.push_str(&format!("{} chain: none\n", chain.provider));
@@ -196,8 +215,17 @@ struct JsonAnswer<'a> {
     path: String,
     project: Option<JsonProject<'a>>,
     greenfield_directory: Option<String>,
+    /// One per ecosystem that has one.
+    package_managers: Vec<JsonDeclared>,
     #[serde(skip_serializing_if = "Option::is_none")]
     agent: Option<JsonAgent<'a>>,
+}
+
+#[derive(serde::Serialize)]
+struct JsonDeclared {
+    ecosystem: &'static str,
+    manager: &'static str,
+    evidence: String,
 }
 
 #[derive(serde::Serialize)]
@@ -304,6 +332,7 @@ struct JsonNotDelivered<'a> {
 fn render_json(
     resolution: &Resolution,
     greenfield: Option<&Path>,
+    managers: &[Declared],
     chains: &[Chain],
     agent: Option<&AgentView>,
 ) -> Result<String, String> {
@@ -320,6 +349,14 @@ fn render_json(
             chains: JsonChains(chains),
         }),
         greenfield_directory: greenfield.map(text),
+        package_managers: managers
+            .iter()
+            .map(|Declared { manager, evidence }| JsonDeclared {
+                ecosystem: manager.ecosystem().name(),
+                manager: manager.name(),
+                evidence: evidence.to_string(),
+            })
+            .collect(),
         agent: agent.map(JsonAgent::new),
     };
     let mut out = serde_json::to_string(&answer)
