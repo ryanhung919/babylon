@@ -57,7 +57,8 @@ fn main_checkout(h: &str, name: &str) -> String {
          worktree kind: main checkout\n\
          repository: {h}/Projects/{name}/.git\n\
          greenfield directory: none\n\
-         package managers: none\n"
+         {}",
+        support::project_default_lines(name)
     )
 }
 
@@ -481,9 +482,10 @@ fn a_linked_worktree_gives_its_own_files_and_the_repository_is_the_common_direct
              worktree kind: linked worktree\n\
              repository: {h}/Projects/dragunov/.git\n\
              greenfield directory: none\n\
-             package managers: none\n\
+             {}\
              claude chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n\
-             codex chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n"
+             codex chain:\n  1. 9f947a34357142749ccfc22411b8d64e  AGENTS.md\n",
+            support::project_default_lines("dragunov")
         ),
     );
 }
@@ -524,14 +526,15 @@ fn nested_instruction_files_follow_from_the_top_down_to_the_target_and_no_siblin
              worktree kind: main checkout\n\
              repository: {h}/Projects/nested/.git\n\
              greenfield directory: none\n\
-             package managers: none\n\
+             {}\
              claude chain:\n\
              \x20 1. 44696d86bdde8bb795e49006a7d746b9  CLAUDE.md\n\
              \x20 2. a5a6446a7fbe5c3d62b1e1ec4c10c55c  sub/CLAUDE.md\n\
              \x20 3. cc7d0306349d5d8a045956410a9c9e0e  sub/deep/CLAUDE.local.md\n\
              codex chain:\n\
              \x20 1. bd08f33bbbda9b6485a3381096a9a69d  AGENTS.md\n\
-             \x20 2. 78901a3de268ee0d4eac1001ed7f778f  sub/AGENTS.md\n"
+             \x20 2. 78901a3de268ee0d4eac1001ed7f778f  sub/AGENTS.md\n",
+            support::project_default_lines("nested")
         ),
     );
 }
@@ -546,7 +549,8 @@ fn in_main_checkout(h: &str, name: &str, path: &str) -> String {
          worktree kind: main checkout\n\
          repository: {h}/Projects/{name}/.git\n\
          greenfield directory: none\n\
-         package managers: none\n"
+         {}",
+        support::project_default_lines(name)
     )
 }
 
@@ -968,7 +972,8 @@ fn a_linked_worktree_walks_its_own_folders_and_codex_trusts_it_as_its_main_check
          worktree kind: linked worktree\n\
          repository: {h}/Projects/spiked/.git\n\
          greenfield directory: none\n\
-         package managers: none\n"
+         {}",
+        support::project_default_lines("spiked")
     );
 
     let trusted = why(&home, &checkout, &target);

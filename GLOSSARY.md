@@ -106,7 +106,7 @@ _Avoid_: Acknowledgement
 
 
 **Command policy**:
-Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. In a greenfield directory Babylon's defaults stand in for what no evidence declares. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. It never rewrites a command.
+Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. Evidence always wins; where a project or greenfield directory has none for an ecosystem, Babylon's default stands in: pnpm and uv, and in a greenfield directory `just` too. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. It never rewrites a command.
 _Avoid_: Linting, standards
 
 **Git conduct rule**:
@@ -118,7 +118,7 @@ The one configured directory under which new projects are created.
 _Avoid_: Workspace, home
 
 **Greenfield directory**:
-A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling. Evidence in it still wins: a default fills only an ecosystem with no evidence at all and no sign of other tooling (a `setup.py`, say), and none applies in another repository nested below it.
+A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. All of Babylon's defaults apply there, `just` included, which a project that is not greenfield does not get. Evidence in it still wins: a default fills only an ecosystem with no evidence at all and no sign of other tooling (a `setup.py`, say), and none applies in another repository nested below it.
 _Avoid_: Empty project, new repo
 
 **Manifest**:
