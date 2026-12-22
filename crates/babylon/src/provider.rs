@@ -501,6 +501,17 @@ impl Provider {
         }
     }
 
+    /// The provider's user-level configuration has it add no attribution to
+    /// commits or pull requests. Reads one file.
+    pub fn attribution_problems(self, context: &Context) -> Vec<Problem> {
+        match self {
+            Provider::Claude => claude::health::attribution(context),
+            // Codex has no such setting: its attribution is decided by the
+            // owner's account, not in a file.
+            Provider::Codex => Vec::new(),
+        }
+    }
+
     /// No project's own configuration holds a managed hook entry as well.
     /// Reads the configuration of the checkout and of every project.
     pub fn project_settings_problems(self, context: &Context) -> Vec<Problem> {

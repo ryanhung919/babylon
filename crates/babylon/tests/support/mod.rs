@@ -56,8 +56,10 @@ pub const RELEASE: &str = "0.1.0-00000000000000ab";
 pub const INSTALLATION: &str = "0.1.0-00000000000000ab.00000000000000a1";
 
 /// User-level Claude Code settings holding exactly Babylon's managed hook
-/// entries, as the spec's hook table asks for them. Written by hand.
+/// entries, as the spec's hook table asks for them, and an `attribution` of
+/// the owner's that adds none. Written by hand.
 pub const MANAGED_HOOKS: &str = r#"{
+  "attribution": { "commit": "", "pr": "" },
   "hooks": {
     "PreToolUse": [
       {
