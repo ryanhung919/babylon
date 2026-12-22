@@ -334,7 +334,8 @@ impl<'w, 'a> Iterator for Arguments<'_, 'w, 'a> {
         };
         let is_optional = |next: &Word| {
             let optional = self.rival.program.optional;
-            !matches!(flag.value, Value::Next) && optional(&text, &next.text())
+            // What follows `--` is a word of its own.
+            text != "--" && !matches!(flag.value, Value::Next) && optional(&text, &next.text())
         };
         let is_optional = after.first().is_some_and(is_optional);
         let value = after.first().filter(|next| is_optional || flag.takes(next));

@@ -433,6 +433,7 @@ fn npm_and_pnpm_are_refused_where_yarn_is_declared() {
                 ("npm ci", Some("yarn install --frozen-lockfile")),
                 ("npm uninstall axios", Some("yarn remove axios")),
                 ("npm run build -- --watch", Some("yarn run build --watch")),
+                ("npm run build -- true a", Some("yarn run build true a")),
                 ("npm test", Some("yarn test")),
                 ("npm tst", Some("yarn test")),
                 (

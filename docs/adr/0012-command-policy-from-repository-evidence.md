@@ -22,4 +22,4 @@ Evidence always wins; Babylon's own defaults only fill silence. Inside a project
 - **No standards file.** The rules are a typed table in the binary and scaffold choices live in templates, so there is no third file to keep in sync with them.
 - **Refusal only.** Policy never rewrites a command.
 - **Scratch directories are never policed**, because the defaults apply only in a project or directly under the projects root. A repository cloned into the projects root is a project at once, so its own package manager is enforced from the first command (ADR 0018).
-- **The global "use uv, fnm, pnpm" rule was removed** from the shared working rules when policy shipped. Policy enforces it wherever a default applies, and the line was wrong in one that does. Nothing enforces its `fnm`: a Node version manager is no package manager.
+- **The global "use uv, fnm, pnpm" rule was removed** from the shared working rules when policy shipped. Policy enforces it wherever a default applies, and the line was wrong in a project that declares another manager. Nothing enforces its `fnm`: a Node version manager is no package manager.
