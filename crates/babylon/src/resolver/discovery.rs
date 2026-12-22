@@ -35,10 +35,20 @@ mod tests;
 pub struct Place<'a> {
     /// The worktree's top folder, with symlinks resolved.
     pub worktree: &'a Path,
-    /// The target, absolute and with symlinks resolved. It need not exist.
-    pub target: &'a Path,
+    /// The path it is for, absolute and with symlinks resolved. It need not exist.
+    pub path: &'a Path,
     /// The home directory, which an import starting with `~/` names.
     pub home: &'a Path,
+}
+
+impl<'a> Place<'a> {
+    /// The path itself when it is a folder, else the folder it is in.
+    pub fn folder(&self) -> &'a Path {
+        match self.path.parent() {
+            Some(parent) if !self.path.is_dir() => parent,
+            _ => self.path,
+        }
+    }
 }
 
 /// One instruction version of a chain: the repository's identity is the
@@ -207,7 +217,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> FoundChain {
             }
         }
         if let Some(rules) = &dialect.rules {
-            let found = applying_rules(rules, directory, place.target, depth == 0);
+            let found = applying_rules(rules, directory, place.path, depth == 0);
             by_path |= found.by_path;
             for rule in found.applying {
                 if excluded(&rule.file) {
@@ -268,11 +278,7 @@ fn excluded(exclusions: &[Exclusion], file: &Path) -> bool {
 /// to the target's. An adapter reads the provider's configuration layers
 /// that sit in these directories from here, so they follow the walk.
 pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
-    let bottom = if place.target.is_dir() {
-        place.target
-    } else {
-        place.target.parent().unwrap_or(place.target)
-    };
+    let bottom = place.folder();
     let top = top(root, place, bottom);
     let mut walked: Vec<PathBuf> = bottom
         .ancestors()

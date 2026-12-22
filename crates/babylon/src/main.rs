@@ -94,10 +94,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    // Skip the first argument, which is the program's own path.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // `hook` chooses its own exit statuses, which Claude Code reads, so it
-    // is run apart from the other commands.
+    // `hook` chooses its own exit statuses, which the provider reads, so
+    // it is run apart from the other commands.
     if let Some((first, rest)) = args.split_first()
         && first == "hook"
     {
@@ -403,9 +402,10 @@ fn doctor(json: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let codex_home = provider::Provider::Codex.home_in_environment();
     // Like `ls`, `doctor` honours the development override when Babylon
     // is not installed, to find the checkout.
-    let context = health::doctor_context(home, dev_override().as_deref(), codex_home());
+    let context = health::doctor_context(home, dev_override().as_deref(), codex_home);
     let outcomes = health::run(&context, health::Checks::All);
     let report = if json {
         health::render_json(&outcomes)
@@ -420,19 +420,6 @@ fn doctor(json: bool) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// The folder `CODEX_HOME` names, when it is set and not empty: Codex
-/// started with it reads its configuration there instead of in `~/.codex`.
-/// Orca sets it for each account, to a folder of its own that it rebuilds
-/// from `~/.codex` (`docs/statusline.md`). Only `doctor` calls it: the
-/// checks find it in their context, where a hook leaves it out. Codex's
-/// adapter reads it too, for the configuration its dialect takes. Babylon
-/// never writes there.
-fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
 }
 
 /// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,

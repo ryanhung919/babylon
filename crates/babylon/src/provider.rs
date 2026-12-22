@@ -249,6 +249,17 @@ impl Provider {
         }
     }
 
+    /// The folder this process's environment makes the provider read its
+    /// user-level configuration in, instead of its own in the home
+    /// directory. Babylon never writes there.
+    pub fn home_in_environment(self) -> Option<PathBuf> {
+        match self {
+            // Babylon supports none: install refuses to run with one set.
+            Provider::Claude => None,
+            Provider::Codex => codex::home_in_environment(),
+        }
+    }
+
     /// The user-level file that holds the provider's managed hook entries.
     pub fn hook_entries_file(self, home: &Path) -> PathBuf {
         match self {

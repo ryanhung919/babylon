@@ -133,7 +133,8 @@ impl<'a> Envelope<'a> {
 /// The fields read on their own, so that a key sent twice is an error in
 /// that field and never the payload malformed: a session start's `source`,
 /// a model request's `kind` and what an event's receipts are read from,
-/// where any error is "unknown", and the agent's `session_id` and `agent_id`, which [`agent`] requires.
+/// where any error is "unknown", and the agent's `session_id` and
+/// `agent_id`, which [`agent`] requires.
 #[derive(Default)]
 struct Identity<'a> {
     session_id: Sent<'a>,
@@ -459,7 +460,7 @@ pub(super) fn session_started(envelope: &Envelope) -> Result<Option<EventKind>, 
     Ok(Some(EventKind::SessionStarted { source }))
 }
 
-/// Reads a subagent's start. Its agent is the subagent, from `agent_id`.
+/// The event's agent is the subagent, from `agent_id`.
 pub(super) fn subagent_started(_: &Envelope) -> Result<Option<EventKind>, String> {
     Ok(Some(EventKind::SubagentStarted))
 }
@@ -469,22 +470,18 @@ pub(super) fn response_boundary(_: &Envelope) -> Result<Option<EventKind>, Strin
     Ok(Some(EventKind::ResponseBoundary))
 }
 
-/// Reads the end of an agent's response.
 pub(super) fn response_finished(_: &Envelope) -> Result<Option<EventKind>, String> {
     Ok(Some(EventKind::ResponseFinished))
 }
 
-/// Reads the start of an agent's compaction.
 pub(super) fn compaction_starting(_: &Envelope) -> Result<Option<EventKind>, String> {
     Ok(Some(EventKind::CompactionStarting))
 }
 
-/// Reads the end of an agent's compaction.
 pub(super) fn compaction_finished(_: &Envelope) -> Result<Option<EventKind>, String> {
     Ok(Some(EventKind::CompactionFinished))
 }
 
-/// Reads the end of a session.
 pub(super) fn session_ended(_: &Envelope) -> Result<Option<EventKind>, String> {
     Ok(Some(EventKind::SessionEnded))
 }

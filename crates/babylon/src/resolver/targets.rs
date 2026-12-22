@@ -33,7 +33,7 @@ use std::path::{Component, Path, PathBuf};
 use super::event::{Event, EventKind, Tool};
 use super::words::{parts, words};
 
-/// How many different words that name nothing are kept.
+/// How many different words that name nothing are given.
 const NEW: usize = 100;
 
 /// The longest word taken as a path, in bytes: the longest path macOS takes.
@@ -54,64 +54,66 @@ impl Event {
         }
     }
 
-    /// Gives `name` each path the event's tool call names besides the
+    /// Gives `each` every path the event's tool call names besides the
     /// working directory, in order: absolute, if the working directory is,
     /// with symlinks unresolved. `home` is the home directory, for a path
     /// that starts with `~/`. The paths of a file tool are all given; words
     /// are looked at while `more` says to.
-    ///
-    /// What it returns are words that name nothing in the working directory:
-    /// a file the call is about to make there, or no path at all. They are
-    /// in the working directory's own project, so they matter only to
-    /// instructions that apply to some paths of it and not to others.
-    pub fn paths(
-        &self,
-        home: &Path,
-        mut name: impl FnMut(PathBuf),
-        more: impl Fn() -> bool,
-    ) -> Vec<PathBuf> {
+    pub fn paths(&self, home: &Path, mut each: impl FnMut(CallPath), more: impl Fn() -> bool) {
         let EventKind::ToolUse { tool } = &self.kind else {
-            return Vec::new();
+            return;
         };
+        let mut file = |path: &Path| each(CallPath::Named(self.cwd.join(path)));
+        // `all` stops at the first word there is no time for.
         match tool {
-            Tool::Read { path } => name(self.cwd.join(path)),
-            Tool::Search { root } => root.iter().for_each(|root| name(self.cwd.join(root))),
-            Tool::Write { paths } => paths.iter().for_each(|path| name(self.cwd.join(path))),
-            Tool::Shell { .. } | Tool::Mcp { .. } | Tool::Other { .. } => {
-                let mut found = Found {
-                    cwd: &self.cwd,
-                    home,
-                    seen: HashSet::new(),
-                    new: Vec::new(),
-                    name,
-                    more,
-                };
-                // `all` stops at the first word there is no time for.
-                match tool {
-                    Tool::Shell { command } => words(command).all(|word| found.argument(&word)),
-                    Tool::Mcp { strings, .. } | Tool::Other { strings, .. } => {
-                        strings.iter().all(|string| found.argument(string))
-                    }
-                    _ => true,
-                };
-                return found.new;
+            Tool::Read { path } => file(path),
+            Tool::Search { root } => root.iter().for_each(|root| file(root)),
+            Tool::Write { paths } => paths.iter().for_each(|path| file(path)),
+            Tool::Shell { command } => {
+                let mut scan = WordScan::new(&self.cwd, home, each, more);
+                words(command).all(|word| scan.argument(&word));
+            }
+            Tool::Mcp { strings, .. } | Tool::Other { strings, .. } => {
+                let mut scan = WordScan::new(&self.cwd, home, each, more);
+                strings.iter().all(|string| scan.argument(string));
             }
         }
-        Vec::new()
     }
 }
 
+/// A path a tool call names.
+pub enum CallPath {
+    Named(PathBuf),
+    /// Written as a word that names nothing in the working directory: a
+    /// file the call is about to make there, or no path at all. It is in
+    /// the working directory's own project, so it matters only to
+    /// instructions that apply to some paths of it and not to others.
+    New(PathBuf),
+}
+
 /// The words looked at so far.
-struct Found<'a, N, M> {
+struct WordScan<'a, E, M> {
     cwd: &'a Path,
     home: &'a Path,
     seen: HashSet<String>,
-    new: Vec<PathBuf>,
-    name: N,
+    /// How many new paths were given.
+    new: usize,
+    each: E,
     more: M,
 }
 
-impl<N: FnMut(PathBuf), M: Fn() -> bool> Found<'_, N, M> {
+impl<'a, E: FnMut(CallPath), M: Fn() -> bool> WordScan<'a, E, M> {
+    fn new(cwd: &'a Path, home: &'a Path, each: E, more: M) -> WordScan<'a, E, M> {
+        WordScan {
+            cwd,
+            home,
+            seen: HashSet::new(),
+            new: 0,
+            each,
+            more,
+        }
+    }
+
     /// Takes an argument: as a path, and, when it has blanks or operators
     /// in it, each of its parts too, because it may hold a command
     /// (`sh -c 'cd ../a && ls'`) or text that names a path. False once there
@@ -159,9 +161,10 @@ impl<N: FnMut(PathBuf), M: Fn() -> bool> Found<'_, N, M> {
             None => self.cwd.join(word),
         };
         if in_home.is_some() || self.leads_somewhere(Path::new(word)) {
-            (self.name)(path);
-        } else if self.new.len() < NEW {
-            self.new.push(path);
+            (self.each)(CallPath::Named(path));
+        } else if self.new < NEW {
+            self.new += 1;
+            (self.each)(CallPath::New(path));
         }
         true
     }
