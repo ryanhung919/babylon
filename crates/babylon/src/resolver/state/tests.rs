@@ -296,7 +296,7 @@ fn an_emission_is_delivered_only_after_a_boundary_and_a_later_event() {
     let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
     let emit = || {
         let mut held = store.hold(&id, &agent).expect("hold");
-        held.state.emit(version("a"));
+        held.state.emit(version("a"), None);
         held.prepare().expect("prepare")
     };
     drop(emit());
@@ -307,8 +307,10 @@ fn an_emission_is_delivered_only_after_a_boundary_and_a_later_event() {
         store.ensure(&id, &agent).expect("a sibling's call");
         store.finished(&agent).expect("a response with no boundary");
         assert_eq!(holds_a(&store, &agent), Some(Holding::Emitted));
-        store.boundary(&agent).expect("boundary");
-        store.boundary(&agent).expect("the same boundary again");
+        store.boundary(&agent, &[]).expect("boundary");
+        store
+            .boundary(&agent, &[])
+            .expect("the same boundary again");
         assert_eq!(holds_a(&store, &agent), Some(Holding::Emitted));
         if by_tool_call {
             store.ensure(&id, &agent).expect("a tool call");
@@ -322,7 +324,7 @@ fn an_emission_is_delivered_only_after_a_boundary_and_a_later_event() {
     let late = emit();
     store.start_epoch(&agent).expect("a clear");
     late.commit().expect("record");
-    store.boundary(&agent).expect("boundary");
+    store.boundary(&agent, &[]).expect("boundary");
     assert_eq!(holds_a(&store, &agent), None);
     store.ensure(&id, &agent).expect("a tool call");
     assert_eq!(holds_a(&store, &agent), Some(Holding::NotHeld));
@@ -334,11 +336,11 @@ fn an_emission_is_delivered_only_after_a_boundary_and_a_later_event() {
 fn with_no_emission_waiting_a_boundary_takes_no_lock_and_writes_nothing() {
     let temp = Temp::new();
     let (store, agent) = (Store::new(temp.path()), agent("s"));
-    store.boundary(&agent).expect("boundary");
+    store.boundary(&agent, &[]).expect("boundary");
     store.finished(&agent).expect("finished");
     assert_eq!(temp.names(""), Vec::<String>::new());
     begin(&store, &agent, &["a"]);
     let _lock = store.lock(&agent).expect("another hook's lock");
-    store.boundary(&agent).expect("boundary");
+    store.boundary(&agent, &[]).expect("boundary");
     store.finished(&agent).expect("finished");
 }

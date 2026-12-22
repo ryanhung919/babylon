@@ -18,8 +18,8 @@ use serde_json::value::RawValue;
 
 use super::protocol::{
     self, Ending, Envelope, Hook, Parsed, Reading, Response, compaction_finished,
-    compaction_starting, field, mcp_or_other, response_boundary, response_finished, session_ended,
-    session_started, subagent_started, tool_input,
+    compaction_starting, field, mcp_or_other, receipt, response_boundary, response_finished,
+    session_ended, session_started, subagent_started, tool_input,
 };
 use crate::hook::HookKind;
 use crate::resolver::{Decision, EventClass, EventKind, Tool};
@@ -149,7 +149,27 @@ const SILENCED: &[&str] = &["PostToolBatch", "Stop", "SubagentStop", "PreCompact
 /// Reads a hook payload against Claude's reading table: the complete
 /// standard input Claude gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS, SILENCED)
+    protocol::parse(input, NAMESPACE, READINGS, SILENCED, receipts)
+}
+
+/// A tool call's receipt is its `tool_use_id`. `PostToolBatch` lists every
+/// call of the batch, a blocked one too, by that id (Claude Code's hooks
+/// reference). A list with an entry that names no call says nothing.
+fn receipts(envelope: &Envelope) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Called<'a> {
+        #[serde(borrow)]
+        tool_use_id: Option<&'a RawValue>,
+    }
+    let Some(calls) = envelope.tool_calls() else {
+        return receipt(envelope.tool_use_id()).into_iter().collect();
+    };
+    let calls: Vec<Called> = serde_json::from_str(calls.get()).unwrap_or_default();
+    calls
+        .iter()
+        .map(|call| receipt(call.tool_use_id))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by
@@ -458,6 +478,57 @@ mod tests {
                 }
                 _ => panic!("{} was not read", reading.event),
             }
+        }
+    }
+
+    /// The receipts of `event` with `fields`. The payload is never
+    /// malformed because of them.
+    fn receipts_of(event: &str, fields: &str) -> Vec<String> {
+        let payload = format!(
+            r#"{{"session_id":"s","hook_event_name":"{event}","cwd":"/work","tool_name":"X"{fields}}}"#
+        );
+        match parse(payload.as_bytes()) {
+            Parsed::Event { event, .. } => event.receipts,
+            _ => panic!("{payload} was not read"),
+        }
+    }
+
+    /// A call's receipt is its id, and a batch's are the ids of all its
+    /// calls. Anything Babylon cannot read whole says nothing.
+    #[test]
+    fn receipts_are_the_ids_of_the_calls_or_nothing() {
+        assert_eq!(receipts_of("PreToolUse", r#","tool_use_id":"a""#), ["a"]);
+        let long = format!(r#","tool_use_id":"{}""#, "x".repeat(129));
+        for fields in [
+            "",
+            r#","tool_use_id":7"#,
+            r#","tool_use_id":"""#,
+            r#","tool_use_id":"a","tool_use_id":"b""#,
+            &long,
+        ] {
+            assert!(receipts_of("PreToolUse", fields).is_empty(), "{fields}");
+        }
+        let batch = |calls: &str| {
+            let calls = format!(r#","tool_use_id":"own","tool_calls":{calls}"#);
+            receipts_of("PostToolBatch", &calls)
+        };
+        assert_eq!(
+            batch(
+                r#"[{"tool_use_id":"a","tool_response":"x"},{"tool_name":"Y","tool_use_id":"b"}]"#
+            ),
+            ["a", "b"]
+        );
+        for calls in [
+            "[]",
+            "null",
+            "7",
+            r#"{"tool_use_id":"a"}"#,
+            r#"["a"]"#,
+            r#"[{"tool_use_id":"a"},{}]"#,
+            r#"[{"tool_use_id":"a"},{"tool_use_id":7}]"#,
+            r#"[{"tool_use_id":"a","tool_use_id":"b"}]"#,
+        ] {
+            assert!(batch(calls).is_empty(), "{calls}");
         }
     }
 

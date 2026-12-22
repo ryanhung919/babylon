@@ -113,18 +113,36 @@ impl<'a> Envelope<'a> {
     pub(super) fn kind(&self) -> Option<&'a RawValue> {
         self.identity.kind.once()
     }
+
+    /// The id of a tool call, as sent once.
+    pub(super) fn tool_use_id(&self) -> Option<&'a RawValue> {
+        self.identity.tool_use_id.once()
+    }
+
+    /// The tool calls a batch held, as sent once.
+    pub(super) fn tool_calls(&self) -> Option<&'a RawValue> {
+        self.identity.tool_calls.once()
+    }
+
+    /// The id of the user's turn an event is part of, as sent once.
+    pub(super) fn turn_id(&self) -> Option<&'a RawValue> {
+        self.identity.turn_id.once()
+    }
 }
 
 /// The fields read on their own, so that a key sent twice is an error in
-/// that field and never the payload malformed: a session start's `source`
-/// and a model request's `kind`, where any error is "unknown", and the
-/// agent's `session_id` and `agent_id`, which [`agent`] requires.
+/// that field and never the payload malformed: a session start's `source`,
+/// a model request's `kind` and what an event's receipts are read from,
+/// where any error is "unknown", and the agent's `session_id` and `agent_id`, which [`agent`] requires.
 #[derive(Default)]
 struct Identity<'a> {
     session_id: Sent<'a>,
     agent_id: Sent<'a>,
     source: Sent<'a>,
     kind: Sent<'a>,
+    tool_use_id: Sent<'a>,
+    tool_calls: Sent<'a>,
+    turn_id: Sent<'a>,
 }
 
 impl<'a> Identity<'a> {
@@ -179,6 +197,9 @@ enum IdentityKey {
     AgentId,
     Source,
     Kind,
+    ToolUseId,
+    ToolCalls,
+    TurnId,
     #[serde(other)]
     Other,
 }
@@ -208,6 +229,9 @@ impl<'de: 'a, 'a> Visitor<'de> for IdentityVisitor<'a> {
                 IdentityKey::AgentId => &mut found.agent_id,
                 IdentityKey::Source => &mut found.source,
                 IdentityKey::Kind => &mut found.kind,
+                IdentityKey::ToolUseId => &mut found.tool_use_id,
+                IdentityKey::ToolCalls => &mut found.tool_calls,
+                IdentityKey::TurnId => &mut found.turn_id,
                 IdentityKey::Other => {
                     map.next_value::<IgnoredAny>()?;
                     continue;
@@ -300,11 +324,14 @@ fn spells_event_name(mut text: &[u8]) -> bool {
 /// and holds the event's name once, is still believed about it: with any
 /// other damage, what looks like the name can be text from inside another
 /// field.
+///
+/// `receipts` reads the event's receipts ([`Event::receipts`]), leniently.
 pub(super) fn parse(
     input: &[u8],
     namespace: &'static str,
     readings: &'static [Reading],
     silenced: &[&str],
+    receipts: fn(&Envelope) -> Vec<String>,
 ) -> Parsed {
     // Serde would also read the envelope from a JSON array, taking its
     // items as the fields in order. A payload is always an object.
@@ -344,7 +371,10 @@ pub(super) fn parse(
         return Parsed::Unread;
     };
     match event(reading, namespace, &envelope) {
-        Ok(Some(event)) => Parsed::Event { event, reading },
+        Ok(Some(mut event)) => {
+            event.receipts = receipts(&envelope);
+            Parsed::Event { event, reading }
+        }
         Ok(None) => Parsed::Unread,
         Err(problem) => Parsed::Malformed {
             kind: Some(reading.kind),
@@ -379,7 +409,21 @@ fn event(
         (Err(problem), HookKind::Enforcement) => return Err(problem),
         (Err(_), HookKind::Lifecycle) => None,
     };
-    Ok(Some(Event { agent, cwd, kind }))
+    Ok(Some(Event {
+        agent,
+        cwd,
+        kind,
+        receipts: Vec::new(),
+    }))
+}
+
+/// The longest receipt taken; a provider's own ids are about 36. A longer
+/// one is unknown, so that an agent's state stays small enough to read.
+const RECEIPT_LIMIT: usize = 128;
+
+/// The receipt in `raw`, an id: none when it is missing or no usable id.
+pub(super) fn receipt(raw: Option<&RawValue>) -> Option<String> {
+    lenient_field(raw).filter(|id: &String| (1..=RECEIPT_LIMIT).contains(&id.len()))
 }
 
 /// The agent the payload names. The session id is required. A missing or

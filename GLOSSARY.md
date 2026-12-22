@@ -116,6 +116,10 @@ _Avoid_: Support flag, provider feature
 The event that shows an agent's previous model response is finished and its next model request includes every tool output of that response: `PostToolBatch` on Claude Code, `PreModelRequest` for a sampling request on Codex. Emitted instructions become delivered at the first event attributable to a response after it.
 _Avoid_: Batch boundary
 
+**Receipt**:
+The provider's own identifier that a tool call and the response boundary answering it both carry: the `tool_use_id` on Claude Code, the `turn_id` on Codex. It ties an emission to the boundary that can confirm it.
+_Avoid_: Acknowledgement
+
 
 **Command policy**:
 Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. It never rewrites a command.

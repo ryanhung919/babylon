@@ -138,7 +138,14 @@ const SILENCED: &[&str] = &["Stop", "SubagentStop", "PreModelRequest"];
 /// Reads a hook payload against Codex's reading table: the complete
 /// standard input Codex gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS, SILENCED)
+    protocol::parse(input, NAMESPACE, READINGS, SILENCED, |envelope| {
+        // A turn's model requests hold the outputs of its calls. An
+        // interrupted turn makes no further one, and the next turn has
+        // another id. Both payloads take theirs from the same turn
+        // (`codex-rs/core/src/hook_runtime.rs:249`,
+        // `codex-rs/core/src/hook_runtime/sampling.rs:91`).
+        protocol::receipt(envelope.turn_id()).into_iter().collect()
+    })
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by

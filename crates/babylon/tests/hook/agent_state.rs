@@ -461,7 +461,7 @@ fn state_that_cannot_be_trusted_is_discarded_and_replaced() {
             "[]",
             "\u{0}\u{0}",
             &whole[..whole.len() / 2],
-            &whole.replace(r#""schema":2"#, r#""schema":1"#),
+            &whole.replace(r#""schema":3"#, r#""schema":2"#),
             &whole.replace(r#""installation":""#, r#""installation":"x"#),
             &anothers,
             &"[".repeat(100_000),
