@@ -155,9 +155,9 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
     find(dialect, place).chain
 }
 
-/// What discovery finds at a place.
+/// The chain at a place, and what it depends on.
 #[derive(Default)]
-pub struct Found {
+pub struct FoundChain {
     /// The chain, in order.
     pub chain: Vec<Version>,
     /// Whether a rule on the way names the paths it applies to. Without
@@ -165,10 +165,10 @@ pub struct Found {
     pub by_path: bool,
 }
 
-/// The chain `dialect` gives at `place`, and what it depends on.
-pub fn find(dialect: &Dialect, place: &Place) -> Found {
+/// As [`chain`], with what the chain depends on.
+pub fn find(dialect: &Dialect, place: &Place) -> FoundChain {
     if turned_off(dialect) {
-        return Found::default();
+        return FoundChain::default();
     }
     let mut by_path = false;
     let walked = walk(&dialect.root, place);
@@ -222,7 +222,7 @@ pub fn find(dialect: &Dialect, place: &Place) -> Found {
     if let Some(budget) = &dialect.budget {
         mark_budget(budget, &mut read_so_far);
     }
-    Found {
+    FoundChain {
         chain: read_so_far.into_iter().map(|read| read.version).collect(),
         by_path,
     }
@@ -365,7 +365,7 @@ fn gather_rules(folder: &Path, seen: &mut HashSet<PathBuf>, found: &mut Vec<Path
 }
 
 /// Marks each version the provider would cut or skip under `budget`.
-fn mark_budget(budget: &Budget, read: &mut [Read]) {
+fn mark_budget(budget: &Budget, read: &mut [SizedVersion]) {
     match budget.over {
         OverBudget::CutDeepestFirst => {
             let mut left = budget.bytes;
@@ -449,7 +449,7 @@ fn is_file(path: &Path) -> bool {
 }
 
 /// A version read, with the sizes a budget is decided on.
-struct Read {
+struct SizedVersion {
     version: Version,
     /// The bytes of the file itself.
     own: usize,
@@ -469,7 +469,7 @@ fn version_of(
     imports: Option<&Imports>,
     place: &Place,
     loaded: &mut HashSet<PathBuf>,
-) -> Read {
+) -> SizedVersion {
     let real_file = real_path(file);
     loaded.insert(real_file.clone());
     let mut reached = Reached {
@@ -495,7 +495,7 @@ fn version_of(
         text: bytes,
     }];
     parts.extend(imported);
-    Read {
+    SizedVersion {
         version: Version {
             path,
             hash,
