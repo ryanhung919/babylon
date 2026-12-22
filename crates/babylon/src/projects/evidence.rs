@@ -11,6 +11,7 @@
 //! and no folder further up is asked instead.
 
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -202,6 +203,43 @@ pub(super) fn in_folder(folder: &Path, ecosystem: Ecosystem) -> Option<Found> {
     }
 }
 
+/// Whether `folder` holds a sign of other tooling for `ecosystem`: a file
+/// or folder that names no manager, so it is no evidence, but shows that
+/// Babylon's default is not what the repository uses. Only Python has any.
+pub(super) fn other_tooling(folder: &Path, ecosystem: Ecosystem) -> bool {
+    if ecosystem != Ecosystem::Python {
+        return false;
+    }
+    match fs::read_dir(folder) {
+        Ok(entries) => entries
+            .flatten()
+            .any(|entry| entry.file_name().to_str().is_some_and(is_python_sign)),
+        // What cannot be listed could hold one.
+        Err(error) => !is_absent(&error),
+    }
+}
+
+fn is_python_sign(name: &str) -> bool {
+    matches!(
+        name,
+        "Pipfile"
+            | "setup.py"
+            | "setup.cfg"
+            | "environment.yml"
+            | "environment.yaml"
+            | "requirements"
+    ) || (name.contains("requirements") && (name.ends_with(".txt") || name.ends_with(".in")))
+}
+
+/// Whether a lookup in a folder failed because there is nothing there.
+/// `NotADirectory`: the folder is itself a file.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// The first of `names` that is a file in `folder`. A folder of that name
 /// is not one; a symlink counts as what it leads to.
 fn first_file(folder: &Path, names: &[&str]) -> Option<PathBuf> {
@@ -246,17 +284,13 @@ fn package_json(folder: &Path) -> Option<Found> {
     let path = folder.join("package.json");
     let text = match read_regular_file_within(&path, LIMIT) {
         Ok(text) => text,
-        Err(error) => {
-            // `NotADirectory`: `folder` is itself a file.
-            let absent = matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            );
-            return (!absent).then_some(Found::Undeclared);
-        }
+        Err(error) => return (!is_absent(&error)).then_some(Found::Undeclared),
     };
-    let Ok(package) = serde_json::from_str::<PackageJson>(&text) else {
-        return Some(Found::Undeclared);
+    let package = match serde_json::from_str::<PackageJson>(&text) {
+        // Serde also reads a struct from an array, taking its items as the
+        // fields in order.
+        Ok(package) if text.trim_start().starts_with('{') => package,
+        _ => return Some(Found::Undeclared),
     };
     let declared = package.package_manager?;
     // `pnpm@9.1.0+sha512...`: the name, then the version.

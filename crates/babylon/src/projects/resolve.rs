@@ -302,14 +302,21 @@ impl Resolver {
     /// Reads nothing for the other ecosystems.
     ///
     /// The registry's override comes first, then the nearest evidence from
-    /// the path up to the top of its repository. In a greenfield directory
-    /// Babylon's default stands in where there is no evidence at all, but
-    /// not in another repository nested below that directory.
+    /// the path up to the top of its repository, or to its greenfield
+    /// directory when that is nearer. In a greenfield directory Babylon's
+    /// default stands in where there is neither evidence nor a sign of other
+    /// tooling, but not in another repository nested below that directory.
     pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
-        let overriding = resolution
-            .project
+        // The nearest repository, even one that is no project: neither the
+        // override nor the evidence around a submodule says what the
+        // submodule uses.
+        let nearest = resolution
+            .there
+            .ancestors()
+            .find_map(|folder| self.worktree(folder));
+        let overriding = nearest
             .as_ref()
-            .and_then(|project| self.listed_as(&project.repository))
+            .and_then(|worktree| self.listed_as(&worktree.common_dir))
             .and_then(|listed| listed.package_manager)
             .filter(|manager| manager.ecosystem() == ecosystem);
         if let Some(manager) = overriding {
@@ -318,38 +325,38 @@ impl Resolver {
                 evidence: Evidence::Registry,
             });
         }
-        // The nearest repository, even one that is no project: evidence
-        // around a submodule is not evidence of what the submodule uses.
-        // Without a repository, the greenfield directory is the limit.
-        let nearest = resolution
-            .there
-            .ancestors()
-            .find_map(|folder| self.worktree(folder));
-        let top = match &nearest {
-            Some(worktree) => worktree.root.clone(),
-            None => self.greenfield_of(resolution)?,
+        let greenfield = self.greenfield_of(resolution);
+        let top = nearest.as_ref().map(|worktree| &worktree.root);
+        // Both hold the path, so the one inside the other is the nearer.
+        let limit = match (top, &greenfield) {
+            (Some(top), Some(greenfield)) if greenfield.starts_with(top) => greenfield,
+            (Some(top), _) => top,
+            (None, greenfield) => greenfield.as_ref()?,
         };
-        let found = resolution
-            .there
-            .ancestors()
-            .take_while(|folder| folder.starts_with(&top))
-            .find_map(|folder| evidence::in_folder(folder, ecosystem));
-        match found {
-            Some(Found::Declared(declared)) => Some(declared),
-            Some(Found::Undeclared) => None,
-            None => {
-                let folder = self.greenfield_of(resolution)?;
-                // A linked worktree below the directory is still the
-                // directory's own repository.
-                let own = folder.starts_with(&top)
-                    || self.worktree(&folder).map(|main| main.common_dir)
-                        == nearest.map(|worktree| worktree.common_dir);
-                own.then(|| Declared {
-                    manager: ecosystem.default_manager(),
-                    evidence: Evidence::Default(folder),
-                })
-            }
+        let folders = || {
+            resolution
+                .there
+                .ancestors()
+                .take_while(|folder| folder.starts_with(limit))
+        };
+        match folders().find_map(|folder| evidence::in_folder(folder, ecosystem)) {
+            Some(Found::Declared(declared)) => return Some(declared),
+            Some(Found::Undeclared) => return None,
+            None => {}
         }
+        let greenfield = greenfield.as_ref()?;
+        // A linked worktree below the directory is still the directory's
+        // own repository.
+        let own = limit == greenfield
+            || self.worktree(greenfield).map(|main| main.common_dir)
+                == nearest.as_ref().map(|worktree| worktree.common_dir.clone());
+        if !own || folders().any(|folder| evidence::other_tooling(folder, ecosystem)) {
+            return None;
+        }
+        Some(Declared {
+            manager: ecosystem.default_manager(),
+            evidence: Evidence::Default(greenfield.clone()),
+        })
     }
 }
 

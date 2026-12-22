@@ -145,6 +145,7 @@ fn unknown_or_unreadable_evidence_ends_the_walk_with_no_answer() {
         ("package.json", "{\"name\": "),
         ("package.json", ""),
         ("package.json", "[]"),
+        ("package.json", "[\"npm@10\"]"),
         ("bun.lock", ""),
         ("bun.lockb", ""),
     ] {
@@ -420,6 +421,31 @@ fn a_registry_override_replaces_the_evidence_of_its_ecosystem_project_wide() {
     );
 }
 
+/// The owner's exception is for the project, not for the repositories kept
+/// inside it.
+#[test]
+fn a_registry_override_does_not_reach_a_repository_nested_in_the_project() {
+    let fixture = Fixture::with_registry(&OVERRIDE.replace("npm", "pnpm"));
+    let home = &fixture.home;
+    home.git_repo("Projects/app/vendor/lib");
+    home.write("Projects/app/vendor/lib/package-lock.json", "");
+    home.git_repo("Projects/app/vendor/bare");
+    home.worktree(&home.join("Projects/app"), "Projects/app/.trees/spike");
+
+    assert_eq!(
+        fixture.managers("Projects/app/vendor/lib/src"),
+        ["javascript: npm (~/Projects/app/vendor/lib/package-lock.json)"]
+    );
+    assert_eq!(fixture.managers("Projects/app/vendor/bare"), [""; 0]);
+    for own in ["Projects/app/vendor", "Projects/app/.trees/spike/src"] {
+        assert_eq!(
+            fixture.managers(own),
+            ["javascript: pnpm (Babylon's registry)"],
+            "{own}"
+        );
+    }
+}
+
 #[test]
 fn a_registry_override_settles_a_conflict() {
     let fixture = Fixture::with_registry(&OVERRIDE.replace("npm", "just"));
@@ -541,6 +567,95 @@ fn evidence_in_a_greenfield_directory_beats_the_default() {
     assert_eq!(
         fixture.managers("Projects/idea"),
         default_managers("~/Projects/idea")
+    );
+}
+
+/// A repository cloned into the projects root is greenfield when it has no
+/// manifest. Files of Python tooling that name no manager keep Babylon's own
+/// from being imposed on it.
+#[test]
+fn a_sign_of_other_python_tooling_withholds_the_greenfield_default() {
+    for sign in [
+        "requirements-dev.txt",
+        "dev-requirements.txt",
+        "requirements.in",
+        "requirements/base.txt",
+        "Pipfile",
+        "setup.py",
+        "setup.cfg",
+        "environment.yml",
+        "environment.yaml",
+    ] {
+        let fixture = Fixture::new();
+        fixture.home.git_repo("Projects/clone");
+        fixture.home.write(&format!("Projects/clone/{sign}"), "");
+        let [pnpm, _, just] = default_managers("~/Projects/clone");
+        for path in ["Projects/clone", "Projects/clone/src/new.py"] {
+            assert_eq!(fixture.managers(path), [&*pnpm, &*just], "{sign}: {path}");
+        }
+    }
+}
+
+#[test]
+fn a_greenfield_directory_that_cannot_be_listed_gets_no_python_default() {
+    let fixture = Fixture::new();
+    fixture.home.folder("Projects/closed");
+    // Its files can be looked up by name, but not listed.
+    fixture.home.set_mode("Projects/closed", 0o300);
+    let managers = fixture.managers("Projects/closed");
+    fixture.home.set_mode("Projects/closed", 0o700);
+    let [pnpm, _, just] = default_managers("~/Projects/closed");
+    assert_eq!(managers, [pnpm, just]);
+}
+
+/// A sign does nothing else: it is no evidence, and it speaks only for its
+/// own greenfield directory.
+#[test]
+fn a_sign_of_other_python_tooling_leaves_the_evidence_alone() {
+    let package = Fixture::with_files(&["uv.lock", "svc/setup.py", "svc/requirements-dev.txt"]);
+    assert_eq!(
+        package.managers("Projects/app/svc"),
+        ["python: uv (~/Projects/app/uv.lock)"]
+    );
+    Fixture::with_files(&["requirements.txt", "requirements-dev.txt", "setup.py"])
+        .assert_app(&["python: pip (~/Projects/app/requirements.txt)"]);
+
+    let fixture = Fixture::new();
+    fixture.home.write("Projects/setup.py", "");
+    fixture.home.write("Projects/sketch/notes.txt", "");
+    assert_eq!(
+        fixture.managers("Projects/sketch"),
+        default_managers("~/Projects/sketch")
+    );
+}
+
+/// The home directory can itself be a repository, of dotfiles. Its files say
+/// nothing about a directory where a project is being started.
+#[test]
+fn a_repository_above_the_projects_root_gives_a_greenfield_directory_no_evidence() {
+    let fixture = Fixture::new();
+    fixture.home.git_repo(".");
+    for file in ["yarn.lock", "setup.py", "Projects/poetry.lock", "Makefile"] {
+        fixture.home.write(file, "");
+    }
+    fixture.home.write("Projects/sketch/src/uv.lock", "");
+
+    for path in ["Projects/idea", "Projects/sketch"] {
+        assert_eq!(
+            fixture.managers(path),
+            default_managers(&format!("~/{path}")),
+            "{path}"
+        );
+    }
+    let [pnpm, _, just] = default_managers("~/Projects/sketch");
+    assert_eq!(
+        fixture.managers("Projects/sketch/src"),
+        [&*pnpm, "python: uv (~/Projects/sketch/src/uv.lock)", &*just]
+    );
+    // Elsewhere in the repository its own files still answer.
+    assert_eq!(
+        fixture.managers("scripts"),
+        ["javascript: yarn (~/yarn.lock)"]
     );
 }
 
