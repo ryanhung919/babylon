@@ -205,7 +205,6 @@ fn a_pip_install_is_refused_where_uv_is_declared() {
                 ("pip install", Some("uv sync")),
                 ("pip install .", Some("uv sync")),
                 ("pip install -e .", Some("uv sync")),
-                ("pip install --editable '.[dev]'", Some("uv sync")),
                 ("pip install -e . pytest", Some("uv add pytest")),
                 ("pip install -e ../lib", Some("uv add")),
                 ("pip install -U pandas", Some("uv add")),
@@ -215,6 +214,225 @@ fn a_pip_install_is_refused_where_uv_is_declared() {
                     "source .venv/bin/activate && pip install pandas",
                     Some("uv add pandas"),
                 ),
+            ],
+        );
+    });
+}
+
+/// `uv sync` alone removes what an extra of the project needs, so a refusal
+/// names every extra, also beside packages, where it takes two commands.
+#[test]
+fn the_extras_of_the_project_are_named_in_the_equivalent() {
+    each(|home, agent| {
+        furnish(home);
+        assert_refused(
+            agent,
+            API,
+            "pip install '.[dev]' pytest",
+            "Babylon refused this command and nothing in it ran: run `uv sync --extra dev` and \
+             `uv add pytest`, not `pip install '.[dev]' pytest` (uv is declared here by \
+             ~/Projects/api/uv.lock).",
+        );
+        let dev = Some("uv sync --extra dev");
+        let two = Some("uv sync --extra dev --extra test");
+        assert_verdicts(
+            agent,
+            API,
+            &[
+                ("pip install -e '.[dev]'", dev),
+                ("pip install .[dev]", dev),
+                ("pip install './[dev]'", dev),
+                ("pip install --editable '.[dev]'", dev),
+                ("pip install --editable='.[dev]'", dev),
+                ("pip install -e'.[dev]'", dev),
+                ("pip install -qe '.[dev]'", dev),
+                ("pip install -e '.[dev,test]'", two),
+                ("pip install -e '.[dev, test]'", two),
+                ("pip install -e '.[dev]' '.[test]'", two),
+                ("pip install -q '.[dev]'", Some("uv sync -q --extra dev")),
+                // A flag with no equivalent is left out, an extra never is.
+                ("pip install -U -e '.[dev]'", dev),
+                ("pip install --unheard-of -e '.[dev]'", dev),
+                ("pip install -c constraints.txt -e '.[dev]'", dev),
+                ("pip install \".[$EXTRA]\"", Some("uv sync --extra $EXTRA")),
+                // Extras that cannot be read are still asked for.
+                ("pip install \".[$(cat extras)]\"", Some("uv sync --extra")),
+                ("pip install '.[dev'", Some("uv sync --extra")),
+                ("pip install '.[]'", Some("uv sync")),
+                (
+                    "pip install -q -e '.[dev]' -r a.txt pytest",
+                    Some("uv sync -q --extra dev` and `uv add -q -r a.txt pytest"),
+                ),
+                (
+                    "pip install -U '.[dev]' pytest",
+                    Some("uv sync --extra dev` and `uv add"),
+                ),
+                (
+                    "pip install '.[dev]' --unheard-of pytest",
+                    Some("uv sync --extra dev` or `uv add"),
+                ),
+            ],
+        );
+    });
+}
+
+/// That is how a missing manager is installed.
+#[test]
+fn an_install_of_the_declared_manager_alone_passes() {
+    each(|home, agent| {
+        furnish(home);
+        for (cwd, passing) in [
+            (
+                API,
+                vec![
+                    "pip install uv",
+                    "pip install -U uv",
+                    "pip install uv==0.5.1",
+                    "pip install 'uv>=0.5,<1'",
+                    "pip install 'uv ~= 0.5'",
+                    "pip install 'uv[extra]>=0.5'",
+                    "pip install -i https://example.com/simple uv",
+                    "pip install --unheard-of uv",
+                ],
+            ),
+            (
+                WEB,
+                vec![
+                    "npm install pnpm",
+                    "npm i -D pnpm",
+                    "npm install pnpm@9",
+                    "npm install pnpm@latest --no-fund",
+                    "npm install --cache .npm pnpm",
+                ],
+            ),
+        ] {
+            let passing: Vec<_> = passing.into_iter().map(|command| (command, None)).collect();
+            assert_verdicts(agent, cwd, &passing);
+        }
+        assert_verdicts(
+            agent,
+            API,
+            &[
+                // Beside others it is a package as any other.
+                ("pip install uv pandas", Some("uv add uv pandas")),
+                ("pip install pandas uv", Some("uv add pandas uv")),
+                ("pip install -r a.txt uv", Some("uv add -r a.txt uv")),
+                ("pip install -e . uv", Some("uv add uv")),
+                // Another package, whose name starts the same.
+                ("pip install uv-tool", Some("uv add uv-tool")),
+                ("pip install uvicorn", Some("uv add uvicorn")),
+                ("pip install uv.whl", Some("uv add uv.whl")),
+                ("pip install pnpm", Some("uv add pnpm")),
+                // Not installed, but the value of a flag.
+                ("pip install --cache-dir uv", Some("uv sync")),
+            ],
+        );
+        assert_verdicts(
+            agent,
+            WEB,
+            &[
+                ("npm install pnpm axios", Some("pnpm add pnpm axios")),
+                ("npm install pnpm/action", Some("pnpm add pnpm/action")),
+                ("npm install uv", Some("pnpm add uv")),
+            ],
+        );
+    });
+}
+
+/// The value of a flag is nothing to install, and where the table cannot
+/// tell whether a word is one, the refusal says so.
+#[test]
+fn the_value_of_a_flag_is_not_taken_for_a_package() {
+    each(|home, agent| {
+        furnish(home);
+        assert_refused(
+            agent,
+            API,
+            "pip install --unheard-of thing",
+            "Babylon refused this command and nothing in it ran: run `uv sync` or `uv add`, not \
+             `pip install --unheard-of thing` (uv is declared here by ~/Projects/api/uv.lock).",
+        );
+        let either = Some("uv sync` or `uv add");
+        assert_verdicts(
+            agent,
+            API,
+            &[
+                ("pip install -c constraints.txt -e .", Some("uv sync")),
+                ("pip install --constraint a.txt .", Some("uv sync")),
+                ("pip install -qc constraints.txt -e .", Some("uv sync")),
+                ("pip install -i https://example.com/simple", Some("uv sync")),
+                ("pip install --log pip.log -e .", Some("uv sync")),
+                ("pip install --group test", Some("uv sync --group test")),
+                ("pip install -c constraints.txt pandas", Some("uv add")),
+                ("pip install -cconstraints.txt pandas", Some("uv add")),
+                ("pip install -c=pandas", Some("uv sync")),
+                // The own folder, joined to its flag.
+                ("pip install -e.", Some("uv sync")),
+                ("pip install -e./", Some("uv sync")),
+                ("pip install --editable=.", Some("uv sync")),
+                ("pip install -e. pytest", Some("uv add pytest")),
+                ("pip install -e../lib", Some("uv add")),
+                ("pip install --editable=../lib", Some("uv add")),
+                // Known to take none.
+                ("pip install --no-deps pandas", Some("uv add")),
+                ("pip install -Uv pandas", Some("uv add")),
+                ("pip install --unheard-of=a pandas", Some("uv add")),
+                // Not known: the word may be its value, one after it not.
+                ("pip install -x thing", either),
+                ("pip install -Ux thing", either),
+                ("pip install --unheard-of a --unknown b", either),
+                ("pip install --unheard-of a pandas", Some("uv add")),
+                ("pip install pandas --unheard-of a", Some("uv add")),
+                ("pip install --unheard-of a -r b.txt", Some("uv add")),
+                ("pip install --unheard-of", Some("uv sync")),
+                ("pip install --unheard-of -e .", Some("uv sync")),
+            ],
+        );
+        let either = Some("pnpm install` or `pnpm add");
+        assert_verdicts(
+            agent,
+            WEB,
+            &[
+                ("npm install --cache .npm", Some("pnpm install")),
+                ("npm install -w api", Some("pnpm install")),
+                ("npm install -Dw api", Some("pnpm install")),
+                ("npm install --loglevel error", Some("pnpm install")),
+                ("npm install --cache .npm axios", Some("pnpm add")),
+                ("npm install --force axios", Some("pnpm add")),
+                ("npm install --unheard-of thing", either),
+                ("npm install --unheard-of thing axios", Some("pnpm add")),
+                // A switch may be given its value.
+                ("npm install --audit false", Some("pnpm install")),
+                ("npm install --ignore-scripts true", Some("pnpm install")),
+                ("npm install --save false axios", Some("pnpm add")),
+                // No argument of `ci` is a package.
+                (
+                    "npm ci --unheard-of thing",
+                    Some("pnpm install --frozen-lockfile"),
+                ),
+            ],
+        );
+    });
+}
+
+/// `-rtest.txt` is `-r` and a file, not a bundle that holds `-t`.
+#[test]
+fn a_value_joined_to_a_short_flag_is_not_read_as_flags() {
+    each(|home, agent| {
+        furnish(home);
+        assert_verdicts(
+            agent,
+            API,
+            &[
+                ("pip install -rrequirements.txt", Some("uv add")),
+                ("pip install -qrrequirements.txt", Some("uv add")),
+                ("pip install -r\"$FILE\"", Some("uv add")),
+                ("pip install -cconstraints.txt", Some("uv sync")),
+                ("pip install -ehttps://example.com/a", Some("uv add")),
+                // Before the value it is a bundle, and `-t` another folder.
+                ("pip install -qtvendor pandas", None),
+                ("pip install -Ut vendor pandas", None),
+                ("pip install -q$FLAG pandas", None),
             ],
         );
     });
@@ -262,6 +480,7 @@ fn correct_commands_and_all_that_is_no_certain_rival_pass_in_silence() {
             "npm install --help",
             "npm install --dry-run axios",
             "pip install --user pandas",
+            "pip install --break-system-packages pandas",
             "pip install --target ./vendor pandas",
             "pip install pandas -t vendor",
             "pip install --prefix=/opt/x pandas",
@@ -556,6 +775,13 @@ fn no_command_text_crashes_or_stalls_the_hook() {
             "'' install",
             "npm install -r",
             "pip install -r",
+            "pip install -e",
+            "pip install -é",
+            "pip install -ré -e.é[é",
+            "pip install --",
+            "pip install --=",
+            "pip install '.[' '.]' './[,,]'",
+            "pip install uvé",
             "npm install \\",
             "npm install <<EOF",
             "npm\ninstall",
@@ -566,6 +792,9 @@ fn no_command_text_crashes_or_stalls_the_hook() {
             &many("npm install;"),
             &many("npm view;"),
             &many("npm install -D "),
+            &format!("npm install -{}", many("D")),
+            &format!("pip install -{}r a", many("U")),
+            &format!("pip install '.[{}]'", many("a,")),
             &many("("),
             &many("'npm' \"install\" "),
             &distinct,
