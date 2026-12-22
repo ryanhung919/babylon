@@ -37,7 +37,7 @@ The first supported tool operation, within a context epoch, that targets a workt
 _Avoid_: First access
 
 **Gate**:
-Babylon's decision at a first touch on how the instruction chain reaches the agent: with the operation's result for structured read tools, or by refusing the operation once for every other tool.
+Babylon's decision at a first touch on how the instruction chain reaches the agent: by refusing a file write once, or attached to any other operation, which runs.
 _Avoid_: Block, interceptor
 
 **Emitted**:

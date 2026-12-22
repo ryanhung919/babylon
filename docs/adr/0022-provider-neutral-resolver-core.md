@@ -79,7 +79,7 @@ An owner who lowers Codex's `tool_output_token_limit` lowers the real refusal li
 
 ## The core's rules over capabilities
 
-- **First touch.** A read or search class is allowed with the chain attached when the tool event can carry context. Every other class is refused once with the chain. A provider with no structured read tool therefore refuses every first touch.
+- **First touch.** The write class is refused once with the chain. Every other class (a structured read, a structured search, a shell command, an MCP tool, any other tool) is allowed with the chain attached when the tool event can carry context, and refused as a write is when it cannot (ADR 0001).
 - **Limits.** A delivery is split to fit the declared limit of the channel it travels on, and nothing is ever left for a provider to truncate (ADR 0002).
 - **Governed.** A provider is governed only if it intercepts tools, declares a response boundary and its tool event can carry a refusal. The core does not gate a provider that is not governed. It refuses nothing there and claims nothing, rather than refuse every operation forever. Both providers are governed today. A health check for an ungoverned provider is added with the first provider that is not.
 - **Degradation.** A missing or uncertain capability degrades towards refusal or re-delivery, never towards silence and never towards credit. Credit nothing when unsure.

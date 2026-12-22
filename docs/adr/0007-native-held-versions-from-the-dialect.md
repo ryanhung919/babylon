@@ -8,7 +8,7 @@ Babylon enforces nested instructions inside the session's starting repository as
 ## Considered options
 
 - **Credit from provider reports.** Evidence rather than prediction, but late, incomplete, and it needed modification-time, batch-joining and attribution rules. Rejected.
-- **Credit nothing.** Simplest, but every session re-delivers its own root chain and refuses its first non-read operation. Rejected.
+- **Credit nothing.** Simplest, but every session re-delivers its own root chain and refuses its first file write. Rejected.
 
 ## Rules
 
