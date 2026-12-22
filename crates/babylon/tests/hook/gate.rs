@@ -141,8 +141,10 @@ pub const CHAIN: [&str; 3] = [
 ];
 pub const UNPROVEN: &str = "has no proof yet that you have read them";
 
+/// Runs `scenario` on each provider, and names it for a failure.
 pub fn each(scenario: impl Fn(&Home, &Session)) {
     for adapter in &ADAPTERS {
+        eprintln!("on {}", adapter.name);
         let home = home();
         scenario(
             &home,

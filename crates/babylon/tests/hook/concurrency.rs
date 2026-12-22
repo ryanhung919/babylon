@@ -197,8 +197,10 @@ impl<'a> Talk<'a> {
     }
 }
 
+/// Runs `scenario` on each provider, and names it for a failure.
 fn each(scenario: impl Fn(&Home, &Talk)) {
     for adapter in &ADAPTERS {
+        eprintln!("on {}", adapter.name);
         let home = home();
         home.write(&format!("{NODAL}/{}", adapter.file), "Nodal.\n");
         scenario(&home, &Talk::new(&home, adapter, "s"));
@@ -421,7 +423,8 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
 #[test]
 fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
     each(|home, agent| {
-        let session = format!("{AGENTS}/sessions/{}/s", agent.agent.adapter.name);
+        let name = agent.agent.adapter.name;
+        let session = format!("{AGENTS}/sessions/{name}/s");
         for (file, damage) in [
             ("main.json", ""),
             ("main.json", "{\"schema\":3,"),
@@ -430,6 +433,7 @@ fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
             ("main.epoch", "{\"number\":1,\"nonce\":1}"),
         ] {
             for stage in 0..3 {
+                eprintln!("{name}: {file} is {damage:?} at stage {stage}");
                 agent.refused_once();
                 if stage > 0 {
                     agent.request();
@@ -449,12 +453,14 @@ fn damaged_state_leads_to_delivery_again_and_never_to_a_write_without_it() {
 #[test]
 fn every_transition_counts_only_for_its_epoch_and_its_content() {
     each(|home, agent| {
-        let file = format!("{DRAGUNOV}/{}", agent.agent.adapter.file);
+        let Adapter { name, file, .. } = agent.agent.adapter;
+        let file = format!("{DRAGUNOV}/{file}");
         for stage in 0..3 {
             for clear in [true, false] {
+                eprintln!("{name}: stage {stage}, cleared: {clear}");
                 let before = format!("Before {stage} {clear}.");
                 home.write(&file, &before);
-                start(home, agent.agent.adapter.name, "s", "clear");
+                start(home, name, "s", "clear");
                 agent.prompt();
                 refused(&agent.write(DRAGUNOV), &[&before]);
                 if stage > 0 {
