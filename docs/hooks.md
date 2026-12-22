@@ -57,6 +57,17 @@ A boundary that names receipts and not this one ends the emission, and the chain
 - A boundary hook that fails or times out leaves the chain unconfirmed. On Claude Code that can cost two more refusals: one with the reminder, and one with the chain again, because the next boundary names other calls.
 - A hook killed after it recorded its answer and before it exits has recorded an answer the provider may not have taken, and the next boundary can confirm it.
 
+## The gate, observed on Claude Code 2.1.355
+
+Recorded on 2026-12-22 with `claude -p` sessions started outside every project, against the installed hook:
+
+- A first shell command ran, the model quoted the instructions that came with its result, and a write in its next response passed with no refusal.
+- A first write was refused with the instructions, and its retry passed.
+- A second shell command in the same project brought nothing.
+- After `/compact` in the same session, the next shell command there brought the instructions again.
+
+The same on Codex is not yet seen live (#65).
+
 ## Observed on Codex 0.179.0
 
 What Codex does with repository instructions, and what its other hook events let the resolver see and say, is in [`codex-resolver-facts.md`](codex-resolver-facts.md).
