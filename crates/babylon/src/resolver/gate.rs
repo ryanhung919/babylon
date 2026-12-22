@@ -229,7 +229,9 @@ fn carried(channel: Channel, text: String) -> Decision {
 
 /// `lead`, then each project's missing versions while they fit whole in
 /// `limit`, and the versions the text holds. On the context channel no retry
-/// brings what does not fit, so the text ends with the names of its files.
+/// brings what does not fit, so the text ends with the names of its files, or
+/// where they leave no room for any project's versions, with a line saying
+/// there is more.
 fn compose(
     channel: Channel,
     lead: &str,
@@ -238,14 +240,15 @@ fn compose(
 ) -> (String, Vec<VersionId>) {
     const REST: &str = "\n\nThis message has no room for the other instructions that apply. Read \
                         them yourself before you rely on them. The files:";
+    const LATER: &str = "\n\nOther instructions apply too. They come with a later call.";
     /// Room for the longest path macOS takes, and a word after it.
     const NAMES: usize = 1_100;
-    let (text, sent, rest) = fill(lead, missing, limit);
+    let (mut text, sent, rest) = fill(lead, missing, limit);
     if channel == Channel::Refusal || rest.is_empty() || sent.is_empty() {
         return (text, sent);
     }
     let kept_free = limit.unit.size(REST) + NAMES;
-    let (text, sent, rest) = fill(
+    let (shorter, fewer, rest) = fill(
         lead,
         missing,
         Limit {
@@ -253,7 +256,13 @@ fn compose(
             ..limit
         },
     );
-    (name_files(text + REST, &rest, limit), sent)
+    if fewer.is_empty() {
+        if limit.unit.size(&text) + limit.unit.size(LATER) <= limit.size {
+            text.push_str(LATER);
+        }
+        return (text, sent);
+    }
+    (name_files(shorter + REST, &rest, limit), fewer)
 }
 
 /// `lead` and each of `missing` that fits after it whole in `limit`, the

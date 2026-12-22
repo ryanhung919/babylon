@@ -421,7 +421,8 @@ impl AgentState {
     /// What a call of `tool` that touches `touches` touches in each project,
     /// in order, each chain of a worktree once. A search takes the chain of
     /// the worktree's top folder alone. The first is always worked out, and
-    /// the rest while `elapsed` is within [`CHAINS_WITHIN`].
+    /// the rest while `elapsed` is within [`CHAINS_WITHIN`], except that a
+    /// file write waits for all of them: one left out would let it through.
     fn touched(
         &self,
         provider: Provider,
@@ -442,13 +443,14 @@ impl AgentState {
         for first in there.by_ref().take(1) {
             chains.add(first, at_top);
         }
-        for there in there.take_while(|_| elapsed() < CHAINS_WITHIN) {
+        let go_on = || tool.class() == ToolClass::Write || elapsed() < CHAINS_WITHIN;
+        for there in there.take_while(|_| go_on()) {
             chains.add(there, at_top);
         }
         // They are new places in the folder the call works in, so its chain
         // is theirs unless instructions there apply by path.
         if chains.folders.values().any(|by_path| *by_path) {
-            for path in touches.new.iter().take_while(|_| elapsed() < CHAINS_WITHIN) {
+            for path in touches.new.iter().take_while(|_| go_on()) {
                 chains.add(resolver.resolve(path), at_top);
             }
         }
@@ -793,7 +795,7 @@ mod tests {
 
     /// A call that names nine folders of a project it works in: the chain of
     /// the working directory is always worked out, and those of the folders
-    /// for a second, however long each takes.
+    /// for a second, however long each takes. A file write is not cut short.
     #[test]
     fn chains_are_worked_out_for_a_bounded_time() {
         let words: String = (0..9).map(|n| format!("f{n}/a ")).collect();
@@ -811,6 +813,12 @@ mod tests {
                 let clock = slow(Duration::from_millis(step));
                 let touched = state.touched(provider, &tool, touches, &resolver, clock);
                 assert_eq!(touched.len(), expected, "{provider:?} {step}");
+
+                let (_same, resolver, touches) = touched_slowly(9, "Projects/shop", &words);
+                let tool = Tool::Write { paths: Vec::new() };
+                let clock = slow(Duration::from_millis(step));
+                let touched = state.touched(provider, &tool, touches, &resolver, clock);
+                assert_eq!(touched.len(), 10, "{provider:?} {step}: a write");
             }
         }
     }

@@ -499,8 +499,8 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
 
 /// A command names two projects whose chains do not fit in one message. It
 /// runs with the one that fits and the files of the other, whose chain comes
-/// with the next call there, where it fits alone. Such a message is within
-/// the limit too, for each length of the first chain near it.
+/// with the next call there, where it fits alone. The first chain is whole
+/// and the message within the limit for each length of that chain near it.
 #[test]
 fn a_command_gets_the_chains_that_fit_and_the_files_of_the_rest() {
     each(|home, agent| {
@@ -525,10 +525,22 @@ fn a_command_gets_the_chains_that_fit_and_the_files_of_the_rest() {
         for length in (7_600..9_400).step_by(100) {
             let rules = "D".repeat(length);
             home.write(&format!("{DRAGUNOV}/{}", agent.adapter.file), &rules);
-            let text = attached(&agent.shell(&command), &["Read them yourself", &nodal]);
+            let text = attached(&agent.shell(&command), &[]);
             assert!(!text.contains("NNN"), "{text}");
             assert!(text.len() <= 10_000, "{length}: {}", text.len());
+            assert!(text.contains(&rules), "{length}: {text}");
+            assert!(text.contains(&nodal) || length > 8_000, "{length}: {text}");
         }
+
+        // Each fits alone, and neither beside the other's file names.
+        home.write(&nodal, &"m".repeat(8_800));
+        home.write(
+            &format!("{DRAGUNOV}/{}", agent.adapter.file),
+            &"e".repeat(8_800),
+        );
+        attached(&agent.shell(&command), &["eee", "come with a later call"]);
+        attached(&agent.shell(&command), &["mmm"]);
+        silent(&agent.shell(&command));
     });
 }
 
