@@ -161,9 +161,12 @@ fn an_npm_install_is_refused_where_pnpm_is_declared() {
                 ("npm install --legacy-peer-deps axios", Some("pnpm add")),
                 ("npm install axios -f", Some("pnpm add")),
                 ("npm install --legacy-peer-deps", Some("pnpm install")),
-                ("npm install --omit dev", Some("pnpm install")),
-                ("npm install --omit=dev", Some("pnpm install")),
-                ("npm ci --omit=dev", Some("pnpm install --frozen-lockfile")),
+                ("npm install --omit dev", Some("pnpm install --prod")),
+                ("npm install --omit=optional", Some("pnpm install")),
+                (
+                    "npm ci --omit=optional",
+                    Some("pnpm install --frozen-lockfile"),
+                ),
                 ("npm install -w api axios", Some("pnpm add")),
                 ("npm install -- axios", Some("pnpm add")),
                 ("npm install \"$(cat list\n)\"", Some("pnpm add")),
@@ -208,7 +211,10 @@ fn a_pip_install_is_refused_where_uv_is_declared() {
                 ("pip install -e . pytest", Some("uv add pytest")),
                 ("pip install -e ../lib", Some("uv add")),
                 ("pip install -U pandas", Some("uv add")),
-                ("pip install --requirement=dev.txt", Some("uv add")),
+                (
+                    "pip install --requirement=dev.txt",
+                    Some("uv add -r dev.txt"),
+                ),
                 ("pip install -rdeps.in", Some("uv add")),
                 (
                     "source .venv/bin/activate && pip install pandas",

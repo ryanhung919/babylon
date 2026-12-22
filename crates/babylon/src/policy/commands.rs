@@ -22,31 +22,31 @@ use folder::{Folders, Named, literal};
 const MOVES: [&str; 4] = ["cd", "pushd", "popd", "chdir"];
 
 /// The commands that set the variables they name for the rest of the line.
-const SETTERS: [&str; 3] = ["export", "declare", "typeset"];
+const SETTERS: [&str; 4] = ["export", "declare", "typeset", "readonly"];
 
 /// The variables that programs read their settings from, in any case: all
 /// that start with a name that ends in `_`, or the one of that name. One can
 /// send an install elsewhere or make it machine-wide.
-const SETTINGS: [(&str, &[&str]); 7] = [
-    ("npm_config_", &["npm", "npx", "pnpm", "pnpx"]),
-    ("pnpm_config_", &["pnpm", "pnpx"]),
+const SETTINGS: [(&str, &[&str]); 12] = [
+    (
+        "npm_config_",
+        &["npm", "npx", "pnpm", "pnpx", "pnx", "yarn"],
+    ),
+    ("pnpm_config_", &["pnpm", "pnpx", "pnx"]),
     ("YARN_", &["yarn"]),
-    ("PIP_", &["pip", "pip3", "python", "python3"]),
+    ("PIP_", &["pip", "python"]),
+    ("VIRTUALENV_", &["virtualenv", "python"]),
     ("UV_", &["uv", "uvx"]),
     ("POETRY_", &["poetry"]),
+    // The environment that `uv pip` installs into.
+    ("VIRTUAL_ENV", &["uv"]),
+    ("CONDA_PREFIX", &["uv"]),
+    ("MAKEFLAGS", &["make"]),
+    ("MAKEFILES", &["make"]),
     // The environment whose programs come first in it is installed into.
     (
         "PATH",
-        &[
-            "pip",
-            "pip3",
-            "python",
-            "python3",
-            "virtualenv",
-            "poetry",
-            "uv",
-            "uvx",
-        ],
+        &["pip", "python", "virtualenv", "poetry", "uv", "uvx"],
     ),
 ];
 
@@ -78,9 +78,15 @@ impl<'a> Call<'a> {
     pub fn is_configured(&self) -> bool {
         let mut settings = SETTINGS.iter().zip(self.exported);
         settings.any(|((setting, programs), exported)| {
-            programs.contains(&self.program) && (exported || is_set(setting, &self.variables))
+            programs.contains(&unversioned(self.program))
+                && (exported || is_set(setting, &self.variables))
         })
     }
+}
+
+/// `program` without the version in its name: `pip` for `pip3.12`.
+pub fn unversioned(program: &str) -> &str {
+    program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
 }
 
 /// The commands of `line`, in order, up to the first thing that cannot be
