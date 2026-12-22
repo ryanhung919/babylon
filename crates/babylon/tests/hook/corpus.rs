@@ -137,6 +137,11 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (NEW, "time env CI=1 git clone https://example.com/foo . && pip install pandas", PASSES),
     (PNPM, "npm install axios; git clone https://example.com/foo; npm ci", AXIOS),
     (PNPM, "git pull && gh repo view && npm install", INSTALL),
+    // So is one made in the line, unless it is the project itself.
+    (PNPM, "cd src && git init -q && npm install", PASSES),
+    (PNPM, "git init src && cd src && npm install", PASSES),
+    (PNPM, "git init && npm install", INSTALL),
+    (PNPM, "git commit -m init && npm install", INSTALL),
     // The repository's own manager, a machine-wide install, a new folder.
     (NPM, "npm install axios && npm ci", PASSES),
     (PNPM, "pnpm install && cd src && pnpm add axios", PASSES),

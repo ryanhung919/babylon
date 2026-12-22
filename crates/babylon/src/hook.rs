@@ -246,6 +246,7 @@ impl Received {
         if let Tool::Shell { command } = tool {
             let resolver = &installation.resolver;
             // Where the command runs decides, whatever other paths it names.
+            let is_policed = |folder: &Path| resolver.polices(&resolver.resolve(folder));
             let declared = |folder: &Path, ecosystem| {
                 let there = resolver.resolve(folder);
                 let is_policed = resolver.polices(&there);
@@ -256,7 +257,7 @@ impl Received {
                 home: &installation.home,
                 has_cdpath: env::var_os("CDPATH").is_some_and(|folders| !folders.is_empty()),
             };
-            if let Some(reason) = policy::refusal(command, start, declared) {
+            if let Some(reason) = policy::refusal(command, start, is_policed, declared) {
                 return self.answer(&Decision::Refuse(reason)).into();
             }
         }

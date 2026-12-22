@@ -64,6 +64,12 @@ implementation, testing, or review, max 3 at a time.
 
 - use uv, fnm, pnpm
 
+## Git
+
+- Follow the repository's commit convention; where it states none, use Conventional Commits.
+- Add no AI attribution to commits or pull requests.
+- Never change the Git identity.
+
 ## Harness-specific instructions
 
 - When operating under Codex, also read and apply  
