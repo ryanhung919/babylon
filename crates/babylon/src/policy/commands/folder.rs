@@ -235,6 +235,12 @@ impl<'a> Folders<'a> {
         self.frame.pipeline.folder.clone()
     }
 
+    /// Whether `folder` is another than the one the line starts in, or not
+    /// known. Never without a start.
+    pub fn is_away(&self, folder: Option<&Path>) -> bool {
+        self.start.is_some_and(|start| folder != Some(start.cwd))
+    }
+
     /// Notes that the line sets the variable `name`; one that is no plain
     /// name can be any.
     pub fn sets(&mut self, name: &str) {

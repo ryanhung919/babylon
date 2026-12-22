@@ -106,7 +106,7 @@ _Avoid_: Acknowledgement
 
 
 **Command policy**:
-Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. The repository's evidence decides; where the owner's own rule decides, it is a Git conduct rule. It never rewrites a command.
+Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. In a greenfield directory Babylon's defaults stand in for what no evidence declares. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. It never rewrites a command.
 _Avoid_: Linting, standards
 
 **Git conduct rule**:

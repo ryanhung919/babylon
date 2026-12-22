@@ -27,7 +27,7 @@ const SETTERS: [&str; 4] = ["export", "declare", "typeset", "readonly"];
 /// The variables that programs read their settings from, in any case: all
 /// that start with a name that ends in `_`, or the one of that name. One can
 /// send an install elsewhere or make it machine-wide.
-const SETTINGS: [(&str, &[&str]); 17] = [
+const SETTINGS: [(&str, &[&str]); 18] = [
     (
         "npm_config_",
         &["npm", "npx", "pnpm", "pnpx", "pnx", "yarn"],
@@ -56,6 +56,7 @@ const SETTINGS: [(&str, &[&str]); 17] = [
     ("GIT_CONFIG_SYSTEM", &["git config --system"]),
     ("GIT_CONFIG_GLOBAL", &["git config --global"]),
     ("HOME", &["git config --global"]),
+    ("XDG_CONFIG_HOME", &["git config --global"]),
 ];
 
 /// One simple command.
@@ -114,15 +115,15 @@ pub fn unversioned(program: &str) -> &str {
 }
 
 /// The commands of `line`, in order, up to the first thing that cannot be
-/// read confidently or that clones a repository: what that brings can decide
-/// for the rest of the line. Without a `start` no folder is known, and the
-/// disk is not looked at.
+/// read confidently or that clones or makes a repository: what is in that
+/// can decide for the rest of the line. Without a `start` no folder is known,
+/// and the disk is not looked at.
 pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
     Calls {
         steps: steps(line),
         folders: Folders::new(start),
         exported: [false; SETTINGS.len()],
-        has_cloned: false,
+        has_new_repository: false,
     }
 }
 
@@ -131,21 +132,22 @@ pub struct Calls<'a> {
     folders: Folders<'a>,
     /// Which of [`SETTINGS`] the line set so far, for all that follow.
     exported: [bool; SETTINGS.len()],
-    has_cloned: bool,
+    has_new_repository: bool,
 }
 
 impl<'a> Iterator for Calls<'a> {
     type Item = Call<'a>;
 
     fn next(&mut self) -> Option<Call<'a>> {
-        while !self.has_cloned {
+        while !self.has_new_repository {
             match self.steps.next()? {
                 Step::Operator(operator) => self.folders.operator(operator),
                 Step::Reserved(word) => self.folders.reserved(word),
                 Step::Unknown(_) => return None,
                 Step::Command(command) => {
-                    self.has_cloned = clones(&command.words);
+                    self.has_new_repository = clones(&command.words);
                     if let Some(call) = self.call(command.words) {
+                        self.has_new_repository |= self.makes_repository(&call);
                         return Some(call);
                     }
                 }
@@ -165,6 +167,27 @@ impl<'a> Calls<'a> {
         targets.iter().fold(from, |from, target| {
             self.folders.entered(from.as_deref(), target.as_ref()?)
         })
+    }
+
+    /// Whether `call` is a `git init` that may make another repository than
+    /// the one the line starts in: one that names a folder, or that runs
+    /// after a `cd` to another.
+    fn makes_repository(&self, call: &Call) -> bool {
+        let [subcommand, rest @ ..] = call.arguments() else {
+            return false;
+        };
+        if call.program != "git" || subcommand.raw != "init" {
+            return false;
+        }
+        let mut words = rest.iter().map(Word::text);
+        while let Some(word) = words.next() {
+            match &*word {
+                "-b" | "--initial-branch" => drop(words.next()),
+                flag if flag.starts_with('-') => {}
+                _ => return true,
+            }
+        }
+        self.folders.is_away(call.folder.as_deref())
     }
 
     /// The command of `words`, and what it does to the shell. `None` when it

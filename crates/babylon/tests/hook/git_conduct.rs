@@ -113,6 +113,7 @@ const CORPUS: &[(&str, Removed)] = &[
     ("GIT_CONFIG=a.cfg git config user.name Jo", PASSES),
     ("GIT_CONFIG_GLOBAL=a.cfg git config --global user.name Jo", PASSES),
     ("export HOME=$(mktemp -d); git config --global user.name Jo", PASSES),
+    ("XDG_CONFIG_HOME=/tmp git config --global user.name Jo", PASSES),
     ("GIT_CONFIG_SYSTEM=a.cfg git config --system user.name Jo", PASSES),
     ("git config edit --global; git config --edit", PASSES),
     ("git config rename-section user.name user.email", PASSES),
@@ -217,6 +218,11 @@ const CORPUS: &[(&str, Removed)] = &[
     ("git -C missing config user.name Jo", PASSES),
     ("cd \"$REPO\" && git commit --author=Jo", PASSES),
     ("git clone https://example.com/foo && cd foo && git config user.name Jo", PASSES),
+    // A repository made in the line is not the project.
+    ("cd fx && git init -q && git config user.email t@t", PASSES),
+    ("git init fx && git -C fx config user.email t@t", PASSES),
+    ("rm -rf fx && mkdir fx && cd fx && git init -q && GIT_AUTHOR_NAME=t git commit -m x", PASSES),
+    ("git config user.name Jo && git init fx", &["git config user.name Jo"]),
 ];
 
 /// What the refusal `out` has removed from each command, and that command
@@ -263,6 +269,9 @@ fn furnish_all(home: &super::support::Home) {
         home.git_repo(folder);
         home.write(&format!("{folder}/package.json"), "{}\n");
         home.write(&format!("{folder}/{lockfile}"), "");
+    }
+    for project in [WEB, NPM] {
+        home.folder(&format!("{project}/fx"));
     }
 }
 
@@ -336,6 +345,20 @@ fn only_a_project_or_a_greenfield_directory_has_the_rules() {
             ] {
                 let expected: &[&str] = if is_policed { &[removed] } else { &[] };
                 assert_removed(agent, cwd, command, expected);
+            }
+        }
+    });
+}
+
+/// A `git init` where the line starts makes no other repository.
+#[test]
+fn a_git_init_of_the_project_itself_changes_nothing() {
+    each(|home, agent| {
+        furnish_all(home);
+        for cwd in [WEB, NEW] {
+            for init in ["git init", "git init -q -b main"] {
+                let command = format!("{init} && git config user.name Jo");
+                assert_removed(agent, cwd, &command, &["git config user.name Jo"]);
             }
         }
     });
@@ -500,6 +523,7 @@ fn no_git_command_text_crashes_or_stalls_the_hook() {
             "git commit --author",
             "git commit --author=\0",
             "git commit --=",
+            "git init -b",
             "GIT_AUTHOR_NAME= \"\"",
             "GIT_AUTHOR_NAME=é é",
             "export",
@@ -510,6 +534,7 @@ fn no_git_command_text_crashes_or_stalls_the_hook() {
             &many("git -c user.name=a "),
             &many("git config user.name a;"),
             &many("git -C . -C . log;"),
+            &format!("{}git config user.name a", many("git init -b a;")),
             &format!("git {}commit --author=x", many("-C . ")),
             &format!("git commit -{}m --author=x", many("a")),
             &format!("git commit {}", many("--author ")),
