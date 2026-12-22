@@ -4,6 +4,7 @@
 
 - Give an implementer one seam, or at most about 8 items of a fix list, and split a longer list by the files each item touches so parallel implementers never share a file. Epic 2's 27-item fix pass finished only once split that way.
 - Before spawning an implementer, run `just ticket-size <n>` and split a ticket it fails into tickets that pass. Epic 1's #17 held four commands and took five implementer runs; epic 3's #61 held three and took four.
+- `ticket-size` cannot see how much a ticket makes its implementer read. A new module and its wiring into the hook path are two tickets, and a ticket names the files and doc sections to read, not whole documents. Epic 3's #64, #25, #26 and #28 passed `ticket-size` and each ran out of context.
 - After a ticket passes review, merge it into the integration branch yourself: `git merge --no-ff`, then `just check`, then `git push`. Start a `merger` only when the merge conflicts. No pull request is opened: nobody reviews one. CI runs on `main` only and is checked on its final commit.
 - Once a branch has merged, remove its worktree (`git worktree remove`) and run `just prune-builds`, which frees the worktree's build folder under `~/.cargo/build`.
 - Code you write yourself gets a reviewer run before it merges, like any ticket.
