@@ -812,12 +812,33 @@ fn every_spelling_of_babylons_hook_command_is_found() {
         "$HOME/.local/bin/babylon hook claude",
         "~/.local/bin/babylon hook claude 2>/dev/null",
         "~/.local/bin/babylon hook codex",
+        // Behind another command, in a subshell or under a condition, and
+        // in a line that is not read as commands.
+        "cd /tmp && /opt/babylon hook",
+        "(/opt/babylon hook)>log",
+        "if true; then /opt/babylon hook; fi",
+        "sh -c 'bash -c \"/opt/babylon hook\"'",
+        "dirs=(a b); /opt/babylon hook",
+        "run() { /opt/babylon hook; }; run",
+        // The script of a shell in such a line.
+        "dirs=(a b); sh -c '/opt/babylon hook'",
+        "f() { :; }; bash -c '~/.local/bin/babylon hook claude'",
+        "n=$((1<<2)); bash -c '/opt/babylon hook'",
+        "dirs=(a b); /bin/zsh -o pipefail -lc \"cd /tmp && /opt/babylon hook\"",
+        "dirs=(a b); sh -c 'dirs=(a b); bash -c \"/opt/babylon hook\"'",
     ];
     // Commands that only mention Babylon: not its hook.
     let not_hooks = [
         "echo babylon hook",
         "~/.local/bin/babylon doctor",
         "~/.local/bin/babylon-hook",
+        "echo 'then; /opt/babylon hook'",
+        "true # /opt/babylon hook",
+        "cat <<X\nbabylon hook\nX",
+        "dirs=(a b); babylon doctor",
+        "dirs=(a b); sh -c 'echo /opt/babylon hook'",
+        "dirs=(a b); echo 'run /opt/babylon hook'",
+        "dirs=(a b); bash -x '/opt/babylon hook'",
     ];
     let mut settings: Value = serde_json::from_str(support::MANAGED_HOOKS).expect("JSON");
     let handlers: Vec<Value> = others

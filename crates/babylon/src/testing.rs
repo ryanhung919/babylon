@@ -101,6 +101,27 @@ pub fn executable(path: &Path, bytes: &[u8]) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("make it executable");
 }
 
+/// Numbers that look random and are the same on every run
+/// (xorshift64).
+pub struct Numbers(pub u64);
+
+impl Numbers {
+    /// One of the numbers from 0 to before `end`.
+    pub fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % end as u64).expect("below end")
+    }
+
+    /// Up to `longest` characters of `alphabet`.
+    pub fn text(&mut self, alphabet: &[char], longest: usize) -> String {
+        (0..self.below(longest + 1))
+            .map(|_| alphabet[self.below(alphabet.len())])
+            .collect()
+    }
+}
+
 mod tests {
     use super::*;
 
