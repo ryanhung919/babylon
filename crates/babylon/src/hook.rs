@@ -18,21 +18,21 @@
 //! events, such as a finished response, the provider acts on a block too,
 //! so once the event is known such a hook never blocks (`docs/hooks.md`).
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
 use crate::project_index;
-use crate::projects::{Resolver, Roots, SnapshotUse, Source};
+use crate::projects::{Resolution, Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
 use crate::resolver::{
-    self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Kept, Place, Record, Store,
-    Tool, ToolClass, Touched, VersionId,
+    self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Kept, Paths, Place, Record,
+    Store, Tool, ToolClass, Touched, VersionId,
 };
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
@@ -163,7 +163,8 @@ fn run(args: &[OsString]) -> Ended {
             .into();
         }
     };
-    if !in_scope(&event, &installation.resolver) {
+    let touches = Touches::of(&event, &installation);
+    if !touches.in_scope(&installation.resolver) {
         // An epoch start that could not be recorded is Babylon's business
         // wherever it is: the record it could not replace is still there.
         // The project index is for every session, wherever it starts.
@@ -178,7 +179,7 @@ fn run(args: &[OsString]) -> Ended {
         return gated(
             provider,
             tool,
-            &event,
+            (&event, touches),
             reading,
             &installation,
             agent_state.as_ref(),
@@ -227,7 +228,7 @@ fn only_recorded(event: &Event, agent_state: Option<&AgentState>) -> bool {
 fn gated(
     provider: Provider,
     tool: &Tool,
-    event: &Event,
+    (event, touches): (&Event, Touches),
     reading: &Reading,
     installation: &Installation,
     agent_state: Option<&AgentState>,
@@ -236,7 +237,7 @@ fn gated(
         let problem = "it cannot tell which agent makes the call";
         return fail(provider, Some(reading.kind), problem).into();
     };
-    let (decision, record) = agent_state.gate(provider, tool, event, installation);
+    let (decision, record) = agent_state.gate(provider, tool, touches, installation);
     match provider.answer(&decision, event.kind.class(), reading) {
         Ok(ending) => Ended { ending, record },
         // Nothing of the decision is said, so nothing is recorded.
@@ -363,20 +364,20 @@ impl AgentState {
         Ok(())
     }
 
-    /// Decides the tool call `event`, of `tool`, which is in scope. Only a
-    /// file tool is gated so far (#30), where the provider is governed. Any
-    /// other call only brings the agent's state up to date, and the next one
-    /// tries again if that fails.
+    /// Decides a call of `tool` that touches `touches`, which is in scope,
+    /// where the provider is governed. A call that no instructions apply to
+    /// only brings the agent's state up to date, and the next one tries
+    /// again if that fails.
     fn gate(
         &self,
         provider: Provider,
         tool: &Tool,
-        event: &Event,
+        touches: Touches,
         installation: &Installation,
     ) -> (Decision, Option<Record>) {
         let id = installation.installed.installation_id.as_ref();
         let touched = if provider.capabilities().governed() {
-            self.touched(provider, tool, event, &installation.resolver)
+            self.touched(provider, tool, touches, &installation.resolver)
         } else {
             Vec::new()
         };
@@ -401,45 +402,35 @@ impl AgentState {
         resolver::decide(provider.capabilities(), tool.class(), &touched, kept)
     }
 
-    /// What the file tool `tool` touches in each project, each target once.
-    /// A search takes the chain of the worktree's top folder alone.
+    /// What a call of `tool` that touches `touches` touches in each project,
+    /// in order, each chain of a worktree once. A search takes the chain of
+    /// the worktree's top folder alone.
     fn touched(
         &self,
         provider: Provider,
         tool: &Tool,
-        event: &Event,
+        touches: Touches,
         resolver: &Resolver,
     ) -> Vec<Touched> {
-        let mut seen = HashSet::new();
-        let mut touched = Vec::new();
-        for path in event.file_targets() {
-            let there = resolver.resolve(&path);
-            let Some(project) = there.project else {
-                continue;
-            };
-            let target = match tool.class() {
-                ToolClass::Search => project.worktree.clone(),
-                _ => there.path,
-            };
-            if !seen.insert(target.clone()) {
-                continue;
-            }
-            let place = Place {
-                worktree: &project.worktree,
-                target: &target,
-                home: &self.home,
-            };
-            let chain = resolver::chain(&provider.dialect(&self.home, &place), &place)
-                .into_iter()
-                .map(|version| (VersionId::new(&project.repository, &version), version))
-                .collect();
-            touched.push(Touched {
-                project: project.id,
-                worktree: project.worktree,
-                chain,
-            });
+        let mut chains = Chains {
+            provider,
+            home: &self.home,
+            folders: HashMap::new(),
+            touched: Vec::new(),
+        };
+        let at_top = tool.class() == ToolClass::Search;
+        let cwd = touches.cwd_is_target.then_some(touches.cwd);
+        for there in cwd.into_iter().chain(touches.named) {
+            chains.add(there, at_top);
         }
-        touched
+        // They are new places in the folder the call works in, so its chain
+        // is theirs unless instructions there apply by path.
+        if chains.folders.values().any(|by_path| *by_path) {
+            for path in &touches.new {
+                chains.add(resolver.resolve(path), at_top);
+            }
+        }
+        chains.touched
     }
 
     /// The versions the agent holds natively in the epoch `event` begins in
@@ -467,6 +458,93 @@ impl AgentState {
             &place,
             &project.repository,
         )
+    }
+}
+
+/// Where an event happened and what its tool call touches.
+struct Touches {
+    cwd: Resolution,
+    cwd_is_target: bool,
+    named: Vec<Resolution>,
+    /// Paths in the working directory that name nothing yet.
+    new: Vec<PathBuf>,
+}
+
+impl Touches {
+    fn of(event: &Event, installation: &Installation) -> Touches {
+        let Paths { named, new } = event.paths(&installation.home);
+        let resolve = |path: &PathBuf| installation.resolver.resolve(path);
+        Touches {
+            cwd: resolve(&event.cwd),
+            cwd_is_target: event.works_in_cwd(),
+            named: named.iter().map(resolve).collect(),
+            new,
+        }
+    }
+
+    /// Whether any of it is in a project or a greenfield directory, or in
+    /// the Babylon checkout.
+    fn in_scope(&self, resolver: &Resolver) -> bool {
+        std::iter::once(&self.cwd).chain(&self.named).any(|there| {
+            there.project.is_some() || there.greenfield.is_some() || resolver.in_checkout(there)
+        })
+    }
+}
+
+/// The chains of the targets of one call, worked out as they are met.
+struct Chains<'a> {
+    provider: Provider,
+    home: &'a Path,
+    /// Each folder whose chain is known, with whether instructions there
+    /// apply by path. Where none do, one chain is right for the folder and
+    /// everything directly in it: a command that names a thousand files of
+    /// one folder reads its instructions once.
+    folders: HashMap<PathBuf, bool>,
+    touched: Vec<Touched>,
+}
+
+impl Chains<'_> {
+    /// Adds the chain that applies at `there`, or at the top of its
+    /// worktree, unless it is there already or `there` is in no project.
+    fn add(&mut self, there: Resolution, at_top: bool) {
+        let Some(project) = there.project else {
+            return;
+        };
+        let target = if at_top {
+            project.worktree.clone()
+        } else {
+            there.path
+        };
+        let folder = match target.parent() {
+            Some(parent) if !target.is_dir() => parent,
+            _ => &target,
+        };
+        if self.folders.get(folder) == Some(&false) {
+            return;
+        }
+        let place = Place {
+            worktree: &project.worktree,
+            target: &target,
+            home: self.home,
+        };
+        let found = resolver::find(&self.provider.dialect(self.home, &place), &place);
+        self.folders.insert(folder.to_path_buf(), found.by_path);
+        let chain: Vec<_> = found
+            .chain
+            .into_iter()
+            .map(|version| (VersionId::new(&project.repository, &version), version))
+            .collect();
+        let known = self.touched.iter().any(|touched| {
+            let ids = touched.chain.iter().map(|(id, _)| id);
+            touched.worktree == project.worktree && ids.eq(chain.iter().map(|(id, _)| id))
+        });
+        if !known {
+            self.touched.push(Touched {
+                project: project.id,
+                worktree: project.worktree,
+                chain,
+            });
+        }
     }
 }
 
@@ -569,17 +647,6 @@ fn read_installation() -> Result<Installation, String> {
         home,
         installed,
         resolver,
-    })
-}
-
-/// Whether any path the event touches is in a project or a greenfield
-/// directory, or in the Babylon checkout.
-fn in_scope(event: &Event, resolver: &Resolver) -> bool {
-    event.touched_paths().iter().any(|path| {
-        let resolution = resolver.resolve(path);
-        resolution.project.is_some()
-            || resolution.greenfield.is_some()
-            || resolver.in_checkout(&resolution)
     })
 }
 

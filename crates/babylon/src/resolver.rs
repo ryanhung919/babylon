@@ -16,6 +16,8 @@ mod epoch;
 mod event;
 mod gate;
 mod state;
+mod targets;
+mod words;
 
 pub use capability::{Capabilities, Limit, PerAgent, Unit};
 pub use decision::{Decision, DecisionClass};
@@ -23,8 +25,9 @@ pub use dialect::{
     Budget, Dialect, Exclusion, Group, Held, Imports, NativeHeld, OverBudget, Root, Rules, Take,
     When,
 };
-pub use discovery::{NativeLoad, NotDelivered, Place, Unresolved, Version, chain, walk};
+pub use discovery::{NativeLoad, NotDelivered, Place, Unresolved, Version, chain, find, walk};
 pub use epoch::native_held;
 pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool, ToolClass};
 pub use gate::{Kept, Touched, decide};
 pub use state::{Epoch, Holding, Record, Store, VersionId};
+pub use targets::Paths;

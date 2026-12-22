@@ -17,6 +17,7 @@ mod agent_state;
 mod codex;
 mod gate;
 mod project_index;
+mod targets;
 
 use std::fs;
 use std::io::Write;

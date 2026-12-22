@@ -154,16 +154,7 @@ pub enum Tool {
     /// deletes.
     Write { paths: Vec<PathBuf> },
     /// A shell command.
-    Shell {
-        #[cfg_attr(
-            not(test),
-            expect(
-                dead_code,
-                reason = "read by target resolution from path tokens and by command policy"
-            )
-        )]
-        command: String,
-    },
+    Shell { command: String },
     /// A tool an MCP server provides.
     Mcp {
         #[cfg_attr(
@@ -176,6 +167,8 @@ pub enum Tool {
             expect(dead_code, reason = "no decision depends on the tool yet")
         )]
         tool: String,
+        /// Every string its input holds, at any depth, but no key.
+        strings: Vec<String>,
     },
     /// Any other tool.
     Other {
@@ -184,6 +177,8 @@ pub enum Tool {
             expect(dead_code, reason = "no decision depends on the tool yet")
         )]
         name: String,
+        /// As for an MCP tool.
+        strings: Vec<String>,
     },
 }
 
@@ -255,46 +250,6 @@ impl Tool {
             Tool::Other { .. } => ToolClass::Other,
         }
     }
-
-    /// The paths the tool names, as it names them.
-    fn paths(&self) -> Vec<&PathBuf> {
-        match self {
-            Tool::Read { path } => vec![path],
-            Tool::Search { root } => root.iter().collect(),
-            Tool::Write { paths } => paths.iter().collect(),
-            Tool::Shell { .. } | Tool::Mcp { .. } | Tool::Other { .. } => Vec::new(),
-        }
-    }
-}
-
-impl Event {
-    /// The paths a file tool works on: those it names, or the working
-    /// directory for a search that names none. None for any other event.
-    pub fn file_targets(&self) -> Vec<PathBuf> {
-        match &self.kind {
-            EventKind::ToolUse {
-                tool: Tool::Search { root: None },
-            } => vec![self.cwd.clone()],
-            EventKind::ToolUse { tool } => tool
-                .paths()
-                .into_iter()
-                .map(|path| self.cwd.join(path))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The paths the event touches, which its targets are taken from: the
-    /// working directory, and every path a tool names, taken from the
-    /// working directory when it is relative.
-    pub fn touched_paths(&self) -> Vec<PathBuf> {
-        let mut touched = vec![self.cwd.clone()];
-        if let EventKind::ToolUse { tool } = &self.kind {
-            // `join` keeps an absolute path as it is.
-            touched.extend(tool.paths().into_iter().map(|path| self.cwd.join(path)));
-        }
-        touched
-    }
 }
 
 #[cfg(test)]
@@ -307,53 +262,6 @@ mod tests {
             cwd: PathBuf::from("/outside"),
             kind: EventKind::ToolUse { tool },
         }
-    }
-
-    /// A tool that names several files, as a patch does, touches each of
-    /// them as well as the working directory: a relative one taken from
-    /// it, an absolute one as it is. Scope is decided over all of them.
-    #[test]
-    fn every_path_a_tool_names_is_touched() {
-        let write = tool_use(Tool::Write {
-            paths: ["notes.txt", "/projects/a/b.rs", "../c.txt"]
-                .map(PathBuf::from)
-                .to_vec(),
-        });
-        assert_eq!(
-            write.touched_paths(),
-            [
-                "/outside",
-                "/outside/notes.txt",
-                "/projects/a/b.rs",
-                "/outside/../c.txt"
-            ]
-            .map(PathBuf::from)
-        );
-
-        let read = tool_use(Tool::Read {
-            path: PathBuf::from("a/b.rs"),
-        });
-        assert_eq!(
-            read.touched_paths(),
-            ["/outside", "/outside/a/b.rs"].map(PathBuf::from)
-        );
-
-        let search = tool_use(Tool::Search {
-            root: Some(PathBuf::from("/projects/a")),
-        });
-        assert_eq!(
-            search.touched_paths(),
-            ["/outside", "/projects/a"].map(PathBuf::from)
-        );
-
-        // A search with no root, and a shell command, touch only the
-        // working directory.
-        let here = tool_use(Tool::Search { root: None });
-        assert_eq!(here.touched_paths(), [PathBuf::from("/outside")]);
-        let shell = tool_use(Tool::Shell {
-            command: "cat /projects/a/b.rs".to_string(),
-        });
-        assert_eq!(shell.touched_paths(), [PathBuf::from("/outside")]);
     }
 
     /// Ids name files, so one that could name another place, or no file at
@@ -406,9 +314,11 @@ mod tests {
             Tool::Mcp {
                 server: "s".to_string(),
                 tool: "t".to_string(),
+                strings: Vec::new(),
             },
             Tool::Other {
                 name: "o".to_string(),
+                strings: Vec::new(),
             },
         ];
         assert_eq!(

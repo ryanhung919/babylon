@@ -137,9 +137,25 @@ impl Serialize for ContentHash {
 
 /// The chain `dialect` gives at `place`, in order.
 pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
+    find(dialect, place).chain
+}
+
+/// What discovery finds at a place.
+#[derive(Default)]
+pub struct Found {
+    /// The chain, in order.
+    pub chain: Vec<Version>,
+    /// Whether a rule on the way names the paths it applies to. Without
+    /// one, every target in the same folder has this chain.
+    pub by_path: bool,
+}
+
+/// The chain `dialect` gives at `place`, and what it depends on.
+pub fn find(dialect: &Dialect, place: &Place) -> Found {
     if turned_off(dialect) {
-        return Vec::new();
+        return Found::default();
     }
+    let mut by_path = false;
     let walked = walk(&dialect.root, place);
     let excluded = |file: &Path| excluded(&dialect.exclusions, file);
     let mut loaded = HashSet::new();
@@ -173,7 +189,8 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
             }
         }
         if let Some(rules) = &dialect.rules {
-            for (rule, path_scoped) in applying_rules(rules, directory, place.target, depth == 0) {
+            let applying = applying_rules(rules, directory, place.target, depth == 0, &mut by_path);
+            for (rule, path_scoped) in applying {
                 if excluded(&rule) {
                     continue;
                 }
@@ -187,7 +204,10 @@ pub fn chain(dialect: &Dialect, place: &Place) -> Vec<Version> {
     if let Some(budget) = &dialect.budget {
         mark_budget(budget, &mut read_so_far);
     }
-    read_so_far.into_iter().map(|read| read.version).collect()
+    Found {
+        chain: read_so_far.into_iter().map(|read| read.version).collect(),
+        by_path,
+    }
 }
 
 /// Whether the description turns the whole chain off: an untrusted
@@ -244,12 +264,14 @@ pub fn walk(root: &Root, place: &Place) -> Vec<PathBuf> {
 
 /// The rules in `directory` under `rules` that apply to `target`, in the
 /// order of their paths, each with whether it names the paths it applies
-/// to. `at_top` says whether `directory` is the top of the walk.
+/// to. `at_top` says whether `directory` is the top of the walk. `by_path`
+/// is set when any rule there names paths, whether or not it applies.
 fn applying_rules(
     rules: &Rules,
     directory: &Path,
     target: &Path,
     at_top: bool,
+    by_path: &mut bool,
 ) -> Vec<(PathBuf, bool)> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
@@ -266,10 +288,13 @@ fn applying_rules(
             let text = fs::read(&rule).ok()?;
             match self::rules::named_paths(&String::from_utf8_lossy(&text)) {
                 None => unscoped.then_some((rule, false)),
-                Some(patterns) => patterns
-                    .iter()
-                    .any(|pattern| glob::matches(pattern, &from_directory))
-                    .then_some((rule, true)),
+                Some(patterns) => {
+                    *by_path = true;
+                    patterns
+                        .iter()
+                        .any(|pattern| glob::matches(pattern, &from_directory))
+                        .then_some((rule, true))
+                }
             }
         })
         .collect()

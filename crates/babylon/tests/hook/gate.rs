@@ -12,15 +12,15 @@ use super::agent_state::{holds, home, sent, start};
 use super::support::mode::Mode;
 use super::support::{Home, INSTALL_RECORD, Outcome, REGISTRY};
 
-struct Adapter {
-    name: &'static str,
+pub struct Adapter {
+    pub name: &'static str,
     /// The name of the file its instruction versions come from.
-    file: &'static str,
-    boundary: &'static str,
+    pub file: &'static str,
+    pub boundary: &'static str,
     /// Whether it has structured read and search tools.
-    reads: bool,
+    pub reads: bool,
     /// Whether its instruction files can import others.
-    imports: bool,
+    pub imports: bool,
 }
 
 const ADAPTERS: [Adapter; 2] = [
@@ -44,10 +44,10 @@ const DRAGUNOV: &str = "Projects/dragunov";
 const AGENTS: &str = ".local/state/babylon/agents";
 
 /// One agent of session `s`, working from a folder outside every project.
-struct Session<'a> {
-    home: &'a Home,
-    adapter: &'a Adapter,
-    subagent: Option<&'a str>,
+pub struct Session<'a> {
+    pub home: &'a Home,
+    pub adapter: &'a Adapter,
+    pub subagent: Option<&'a str>,
 }
 
 impl Session<'_> {
@@ -73,7 +73,7 @@ impl Session<'_> {
         json!({"tool_name": "apply_patch", "tool_input": {"command": command}})
     }
 
-    fn write(&self, file: &str) -> Outcome {
+    pub fn write(&self, file: &str) -> Outcome {
         self.event("PreToolUse", self.write_call(&[file]))
     }
 
@@ -86,20 +86,20 @@ impl Session<'_> {
     }
 
     #[track_caller]
-    fn boundary(&self) {
+    pub fn boundary(&self) {
         let out = self.event(self.adapter.boundary, json!({"kind": "sampling"}));
         silent(&out);
     }
 }
 
 #[track_caller]
-fn silent(out: &Outcome) {
+pub fn silent(out: &Outcome) {
     let said = (out.code, out.stdout.as_str(), out.stderr.as_str());
     assert_eq!(said, (Some(0), "", ""));
 }
 
 #[track_caller]
-fn refused(out: &Outcome, says: &[&str]) {
+pub fn refused(out: &Outcome, says: &[&str]) {
     assert_eq!((out.code, out.stdout.as_str()), (Some(2), ""));
     for text in says {
         assert!(out.stderr.contains(text), "{text}: {}", out.stderr);
@@ -113,7 +113,7 @@ const CHAIN: [&str; 3] = [
 ];
 const UNPROVEN: &str = "has no proof yet that you have read them";
 
-fn each(scenario: impl Fn(&Home, &Session)) {
+pub fn each(scenario: impl Fn(&Home, &Session)) {
     for adapter in &ADAPTERS {
         let home = home();
         scenario(

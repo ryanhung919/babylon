@@ -244,8 +244,8 @@ struct PatchInput {
 
 /// Sorts a tool call into its class and reads the arguments Babylon needs.
 /// Codex has no tool that reads or searches files: that is a shell
-/// command. The input of an MCP tool or a tool Babylon does not know is not
-/// read.
+/// command. Of an MCP tool or a tool Babylon does not know, only the strings
+/// of the input are read.
 fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
     let tool = match name.as_str() {
         "Bash" => {
@@ -260,7 +260,7 @@ fn tool(name: String, input: Option<&RawValue>) -> Result<Tool, String> {
                 paths: input.command.0,
             }
         }
-        _ => mcp_or_other(name),
+        _ => mcp_or_other(name, input),
     };
     Ok(tool)
 }
@@ -577,7 +577,7 @@ mod tests {
     }
 
     /// A shell command, an MCP tool and any other tool are read as on
-    /// Claude Code; the input of the last two is not read at all.
+    /// Claude Code; no input makes the last two unreadable.
     #[test]
     fn bash_mcp_and_other_tools_are_read_as_on_claude_code() {
         assert!(matches!(
