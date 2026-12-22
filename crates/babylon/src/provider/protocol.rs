@@ -683,6 +683,7 @@ pub(super) fn damaged_payloads_are_read_as(
         format!(r#"{{"cwd":x,"hook_event_name":"{event}"}}"#),
         format!(r#"{{"tool_input":{{"hook_event_name":"{event}"}},"#),
         format!("{named}\"hook_event_name\":\"PreToolUse\","),
+        format!(r#"{{"hook_event_name":"PreToolUse","hook_event_name":"{event}","#),
         format!("[{named}"),
     ] {
         assert_eq!(kind_of(payload.as_bytes()), None, "{payload}");
