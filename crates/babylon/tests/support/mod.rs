@@ -77,6 +77,20 @@ pub const MANAGED_HOOKS: &str = r#"{
           { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
         ]
       }
+    ],
+    "PostToolBatch": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "~/.local/bin/babylon hook claude", "timeout": 5 }
+        ]
+      }
     ]
   }
 }

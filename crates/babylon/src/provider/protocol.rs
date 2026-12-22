@@ -218,10 +218,63 @@ impl<'de: 'a, 'a> Visitor<'de> for IdentityVisitor<'a> {
     }
 }
 
+/// Reads the top-level `hook_event_name` of `input` into its field, as far
+/// as `input` can be read: what was found before the damage stays there.
+struct EventNameVisitor<'n, 'a>(&'n mut Sent<'a>);
+
+/// The one top-level key [`EventNameVisitor`] looks at.
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum EventNameKey {
+    HookEventName,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de: 'a, 'a> Visitor<'de> for EventNameVisitor<'_, 'a> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a hook payload, a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<(), M::Error> {
+        while let Some(key) = map.next_key::<EventNameKey>()? {
+            match key {
+                EventNameKey::HookEventName => self.0.add(map.next_value()?),
+                EventNameKey::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The event a damaged payload names, when it names one, once, before the
+/// damage.
+fn named_before_the_damage(input: &[u8]) -> Option<String> {
+    let mut name = Sent::Never;
+    // The error is the damage already known of.
+    let _ =
+        serde_json::Deserializer::from_slice(input).deserialize_map(EventNameVisitor(&mut name));
+    lenient_field(name.once())
+}
+
 /// Reads a hook payload, the complete standard input the provider gave the
 /// hook, against the adapter's reading table `readings`. The event's agent
 /// is in the adapter's `namespace`. Never panics, whatever the input.
-pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [Reading]) -> Parsed {
+///
+/// `steered` names the lifecycle events on which exit status 2 makes the
+/// provider do something, such as go on working. A payload too damaged to
+/// be read blocks, for it may be a tool call's; one that still names such
+/// an event fails open, as that event does.
+pub(super) fn parse(
+    input: &[u8],
+    namespace: &'static str,
+    readings: &'static [Reading],
+    steered: &[&str],
+) -> Parsed {
     // Serde would also read the envelope from a JSON array, taking its
     // items as the fields in order. A payload is always an object.
     let first = input.iter().find(|byte| !b" \t\n\r".contains(byte));
@@ -234,8 +287,11 @@ pub(super) fn parse(input: &[u8], namespace: &'static str, readings: &'static [R
     let mut envelope: Envelope = match serde_json::from_slice(input) {
         Ok(envelope) => envelope,
         Err(error) => {
+            let kind = named_before_the_damage(input)
+                .filter(|name| steered.contains(&name.as_str()))
+                .map(|_| HookKind::Lifecycle);
             return Parsed::Malformed {
-                kind: None,
+                kind,
                 problem: format!("it is not a JSON object: {error}"),
             };
         }
@@ -592,4 +648,43 @@ fn stdout_was_closed() -> bool {
         // Reading the null device gives end-of-file at once; a stream open
         // for writing only refuses the read.
         && copy.read(&mut [0u8; 1]).is_ok()
+}
+
+/// Asserts `parse` reads every kind of damage to a payload that names
+/// `event` as malformed and of `kind`, and one that does not name it for
+/// certain as malformed and of no known kind.
+#[cfg(test)]
+#[track_caller]
+pub(super) fn damaged_payloads_are_read_as(
+    parse: fn(&[u8]) -> Parsed,
+    event: &str,
+    kind: Option<HookKind>,
+) {
+    let kind_of = |payload: &[u8]| match parse(payload) {
+        Parsed::Malformed { kind, .. } => kind,
+        _ => panic!("{} was read", String::from_utf8_lossy(payload)),
+    };
+    let named = format!(r#"{{"cwd":"/","hook_event_name":"{event}","#);
+    for damage in [
+        "",
+        "\"tool_calls\":[{\"a\":\"b",
+        "\"cwd\":\"/\"}",
+        "x}",
+        "\"a\":1} {}",
+    ] {
+        let payload = format!("{named}{damage}");
+        assert_eq!(kind_of(payload.as_bytes()), kind, "{payload}");
+    }
+    let mut not_utf8 = format!("{named}\"tool_name\":\"").into_bytes();
+    not_utf8.extend(b"\xff\"}");
+    assert_eq!(kind_of(&not_utf8), kind, "{event}: not UTF-8");
+    for payload in [
+        format!(r#"{{"cwd":"/","hook_event_name":"{event}"#),
+        format!(r#"{{"cwd":x,"hook_event_name":"{event}"}}"#),
+        format!(r#"{{"tool_input":{{"hook_event_name":"{event}"}},"#),
+        format!("{named}\"hook_event_name\":\"PreToolUse\","),
+        format!("[{named}"),
+    ] {
+        assert_eq!(kind_of(payload.as_bytes()), None, "{payload}");
+    }
 }

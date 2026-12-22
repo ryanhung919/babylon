@@ -309,7 +309,9 @@ fn hooks_answer(hooks: &std::path::Path, pre_tool_use: &str) -> String {
         "result": {"data": [{"cwd": "/somewhere", "hooks": [
             entry("preToolUse", pre_tool_use),
             entry("sessionStart", "trusted"),
-            entry("sessionEnd", "trusted")
+            entry("sessionEnd", "trusted"),
+            entry("preModelRequest", "trusted"),
+            entry("stop", "trusted")
         ], "warnings": [], "errors": []}]}
     });
     format!("{answer}\n")

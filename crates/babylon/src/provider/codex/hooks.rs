@@ -49,10 +49,25 @@ pub const HOOKS: &[Hook] = &[
         // default of 600 seconds.
         timeout_seconds: Some(5),
     },
-    // A lifecycle entry gets no `onFailure`, which Codex refuses for this
-    // event (`docs/codex-resolver-facts.md`, B5).
+    // A lifecycle entry gets no `onFailure`. Codex skips an entry that has
+    // one on `SessionEnd` or `PreModelRequest`, and with one on `Stop` a
+    // failing hook would send the agent back to work
+    // (`docs/codex-resolver-facts.md`, B4).
     Hook {
         event: "SessionEnd",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
+    // The response boundary (ADR 0022). Neither event takes a matcher.
+    Hook {
+        event: "PreModelRequest",
+        matcher: None,
+        kind: HookKind::Lifecycle,
+        timeout_seconds: Some(5),
+    },
+    Hook {
+        event: "Stop",
         matcher: None,
         kind: HookKind::Lifecycle,
         timeout_seconds: Some(5),
@@ -72,9 +87,10 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
-    }, // Read, not registered: each is registered by the ticket that first
-    // needs it, with the owner's trust approval (ADR 0022). Their payloads
-    // are in `tests/fixtures/codex/0.179.0/contract/`.
+    }, // The payloads of the events below are in
+    // `tests/fixtures/codex/0.179.0/contract/`. One that is not in `HOOKS`
+    // is registered by the ticket that first needs it, with the owner's
+    // trust approval (ADR 0022).
     Reading {
         event: "SubagentStart",
         kind: HookKind::Lifecycle,
@@ -112,10 +128,15 @@ pub const READINGS: &[Reading] = &[
     },
 ];
 
+/// The lifecycle events on which exit status 2 makes Codex do something:
+/// send the agent back to work with the reason as its prompt
+/// (`codex-rs/hooks/src/events/stop.rs:332-337`).
+const STEERED: &[&str] = &["Stop", "SubagentStop"];
+
 /// Reads a hook payload against Codex's reading table: the complete
 /// standard input Codex gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS)
+    protocol::parse(input, NAMESPACE, READINGS, STEERED)
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by
@@ -312,7 +333,7 @@ mod tests {
 
     /// The registrations the spec asks for, written out by hand.
     #[test]
-    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_the_session_events_as_lifecycle()
+    fn the_table_registers_pre_tool_use_for_every_tool_as_enforcement_and_every_other_event_as_lifecycle()
      {
         let table: Vec<_> = HOOKS
             .iter()
@@ -324,8 +345,25 @@ mod tests {
                 ("PreToolUse", Some("*"), HookKind::Enforcement, Some(5)),
                 ("SessionStart", None, HookKind::Lifecycle, Some(5)),
                 ("SessionEnd", None, HookKind::Lifecycle, Some(5)),
+                ("PreModelRequest", None, HookKind::Lifecycle, Some(5)),
+                ("Stop", None, HookKind::Lifecycle, Some(5)),
             ]
         );
+    }
+
+    /// Exit status 2 sends the agent back to work on these events, so a
+    /// payload cut short after it named one is let through, whatever
+    /// follows. Written by hand.
+    #[test]
+    fn a_damaged_payload_that_names_an_event_exit_status_2_steers_is_a_lifecycle_failure() {
+        for (event, kind) in [
+            ("Stop", Some(HookKind::Lifecycle)),
+            ("SubagentStop", Some(HookKind::Lifecycle)),
+            ("PreToolUse", None),
+            ("SessionStart", None),
+        ] {
+            protocol::damaged_payloads_are_read_as(parse, event, kind);
+        }
     }
 
     /// The reading row of `event`.

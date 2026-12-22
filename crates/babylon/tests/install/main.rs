@@ -13,6 +13,7 @@
 mod support;
 
 mod basics;
+mod boundary_hooks;
 mod codex;
 mod codex_concurrency;
 mod codex_failures;
