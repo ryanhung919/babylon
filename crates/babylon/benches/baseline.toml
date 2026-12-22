@@ -8,12 +8,12 @@
 # CPU instructions, peak memory in bytes, and its median run time
 # divided by an empty program's, from runs interleaved in one session.
 [claude]
-instructions = 18056947
-peak_memory = 1130832
-time_ratio = 1.277
+instructions = 19131132
+peak_memory = 1147216
+time_ratio = 1.345
 
 # One `babylon hook codex` answering Codex's recorded `PreToolUse`:
 # CPU instructions, and peak memory in bytes.
 [codex]
-instructions = 18359233
+instructions = 19027808
 peak_memory = 1130832
