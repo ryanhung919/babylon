@@ -19,6 +19,7 @@ mod codex;
 mod concurrency;
 mod gate;
 mod policy;
+mod policy_rules;
 mod project_index;
 mod targets;
 

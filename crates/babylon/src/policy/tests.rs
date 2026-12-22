@@ -1,6 +1,6 @@
 //! What only a function's boundary can show: that every line has an answer,
 //! and when the evidence is asked for. The verdicts are tested through the
-//! hook, in `tests/hook/policy.rs`.
+//! hook, in `tests/hook/policy.rs` and `tests/hook/policy_rules.rs`.
 
 use std::path::PathBuf;
 
@@ -81,7 +81,18 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
     let mut numbers = Numbers(0x510e_527f_ade6_82d1);
     let mut count = 0;
     for _ in 0..100_000 {
-        let start = ["npm install ", "pip install ", "npm ", ""][numbers.below(4)];
+        let start = [
+            "npm install ",
+            "pip install ",
+            "npm run ",
+            "npx ",
+            "yarn ",
+            "poetry install ",
+            "poetry run ",
+            "python3 -m venv ",
+            "make ",
+            "",
+        ][numbers.below(10)];
         let rest = (0..numbers.below(12)).map(|_| pieces[numbers.below(pieces.len())]);
         let line = format!("{start}{}", rest.collect::<String>());
         if let (Some(reason), _) = asked(&line) {
@@ -102,14 +113,12 @@ fn a_line_with_no_rival_as_a_plain_command_word_is_never_refused() {
         "\"npm install a\"",
         "n'p'm install a",
         "git commit -m 'npm install a; npm ci' -m \"$(npm install a)\"",
-        "pnpm install",
         "npmx install a",
         "$npm install a",
         "npm view a",
         "[[ npm && install ]]",
         "cat <<'E'\nnpm install a\nE\n",
         "ls # npm install a; npm ci\n",
-        "uv pip install a",
     ];
     let mut numbers = Numbers(0x9b05_688c_2b3e_6c1f);
     for _ in 0..20_000 {

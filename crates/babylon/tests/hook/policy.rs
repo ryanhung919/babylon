@@ -29,7 +29,7 @@ fn furnish(home: &Home) {
 }
 
 /// `command` run in `cwd` by the agent `who`, whose state is its own.
-fn run(agent: &Session, who: &str, cwd: &str, command: &str) -> Outcome {
+pub fn run(agent: &Session, who: &str, cwd: &str, command: &str) -> Outcome {
     let call = json!({
         "tool_name": "Bash", "tool_input": {"command": command}, "agent_id": who,
     });
@@ -79,7 +79,7 @@ fn corrections(out: &Outcome, case: &str) -> Vec<(String, String)> {
 /// Asserts what is refused in each command and the equivalent named: for a
 /// command alone, the suggestion, or `None` for one that passes.
 #[track_caller]
-fn assert_verdicts(agent: &Session, cwd: &str, cases: &[(&str, Option<&str>)]) {
+pub fn assert_verdicts(agent: &Session, cwd: &str, cases: &[(&str, Option<&str>)]) {
     for (command, expected) in cases {
         let case = format!("{command} in {cwd}");
         let found = corrections(&run(agent, "a", cwd, command), &case);
