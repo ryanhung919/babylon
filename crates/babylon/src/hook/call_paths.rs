@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crate::projects::{Resolution, Resolver};
 use crate::provider::Provider;
-use crate::resolver::{self, Event, Place, ProjectChain, Tool, ToolClass, VersionId};
+use crate::resolver::{self, CallPath, Event, Place, ProjectChain, Tool, ToolClass, VersionId};
 
 /// How long the words of one call are looked up on disk. A word takes 2 to
 /// 60 microseconds, so this is some thousands of them; below a folder that
@@ -39,11 +39,12 @@ impl CallPaths {
     ) -> CallPaths {
         let cwd = resolver.resolve(&event.cwd);
         let mut named = Vec::new();
-        let new = event.paths(
-            home,
-            |path| named.push(resolver.resolve(&path)),
-            || elapsed() < WORDS_WITHIN,
-        );
+        let mut new = Vec::new();
+        let each = |path| match path {
+            CallPath::Named(path) => named.push(resolver.resolve(&path)),
+            CallPath::New(path) => new.push(path),
+        };
+        event.paths(home, each, || elapsed() < WORDS_WITHIN);
         CallPaths {
             cwd,
             works_in_cwd: event.works_in_cwd(),
