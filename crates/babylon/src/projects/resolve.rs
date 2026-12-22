@@ -303,7 +303,8 @@ impl Resolver {
     ///
     /// The registry's override comes first, then the nearest evidence from
     /// the path up to the top of its repository. In a greenfield directory
-    /// Babylon's default stands in where there is no evidence at all.
+    /// Babylon's default stands in where there is no evidence at all, but
+    /// not in another repository nested below that directory.
     pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
         let overriding = resolution
             .project
@@ -320,12 +321,14 @@ impl Resolver {
         // The nearest repository, even one that is no project: evidence
         // around a submodule is not evidence of what the submodule uses.
         // Without a repository, the greenfield directory is the limit.
-        let top = resolution
+        let nearest = resolution
             .there
             .ancestors()
-            .find(|folder| self.worktree(folder).is_some())
-            .map(Path::to_path_buf)
-            .or_else(|| self.greenfield_of(resolution))?;
+            .find_map(|folder| self.worktree(folder));
+        let top = match &nearest {
+            Some(worktree) => worktree.root.clone(),
+            None => self.greenfield_of(resolution)?,
+        };
         let found = resolution
             .there
             .ancestors()
@@ -334,10 +337,18 @@ impl Resolver {
         match found {
             Some(Found::Declared(declared)) => Some(declared),
             Some(Found::Undeclared) => None,
-            None => self.greenfield_of(resolution).map(|folder| Declared {
-                manager: ecosystem.default_manager(),
-                evidence: Evidence::Default(folder),
-            }),
+            None => {
+                let folder = self.greenfield_of(resolution)?;
+                // A linked worktree below the directory is still the
+                // directory's own repository.
+                let own = folder.starts_with(&top)
+                    || self.worktree(&folder).map(|main| main.common_dir)
+                        == nearest.map(|worktree| worktree.common_dir);
+                own.then(|| Declared {
+                    manager: ecosystem.default_manager(),
+                    evidence: Evidence::Default(folder),
+                })
+            }
         }
     }
 }

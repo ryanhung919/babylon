@@ -114,7 +114,7 @@ The one configured directory under which new projects are created.
 _Avoid_: Workspace, home
 
 **Greenfield directory**:
-A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling. Evidence in it still wins: a default fills only an ecosystem with no evidence at all.
+A direct child of the projects root that has no manifest at its root and is neither listed nor ignored in the registry, whether or not the folder or a git repository already exists. The projects root itself counts. It is the only place Babylon's own defaults apply instead of a repository's declared tooling. Evidence in it still wins: a default fills only an ecosystem with no evidence at all, and none applies in another repository nested below it.
 _Avoid_: Empty project, new repo
 
 **Manifest**:

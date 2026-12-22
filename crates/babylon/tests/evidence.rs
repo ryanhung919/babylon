@@ -544,6 +544,47 @@ fn evidence_in_a_greenfield_directory_beats_the_default() {
     );
 }
 
+/// A repository below the greenfield directory is not the one being started
+/// there, so it has only what its own files declare. One that is the
+/// greenfield directory keeps the defaults, in its linked worktrees too.
+#[test]
+fn a_repository_nested_below_a_greenfield_directory_gets_no_defaults() {
+    let fixture = Fixture::new();
+    let home = &fixture.home;
+    home.git_repo("Projects/clones/foo");
+    home.write("Projects/clones/foo/package.json", "{}");
+    home.git_repo("Projects/clones/bar");
+    home.write("Projects/clones/bar/yarn.lock", "");
+    let fresh = home.git_repo("Projects/fresh");
+    home.git_repo("Projects/fresh/vendor/lib");
+    home.worktree(&fresh, "Projects/fresh/.trees/spike");
+
+    for nested in [
+        "Projects/clones/foo",
+        "Projects/clones/foo/src/new.js",
+        "Projects/fresh/vendor/lib",
+    ] {
+        assert_eq!(fixture.managers(nested), [""; 0], "{nested}");
+    }
+    assert_eq!(
+        fixture.managers("Projects/clones/bar"),
+        ["javascript: yarn (~/Projects/clones/bar/yarn.lock)"]
+    );
+    for (path, greenfield) in [
+        ("Projects/clones", "~/Projects/clones"),
+        ("Projects/clones/new", "~/Projects/clones"),
+        ("Projects/fresh", "~/Projects/fresh"),
+        ("Projects/fresh/vendor", "~/Projects/fresh"),
+        ("Projects/fresh/.trees/spike", "~/Projects/fresh"),
+    ] {
+        assert_eq!(
+            fixture.managers(path),
+            default_managers(greenfield),
+            "{path}"
+        );
+    }
+}
+
 /// Where the defaults do not apply: an ignored folder, a project with a
 /// manifest and a listed one without.
 #[test]
