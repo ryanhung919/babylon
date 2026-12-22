@@ -33,8 +33,12 @@ pub use whole::{NotWhole, when_whole};
 /// not that anything is wrong with the one waiting.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 
-/// How long a waiting command sleeps between two tries at the lock.
-const LOCK_RETRY: Duration = Duration::from_millis(20);
+/// How long a command or hook waiting for a lock sleeps between two tries.
+/// Nothing queues the ones that wait, so where others keep taking the lock
+/// the chance to get it grows with the number of tries. A try is one system
+/// call, and a hook that waits for another's change, which takes well under
+/// a millisecond, should not wait much longer than that.
+const LOCK_RETRY: Duration = Duration::from_millis(1);
 
 /// How many times [`update`] starts again after finding the file changed
 /// underneath it.
@@ -43,7 +47,8 @@ const ATTEMPTS: usize = 5;
 /// How many symlinks [`follow_symlinks`] follows before calling it a loop.
 const SYMLINK_LIMIT: usize = 40;
 
-/// The exclusive lock on a folder, or on a lock file ([`Lock::wait_file`]).
+/// The lock on a folder, or on a lock file ([`Lock::wait_file`]): exclusive,
+/// except where it was taken as shared.
 /// It is held for as long as this value lives; the operating system drops
 /// it when the process dies, so a killed run never leaves it stale.
 pub struct Lock {
@@ -94,30 +99,35 @@ impl Lock {
     /// The caller says what an [`Untaken`] means for its command. With a
     /// wait of zero the lock is tried once.
     pub fn wait(folder: &Path, wait: Duration) -> Result<Lock, Untaken> {
-        Lock::hold(fs::File::open(folder).map_err(Untaken::Open)?, wait)
+        let folder = fs::File::open(folder).map_err(Untaken::Open)?;
+        Lock::hold(folder, wait, fs::File::try_lock)
     }
 
     /// As [`Lock::wait`], on the lock file at `path`, created empty when it
     /// is not there. Nothing may ever delete or replace a lock file: two
     /// holders could then each hold the lock on a file of their own.
     pub fn wait_file(path: &Path, wait: Duration) -> Result<Lock, Untaken> {
-        let handle = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(Untaken::Open)?;
-        Lock::hold(handle, wait)
+        Lock::hold(open_lock_file(path)?, wait, fs::File::try_lock)
     }
 
-    /// Takes the lock on the open `handle`, trying again until `wait` has
-    /// passed.
-    fn hold(handle: fs::File, wait: Duration) -> Result<Lock, Untaken> {
+    /// As [`Lock::wait_file`], but shared: any number hold it at once, and
+    /// nobody holds it exclusively meanwhile.
+    pub fn wait_file_shared(path: &Path, wait: Duration) -> Result<Lock, Untaken> {
+        Lock::hold(open_lock_file(path)?, wait, fs::File::try_lock_shared)
+    }
+
+    /// Takes the lock on the open `handle` with `try_lock`, trying again
+    /// until `wait` has passed.
+    fn hold(
+        handle: fs::File,
+        wait: Duration,
+        try_lock: fn(&fs::File) -> Result<(), TryLockError>,
+    ) -> Result<Lock, Untaken> {
         let started = Instant::now();
         loop {
-            // `try_lock` returns at once: with the lock, or with
-            // `WouldBlock` when another handle holds it.
-            match handle.try_lock() {
+            // It returns at once: with the lock, or with `WouldBlock` when
+            // another handle holds it.
+            match try_lock(&handle) {
                 Ok(()) => return Ok(Lock { _handle: handle }),
                 Err(TryLockError::WouldBlock) if started.elapsed() < wait => {
                     thread::sleep(LOCK_RETRY);
@@ -127,6 +137,16 @@ impl Lock {
             }
         }
     }
+}
+
+/// Opens the lock file at `path`, created empty when it is not there.
+fn open_lock_file(path: &Path) -> Result<fs::File, Untaken> {
+    fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(Untaken::Open)
 }
 
 /// What went wrong, other than another holder, when `folder` was not

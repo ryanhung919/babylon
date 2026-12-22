@@ -304,6 +304,17 @@ pub fn broken_notice(problem: &str, home: Option<&Path>) -> String {
     )
 }
 
+/// The notice for an epoch start Babylon could not record because of
+/// `problem`.
+pub fn unrecorded_notice(problem: &str) -> String {
+    let problem = problem.replace(['\n', '\r'], " ");
+    format!(
+        "Babylon cannot record what this agent's context holds: {}. While that lasts, Babylon \
+         trusts no record of it and may repeat instructions the agent already has.",
+        problem.trim_end_matches('.')
+    )
+}
+
 /// The session-start notice: one line naming the problem, or `None` when
 /// every session-start check passes.
 pub fn notice(outcomes: &[Outcome]) -> Option<String> {

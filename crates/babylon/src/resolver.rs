@@ -25,4 +25,4 @@ pub use dialect::{
 pub use discovery::{NativeLoad, NotDelivered, Place, Unresolved, Version, chain, walk};
 pub use epoch::native_held;
 pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool};
-pub use state::{Holding, State, Store, VersionId};
+pub use state::{Epoch, Holding, Store, VersionId};

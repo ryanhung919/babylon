@@ -16,6 +16,8 @@ use super::support::{Home, Outcome};
 const PROVIDERS: [&str; 2] = ["claude", "codex"];
 const PROJECT: &str = "Projects/dragunov";
 const SESSIONS: &str = ".local/state/babylon/agents/sessions";
+const LOCKS: &str = ".local/state/babylon/agents/locks";
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// An installed home with both providers, whose project has a chain at its
@@ -109,13 +111,17 @@ fn standing(provider: &str, epoch: Value, top: &str) -> Value {
     json!([epoch, [[name, top], [format!("api/{name}"), "not_held"]]])
 }
 
+fn session_folder(home: &Home, provider: &str, session: &str) -> PathBuf {
+    home.join(&format!("{SESSIONS}/{provider}/{session}"))
+}
+
 fn state_file(home: &Home, provider: &str, session: &str) -> PathBuf {
-    home.join(&format!("{SESSIONS}/{provider}/{session}/main.json"))
+    session_folder(home, provider, session).join("main.json")
 }
 
 /// Sets when everything of `session` was last modified, `age` ago.
 fn make_old(home: &Home, provider: &str, session: &str, age: Duration) {
-    let folder = home.join(&format!("{SESSIONS}/{provider}/{session}"));
+    let folder = session_folder(home, provider, session);
     let files = fs::read_dir(&folder).expect("the session").flatten();
     for path in files.map(|entry| entry.path()).chain([folder.clone()]) {
         fs::File::open(path)
@@ -242,6 +248,83 @@ fn any_other_start_credits_nothing_and_drops_what_was_held() {
                 standing(provider, Value::Null, "not_held"),
                 "broken: {broken}"
             );
+        }
+    }
+}
+
+/// Runs a start of session `s` whose record fails, in `cwd`: it must let the
+/// session start and say what failed.
+#[track_caller]
+fn unrecorded_start(home: &Home, provider: &str, source: &str, cwd: &str, why: &str) {
+    let source = json!({"source": source});
+    let cwd = home.join(cwd);
+    let out = sent(home, provider, "SessionStart", "s", &cwd, source);
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    for said in ["Babylon cannot record what this agent's context holds", why] {
+        assert!(out.stdout.contains(said), "{said}: {:?}", out.stdout);
+    }
+}
+
+/// Another process has every lock, so no start can write a state. The epoch
+/// before it is over all the same.
+#[test]
+fn a_start_that_cannot_take_the_lock_ends_the_epoch_before_it() {
+    let home = home();
+    for provider in PROVIDERS {
+        for source in ["compact", "clear"] {
+            start(&home, provider, "s", "startup");
+            assert_eq!(holds(&home, provider, "s", None)[1][0][1], "native_held");
+            let locks: Vec<fs::File> = fs::read_dir(home.join(LOCKS))
+                .expect("the locks")
+                .map(|lock| fs::File::open(lock.expect("a lock").path()).expect("open it"))
+                .collect();
+            assert!(!locks.is_empty());
+            for lock in &locks {
+                lock.lock().expect("hold it");
+            }
+            unrecorded_start(&home, provider, source, PROJECT, "holds the lock");
+            let nothing = standing(provider, Value::Null, "not_held");
+            assert_eq!(holds(&home, provider, "s", None), nothing, "{source}");
+            drop(locks);
+            assert_eq!(holds(&home, provider, "s", None), nothing, "{source}");
+            tool(&home, provider, "s", &home.join(PROJECT), None);
+            assert_eq!(
+                holds(&home, provider, "s", None)[1][0][1],
+                "not_held",
+                "{source}"
+            );
+        }
+    }
+}
+
+/// The session's folder cannot be written. While its mark still can, a start
+/// ends the epoch before it for good. When that cannot be written either,
+/// nothing is trusted for as long as it lasts. The start says so, wherever
+/// it is.
+#[test]
+fn a_start_that_cannot_write_says_so_and_no_credit_is_trusted() {
+    let home = home();
+    for provider in PROVIDERS {
+        for (mark_mode, cwds) in [
+            (0o600, &[PROJECT][..]),
+            (0o400, &[PROJECT, "Elsewhere/unrelated"]),
+        ] {
+            start(&home, provider, "s", "startup");
+            assert_eq!(holds(&home, provider, "s", None)[1][0][1], "native_held");
+            let folder = format!("{SESSIONS}/{provider}/s");
+            let mark = format!("{folder}/main.epoch");
+            home.set_mode(&mark, mark_mode);
+            home.set_mode(&folder, 0o500);
+            for cwd in cwds {
+                unrecorded_start(&home, provider, "clear", cwd, "cannot ");
+            }
+            let nothing = standing(provider, Value::Null, "not_held");
+            assert_eq!(holds(&home, provider, "s", None), nothing, "{mark_mode:o}");
+            home.set_mode(&folder, 0o700);
+            if mark_mode == 0o600 {
+                assert_eq!(holds(&home, provider, "s", None), nothing);
+            }
+            home.set_mode(&mark, 0o600);
         }
     }
 }
@@ -439,9 +522,15 @@ fn a_tool_call_that_changes_nothing_writes_nothing() {
     for provider in PROVIDERS {
         start(&home, provider, "s", "startup");
         let modified = || {
-            fs::metadata(state_file(&home, provider, "s"))
-                .and_then(|metadata| metadata.modified())
-                .expect("the time")
+            [
+                session_folder(&home, provider, "s"),
+                state_file(&home, provider, "s"),
+            ]
+            .map(|path| {
+                fs::metadata(path)
+                    .and_then(|metadata| metadata.modified())
+                    .expect("the time")
+            })
         };
         make_old(&home, provider, "s", Duration::from_secs(3600));
         let (files, time) = (home.files(), modified());
@@ -464,36 +553,77 @@ fn a_tool_call_that_changes_nothing_writes_nothing() {
 fn a_session_start_prunes_stale_sessions_and_never_an_active_one() {
     let home = home();
     for provider in PROVIDERS {
-        for session in ["stale", "quiet", "active", "outside", "parent"] {
+        let used = [
+            "active",
+            "outside",
+            "parent",
+            "stateless",
+            "unnamed",
+            "blocked",
+        ];
+        for session in ["stale", "quiet"].iter().chain(&used) {
             start(&home, provider, session, "startup");
         }
         tool(&home, provider, "parent", &home.join(PROJECT), Some("a"));
-        for session in ["stale", "active", "outside", "parent"] {
+        for session in ["stale"].iter().chain(&used) {
             make_old(&home, provider, session, 31 * DAY);
         }
         make_old(&home, provider, "quiet", 29 * DAY);
+        let unrelated = home.join("Elsewhere/unrelated");
         tool(&home, provider, "active", &home.join(PROJECT), None);
-        tool(
-            &home,
-            provider,
-            "outside",
-            &home.join("Elsewhere/unrelated"),
-            None,
-        );
+        tool(&home, provider, "outside", &unrelated, None);
         tool(&home, provider, "parent", &home.join(PROJECT), Some("a"));
+        // A subagent that has no state and gets none.
+        tool(&home, provider, "stateless", &unrelated, Some("a"));
+        // A subagent's start that does not say which.
+        let (event, nobody) = ("SubagentStart", json!({}));
+        send(&home, provider, event, "unnamed", &unrelated, nobody);
+        // A tool call Babylon blocks because its own installation is broken.
+        let record = home.join(super::support::INSTALL_RECORD);
+        let text = fs::read(&record).expect("the record");
+        fs::remove_file(&record).expect("remove the record");
+        let call = json!({"tool_name": "mcp__s__t", "tool_input": {}});
+        let out = sent(&home, provider, "PreToolUse", "blocked", &unrelated, call);
+        assert_eq!(out.code, Some(2));
+        fs::write(&record, text).expect("restore the record");
 
         start(&home, provider, "s", "startup");
         assert_eq!(
             holds(&home, provider, "stale", None),
             standing(provider, Value::Null, "not_held")
         );
-        for session in ["quiet", "active", "outside", "parent", "s"] {
+        for session in ["quiet", "s"].iter().chain(&used) {
             assert_eq!(
                 holds(&home, provider, session, None),
                 standing(provider, json!(1), "native_held"),
                 "{session}"
             );
         }
+    }
+}
+
+/// A session used all day is recorded as seen once, by whichever agent's
+/// hook runs first.
+#[test]
+fn a_session_is_recorded_as_seen_at_most_once_a_day() {
+    let home = home();
+    for provider in PROVIDERS {
+        start(&home, provider, "s", "startup");
+        make_old(&home, provider, "s", 25 * HOUR);
+        let folder = session_folder(&home, provider, "s");
+        let seen = || {
+            fs::metadata(&folder)
+                .and_then(|metadata| metadata.modified())
+                .expect("the time")
+        };
+        let before = seen();
+        let unrelated = home.join("Elsewhere/unrelated");
+        tool(&home, provider, "s", &unrelated, Some("a"));
+        let after = seen();
+        assert!(after > before + 24 * HOUR, "{before:?} {after:?}");
+        tool(&home, provider, "s", &unrelated, Some("b"));
+        tool(&home, provider, "s", &unrelated, None);
+        assert_eq!(seen(), after);
     }
 }
 
