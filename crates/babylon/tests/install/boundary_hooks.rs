@@ -92,8 +92,8 @@ fn an_upgrade_adds_the_boundary_entries_after_the_owners_and_uninstall_leaves_on
 
 /// Exit status 2, or anything written, on one of these events would end the
 /// turn, or send the agent back to work, or give the model text. So each
-/// installed entry answers its own event, and any damaged payload that
-/// still names it, with exit status 0 and nothing written: with Babylon
+/// installed entry answers its own event, and a payload cut short after it
+/// named it, with exit status 0 and nothing written: with Babylon
 /// healthy, with its registry broken, and with no install record.
 #[test]
 fn a_boundary_entry_exits_0_silently_whatever_the_payload_and_the_state_of_babylon() {
@@ -126,11 +126,6 @@ fn a_boundary_entry_exits_0_silently_whatever_the_payload_and_the_state_of_babyl
                         ),
                     ),
                 ] {
-                    // Codex ignores what its observer event's hook does, so
-                    // a payload too damaged to read blocks nothing there.
-                    if event == "PreModelRequest" && case.starts_with("cut short") {
-                        continue;
-                    }
                     let out = home
                         .run(Path::new("/bin/sh"), ["-c", command])
                         .stdin(payload)

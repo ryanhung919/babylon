@@ -140,15 +140,16 @@ pub const READINGS: &[Reading] = &[
     },
 ];
 
-/// The lifecycle events on which exit status 2 makes Claude do something:
+/// The lifecycle events whose entry stays silent when its payload is cut
+/// short, because exit status 2 there makes Claude do something:
 /// end the turn, go on working, or not compact ("Exit code 2 behavior per
 /// event" in Claude Code's hooks reference).
-const STEERED: &[&str] = &["PostToolBatch", "Stop", "SubagentStop", "PreCompact"];
+const SILENCED: &[&str] = &["PostToolBatch", "Stop", "SubagentStop", "PreCompact"];
 
 /// Reads a hook payload against Claude's reading table: the complete
 /// standard input Claude gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS, STEERED)
+    protocol::parse(input, NAMESPACE, READINGS, SILENCED)
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by
@@ -321,9 +322,9 @@ mod tests {
     }
 
     /// Exit status 2 makes Claude act on these events, so a payload cut short
-    /// after it named one is let through, whatever follows. Written by hand.
+    /// after it named one is let through. Written by hand.
     #[test]
-    fn a_damaged_payload_that_names_an_event_exit_status_2_steers_is_a_lifecycle_failure() {
+    fn a_payload_cut_short_after_it_named_an_event_claude_acts_on_is_a_lifecycle_failure() {
         for (event, kind) in [
             ("PostToolBatch", Some(HookKind::Lifecycle)),
             ("Stop", Some(HookKind::Lifecycle)),

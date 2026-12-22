@@ -128,15 +128,17 @@ pub const READINGS: &[Reading] = &[
     },
 ];
 
-/// The lifecycle events on which exit status 2 makes Codex do something:
-/// send the agent back to work with the reason as its prompt
-/// (`codex-rs/hooks/src/events/stop.rs:332-337`).
-const STEERED: &[&str] = &["Stop", "SubagentStop"];
+/// The lifecycle events whose entry stays silent when its payload is cut
+/// short, because exit status 2 there makes Codex do something: send the
+/// agent back to work with the reason as its prompt
+/// (`codex-rs/hooks/src/events/stop.rs:332-337`), or, on a model request,
+/// mark the run failed (`codex-rs/hooks/src/events/model_request.rs:278-282`).
+const SILENCED: &[&str] = &["Stop", "SubagentStop", "PreModelRequest"];
 
 /// Reads a hook payload against Codex's reading table: the complete
 /// standard input Codex gave the hook. Never panics, whatever the input.
 pub fn parse(input: &[u8]) -> Parsed {
-    protocol::parse(input, NAMESPACE, READINGS, STEERED)
+    protocol::parse(input, NAMESPACE, READINGS, SILENCED)
 }
 
 /// Ends the hook with `decision` on an event of class `event`, read by
@@ -210,9 +212,13 @@ fn read_tool_use(envelope: &Envelope) -> Result<Option<EventKind>, String> {
 ///
 /// A retried request keeps its `request_id` and raises `attempt_number`.
 /// It is read exactly as its first attempt, so the request id is not
-/// carried: a boundary marks what the model has been sent, a retry sends
-/// nothing the first attempt did not, and the response is proven by the
-/// agent's next tool call or stop, never by a second boundary.
+/// carried. A retry can send more than the first attempt did: Codex waits
+/// for the tools the failed response started, records their output, and
+/// builds the retry from the history as it is then
+/// (`codex-rs/core/src/session/turn.rs:2301-2314`, `:3322-3347`). So it is
+/// a boundary in its own right, for what a failed response's own calls
+/// emitted: the agent's next tool call or stop comes from a response to
+/// that newer history.
 ///
 /// A compaction request (`foreground_compaction`,
 /// `background_compaction`), or a kind Babylon does not know, is no
@@ -351,12 +357,12 @@ mod tests {
         );
     }
 
-    /// Exit status 2 sends the agent back to work on these events, so a
-    /// payload cut short after it named one is let through, whatever
-    /// follows. Written by hand.
+    /// Codex acts on exit status 2 on these events, so a payload cut short
+    /// after it named one is let through. Written by hand.
     #[test]
-    fn a_damaged_payload_that_names_an_event_exit_status_2_steers_is_a_lifecycle_failure() {
+    fn a_payload_cut_short_after_it_named_an_event_codex_acts_on_is_a_lifecycle_failure() {
         for (event, kind) in [
+            ("PreModelRequest", Some(HookKind::Lifecycle)),
             ("Stop", Some(HookKind::Lifecycle)),
             ("SubagentStop", Some(HookKind::Lifecycle)),
             ("PreToolUse", None),
