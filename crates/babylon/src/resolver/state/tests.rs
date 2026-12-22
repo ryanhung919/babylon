@@ -287,3 +287,58 @@ fn a_session_whose_lock_is_held_is_not_pruned_or_changed() {
     store.prune(&agent("other"));
     assert_eq!(store.read(&id, &agent("s")), None);
 }
+
+/// An emission is delivered by an event of a response after a boundary, and
+/// by neither alone.
+#[test]
+fn an_emission_is_delivered_only_after_a_boundary_and_a_later_event() {
+    let temp = Temp::new();
+    let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
+    let emit = || {
+        let mut held = store.hold(&id, &agent).expect("hold");
+        held.state.emit(version("a"));
+        held.prepare().expect("prepare")
+    };
+    drop(emit());
+    assert_eq!(holds_a(&store, &agent), None, "prepared, not recorded");
+    for by_tool_call in [true, false] {
+        begin(&store, &agent, &[]);
+        emit().commit().expect("record");
+        store.ensure(&id, &agent).expect("a sibling's call");
+        store.finished(&agent).expect("a response with no boundary");
+        assert_eq!(holds_a(&store, &agent), Some(Holding::Emitted));
+        store.boundary(&agent).expect("boundary");
+        store.boundary(&agent).expect("the same boundary again");
+        assert_eq!(holds_a(&store, &agent), Some(Holding::Emitted));
+        if by_tool_call {
+            store.ensure(&id, &agent).expect("a tool call");
+        } else {
+            store.finished(&agent).expect("finished");
+        }
+        assert_eq!(holds_a(&store, &agent), Some(Holding::Delivered));
+    }
+    // An epoch that starts after the emission ends it.
+    begin(&store, &agent, &[]);
+    let late = emit();
+    store.start_epoch(&agent).expect("a clear");
+    late.commit().expect("record");
+    store.boundary(&agent).expect("boundary");
+    assert_eq!(holds_a(&store, &agent), None);
+    store.ensure(&id, &agent).expect("a tool call");
+    assert_eq!(holds_a(&store, &agent), Some(Holding::NotHeld));
+}
+
+/// A boundary and a finished response with no emission waiting change
+/// nothing, and make nothing for an agent with no state.
+#[test]
+fn with_no_emission_waiting_a_boundary_takes_no_lock_and_writes_nothing() {
+    let temp = Temp::new();
+    let (store, agent) = (Store::new(temp.path()), agent("s"));
+    store.boundary(&agent).expect("boundary");
+    store.finished(&agent).expect("finished");
+    assert_eq!(temp.names(""), Vec::<String>::new());
+    begin(&store, &agent, &["a"]);
+    let _lock = store.lock(&agent).expect("another hook's lock");
+    store.boundary(&agent).expect("boundary");
+    store.finished(&agent).expect("finished");
+}

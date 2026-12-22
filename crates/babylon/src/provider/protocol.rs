@@ -17,6 +17,7 @@
 
 use std::fmt;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -426,17 +427,22 @@ pub enum Ending {
 impl Ending {
     /// Ends the hook: writes what it says and gives the exit status. The
     /// one place a hook's ending is written.
-    pub fn exit(self) -> ExitCode {
+    pub fn exit(self) -> Exit {
         match self {
-            Ending::Status { status, stderr } => {
-                if !stderr.is_empty() {
-                    eprint!("{stderr}");
-                }
-                ExitCode::from(status)
-            }
+            Ending::Status { status, stderr } => Exit {
+                status: ExitCode::from(status),
+                written: stderr.is_empty() || write_whole(io::stderr(), stderr.as_bytes()).is_ok(),
+            },
             Ending::Answer { stdout, kind } => write_answer(&stdout, kind),
         }
     }
+}
+
+/// How a hook ended.
+pub struct Exit {
+    pub status: ExitCode,
+    /// Whether all of what the ending says reached its stream.
+    pub written: bool,
 }
 
 /// Refuses `decision` on an event of class `event` when the adapter's
@@ -528,67 +534,73 @@ pub(super) fn silent() -> Ending {
 /// enforcement event; on a lifecycle event it exits 1, which is non-zero
 /// (so whatever did reach standard output is not taken as an answer) but
 /// never blocks.
-fn write_answer(response: &[u8], kind: HookKind) -> ExitCode {
+fn write_answer(response: &[u8], kind: HookKind) -> Exit {
     // With nothing to say, exit status 0 alone is the answer, and standard
     // output is not touched.
     let written = if response.is_empty() {
         Ok(())
     } else {
-        write_whole(response)
+        write_whole(io::stdout(), response)
     };
-    match (written, kind) {
-        (Ok(()), _) => ExitCode::SUCCESS,
+    let failed = match (written, kind) {
+        (Ok(()), _) => {
+            return Exit {
+                status: ExitCode::SUCCESS,
+                written: true,
+            };
+        }
         (Err(error), HookKind::Enforcement) => block(&format!(
             "Babylon blocked this operation because it cannot write its answer: {error}"
-        ))
-        .exit(),
+        )),
         (Err(error), HookKind::Lifecycle) => Ending::Status {
             status: 1,
             stderr: format!("babylon hook: cannot write the answer to standard output: {error}\n"),
-        }
-        .exit(),
+        },
+    };
+    Exit {
+        written: false,
+        ..failed.exit()
     }
 }
 
-/// Writes all of `response` to standard output, or says why it could not.
-fn write_whole(response: &[u8]) -> io::Result<()> {
-    if stdout_was_closed() {
+/// Writes all of `text` to `stream`, standard output or standard error, or
+/// says why it could not. It never panics, as `eprint!` does.
+fn write_whole(mut stream: impl Write + AsFd, text: &[u8]) -> io::Result<()> {
+    if was_closed(&stream) {
         return Err(io::Error::other("it was closed when the hook started"));
     }
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(response)?;
-    stdout.flush()
+    stream.write_all(text)?;
+    stream.flush()
 }
 
-/// Whether this program was started with standard output closed, so that
+/// Whether this program was started with the standard stream `stream` closed, so that
 /// nobody can receive what is written to it.
 ///
 /// A write would not show it. When a standard stream is closed at startup,
 /// Rust's runtime opens the null device in its place, for reading and
 /// writing, so that a file opened later cannot land on the stream's number
 /// and be written to by mistake. Every write then succeeds and reaches
-/// nobody. So this looks at what standard output is: the null device, open
+/// nobody. So this looks at what the stream is: the null device, open
 /// for reading too, is the runtime's stand-in. A shell's `> /dev/null`
 /// opens it for writing only, which is someone's choice to discard the
 /// answer and no failure. When it cannot tell, it says no, and the write
 /// decides.
-fn stdout_was_closed() -> bool {
+fn was_closed(stream: &impl AsFd) -> bool {
     use std::fs::{self, File};
     use std::io::Read;
-    use std::os::fd::AsFd;
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     // A second handle on the same open file, so that dropping it does not
-    // close standard output itself.
-    let Ok(copy) = io::stdout().as_fd().try_clone_to_owned() else {
+    // close the stream itself.
+    let Ok(copy) = stream.as_fd().try_clone_to_owned() else {
         return false;
     };
     let mut copy = File::from(copy);
-    let (Ok(stdout), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
+    let (Ok(found), Ok(null)) = (copy.metadata(), fs::metadata("/dev/null")) else {
         return false;
     };
-    stdout.file_type().is_char_device()
-        && stdout.rdev() == null.rdev()
+    found.file_type().is_char_device()
+        && found.rdev() == null.rdev()
         // Reading the null device gives end-of-file at once; a stream open
         // for writing only refuses the read.
         && copy.read(&mut [0u8; 1]).is_ok()

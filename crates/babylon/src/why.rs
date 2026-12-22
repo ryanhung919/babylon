@@ -35,10 +35,11 @@
 //!
 //! ```text
 //! <provider> session <id>, main agent | subagent <id>: no state | epoch <n>
-//!   <n>. native-held | delivered | not held  <path>
+//!   <n>. native-held | delivered | emitted | not held  <path>
 //! ```
 //!
-//! An agent with no state holds nothing. Nothing is written.
+//! An emitted version is one Babylon produced and has no proof yet that the
+//! model saw. An agent with no state holds nothing. Nothing is written.
 //!
 //! `--json` prints the same on one line:
 //! `{"path", "project": {"id", "worktree", "worktree_kind": "main" |
@@ -49,7 +50,7 @@
 //! same reading order, the first entry being version 1. For a named agent
 //! there is also `"agent": {"provider", "session", "subagent": <id> | null,
 //! "epoch": <n> | null, "versions": [{"path", "hash", "holding":
-//! "native_held" | "delivered" | "not_held"}]}`.
+//! "native_held" | "delivered" | "emitted" | "not_held"}]}`.
 
 use std::path::Path;
 
@@ -151,6 +152,7 @@ fn agent_lines(view: &AgentView) -> String {
         let holding = match holding {
             Holding::NativeHeld => "native-held",
             Holding::Delivered => "delivered",
+            Holding::Emitted => "emitted",
             Holding::NotHeld => "not held",
         };
         out.push_str(&format!("  {}. {holding}  {}\n", number + 1, version.path));
@@ -271,6 +273,7 @@ impl<'a> JsonAgent<'a> {
                     holding: match holding {
                         Holding::NativeHeld => "native_held",
                         Holding::Delivered => "delivered",
+                        Holding::Emitted => "emitted",
                         Holding::NotHeld => "not_held",
                     },
                 })

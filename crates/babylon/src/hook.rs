@@ -17,17 +17,20 @@
 //! lifecycle event the provider cannot block loses nothing by it, while an
 //! enforcement event let through would run unguarded.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
 use crate::projects::{Resolver, Roots, SnapshotUse};
 use crate::provider::{Ending, Parsed, Provider, Reading};
 use crate::resolver::{
-    self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Place, Store,
+    self, Agent, Decision, DecisionClass, Epoch, Event, EventKind, Kept, Place, Record, Store,
+    Tool, ToolClass, Touched, VersionId,
 };
 
 /// Whether a hook's failure must stop the operation it guards (ADR 0005).
@@ -43,11 +46,41 @@ pub enum HookKind {
 /// Runs `babylon hook` with the arguments after `hook`, and returns the exit
 /// status.
 pub fn main(args: &[OsString]) -> ExitCode {
-    run(args).exit()
+    let started = Instant::now();
+    let Ended { ending, record } = run(args);
+    let exit = ending.exit();
+    if let Some(record) = record
+        && exit.written
+        && started.elapsed() < RECORD_WITHIN
+    {
+        // Not recorded, it is emitted again.
+        let _ = record.commit();
+    }
+    exit.status
+}
+
+/// How long after a hook started it still records what it emitted. The
+/// provider discards the answer of a hook that runs past its timeout of 5
+/// seconds, and one that ends close to that may have lost its answer.
+const RECORD_WITHIN: Duration = Duration::from_secs(4);
+
+/// How a hook ends, and what to record once all of it is written.
+struct Ended {
+    ending: Ending,
+    record: Option<Record>,
+}
+
+impl From<Ending> for Ended {
+    fn from(ending: Ending) -> Ended {
+        Ended {
+            ending,
+            record: None,
+        }
+    }
 }
 
 /// How `babylon hook` with the arguments after `hook` ends.
-fn run(args: &[OsString]) -> Ending {
+fn run(args: &[OsString]) -> Ended {
     let provider = match provider(args) {
         Ok(provider) => provider,
         // A usage error, as for every command.
@@ -55,7 +88,8 @@ fn run(args: &[OsString]) -> Ending {
             return Ending::Status {
                 status: 2,
                 stderr: format!("babylon: {problem}\n{}\n", crate::USAGE),
-            };
+            }
+            .into();
         }
     };
 
@@ -65,17 +99,19 @@ fn run(args: &[OsString]) -> Ending {
             provider,
             None,
             &format!("cannot read the hook payload from standard input: {error}"),
-        );
+        )
+        .into();
     }
     let (event, reading) = match provider.parse(&input) {
         Parsed::Event { event, reading } => (event, reading),
-        Parsed::Unread => return provider.silent(),
+        Parsed::Unread => return provider.silent().into(),
         Parsed::Malformed { kind, problem } => {
             return fail(
                 provider,
                 kind,
                 &format!("cannot read the hook payload: {problem}"),
-            );
+            )
+            .into();
         }
     };
     // The input buffer can be large (a `Write` of a big file); nothing
@@ -88,7 +124,17 @@ fn run(args: &[OsString]) -> Ending {
         if let Some(agent_state) = &agent_state {
             let _ = agent_state.store.end_session(&agent_state.agent);
         }
-        return provider.silent();
+        return provider.silent().into();
+    }
+    // Wherever they happen, and whatever state Babylon is in: an agent can
+    // work in a project from a folder outside every one, and a boundary lost
+    // to a broken registry would leave it refused.
+    if matches!(
+        event.kind,
+        EventKind::ResponseBoundary | EventKind::ResponseFinished
+    ) {
+        agent_state.iter().for_each(|state| state.advance(&event));
+        return provider.silent().into();
     }
     // Before anything that can fail or take time, and wherever the new
     // epoch begins: what the last one held is not held in it.
@@ -118,14 +164,15 @@ fn run(args: &[OsString]) -> Ending {
             let home = crate::home().ok();
             let notice = Decision::Notice(health::broken_notice(&problem, home.as_deref()));
             let decision = with_unrecorded(provider, &event, notice, unrecorded);
-            return answer(provider, &decision, &event, reading);
+            return answer(provider, &decision, &event, reading).into();
         }
         Err(problem) => {
             return fail(
                 provider,
                 Some(reading.kind),
                 &format!("cannot tell whether this operation is in a project: {problem}"),
-            );
+            )
+            .into();
         }
     };
     if !in_scope(&event, &installation.resolver) {
@@ -134,6 +181,19 @@ fn run(args: &[OsString]) -> Ending {
         return match with_unrecorded(provider, &event, Decision::Allow, unrecorded) {
             Decision::Allow => provider.silent(),
             decision => answer(provider, &decision, &event, reading),
+        }
+        .into();
+    }
+    if let EventKind::ToolUse { tool } = &event.kind {
+        let Some(agent_state) = &agent_state else {
+            let problem = "it cannot tell which agent makes the call";
+            return fail(provider, Some(reading.kind), problem).into();
+        };
+        let (decision, record) = agent_state.gate(provider, tool, &event, &installation);
+        return match provider.answer(&decision, event.kind.class(), reading) {
+            Ok(ending) => Ended { ending, record },
+            // Nothing of the decision is said, so nothing is recorded.
+            Err(_) => answer(provider, &decision, &event, reading).into(),
         };
     }
     if let Some(agent_state) = &agent_state {
@@ -142,7 +202,7 @@ fn run(args: &[OsString]) -> Ending {
     }
 
     let decision = with_unrecorded(provider, &event, decide(&event, installation), unrecorded);
-    answer(provider, &decision, &event, reading)
+    answer(provider, &decision, &event, reading).into()
 }
 
 /// `decision` on `event`, an epoch start, which also says that the start
@@ -170,8 +230,7 @@ fn with_unrecorded(
 
 /// Where the state of an event's agent is kept.
 ///
-/// Nothing is gated on it yet, so no problem with it changes what an agent
-/// may do. A state that is missing, or of an epoch before the one its agent
+/// A state that is missing, or of an epoch before the one its agent
 /// is in, holds nothing, so all a problem with writing one can cost is an
 /// instruction delivered again. An epoch start that cannot be marked could
 /// cost more, an instruction withheld on credit from before it, so
@@ -196,6 +255,16 @@ impl AgentState {
         })
     }
 
+    /// Records `event`, a response boundary or a finished response. Best
+    /// effort: lost, it costs one more round.
+    fn advance(&self, event: &Event) {
+        let _ = match event.kind {
+            EventKind::ResponseBoundary => self.store.boundary(&self.agent),
+            _ => self.store.finished(&self.agent),
+        };
+        self.store.seen(&self.agent);
+    }
+
     /// Whether `event` begins a context epoch of the agent. A subagent's
     /// start that does not name the subagent does not: the agent it seems to
     /// come from is the main agent, whose epoch goes on.
@@ -209,7 +278,7 @@ impl AgentState {
 
     /// Brings the agent's state up to date with `event`, which is in scope.
     /// An event that started `epoch` credits what `provider` loaded by
-    /// itself. A tool call only makes sure its agent has state. State is
+    /// itself. State is
     /// tagged with the installation's identity, so without a trusted one
     /// none is written. The error says why the start of an epoch could not
     /// be recorded.
@@ -228,11 +297,87 @@ impl AgentState {
             let credited = self.store.credit(id, &self.agent, epoch, held);
             self.store.prune(&self.agent);
             return credited;
-        } else if matches!(event.kind, EventKind::ToolUse { .. }) {
-            // The next tool call tries again.
-            let _ = self.store.ensure(id, &self.agent);
         }
         Ok(())
+    }
+
+    /// Decides the tool call `event`, of `tool`, which is in scope. Only a
+    /// file tool is gated so far (#30), where the provider is governed. Any
+    /// other call only brings the agent's state up to date, and the next one
+    /// tries again if that fails.
+    fn gate(
+        &self,
+        provider: Provider,
+        tool: &Tool,
+        event: &Event,
+        installation: &Installation,
+    ) -> (Decision, Option<Record>) {
+        let id = installation.installed.installation_id.as_ref();
+        let touched = if provider.capabilities().governed() {
+            self.touched(provider, tool, event, &installation.resolver)
+        } else {
+            Vec::new()
+        };
+        if touched.iter().all(|touched| touched.chain.is_empty()) {
+            if let Some(id) = id {
+                let _ = self.store.ensure(id, &self.agent);
+            }
+            return (Decision::Allow, None);
+        }
+        let kept = match id {
+            Some(installation) => Ok(Kept {
+                store: &self.store,
+                installation,
+                agent: &self.agent,
+            }),
+            None => Err(format!(
+                "the install record {} {}",
+                checkout::record_path(&self.home).display(),
+                checkout::why_untrusted(&installation.installed)
+            )),
+        };
+        resolver::decide(provider.capabilities(), tool.class(), &touched, kept)
+    }
+
+    /// What the file tool `tool` touches in each project, each target once.
+    /// A search takes the chain of the worktree's top folder alone.
+    fn touched(
+        &self,
+        provider: Provider,
+        tool: &Tool,
+        event: &Event,
+        resolver: &Resolver,
+    ) -> Vec<Touched> {
+        let mut seen = HashSet::new();
+        let mut touched = Vec::new();
+        for path in event.file_targets() {
+            let there = resolver.resolve(&path);
+            let Some(project) = there.project else {
+                continue;
+            };
+            let target = match tool.class() {
+                ToolClass::Search => project.worktree.clone(),
+                _ => there.path,
+            };
+            if !seen.insert(target.clone()) {
+                continue;
+            }
+            let place = Place {
+                worktree: &project.worktree,
+                target: &target,
+                home: &self.home,
+            };
+            let chain = resolver::chain(&provider.dialect(&self.home, &place), &place)
+                .into_iter()
+                .map(|version| (VersionId::new(&project.repository, &version), version))
+                .collect();
+            touched.push(Touched {
+                project: project.id,
+                worktree: project.worktree,
+                chain,
+            });
+        }
+        touched
     }
 
     /// The versions the agent holds natively in the epoch `event` begins in
@@ -242,7 +387,7 @@ impl AgentState {
         provider: Provider,
         event: &Event,
         resolver: &Resolver,
-    ) -> Vec<resolver::VersionId> {
+    ) -> Vec<VersionId> {
         let here = resolver.resolve(&event.cwd);
         let Some(project) = &here.project else {
             return Vec::new();

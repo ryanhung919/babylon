@@ -14,6 +14,7 @@ mod dialect;
 mod discovery;
 mod epoch;
 mod event;
+mod gate;
 mod state;
 
 pub use capability::{Capabilities, Limit, PerAgent, Unit};
@@ -24,5 +25,6 @@ pub use dialect::{
 };
 pub use discovery::{NativeLoad, NotDelivered, Place, Unresolved, Version, chain, walk};
 pub use epoch::native_held;
-pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool};
-pub use state::{Epoch, Holding, Store, VersionId};
+pub use event::{Agent, Event, EventClass, EventKind, StartSource, Tool, ToolClass};
+pub use gate::{Kept, Touched, decide};
+pub use state::{Epoch, Holding, Record, Store, VersionId};

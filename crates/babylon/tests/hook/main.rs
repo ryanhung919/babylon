@@ -15,6 +15,7 @@ mod support;
 
 mod agent_state;
 mod codex;
+mod gate;
 
 use std::fs;
 use std::io::Write;

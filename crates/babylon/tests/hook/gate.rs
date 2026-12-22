@@ -1,0 +1,285 @@
+//! The gate (ADR 0001, 0002): each scenario written once and replayed
+//! through every adapter. How providers differ is data in [`ADAPTERS`].
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use super::agent_state::{home, sent, start};
+use super::support::{Home, INSTALL_RECORD, Outcome};
+
+struct Adapter {
+    name: &'static str,
+    /// The name of the file its instruction versions come from.
+    file: &'static str,
+    boundary: &'static str,
+    /// Whether it has structured read and search tools.
+    reads: bool,
+}
+
+const ADAPTERS: [Adapter; 2] = [
+    Adapter {
+        name: "claude",
+        file: "CLAUDE.md",
+        boundary: "PostToolBatch",
+        reads: true,
+    },
+    Adapter {
+        name: "codex",
+        file: "AGENTS.md",
+        boundary: "PreModelRequest",
+        reads: false,
+    },
+];
+
+const DRAGUNOV: &str = "Projects/dragunov";
+const AGENTS: &str = ".local/state/babylon/agents";
+
+/// One agent of session `s`, working from a folder outside every project.
+struct Session<'a> {
+    home: &'a Home,
+    adapter: &'a Adapter,
+    subagent: Option<&'a str>,
+}
+
+impl Session<'_> {
+    fn event(&self, event: &str, mut more: Value) -> Outcome {
+        if let Some(id) = self.subagent {
+            more["agent_id"] = json!(id);
+        }
+        let cwd = self.home.join("Elsewhere/unrelated");
+        sent(self.home, self.adapter.name, event, "s", &cwd, more)
+    }
+
+    fn write_call(&self, files: &[&str]) -> Value {
+        let paths: Vec<_> = files.iter().map(|file| self.home.join(file)).collect();
+        if self.adapter.name == "claude" {
+            let input = json!({"file_path": paths[0], "content": ""});
+            return json!({"tool_name": "Write", "tool_input": input});
+        }
+        let patch: String = paths
+            .iter()
+            .map(|path| format!("*** Add File: {}\n+x\n", path.display()))
+            .collect();
+        let command = format!("*** Begin Patch\n{patch}*** End Patch");
+        json!({"tool_name": "apply_patch", "tool_input": {"command": command}})
+    }
+
+    fn write(&self, file: &str) -> Outcome {
+        self.event("PreToolUse", self.write_call(&[file]))
+    }
+
+    fn read(&self, tool: &str, key: &str, path: &str) -> Outcome {
+        let input = json!({key: self.home.join(path), "pattern": "x"});
+        self.event(
+            "PreToolUse",
+            json!({"tool_name": tool, "tool_input": input}),
+        )
+    }
+
+    #[track_caller]
+    fn boundary(&self) {
+        let out = self.event(self.adapter.boundary, json!({"kind": "sampling"}));
+        silent(&out);
+    }
+}
+
+#[track_caller]
+fn silent(out: &Outcome) {
+    let said = (out.code, out.stdout.as_str(), out.stderr.as_str());
+    assert_eq!(said, (Some(0), "", ""));
+}
+
+#[track_caller]
+fn refused(out: &Outcome, says: &[&str]) {
+    assert_eq!((out.code, out.stdout.as_str()), (Some(2), ""));
+    for text in says {
+        assert!(out.stderr.contains(text), "{text}: {}", out.stderr);
+    }
+}
+
+const CHAIN: [&str; 3] = [
+    "Rules.",
+    "project `dragunov`",
+    "retry it in your next response",
+];
+const UNPROVEN: &str = "has no proof yet that you have read them";
+
+fn each(scenario: impl Fn(&Home, &Session)) {
+    for adapter in &ADAPTERS {
+        let home = home();
+        scenario(
+            &home,
+            &Session {
+                home: &home,
+                adapter,
+                subagent: None,
+            },
+        );
+    }
+}
+
+/// A parallel sibling, a retry with no boundary and a response that ends
+/// without one are refused with no second copy; after the boundary the
+/// retry passes, and so does everything after it.
+#[test]
+fn a_first_write_is_refused_once_with_the_chain_and_passes_after_the_boundary() {
+    each(|home, agent| {
+        refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
+        for _ in 0..2 {
+            let out = agent.write(&format!("{DRAGUNOV}/b.txt"));
+            refused(&out, &[UNPROVEN, "ask the owner to run `babylon doctor`"]);
+            assert!(!out.stderr.contains("Rules."), "{}", out.stderr);
+            silent(&agent.event("Stop", json!({})));
+        }
+        // Even while Babylon's installation cannot be read.
+        let record = std::fs::read(home.join(INSTALL_RECORD)).expect("the record");
+        std::fs::remove_file(home.join(INSTALL_RECORD)).expect("remove it");
+        agent.boundary();
+        std::fs::write(home.join(INSTALL_RECORD), record).expect("restore it");
+        for _ in 0..2 {
+            silent(&agent.write(&format!("{DRAGUNOV}/a.txt")));
+        }
+        // A subagent has none of it.
+        let subagent = Session {
+            subagent: Some("a"),
+            ..*agent
+        };
+        refused(&subagent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
+        subagent.boundary();
+        silent(&subagent.event("Stop", json!({})));
+        silent(&subagent.write(&format!("{DRAGUNOV}/a.txt")));
+    });
+}
+
+#[test]
+fn a_first_read_or_search_gets_the_chain_and_the_next_is_silent() {
+    each(|_, agent| {
+        if !agent.adapter.reads {
+            return;
+        }
+        let out = agent.read("Grep", "path", &format!("{DRAGUNOV}/api"));
+        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+        assert!(out.stdout.contains("--- CLAUDE.md ---"), "{}", out.stdout);
+        assert!(!out.stdout.contains("api/CLAUDE.md"), "{}", out.stdout);
+        silent(&agent.read("Glob", "path", DRAGUNOV));
+        let out = agent.read("Read", "file_path", &format!("{DRAGUNOV}/api/a"));
+        assert!(
+            out.stdout.contains("--- api/CLAUDE.md ---"),
+            "{}",
+            out.stdout
+        );
+        silent(&agent.read("Read", "file_path", &format!("{DRAGUNOV}/api/a")));
+        refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &[UNPROVEN]);
+        agent.boundary();
+        silent(&agent.write(&format!("{DRAGUNOV}/api/a.txt")));
+    });
+}
+
+#[test]
+fn a_session_started_inside_a_project_is_not_refused_and_others_stay_unloaded() {
+    each(|home, agent| {
+        home.write(&format!("SMU/x-men/{}", agent.adapter.file), "Nodal.\n");
+        start(home, agent.adapter.name, "s", "startup");
+        let out = agent.write(&format!("{DRAGUNOV}/a.txt"));
+        silent(&out);
+        silent(&agent.write("Elsewhere/unrelated/a.txt"));
+        refused(&agent.write("SMU/x-men/a.txt"), &["Nodal.", "`nodal`"]);
+    });
+}
+
+/// Nothing can be recorded: a write is refused with what to do, a read
+/// still gets the chain, and an ungated tool is left alone.
+#[test]
+fn a_write_is_refused_with_a_way_forward_while_state_cannot_be_kept() {
+    each(|home, agent| {
+        home.write(AGENTS, "");
+        let out = agent.write(&format!("{DRAGUNOV}/a.txt"));
+        refused(&out, &["cannot record", "Retry it once", "ask the owner"]);
+        if agent.adapter.reads {
+            let out = agent.read("Read", "file_path", &format!("{DRAGUNOV}/a"));
+            assert_eq!(out.code, Some(0));
+            for said in ["cannot record", "Rules."] {
+                assert!(out.stdout.contains(said), "{said}: {}", out.stdout);
+            }
+        }
+        silent(&agent.event("PreToolUse", json!({"tool_name": "mcp__s__t"})));
+    });
+}
+
+/// Too long for one message, a chain is never cut, nor counted as given.
+#[test]
+fn a_chain_over_the_limit_is_named_and_never_cut() {
+    each(|home, agent| {
+        let file = format!("{DRAGUNOV}/{}", agent.adapter.file);
+        home.write(&file, &"x".repeat(12_000));
+        for _ in 0..2 {
+            let out = agent.write(&format!("{DRAGUNOV}/a.txt"));
+            refused(&out, &["shorten or split", &file]);
+            assert!(!out.stderr.contains("xxx"));
+            agent.boundary();
+        }
+        // A patch that names two projects gets each chain that fits.
+        if !agent.adapter.reads {
+            home.write("SMU/x-men/AGENTS.md", "Nodal.\n");
+            let both = [format!("{DRAGUNOV}/a"), "SMU/x-men/a".to_string()];
+            let call = agent.write_call(&[&both[0], &both[1]]);
+            refused(&agent.event("PreToolUse", call), &["Nodal."]);
+        }
+    });
+}
+
+/// The hook is stopped by a full pipe while it writes the refusal, with the
+/// agent's lock held, and killed there: the model saw nothing, so nothing
+/// is recorded and the next write gets the whole chain.
+#[test]
+fn a_hook_killed_before_its_answer_is_whole_records_nothing() {
+    each(|home, agent| {
+        let (mut reader, writer) = std::io::pipe().expect("a pipe");
+        let mut filler = writer.try_clone().expect("a second handle");
+        std::thread::spawn(move || filler.write_all(&vec![b'x'; 1 << 20]));
+        // The first byte is there, and the filler goes on until it is full.
+        reader.read_exact(&mut [0]).expect("the filler writes");
+        std::thread::sleep(Duration::from_millis(200));
+        let mut payload = agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
+        payload["hook_event_name"] = json!("PreToolUse");
+        payload["session_id"] = json!("s");
+        payload["cwd"] = json!("/");
+        let mut hook = Command::new(home.join(".local/bin/babylon"))
+            .env_clear()
+            .env("HOME", home.path())
+            .args(["hook", agent.adapter.name])
+            .stdin(Stdio::piped())
+            .stderr(writer)
+            .spawn()
+            .expect("the hook runs");
+        let mut stdin = hook.stdin.take().expect("piped");
+        stdin
+            .write_all(payload.to_string().as_bytes())
+            .expect("send");
+        drop(stdin);
+        let started = Instant::now();
+        while !agent_lock_held(&home.join(&format!("{AGENTS}/locks"))) {
+            assert!(started.elapsed() < super::DEADLINE, "no lock was taken");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(hook.try_wait().expect("check").is_none(), "it had to wait");
+        hook.kill().expect("kill it");
+        hook.wait().expect("it ends");
+        agent.boundary();
+        refused(&agent.write(&format!("{DRAGUNOV}/a.txt")), &CHAIN);
+    });
+}
+
+fn agent_lock_held(locks: &Path) -> bool {
+    std::fs::read_dir(locks)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|lock| lock.file_name().to_string_lossy().starts_with("agent-"))
+        .any(|lock| std::fs::File::open(lock.path()).is_ok_and(|file| file.try_lock().is_err()))
+}

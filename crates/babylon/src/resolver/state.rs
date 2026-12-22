@@ -42,6 +42,10 @@
 //!   reader therefore opens the mark for writing too, and trusts no state
 //!   when it cannot. The gate (#28) must take that as an agent that holds
 //!   nothing, and must not look for the state another way.
+//! - **A version is emitted, then delivered** (ADR 0002). An emission is
+//!   recorded after it was written to the provider. A response boundary
+//!   marks it, and the agent's next tool call or finished response, which
+//!   only a later response can bring, makes it delivered.
 //! - **A hook that changes nothing writes nothing.** The modification time
 //!   of a session's folder says when the session was last seen, so a hook of
 //!   any of its agents that finds it a day old brings it up to date.
@@ -60,7 +64,7 @@ use serde::{Deserialize, Serialize};
 use super::discovery::Version;
 use super::event::Agent;
 use crate::checkout::InstallationId;
-use crate::files::{self, Lock, Untaken, fnv1a64};
+use crate::files::{self, Lock, Prepared, Untaken, fnv1a64};
 use crate::nonce::nonce;
 
 #[cfg(test)]
@@ -73,7 +77,7 @@ const FOLDER: &str = ".local/state/babylon/agents";
 /// an older or newer build would read differently, and when a build credits
 /// by other rules: during an install, a hook of the older build can write a
 /// state under the newer one's identity (`checkout::running_release`).
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 
 /// The largest state file read. A version takes about 200 bytes, so this
 /// holds thousands.
@@ -129,6 +133,8 @@ pub enum Holding {
     NativeHeld,
     /// Babylon delivered it.
     Delivered,
+    /// Babylon produced it, and nothing shows yet that the model saw it.
+    Emitted,
     /// Neither: as far as Babylon knows, it is not in the agent's context.
     NotHeld,
 }
@@ -152,8 +158,17 @@ pub struct State {
     subagent: Option<String>,
     epoch: Epoch,
     native_held: Vec<VersionId>,
-    /// Filled by the gate (#28); nothing is delivered yet.
     delivered: Vec<VersionId>,
+    emitted: Vec<Emission>,
+}
+
+/// A version produced for the agent and not delivered yet (ADR 0002).
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Emission {
+    version: VersionId,
+    /// Whether a response boundary came after it: the model's next request
+    /// has it, so the next event of a response to that request proves it.
+    boundary_passed: bool,
 }
 
 impl State {
@@ -174,6 +189,7 @@ impl State {
             epoch,
             native_held,
             delivered: Vec::new(),
+            emitted: Vec::new(),
         }
     }
 
@@ -188,9 +204,78 @@ impl State {
             Holding::NativeHeld
         } else if self.delivered.contains(version) {
             Holding::Delivered
+        } else if self.emitted.iter().any(|one| one.version == *version) {
+            Holding::Emitted
         } else {
             Holding::NotHeld
         }
+    }
+
+    /// Takes in an event of a model response: every emission a boundary
+    /// came after is delivered. Returns whether there was one.
+    pub fn confirm(&mut self) -> bool {
+        let (proven, waiting) = std::mem::take(&mut self.emitted)
+            .into_iter()
+            .partition(|one: &Emission| one.boundary_passed);
+        self.emitted = waiting;
+        let proven: Vec<Emission> = proven;
+        self.delivered
+            .extend(proven.iter().map(|one| one.version.clone()));
+        !proven.is_empty()
+    }
+
+    /// Adds `version` as emitted, with no boundary after it yet.
+    pub fn emit(&mut self, version: VersionId) {
+        self.emitted.push(Emission {
+            version,
+            boundary_passed: false,
+        });
+    }
+
+    /// Takes in a response boundary. Returns whether an emission waited.
+    fn pass_boundary(&mut self) -> bool {
+        let mut waited = false;
+        for one in &mut self.emitted {
+            waited |= !std::mem::replace(&mut one.boundary_passed, true);
+        }
+        waited
+    }
+}
+
+/// An agent's state with its locks held: no other hook changes it.
+pub struct Held<'s> {
+    store: &'s Store,
+    agent: &'s Agent,
+    pub state: State,
+    locks: [Lock; 2],
+}
+
+impl Held<'_> {
+    /// Makes the state ready to be recorded, without recording it. An error
+    /// means it cannot be.
+    pub fn prepare(self) -> Result<Record, String> {
+        Ok(Record {
+            file: self.store.prepare(self.agent, &self.state)?,
+            _locks: self.locks,
+        })
+    }
+}
+
+/// A state ready to be recorded, its agent's locks still held. Dropping it
+/// records nothing.
+///
+/// What a hook emits is recorded after its answer is written. The other way
+/// round, a hook killed in between would leave credit for instructions the
+/// model never saw.
+pub struct Record {
+    // Dropped before the locks, as it removes the temporary file.
+    file: Prepared,
+    _locks: [Lock; 2],
+}
+
+impl Record {
+    pub fn commit(self) -> Result<(), String> {
+        self.file.commit()
     }
 }
 
@@ -250,23 +335,77 @@ impl Store {
         self.write(agent, &State::new(installation, agent, epoch, native_held))
     }
 
-    /// Makes sure `agent` has state `installation` can trust: an agent not
-    /// seen before, or whose state is damaged or of an earlier epoch, gets
-    /// one that holds nothing.
+    /// Makes sure `agent`, which made a tool call, has state `installation`
+    /// can trust: an agent not seen before, or whose state is damaged or of
+    /// an earlier epoch, gets one that holds nothing. The call also confirms
+    /// what a boundary came after.
     pub fn ensure(&self, installation: &InstallationId, agent: &Agent) -> Result<(), String> {
-        if self.read(installation, agent).is_some() {
+        let current = self.read(installation, agent);
+        if current.is_some_and(|mut state| !state.confirm()) {
+            return Ok(());
+        }
+        self.hold(installation, agent)?.prepare()?.commit()
+    }
+
+    /// Takes the locks of `agent`, which made a tool call, and its state as
+    /// it is then, with what a boundary came after confirmed: the trusted
+    /// one, or one that holds nothing.
+    pub fn hold<'s>(
+        &'s self,
+        installation: &InstallationId,
+        agent: &'s Agent,
+    ) -> Result<Held<'s>, String> {
+        let locks = self.lock(agent)?;
+        let state = match self.read(installation, agent) {
+            Some(mut state) => {
+                state.confirm();
+                state
+            }
+            None => {
+                let epoch = match self.mark(agent) {
+                    Some(epoch) => epoch,
+                    None => self.write_mark(agent, 1)?,
+                };
+                State::new(installation, agent, epoch, Vec::new())
+            }
+        };
+        Ok(Held {
+            store: self,
+            agent,
+            state,
+            locks,
+        })
+    }
+
+    /// Records a response boundary of `agent`.
+    pub fn boundary(&self, agent: &Agent) -> Result<(), String> {
+        self.advance(agent, State::pass_boundary)
+    }
+
+    /// Records that `agent` finished a response, which confirms what a
+    /// boundary came after.
+    pub fn finished(&self, agent: &Agent) -> Result<(), String> {
+        self.advance(agent, State::confirm)
+    }
+
+    /// Changes the state of `agent`'s epoch with `change`, which says
+    /// whether it changed anything. With no such state, or no change, it
+    /// takes no lock and writes nothing. The state keeps the installation
+    /// it names, so this needs none, and works while Babylon's own
+    /// installation cannot be read.
+    fn advance(&self, agent: &Agent, change: fn(&mut State) -> bool) -> Result<(), String> {
+        let changed = || {
+            let mut state = self.intact(agent)?;
+            (self.mark(agent) == Some(state.epoch) && change(&mut state)).then_some(state)
+        };
+        if changed().is_none() {
             return Ok(());
         }
         let _locks = self.lock(agent)?;
-        // Another hook of this agent may have written it meanwhile.
-        if self.read(installation, agent).is_some() {
-            return Ok(());
+        match changed() {
+            Some(state) => self.write(agent, &state),
+            None => Ok(()),
         }
-        let epoch = match self.mark(agent) {
-            Some(epoch) => epoch,
-            None => self.write_mark(agent, 1)?,
-        };
-        self.write(agent, &State::new(installation, agent, epoch, Vec::new()))
     }
 
     /// Records that `agent`'s session, if anything is kept about it, was
@@ -410,18 +549,25 @@ impl Store {
 
     /// Writes `state` as `agent`'s. The caller holds the agent's lock.
     fn write(&self, agent: &Agent, state: &State) -> Result<(), String> {
+        self.prepare(agent, state)?.commit()
+    }
+
+    /// Makes `state` ready to be `agent`'s. The caller holds the agent's
+    /// lock. Whatever would stop the commit is found, or cleared, here.
+    fn prepare(&self, agent: &Agent, state: &State) -> Result<Prepared, String> {
         let path = self.file(agent);
         let text = serde_json::to_vec(state)
             .map_err(|error| format!("cannot write an agent's state as JSON: {error}"))?;
         files::create_folder(&self.session(agent), 0o700)?;
-        let written = files::put_in_memory(&path, &text, 0o600);
-        if written.is_err() {
-            // Something that is no file may be in the way, such as a
-            // folder. Either way what is there is out of date.
+        let prepared = Prepared::in_memory(&path, &text, 0o600)?;
+        let replaceable = fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file())
+            && fs::OpenOptions::new().write(true).open(&path).is_ok();
+        if !replaceable {
+            // Nothing, something that is no file, or one the system may
+            // refuse to replace.
             remove(&path)?;
-            files::put_in_memory(&path, &text, 0o600)?;
         }
-        Ok(())
+        Ok(prepared)
     }
 
     /// The folder of `agent`'s session.
