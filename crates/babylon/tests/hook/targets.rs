@@ -211,8 +211,8 @@ fn a_rule_for_some_paths_comes_with_a_command_that_names_one() {
 
 /// However long the command, a project named early is gated, and the hook
 /// ends long before the provider's timeout of 5 seconds. A project named
-/// after 1,000 other paths, or 10,000 other words, is not looked for: the
-/// best effort the module documents.
+/// after 1,000 other paths, 5,000 names in them or 10,000 other words is
+/// not looked for: the best effort the module documents.
 #[test]
 fn a_very_long_command_takes_bounded_time_and_hides_no_project_named_early() {
     each(|_, agent| {
@@ -222,6 +222,7 @@ fn a_very_long_command_takes_bounded_time_and_hides_no_project_named_early() {
         let deep = "/x".repeat(400);
         let words = long(&|n| format!("word{n}"), 300_000);
         let paths = long(&|n| format!("../..{deep}{n}"), 3_000);
+        let short = long(&|n| format!("../x{n}"), 3_000);
         let few = long(&|n| format!("word{n}"), 5_000);
         let project = format!("cat ../../{DRAGUNOV}/a");
         for (number, (command, gated)) in [
@@ -230,6 +231,8 @@ fn a_very_long_command_takes_bounded_time_and_hides_no_project_named_early() {
             (format!("echo{few} && {project}"), true),
             (format!("echo{words} && {project}"), false),
             (format!("echo{paths} && {project}"), false),
+            (format!("{project}{short}"), true),
+            (format!("echo{short} && {project}"), false),
         ]
         .into_iter()
         .enumerate()

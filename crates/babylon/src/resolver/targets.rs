@@ -13,7 +13,7 @@
 //! same command moved to.
 //!
 //! Every word costs a look at the disk, so there are bounds: [`WORDS`],
-//! [`PATHS`] and [`NEW`]. Words are taken in order, so a call that names a
+//! [`PATHS`], [`NAMES`] and [`NEW`]. Words are taken in order, so a call that names a
 //! project early is gated however long it is. What comes after a bound is
 //! not looked at, and that too is best effort. Refusing such a call would
 //! stop an agent for ever that only writes a long file through the shell.
@@ -32,6 +32,10 @@ const WORDS: usize = 10_000;
 /// How many different words that name something are taken as paths. Each is
 /// resolved through its symlinks and looked for in every project.
 const PATHS: usize = 1_000;
+
+/// How many folder and file names those paths may hold in all. A path that
+/// is not there is resolved one name at a time.
+const NAMES: usize = 5_000;
 
 /// How many different words that name nothing are kept.
 const NEW: usize = 100;
@@ -75,6 +79,7 @@ impl Event {
             cwd: &self.cwd,
             home,
             seen: HashSet::new(),
+            names_left: NAMES,
             paths: Paths::default(),
         };
         let EventKind::ToolUse { tool } = &self.kind else {
@@ -107,6 +112,8 @@ struct Found<'a> {
     cwd: &'a Path,
     home: &'a Path,
     seen: HashSet<String>,
+    /// What is left of [`NAMES`].
+    names_left: usize,
     paths: Paths,
 }
 
@@ -137,15 +144,19 @@ impl Found<'_> {
             return false;
         }
         self.seen.insert(word.to_string());
-        if let Some(below) = word.strip_prefix('~')
-            && (below.is_empty() || below.starts_with('/'))
-        {
-            let path = self.home.join(below.trim_start_matches('/'));
-            self.paths.named.push(path);
-            return true;
-        }
-        let path = self.cwd.join(word);
-        if self.leads_somewhere(Path::new(word)) {
+        let in_home = word
+            .strip_prefix('~')
+            .filter(|below| below.is_empty() || below.starts_with('/'));
+        let path = match in_home {
+            Some(below) => self.home.join(below.trim_start_matches('/')),
+            None => self.cwd.join(word),
+        };
+        if in_home.is_some() || self.leads_somewhere(Path::new(word)) {
+            let names = Path::new(word).components().count();
+            let Some(left) = self.names_left.checked_sub(names) else {
+                return false;
+            };
+            self.names_left = left;
             self.paths.named.push(path);
         } else if self.paths.new.len() < NEW {
             self.paths.new.push(path);
