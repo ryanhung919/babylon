@@ -122,6 +122,21 @@ impl fmt::Display for Unresolved {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ContentHash(u128);
 
+impl ContentHash {
+    fn of(file: &[u8], imported: &[Part]) -> ContentHash {
+        let mut hasher = Xxh3::new();
+        hasher.update(file);
+        for import in imported {
+            hasher.update(&[0]);
+            hasher.update(import.path.as_bytes());
+            hasher.update(&[0]);
+            hasher.update(&(import.text.len() as u64).to_le_bytes());
+            hasher.update(&import.text);
+        }
+        ContentHash(hasher.digest128())
+    }
+}
+
 impl fmt::Display for ContentHash {
     /// 32 lowercase hexadecimal digits.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -435,42 +450,38 @@ fn read(
     loaded: &mut HashSet<PathBuf>,
 ) -> Option<Read> {
     let bytes = fs::read(file).ok()?;
-    let mut hasher = Xxh3::new();
-    hasher.update(&bytes);
     let real_file = real_path(file);
     loaded.insert(real_file.clone());
-    let mut not_delivered = Vec::new();
-    let mut imported = Vec::new();
-    let mut total = bytes.len();
-    let mut largest_import = 0;
+    let mut reached = Reached {
+        place,
+        loaded,
+        seen: HashSet::from([real_file]),
+        not_delivered: Vec::new(),
+        parts: Vec::new(),
+    };
     if let Some(Imports::At { hops }) = imports {
-        let mut seen = HashSet::from([real_file]);
-        let mut reached = Reached {
-            place,
-            hasher: &mut hasher,
-            loaded,
-            seen: &mut seen,
-            not_delivered: &mut not_delivered,
-            parts: &mut imported,
-            total: &mut total,
-            largest_import: &mut largest_import,
-        };
         reached.follow(&bytes, file, *hops);
     }
+    let imported = reached.parts;
+    let sizes: Vec<usize> = imported.iter().map(|import| import.text.len()).collect();
+    let own = bytes.len();
+    let total = own + sizes.iter().sum::<usize>();
+    let largest_import = sizes.into_iter().max().unwrap_or(0);
+    let blank = bytes.iter().all(u8::is_ascii_whitespace);
+    let hash = ContentHash::of(&bytes, &imported);
     let path = relative(file, place.worktree);
-    let (own, blank) = (bytes.len(), bytes.iter().all(u8::is_ascii_whitespace));
     let mut parts = vec![Part {
         path: path.clone(),
         text: bytes,
     }];
-    parts.append(&mut imported);
+    parts.extend(imported);
     Some(Read {
         version: Version {
             path,
-            hash: ContentHash(hasher.digest128()),
+            hash,
             native: NativeLoad::Whole,
             path_scoped: false,
-            not_delivered,
+            not_delivered: reached.not_delivered,
             parts,
         },
         own,
@@ -481,21 +492,19 @@ fn read(
 }
 
 /// The imports reached so far from one version.
-struct Reached<'a, 'p> {
-    place: &'a Place<'p>,
-    hasher: &'a mut Xxh3,
+struct Reached<'a> {
+    place: &'a Place<'a>,
+    /// Every file loaded for the chain so far, which outlives the version.
     loaded: &'a mut HashSet<PathBuf>,
     /// Every file reached from the version, itself included, so a cycle
     /// or a repeat is followed once.
-    seen: &'a mut HashSet<PathBuf>,
-    not_delivered: &'a mut Vec<NotDelivered>,
+    seen: HashSet<PathBuf>,
+    not_delivered: Vec<NotDelivered>,
     /// Each import resolved, as it was read.
-    parts: &'a mut Vec<Part>,
-    total: &'a mut usize,
-    largest_import: &'a mut usize,
+    parts: Vec<Part>,
 }
 
-impl Reached<'_, '_> {
+impl Reached<'_> {
     /// Follows the imports in `text`, the content of `from`, `hops` deep.
     fn follow(&mut self, text: &[u8], from: &Path, hops: usize) {
         if hops == 0 {
@@ -523,19 +532,11 @@ impl Reached<'_, '_> {
                 });
                 continue;
             };
-            self.hasher.update(&[0]);
-            let name = relative(&path, self.place.worktree);
-            self.hasher.update(name.as_bytes());
-            self.hasher.update(&[0]);
-            self.hasher.update(&(bytes.len() as u64).to_le_bytes());
-            self.hasher.update(&bytes);
-            *self.total += bytes.len();
-            *self.largest_import = (*self.largest_import).max(bytes.len());
             self.loaded.insert(path.clone());
             // Its place comes before its own imports'.
             let at = self.parts.len();
             self.parts.push(Part {
-                path: name,
+                path: relative(&path, self.place.worktree),
                 text: Vec::new(),
             });
             self.follow(&bytes, &path, hops - 1);
