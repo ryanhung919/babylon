@@ -940,7 +940,10 @@ fn a_mixed_repository_and_a_nested_package_are_judged_by_the_nearest_manifest() 
             let cases: Vec<_> = commands.into_iter().zip(expected).collect();
             assert_verdicts(agent, folder, &cases);
         };
-        judged("Projects/a", [Some("pnpm run a"), None, None, None]);
+        judged(
+            "Projects/a",
+            [Some("pnpm run a"), None, Some("uv add a"), None],
+        );
         judged(
             "Projects/a/api/src",
             [Some("pnpm run a"), None, Some("uv add a"), None],

@@ -157,8 +157,9 @@ fn ls_and_why_reflect_an_added_project_at_once() {
              worktree kind: main checkout\n\
              repository: {h}/SMU/x-men/.git\n\
              greenfield directory: none\n\
-             package managers: none\n\
-             claude chain: none\n"
+             {}\
+             claude chain: none\n",
+            support::project_default_lines("nodal")
         )
     );
 }
@@ -176,8 +177,9 @@ fn ls_and_why_reflect_a_removed_project_at_once() {
              worktree kind: main checkout\n\
              repository: {h}/{worktree}/.git\n\
              greenfield directory: none\n\
-             package managers: none\n\
-             claude chain: none\n"
+             {}\
+             claude chain: none\n",
+            support::project_default_lines(id)
         )
     };
 

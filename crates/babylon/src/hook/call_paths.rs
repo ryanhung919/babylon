@@ -54,14 +54,12 @@ impl CallPaths {
         }
     }
 
-    /// Whether any of it is in a project or a greenfield directory, or in
-    /// the Babylon checkout.
+    /// Whether any of it is in a place Babylon governs, or in the Babylon
+    /// checkout.
     pub(super) fn in_scope(&self, resolver: &Resolver) -> bool {
-        std::iter::once(&self.cwd).chain(&self.named).any(|there| {
-            there.project.is_some()
-                || resolver.greenfield_of(there).is_some()
-                || resolver.in_checkout(there)
-        })
+        std::iter::once(&self.cwd)
+            .chain(&self.named)
+            .any(|there| resolver.governs(there) || resolver.in_checkout(there))
     }
 
     /// The chains that apply where a call of `tool` at these paths works, in

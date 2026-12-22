@@ -279,6 +279,21 @@ pub fn greenfield_lines(path: &str) -> String {
     )
 }
 
+/// The managers `babylon why` says the project `id` declares when it holds no
+/// evidence of any and is no greenfield directory: Babylon's defaults for a
+/// project, one line each.
+pub fn project_defaults(id: &str) -> [String; 2] {
+    ["javascript: pnpm", "python: uv"]
+        .map(|declared| format!("{declared} (Babylon's default in project `{id}`)"))
+}
+
+/// The lines `babylon why` prints for the package managers of the project
+/// `id`, which holds no evidence of any.
+pub fn project_default_lines(id: &str) -> String {
+    let [javascript, python] = project_defaults(id);
+    format!("package managers:\n  {javascript}\n  {python}\n")
+}
+
 /// A temporary home directory, deleted when the test ends.
 pub struct Home {
     root: PathBuf,

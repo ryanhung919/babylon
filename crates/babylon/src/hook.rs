@@ -145,8 +145,8 @@ fn run(args: &[OsString]) -> Ended {
         None => (None, None),
     };
 
-    // Scope first: an operation that touches no project or greenfield
-    // directory is none of Babylon's business, and nothing else is tried.
+    // Scope first: an operation that touches no place Babylon governs is
+    // none of its business, and nothing else is tried.
     let installation = match read_installation() {
         Ok(installation) => installation,
         // Every tool call in every directory is blocked now, so a session
