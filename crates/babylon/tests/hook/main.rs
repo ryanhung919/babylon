@@ -21,10 +21,8 @@ mod project_index;
 mod targets;
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use support::{Home, Outcome};
@@ -693,47 +691,6 @@ fn every_lifecycle_event_of_the_contract_exits_0_silently() {
 // Output (ADR 0005: the whole response or nothing, and an output failure
 // exits non-zero).
 
-/// Starts `babylon` with `args` in `home`, with `payload` on standard input
-/// and `stdout` as its standard output, and returns its exit status and
-/// what it wrote to standard error.
-fn hook_writing_to(
-    home: &Home,
-    args: &[&str],
-    payload: &str,
-    stdout: Stdio,
-) -> (Option<i32>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_babylon"))
-        .env_clear()
-        .env("HOME", home.path())
-        .current_dir(home.path())
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(stdout)
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("babylon runs");
-    child
-        .stdin
-        .take()
-        .expect("standard input is piped")
-        .write_all(payload.as_bytes())
-        .expect("write the payload");
-    let started = Instant::now();
-    while child.try_wait().expect("check on babylon").is_none() {
-        if started.elapsed() > DEADLINE {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("babylon did not finish within {DEADLINE:?}");
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let output = child.wait_with_output().expect("collect babylon's output");
-    (
-        output.status.code(),
-        String::from_utf8(output.stderr).expect("UTF-8 stderr"),
-    )
-}
-
 /// A home with no install record: a session start there is due the
 /// "Babylon is broken" notice, so the hook has a response to write.
 fn home_due_a_notice() -> (Home, String) {
@@ -782,11 +739,15 @@ fn a_notice_written_into_a_broken_pipe_exits_1() {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
 
-    let (code, stderr) = hook_writing_to(&home, &["hook", "claude"], &payload, Stdio::from(writer));
+    let out = home
+        .babylon(["hook", "claude"])
+        .stdin(payload)
+        .stdout(writer)
+        .run_within(DEADLINE);
 
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(out.code, Some(1), "{out:?}");
     assert_eq!(
-        stderr,
+        out.stderr,
         "babylon hook: cannot write the answer to standard output: Broken pipe (os error 32)\n"
     );
 }

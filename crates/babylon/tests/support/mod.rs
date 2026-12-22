@@ -517,20 +517,7 @@ impl Home {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_babylon"));
-        // Start from an empty environment so nothing from the machine
-        // running the tests (a real BABYLON_ROOT, say) leaks in.
-        command
-            .env_clear()
-            .env("HOME", &self.root)
-            .envs(self.system_folders())
-            .current_dir(&self.root)
-            .args(args);
-        Run {
-            command,
-            stdin: None,
-            stdin_left_open: false,
-        }
+        self.run(Path::new(env!("CARGO_BIN_EXE_babylon")), args)
     }
 
     /// Prepares a run in which a shell first runs `script` and then turns
@@ -555,11 +542,7 @@ impl Home {
             .arg(format!("{script}\nexec \"$0\" \"$@\""))
             .arg(env!("CARGO_BIN_EXE_babylon"))
             .args(args);
-        Run {
-            command,
-            stdin: None,
-            stdin_left_open: false,
-        }
+        Run::new(command)
     }
 
     /// Everything under the home directory, keyed by path relative to the
@@ -621,17 +604,15 @@ impl Home {
         S: AsRef<OsStr>,
     {
         let mut command = Command::new(binary);
+        // Start from an empty environment so nothing from the machine
+        // running the tests (a real BABYLON_ROOT, say) leaks in.
         command
             .env_clear()
             .env("HOME", &self.root)
             .envs(self.system_folders())
             .current_dir(&self.root)
             .args(args);
-        Run {
-            command,
-            stdin: None,
-            stdin_left_open: false,
-        }
+        Run::new(command)
     }
 
     /// Runs git in `dir`, isolated from the real machine's git configuration.
@@ -704,6 +685,15 @@ pub struct Run {
 }
 
 impl Run {
+    fn new(mut command: Command) -> Run {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Run {
+            command,
+            stdin: None,
+            stdin_left_open: false,
+        }
+    }
+
     /// Names a development checkout through the development override.
     pub fn dev_override(mut self, checkout: &Path) -> Run {
         self.command.env(DEV_OVERRIDE, checkout);
@@ -737,11 +727,29 @@ impl Run {
         self
     }
 
+    /// Sends standard output to `to`, and leaves [`Outcome::stdout`] empty.
+    pub fn stdout(mut self, to: impl Into<Stdio>) -> Run {
+        self.command.stdout(to);
+        self
+    }
+
+    /// Sends standard error to `to`, and leaves [`Outcome::stderr`] empty.
+    pub fn stderr(mut self, to: impl Into<Stdio>) -> Run {
+        self.command.stderr(to);
+        self
+    }
+
+    /// Starts the binary and returns it running, for a test that kills it or
+    /// looks at it on the way. Its payload may still be on its way.
+    pub fn spawn(self) -> Child {
+        self.start().0
+    }
+
     /// Runs the binary to completion. Without [`Run::stdin`], standard input
     /// is empty, so a command that tried to prompt would read end-of-file
     /// instead of waiting.
     pub fn run(self) -> Outcome {
-        let (child, writer) = self.spawn();
+        let (child, writer) = self.start();
         let output = child.wait_with_output().expect("collect babylon's output");
         finish_writing(writer);
         Outcome::from(output)
@@ -751,7 +759,7 @@ impl Run {
     /// within `deadline`, killing it, so that a hang shows up as a failure
     /// instead of stopping the whole test run.
     pub fn run_within(self, deadline: Duration) -> Outcome {
-        let (mut child, writer) = self.spawn();
+        let (mut child, writer) = self.start();
         let started = Instant::now();
         // `try_wait` returns `Some` once the process has exited.
         while child.try_wait().expect("check on babylon").is_none() {
@@ -767,23 +775,17 @@ impl Run {
         Outcome::from(output)
     }
 
-    /// Starts the binary with its output captured. A payload for standard
+    /// Starts the binary. A payload for standard
     /// input is written from a separate thread: a large one fills the pipe,
     /// and the write then waits for the binary to read, which it may never
     /// do. The thread closes standard input when it is done.
-    fn spawn(mut self) -> (Child, Option<JoinHandle<()>>) {
+    fn start(mut self) -> (Child, Option<JoinHandle<()>>) {
         let stdin = if self.stdin.is_some() || self.stdin_left_open {
             Stdio::piped()
         } else {
             Stdio::null()
         };
-        let mut child = self
-            .command
-            .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("babylon runs");
+        let mut child = self.command.stdin(stdin).spawn().expect("babylon runs");
         if self.stdin_left_open {
             // Forgetting the pipe's writing end, instead of dropping it,
             // never closes it: the binary's standard input stays open until

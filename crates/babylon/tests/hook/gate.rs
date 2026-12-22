@@ -3,7 +3,7 @@
 
 use std::io::{PipeReader, PipeWriter, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -565,19 +565,10 @@ fn first_write_to(home: &Home, agent: &Session, stderr: PipeWriter) -> Child {
     payload["hook_event_name"] = json!("PreToolUse");
     payload["session_id"] = json!("s");
     payload["cwd"] = json!("/");
-    let mut hook = Command::new(home.join(".local/bin/babylon"))
-        .env_clear()
-        .env("HOME", home.path())
-        .args(["hook", agent.adapter.name])
-        .stdin(Stdio::piped())
+    home.installed_babylon(["hook", agent.adapter.name])
+        .stdin(payload.to_string())
         .stderr(stderr)
         .spawn()
-        .expect("the hook runs");
-    let mut stdin = hook.stdin.take().expect("piped");
-    stdin
-        .write_all(payload.to_string().as_bytes())
-        .expect("send");
-    hook
 }
 
 /// A first write whose hook waits, with the agent's lock held, to write its

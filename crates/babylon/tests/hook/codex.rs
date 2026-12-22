@@ -5,15 +5,13 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Stdio;
 
 use serde_json::{Value, json};
 
 use super::support::{self, Home, Outcome};
 use super::{
     DEADLINE, assert_blocks, assert_blocks_without_an_agent, assert_same_answer, assert_silent,
-    hook_writing_to, installed, is_one_json_line, of_the_wrong_type, with,
-    with_a_repeated_identity, without,
+    installed, is_one_json_line, of_the_wrong_type, with, with_a_repeated_identity, without,
 };
 
 /// Codex's recorded payloads, from `tests/fixtures/codex/`.
@@ -276,28 +274,33 @@ fn hook_codex_a_notice_that_cannot_be_written_exits_1_and_a_tool_call_still_bloc
     );
 
     // A pipe nobody reads from any more.
-    let broken_pipe = || {
+    let broken_pipe = |payload: String| {
         let (reader, writer) = std::io::pipe().expect("a pipe");
         drop(reader);
-        Stdio::from(writer)
+        home.babylon(["hook", "codex"])
+            .stdin(payload)
+            .stdout(writer)
+            .run_within(DEADLINE)
     };
+    let out = broken_pipe(start.clone());
     assert_eq!(
-        hook_writing_to(&home, &["hook", "codex"], &start, broken_pipe()),
+        (out.code, out.stderr.as_str()),
         (
             Some(1),
             "babylon hook: cannot write the answer to standard output: Broken pipe (os error 32)\n"
-                .to_string()
         )
     );
 
     for name in CODEX_TOOL_FIXTURES {
         let payload = codex_fixture(&home, name, &cwd);
         assert_blocks(&closed(payload.clone()), &format!("{name}, closed"));
-        let (code, stderr) = hook_writing_to(&home, &["hook", "codex"], &payload, broken_pipe());
-        assert_eq!(code, Some(2), "{name}, broken pipe: {stderr}");
+        let out = broken_pipe(payload);
+        assert_blocks(&out, &format!("{name}, broken pipe"));
         assert!(
-            stderr.starts_with("babylon hook: Babylon blocked this operation"),
-            "{name}, broken pipe: {stderr}"
+            out.stderr
+                .starts_with("babylon hook: Babylon blocked this operation"),
+            "{name}, broken pipe: {}",
+            out.stderr
         );
     }
 

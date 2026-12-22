@@ -2,8 +2,6 @@
 //! payloads of whole model responses, with the ids each provider sends,
 //! replayed through every adapter. [`Talk`] plays the provider.
 
-use std::io::Write;
-use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
@@ -184,23 +182,13 @@ impl<'a> Talk<'a> {
         refused(&self.write(DRAGUNOV), &CHAIN);
     }
 
-    /// Runs `payload`'s hook and kills it `after` it was sent.
+    /// Runs `payload`'s hook and kills it `after` it was started.
     fn killed(&self, payload: &Value, after: Duration) {
-        let home = self.agent.home;
-        let mut hook = Command::new(home.join(".local/bin/babylon"))
-            .env_clear()
-            .env("HOME", home.path())
-            .args(["hook", self.agent.adapter.name])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("the hook runs");
-        let mut stdin = hook.stdin.take().expect("piped");
-        stdin
-            .write_all(payload.to_string().as_bytes())
-            .expect("send");
-        drop(stdin);
+        let Session { home, adapter, .. } = self.agent;
+        let mut hook = home
+            .installed_babylon(["hook", adapter.name])
+            .stdin(payload.to_string())
+            .spawn();
         std::thread::sleep(after);
         let _ = hook.kill();
         hook.wait().expect("it ends");
