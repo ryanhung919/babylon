@@ -21,15 +21,33 @@ use folder::{Folders, Named, literal};
 /// other name for `cd`.
 const MOVES: [&str; 4] = ["cd", "pushd", "popd", "chdir"];
 
-/// What the variables start with that programs read their settings from, in
-/// any case. One can send an install elsewhere or make it machine-wide.
-const SETTINGS: [(&str, &[&str]); 6] = [
+/// The commands that set the variables they name for the rest of the line.
+const SETTERS: [&str; 3] = ["export", "declare", "typeset"];
+
+/// The variables that programs read their settings from, in any case: all
+/// that start with a name that ends in `_`, or the one of that name. One can
+/// send an install elsewhere or make it machine-wide.
+const SETTINGS: [(&str, &[&str]); 7] = [
     ("npm_config_", &["npm", "npx", "pnpm", "pnpx"]),
     ("pnpm_config_", &["pnpm", "pnpx"]),
     ("YARN_", &["yarn"]),
     ("PIP_", &["pip", "pip3", "python", "python3"]),
     ("UV_", &["uv", "uvx"]),
     ("POETRY_", &["poetry"]),
+    // The environment whose programs come first in it is installed into.
+    (
+        "PATH",
+        &[
+            "pip",
+            "pip3",
+            "python",
+            "python3",
+            "virtualenv",
+            "poetry",
+            "uv",
+            "uvx",
+        ],
+    ),
 ];
 
 /// One simple command.
@@ -40,10 +58,10 @@ pub struct Call<'a> {
     /// The folder it runs in, if that is known.
     pub folder: Option<Rc<Path>>,
     /// The names of the variables it sets: assignments in front of it or
-    /// given to `env`, and what `export` exports. One that holds a `$` or a
-    /// backtick is not known until it runs.
+    /// given to `env`, and what one of [`SETTERS`] names. One that holds a
+    /// `$` or a backtick is not known until it runs.
     pub variables: Vec<Cow<'a, str>>,
-    /// Which of [`SETTINGS`] an `export` before it set.
+    /// Which of [`SETTINGS`] the line set before it.
     exported: [bool; SETTINGS.len()],
     words: Vec<Word<'a>>,
     /// Where its arguments start in `words`.
@@ -56,49 +74,54 @@ impl<'a> Call<'a> {
     }
 
     /// Whether the line sets a variable that the program reads a setting
-    /// from: for this command, or by an `export` before it.
+    /// from: for this command, or for all that follow.
     pub fn is_configured(&self) -> bool {
         let mut settings = SETTINGS.iter().zip(self.exported);
-        settings.any(|((prefix, programs), exported)| {
-            programs.contains(&self.program) && (exported || is_set(prefix, &self.variables))
+        settings.any(|((setting, programs), exported)| {
+            programs.contains(&self.program) && (exported || is_set(setting, &self.variables))
         })
     }
 }
 
 /// The commands of `line`, in order, up to the first thing that cannot be
-/// read confidently. Without a `start` no folder is known, and the disk is
-/// not looked at.
+/// read confidently or that clones a repository: what that brings can decide
+/// for the rest of the line. Without a `start` no folder is known, and the
+/// disk is not looked at.
 pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
     Calls {
         steps: steps(line),
         folders: Folders::new(start),
         exported: [false; SETTINGS.len()],
+        has_cloned: false,
     }
 }
 
 pub struct Calls<'a> {
     steps: Steps<'a>,
     folders: Folders<'a>,
-    /// Which of [`SETTINGS`] an `export` set so far.
+    /// Which of [`SETTINGS`] the line set so far, for all that follow.
     exported: [bool; SETTINGS.len()],
+    has_cloned: bool,
 }
 
 impl<'a> Iterator for Calls<'a> {
     type Item = Call<'a>;
 
     fn next(&mut self) -> Option<Call<'a>> {
-        loop {
+        while !self.has_cloned {
             match self.steps.next()? {
                 Step::Operator(operator) => self.folders.operator(operator),
                 Step::Reserved(word) => self.folders.reserved(word),
                 Step::Unknown(_) => return None,
                 Step::Command(command) => {
+                    self.has_cloned = clones(&command.words);
                     if let Some(call) = self.call(command.words) {
                         return Some(call);
                     }
                 }
             }
         }
+        None
     }
 }
 
@@ -114,17 +137,22 @@ impl<'a> Calls<'a> {
         let from = self.folders.current();
         self.follow(&words);
         let at = program?;
+        // Assignments with no command are kept, and `set -a` exports them.
+        let is_kept = match words.get(at) {
+            Some(program) => SETTERS.contains(&program.raw),
+            None => front.variables.len() == words.len(),
+        };
+        if is_kept {
+            for (exported, (setting, _)) in self.exported.iter_mut().zip(SETTINGS) {
+                *exported |= is_set(setting, &front.variables);
+            }
+        }
         let program = words.get(at)?.raw;
         let mut folder = from;
         for target in &front.folders {
             folder = target
                 .as_ref()
                 .and_then(|target| self.folders.entered(folder.as_deref(), target));
-        }
-        if program == "export" {
-            for (exported, (prefix, _)) in self.exported.iter_mut().zip(SETTINGS) {
-                *exported |= is_set(prefix, &front.variables);
-            }
         }
         Some(Call {
             program,
@@ -136,11 +164,17 @@ impl<'a> Calls<'a> {
         })
     }
 
-    /// Follows the command of `words` where it moves the shell. Any word
+    /// Follows the command of `words` into a loop it starts, and where it
+    /// moves the shell. Any word
     /// that could says so: `builtin cd a` moves it too, and `command cd a`
     /// in bash alone.
     fn follow(&mut self, words: &[Word]) {
         let is_move = |word: &str| MOVES.contains(&word);
+        if let [first, rest @ ..] = words
+            && matches!(first.raw, "for" | "select")
+        {
+            self.folders.loops(rest);
+        }
         match words {
             [first, arguments @ ..] if first.text() == "cd" => self.folders.cd(arguments),
             [first, code @ ..] if first.raw == "eval" => {
@@ -177,9 +211,10 @@ impl<'a> Front<'a> {
                 // Not the shell's own word here, but the program.
                 "time" => switches(rest, &["-p", "-l", "-h"])?,
                 "env" => self.env(rest)?,
-                "export" => {
-                    let names = rest.iter().map(name).filter(|name| !name.starts_with('-'));
-                    self.variables.extend(names);
+                setter if SETTERS.contains(&setter) => {
+                    let names = rest.iter().map(name);
+                    self.variables
+                        .extend(names.filter(|name| !name.starts_with(['-', '+'])));
                     return Some(at);
                 }
                 _ => return Some(at),
@@ -241,11 +276,23 @@ impl<'a> Front<'a> {
     }
 }
 
-/// Whether one of `variables` starts with `prefix`, in any case, or could.
-fn is_set(prefix: &str, variables: &[Cow<str>]) -> bool {
+/// Whether `words` clone a repository. Any words that could say so: those
+/// of `sudo git -C a clone b` do too.
+fn clones(words: &[Word]) -> bool {
+    let mut texts = words.iter().map(Word::text);
+    texts.any(|text| matches!(text.rsplit('/').next(), Some("git" | "gh")))
+        && texts.any(|text| text == "clone")
+}
+
+/// Whether one of `variables` is `setting`, one of [`SETTINGS`], or could
+/// be.
+fn is_set(setting: &str, variables: &[Cow<str>]) -> bool {
     variables.iter().any(|name| {
-        let start = name.get(..prefix.len());
-        !is_name(name) || start.is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        let compared = match setting.ends_with('_') {
+            true => name.get(..setting.len()),
+            false => Some(&**name),
+        };
+        !is_name(name) || compared.is_some_and(|name| name.eq_ignore_ascii_case(setting))
     })
 }
 

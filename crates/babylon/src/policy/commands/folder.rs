@@ -104,6 +104,9 @@ enum Kind {
     If,
     /// Before the `do` of a `while` or `until`.
     Condition,
+    /// Between the words of a `for` or `select` and its body. The `;` or
+    /// line break there does not end the list the loop is in.
+    Header,
     Loop,
 }
 
@@ -334,14 +337,25 @@ impl<'a> Folders<'a> {
         }
     }
 
+    /// Notes a `for` or `select` with `words` after it.
+    pub fn loops(&mut self, words: &[Word]) {
+        // `for a do …` has no `;` before its `do`.
+        let has_body = words.get(1).is_some_and(|word| word.raw == "do");
+        self.open(if has_body { Kind::Loop } else { Kind::Header });
+    }
+
     /// Reads on after `word`, one of the shell's own.
     pub fn reserved(&mut self, word: &str) {
         match word {
             "!" => self.frame.is_negated ^= true,
+            // Both shells take braces for the body of a `for` too.
+            "{" if self.frame.kind == Kind::Header => self.frame.kind = Kind::Braces,
             "{" => self.open(Kind::Braces),
             "if" => self.open(Kind::If),
             "while" | "until" => self.open(Kind::Condition),
-            "do" if self.frame.kind == Kind::Condition => self.frame.kind = Kind::Loop,
+            "do" if matches!(self.frame.kind, Kind::Condition | Kind::Header) => {
+                self.frame.kind = Kind::Loop;
+            }
             "do" => self.open(Kind::Loop),
             "}" => self.close(Kind::Braces),
             "fi" => self.close(Kind::If),

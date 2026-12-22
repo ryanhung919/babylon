@@ -26,12 +26,8 @@ fn from<'a>(cwd: &'a Path, home: &'a Path) -> Option<Start<'a>> {
     })
 }
 
-/// Random lines of `cd`s and of `pwd`s that say which one they are, run by
-/// both shells. Wherever a folder is known, both ran the command there.
-#[test]
-fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
-    let (_temp, top) = folders();
-    let home = top.join("home");
+/// Random lines of `cd`s, loops and `say`s, each `say` with its own number.
+fn random_lines(count: usize) -> Vec<String> {
     let commands = [
         "cd a",
         "cd b",
@@ -61,11 +57,17 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
         "eval cd a",
         "export CDPATH=home",
         "HOME=$PWD/b",
+        "for i in 1; do true; done",
+        "cd a && for i in 1; do true; done & true",
+        "cd b && for i in 1\ndo true\ndone & true",
+        "cd a && for i in 1; { true; } & true",
+        "cd b && for i do\n{ true; }\ndone & true",
+        "cd a && select i in 1; do true; done & true",
     ];
     let joints = [" && ", " && ", " || ", "; ", "; ", "\n", " | ", " & "];
     let mut numbers = Numbers(0x243f_6a88_85a3_08d3);
-    let (mut lines, mut checked) = (Vec::new(), 0);
-    for _ in 0..250 {
+    let mut lines = Vec::new();
+    for _ in 0..count {
         let (mut line, mut open) = (String::new(), Vec::new());
         for n in 0..2 + numbers.below(6) {
             if n > 0 {
@@ -77,7 +79,8 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
                     ("{ ", "; }"),
                     ("if true; then ", "; fi"),
                     ("for i in 1; do ", "; done"),
-                ][numbers.below(4)];
+                    ("for i in 1; { ", "; }"),
+                ][numbers.below(5)];
                 line += start;
                 open.push(end);
             }
@@ -92,6 +95,16 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
         open.iter().rev().for_each(|end| line += end);
         lines.push(line);
     }
+    lines
+}
+
+/// Random lines, run by both shells. Wherever a folder is known, both ran
+/// the command there.
+#[test]
+fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
+    let (_temp, top) = folders();
+    let home = top.join("home");
+    let (lines, mut checked) = (random_lines(250), 0);
     // `say` is a program, so that `env` finds it.
     let say = top.join("say");
     let script = b"#!/bin/sh\necho \"$1 $(/bin/pwd -P)\" >>\"$OUT\"\n";
@@ -162,6 +175,10 @@ fn the_program_is_found_behind_what_stands_in_front_of_it() {
             "export [] A,B ; export [] $X",
         ),
         (
+            "declare -x A=1 +r B; command typeset -gx C; A=1 git clone b; p",
+            "declare [] A,B ; typeset [] C ; git [] A",
+        ),
+        (
             "command A=1 p; 'env' p; \\time p",
             "A=1 []  ; 'env' []  ; \\time [] ",
         ),
@@ -218,6 +235,12 @@ fn a_very_long_line_is_read_in_proportion_to_its_length() {
         "A=1 ",
         "env A=1 ",
         "export npm_config_a=1;npm i;",
+        "declare A=1;",
+        "A=1;",
+        "for ",
+        "for i;",
+        "for i;{ cd a;",
+        "git ",
         "eval cd;",
         "cd a & ",
         "((",
