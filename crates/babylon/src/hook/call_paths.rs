@@ -14,9 +14,10 @@ use crate::resolver::{self, CallPath, Event, Place, ProjectChain, Tool, ToolClas
 /// macOS mounts on demand (`/home`) one lookup takes 18 ms.
 const WORDS_WITHIN: Duration = Duration::from_millis(200);
 
-/// How long the chains of what a call touches are worked out, at about 3 ms
-/// for each folder. With [`WORDS_WITHIN`] it stays far from
-/// [`RECORD_WITHIN`](super::RECORD_WITHIN). A file write is not bounded: 1,000 folders take 0.2 s.
+/// How long the chains of what a call touches are worked out. A folder takes
+/// 0.1 to 0.3 ms with short instruction files, so this is some thousands of
+/// them. With [`WORDS_WITHIN`] it stays far from
+/// [`RECORD_WITHIN`](super::RECORD_WITHIN). A file write is not bounded.
 const CHAINS_WITHIN: Duration = Duration::from_secs(1);
 
 /// Where an event happened and the paths its tool call names.

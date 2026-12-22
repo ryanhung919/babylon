@@ -1,13 +1,11 @@
 //! `babylon hook`: the one command every hook registration runs.
 //!
 //! The provider is named on the command line, `babylon hook <provider>`,
-//! and none is the default. `babylon hook` alone is the string Claude
-//! Code's entries held before ADR 0021, still answered as Claude Code's. The provider writes a
-//! payload to standard input, and the event is read from it. Its adapter,
-//! reached only through [`Provider`], turns the payload into Babylon's own
-//! [`Event`] (the resolver core's, ADR 0022), the dispatcher decides scope
-//! before any other fallible work, and the complete response is serialized
-//! before anything is written (ADR 0005, 0011).
+//! and writes a payload to standard input. Its adapter turns the payload
+//! into Babylon's own [`Event`]. This file holds the order of the steps
+//! from there: scope is decided before any other fallible work, and the
+//! complete response is serialized before anything is written (ADR 0005,
+//! 0011).
 //!
 //! What a failure does depends on the event's kind. An enforcement hook
 //! fails closed: it blocks the operation, with a reason for the agent. A
@@ -87,7 +85,6 @@ impl From<Ending> for Ended {
 fn run(args: &[OsString]) -> Ended {
     let provider = match provider(args) {
         Ok(provider) => provider,
-        // A usage error, as for every command.
         Err(problem) => {
             return Ending::Status {
                 status: 2,
@@ -331,7 +328,6 @@ impl Received {
 /// naming it is a usage error too.
 fn provider(args: &[OsString]) -> Result<Provider, String> {
     let provider = match args {
-        // The former managed command string of Claude Code's entries.
         [] => Provider::Claude,
         [name] => name
             .to_str()
@@ -405,9 +401,9 @@ fn read_installation() -> Result<Installation, String> {
     })
 }
 
-/// Babylon's decision for an in-scope event. A session start says, in
-/// one line, what is wrong with Babylon, if anything: only the checks cheap
-/// enough for a hook run (ADR 0016, 0017). Nothing else is decided yet.
+/// The notice of a session start that something is wrong with Babylon, if
+/// anything is: only the checks cheap enough for a hook run (ADR 0016,
+/// 0017). Any other event is allowed.
 fn health_notice(event: &Event, home: PathBuf, installed: Located, registry: &Source) -> Decision {
     match event.kind {
         EventKind::SessionStarted { .. } => {

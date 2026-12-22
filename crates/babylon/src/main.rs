@@ -94,10 +94,9 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    // Skip the first argument, which is the program's own path.
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // `hook` chooses its own exit statuses, which Claude Code reads, so it
-    // is run apart from the other commands.
+    // `hook` chooses its own exit statuses, which the provider reads, so
+    // it is run apart from the other commands.
     if let Some((first, rest)) = args.split_first()
         && first == "hook"
     {
@@ -403,9 +402,9 @@ fn doctor(json: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let codex_home = provider::Provider::Codex.home_in_environment();
     // Like `ls`, `doctor` honours the development override when Babylon
     // is not installed, to find the checkout.
-    let codex_home = provider::Provider::Codex.home_in_environment();
     let context = health::doctor_context(home, dev_override().as_deref(), codex_home);
     let outcomes = health::run(&context, health::Checks::All);
     let report = if json {

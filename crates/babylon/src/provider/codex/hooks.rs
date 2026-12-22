@@ -59,7 +59,7 @@ pub const HOOKS: &[Hook] = &[
         kind: HookKind::Lifecycle,
         timeout_seconds: Some(5),
     },
-    // The response boundary (ADR 0022). Neither event takes a matcher.
+    // Neither of these takes a matcher.
     Hook {
         event: "PreModelRequest",
         matcher: None,
@@ -87,7 +87,8 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
-    }, // The payloads of the events below are in
+    },
+    // The payloads of the events below are in
     // `tests/fixtures/codex/0.179.0/contract/`. One that is not in `HOOKS`
     // is read and not registered; registering it needs the owner's trust
     // approval (ADR 0022).

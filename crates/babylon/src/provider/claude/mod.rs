@@ -100,7 +100,8 @@ pub const READINGS: &[Reading] = &[
         event: "SessionStart",
         kind: HookKind::Lifecycle,
         read: session_started,
-    }, // The payloads of the events below are in
+    },
+    // The payloads of the events below are in
     // `tests/fixtures/claude-code/2.1.352/contract/`. One that is not in
     // `HOOKS` is read and not registered (ADR 0022).
     Reading {
@@ -202,8 +203,7 @@ fn context(text: &str, reading: &Reading) -> Vec<u8> {
         additional_context: text,
         hook_event_name: reading.event,
     };
-    // Writing these plain structs into memory cannot fail. Written as one
-    // line of compact JSON.
+    // Writing these plain structs into memory cannot fail.
     let Ok(mut bytes) = serde_json::to_vec(&Output {
         hook_specific_output: output,
     }) else {
