@@ -27,3 +27,7 @@ Codex now has a promotion rule that satisfies the invariant. It has no batch eve
 A boundary confirms only the emissions it answers. An emission carries a receipt that its boundary names too: on Claude Code the call's `tool_use_id`, listed in `PostToolBatch`; on Codex the `turn_id`. One whose boundary names only others was lost, as when the owner interrupts, and is emitted again, at most once in an epoch (`docs/hooks.md`, "What a hook cannot see"). Two rare cases are accepted as exceptions to the invariant, because closing them costs more than a chain missed once: a second answer lost for the same version in one epoch, and a hook killed between recording its answer and exiting.
 
 The limit for a chain is the declared limit of the channel it travels on, not one figure. On Claude Code both channels hold 10,000 characters. On Codex, context holds 10,000 bytes and a refusal's reason 11,000 bytes, the 12,000 bytes of a tool output less what Codex's wrapper and Babylon's prefix take.
+
+## As built: a chain over the limit
+
+Delivery in parts is not built (#33, closed as not needed: no project's chain is near a limit). A project's missing versions go out whole or not at all. Where they are over the limit, the files are named, reads go on, and a file write is refused with a message asking the owner to shorten or split them.

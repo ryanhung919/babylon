@@ -18,7 +18,7 @@
 
 ## Exit status 2 on an event that guards nothing
 
-On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event (no entry is registered on `SubagentStop` or `PreCompact` yet):
+On some lifecycle events exit status 2 makes the provider act, so Babylon's entry there exits 0 with nothing written, also for a payload cut short after it named the event (no entry is registered on `SubagentStop` or `PreCompact`):
 
 | Event | Claude Code (its hooks reference) | Codex 0.179.0 (**source**) |
 | --- | --- | --- |

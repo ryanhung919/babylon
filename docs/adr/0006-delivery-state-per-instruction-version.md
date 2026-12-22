@@ -45,6 +45,7 @@ State is preserved across a resume only where native identity and context retent
 - **Claude 2.1.332, verified:** `--resume` keeps the same `session_id` (`SessionStart` source `resume`) and the model still holds earlier hook-injected context. State is preserved. Interactive `/resume` follows the same session model but is an acceptance test.
 - **Claude fork, verified:** `--fork-session` produces a new `session_id` (source `fork`) while retaining the parent's context, and the payload carries no parent identifier. Babylon cannot link the two, so a fork starts with empty state and chains are re-delivered lazily. Some duplication in context is accepted over trusting unlinkable state.
 - **Anything unverified**, including Codex, invalidates state and re-delivers lazily. A familiar session id alone is not evidence.
+- **As built,** every resume begins a new epoch with empty state, on Claude Code too (#32, closed as not needed). The chains come once more, at the next first touch.
 
 ## Performance and limits
 
