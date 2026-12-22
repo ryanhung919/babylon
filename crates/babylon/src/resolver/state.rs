@@ -409,3 +409,161 @@ fn age(path: &Path) -> Option<Duration> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
     Some(modified.elapsed().unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    use super::*;
+    use crate::testing::Temp;
+
+    fn installation() -> InstallationId {
+        InstallationId::new("0.1.0-test", 7)
+    }
+
+    fn agent(session: &str) -> Agent {
+        Agent::new("stand-in", session.to_string(), None).expect("an agent")
+    }
+
+    fn version(path: &str) -> VersionId {
+        VersionId {
+            repository: "/repo/.git".to_string(),
+            path: path.to_string(),
+            hash: "00".to_string(),
+        }
+    }
+
+    /// Makes `session` look unused for 31 days.
+    fn make_stale(store: &Store, session: &str) {
+        let agent = agent(session);
+        for path in [store.file(&agent), store.session(&agent)] {
+            fs::File::open(path)
+                .and_then(|file| {
+                    file.set_modified(SystemTime::now() - Duration::from_secs(31 * 86_400))
+                })
+                .expect("set the time");
+        }
+    }
+
+    fn sessions(temp: &Temp) -> usize {
+        temp.names(&format!("{FOLDER}/sessions/stand-in")).len()
+    }
+
+    #[test]
+    fn a_delivered_version_is_told_from_a_native_held_one() {
+        let mut state = State::new(&installation(), &agent("s"), 1, vec![version("a")]);
+        state.delivered.push(version("b"));
+        assert_eq!(state.holding(&version("a")), Holding::NativeHeld);
+        assert_eq!(state.holding(&version("b")), Holding::Delivered);
+        assert_eq!(state.holding(&version("c")), Holding::NotHeld);
+    }
+
+    /// A hook killed once the old epoch has ended leaves no credit from it.
+    #[test]
+    fn an_ended_epoch_holds_nothing_before_the_next_one_begins() {
+        let temp = Temp::new();
+        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
+        let held = vec![version("a")];
+        store.begin_epoch(&id, &agent, None, held).expect("begin");
+        let ended = store.end_epoch(&agent).expect("end");
+        assert_eq!(store.read(&id, &agent), None);
+        store
+            .begin_epoch(&id, &agent, ended, Vec::new())
+            .expect("begin again");
+        assert_eq!(store.read(&id, &agent).map(|state| state.epoch()), Some(2));
+    }
+
+    /// A hook killed while it wrote leaves a half-written temporary file
+    /// beside the old state, which still counts. The next write clears it.
+    #[test]
+    fn a_write_cut_short_leaves_the_old_state() {
+        let temp = Temp::new();
+        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
+        let held = vec![version("a")];
+        store.begin_epoch(&id, &agent, None, held).expect("begin");
+        let folder = format!("{FOLDER}/sessions/stand-in/s");
+        fs::write(
+            temp.join(&format!("{folder}/.main.json.babylon-999999.tmp")),
+            "{\"schema\":1,",
+        )
+        .expect("the leftover");
+        let state = store.read(&id, &agent).expect("the old state");
+        assert_eq!(state.holding(&version("a")), Holding::NativeHeld);
+        store
+            .begin_epoch(&id, &agent, None, Vec::new())
+            .expect("write");
+        assert_eq!(temp.names(&folder), ["main.json"]);
+    }
+
+    /// Hooks that write one agent's state at once: a reader always finds
+    /// one of the whole states, and nothing is left behind.
+    #[test]
+    fn a_reader_racing_writers_always_finds_a_whole_state() {
+        let temp = Temp::new();
+        let (store, id, agent) = (Store::new(temp.path()), installation(), agent("s"));
+        let begin = |held: usize| {
+            let held = (0..held).map(|n| version(&n.to_string())).collect();
+            store.begin_epoch(&id, &agent, None, held)
+        };
+        begin(1).expect("the first state");
+        let done = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let writers: Vec<_> = (1..=4)
+                .map(|n| scope.spawn(move || (0..50).try_for_each(|_| begin(n * 100))))
+                .collect();
+            let reader = scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let state = store.read(&id, &agent).expect("a whole state");
+                    let held = state.native_held.len();
+                    assert!(held == 1 || held % 100 == 0, "{held}");
+                }
+            });
+            let written: Vec<_> = writers.into_iter().map(|writer| writer.join()).collect();
+            done.store(true, Ordering::Relaxed);
+            for one in written {
+                assert_eq!(one.expect("a writer"), Ok(()));
+            }
+            reader.join().expect("the reader");
+        });
+        let folder = format!("{FOLDER}/sessions/stand-in/s");
+        assert_eq!(temp.names(&folder), ["main.json"]);
+    }
+
+    /// One start looks at no more than 64 sessions, and later starts reach
+    /// the rest.
+    #[test]
+    fn a_prune_is_bounded_and_later_ones_reach_every_stale_session() {
+        let temp = Temp::new();
+        let (store, id) = (Store::new(temp.path()), installation());
+        for n in 0..150 {
+            let session = format!("old-{n}");
+            store.ensure(&id, &agent(&session)).expect("state");
+            make_stale(&store, &session);
+        }
+        store.prune(&agent("first"));
+        assert_eq!(sessions(&temp), 150 - 64);
+        for n in 0..50 {
+            store.prune(&agent(&format!("later-{n}")));
+        }
+        assert_eq!(sessions(&temp), 0);
+    }
+
+    /// Whoever holds a stale session's lock is using it: a prune leaves it,
+    /// and any other change waits, then gives up without making it.
+    #[test]
+    fn a_session_whose_lock_is_held_is_not_pruned_or_changed() {
+        let temp = Temp::new();
+        let (store, id) = (Store::new(temp.path()), installation());
+        store.ensure(&id, &agent("s")).expect("state");
+        make_stale(&store, "s");
+        let lock = store.lock(&agent("s")).expect("the lock");
+        store.prune(&agent("other"));
+        assert!(store.read(&id, &agent("s")).is_some());
+        assert!(store.end_session(&agent("s")).is_err());
+        assert!(store.read(&id, &agent("s")).is_some());
+        drop(lock);
+        store.prune(&agent("other"));
+        assert_eq!(store.read(&id, &agent("s")), None);
+    }
+}

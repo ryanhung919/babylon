@@ -496,3 +496,35 @@ fn a_session_start_prunes_stale_sessions_and_never_an_active_one() {
         }
     }
 }
+
+/// Agents of one session whose first tool calls come at once each get
+/// their own state, and the main agent keeps its credit.
+#[test]
+fn agents_of_one_session_racing_each_keep_their_own_state() {
+    let home = home();
+    for provider in PROVIDERS {
+        start(&home, provider, "s", "startup");
+        let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        std::thread::scope(|scope| {
+            for id in ids {
+                let home = &home;
+                for _ in 0..2 {
+                    scope.spawn(move || {
+                        tool(home, provider, "s", &home.join(PROJECT), Some(id));
+                    });
+                }
+            }
+        });
+        for id in ids {
+            assert_eq!(
+                holds(&home, provider, "s", Some(id)),
+                standing(provider, json!(1), "not_held"),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            holds(&home, provider, "s", None),
+            standing(provider, json!(1), "native_held")
+        );
+    }
+}
