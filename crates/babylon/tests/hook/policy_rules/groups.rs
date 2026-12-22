@@ -57,6 +57,10 @@ fn the_groups_poetry_is_told_of_are_named_to_uv() {
                     Some("uv sync --only-group docs"),
                 ),
                 (
+                    "poetry install --only main --with test --without dev",
+                    Some("uv sync --no-dev"),
+                ),
+                (
                     "poetry install --with main,docs",
                     Some("uv sync --group docs"),
                 ),

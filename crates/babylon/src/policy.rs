@@ -515,7 +515,7 @@ impl Request<'_> {
         self.parts.retain(|part| match part {
             Part::Groups { flag, .. } => match *flag {
                 ONLY => true,
-                "--with" | "--without" | "--all-groups" => false,
+                "--with" | "--without" => false,
                 _ => has_main,
             },
             _ => true,
