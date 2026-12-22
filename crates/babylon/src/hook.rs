@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use crate::checkout::{self, Located};
 use crate::health;
+use crate::policy;
 use crate::project_index;
 use crate::projects::{Resolver, Roots, SnapshotUse, Source};
 use crate::provider::{Ending, Parsed, Provider, Reading};
@@ -230,8 +231,10 @@ struct Received {
 
 impl Received {
     /// How the hook ends on the event, a call of `tool` at `paths` that is
-    /// in scope. Whatever decides a call does so here, in order. Today that
-    /// is the gate alone; command policy, once built, goes before it.
+    /// in scope. Whatever decides a call does so here, in order: command
+    /// policy, then the gate. Policy needs no agent and records nothing, so
+    /// a command it refuses gets the correction alone, and the retry gets
+    /// what the gate says.
     fn decide_call(
         &self,
         tool: &Tool,
@@ -239,6 +242,12 @@ impl Received {
         installation: &Installation,
         agent_state: Option<&AgentState>,
     ) -> Ended {
+        if let Tool::Shell { command } = tool {
+            let declared = |ecosystem| paths.declared(ecosystem, &installation.resolver);
+            if let Some(reason) = policy::refusal(command, declared) {
+                return self.answer(&Decision::Refuse(reason)).into();
+            }
+        }
         let Some(agent_state) = agent_state else {
             return self
                 .fail("it cannot tell which agent makes the call")

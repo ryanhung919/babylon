@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::projects::{Resolution, Resolver};
+use crate::projects::{Declared, Ecosystem, Resolution, Resolver};
 use crate::provider::Provider;
 use crate::resolver::{self, CallPath, Event, Place, ProjectChain, Tool, ToolClass, VersionId};
 
@@ -62,6 +62,16 @@ impl CallPaths {
                 || resolver.greenfield_of(there).is_some()
                 || resolver.in_checkout(there)
         })
+    }
+
+    /// The package manager command policy goes by for `ecosystem`: the one
+    /// declared in the working directory, if policy applies there. The other
+    /// paths the call names do not count.
+    pub(super) fn declared(&self, ecosystem: Ecosystem, resolver: &Resolver) -> Option<Declared> {
+        if !resolver.polices(&self.cwd) {
+            return None;
+        }
+        resolver.declared(&self.cwd, ecosystem)
     }
 
     /// The chains that apply where a call of `tool` at these paths works, in

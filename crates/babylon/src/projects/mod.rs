@@ -21,7 +21,9 @@ pub use resolve::{Resolution, Resolver, WorktreeKind, main_checkout_of};
 pub use snapshot::{FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
 
 pub use edit::{add, remove};
-pub use evidence::{Declared, Ecosystem};
+#[cfg(test)]
+pub use evidence::Evidence;
+pub use evidence::{Declared, Ecosystem, PackageManager};
 pub use registry::PATH as REGISTRY_PATH;
 
 use std::collections::{BTreeMap, HashMap};
