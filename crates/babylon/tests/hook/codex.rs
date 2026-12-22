@@ -61,7 +61,7 @@ fn hook_codex_answers_every_recorded_payload_in_and_outside_a_project_with_no_ou
     ] {
         let cwd = home.join(dir);
         for name in CODEX_FIXTURES {
-            let out = hook_codex(&home, codex_fixture(&home, name, &cwd));
+            let out = hook_codex(&home, codex_fixture(&home, name, &cwd)).without_index();
             assert_silent(&out, &format!("{name} in {dir}"));
         }
     }
@@ -314,7 +314,7 @@ fn hook_codex_with_nothing_to_say_does_not_mind_a_closed_standard_output() {
     let (home, _) = installed();
     let cwd = home.join("Projects/dragunov");
 
-    for name in CODEX_FIXTURES {
+    for name in CODEX_TOOL_FIXTURES {
         let out = home
             .babylon_after("exec >&-", ["hook", "codex"])
             .stdin(codex_fixture(&home, name, &cwd))
@@ -367,6 +367,7 @@ fn hook_codex_standard_output_is_always_empty_or_one_complete_json_document() {
             documents += 1;
         }
     }
-    // The two session starts on a broken Babylon each gave a notice.
-    assert_eq!(documents, 2);
+    // Each session start gave one: the project index on a healthy Babylon,
+    // and a notice on a broken one.
+    assert_eq!(documents, 3);
 }

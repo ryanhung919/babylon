@@ -823,6 +823,32 @@ pub struct Outcome {
     pub stderr: String,
 }
 
+impl Outcome {
+    /// A session start as it would be without the project index, which
+    /// every one carries (`tests/hook/project_index.rs`): what Babylon says
+    /// of itself, or nothing. Any other outcome is unchanged.
+    pub fn without_index(mut self) -> Outcome {
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&self.stdout) else {
+            return self;
+        };
+        let context = &mut json["hookSpecificOutput"]["additionalContext"];
+        let Some((before, _)) = context
+            .as_str()
+            .and_then(|text| text.split_once("Babylon's project index: "))
+        else {
+            return self;
+        };
+        let before = before.trim_end().to_string();
+        self.stdout = if before.is_empty() {
+            String::new()
+        } else {
+            *context = before.into();
+            format!("{json}\n")
+        };
+        self
+    }
+}
+
 fn write_file(path: &Path, contents: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).expect("create the file's folder");

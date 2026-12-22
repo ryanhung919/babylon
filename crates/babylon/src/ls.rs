@@ -7,7 +7,7 @@
 
 use serde::Serialize;
 
-use crate::projects::Projects;
+use crate::projects::{Project, Projects};
 
 /// Renders the listing as the complete text to write to standard output.
 pub fn render(projects: &Projects, json: bool) -> Result<String, String> {
@@ -21,16 +21,21 @@ pub fn render(projects: &Projects, json: bool) -> Result<String, String> {
 fn render_text(projects: &Projects) -> String {
     let mut out = String::new();
     for project in &projects.projects {
-        out.push_str(&project.id);
-        out.push('\t');
-        out.push_str(&project.path.to_string_lossy());
-        if let Some(description) = &project.description {
-            out.push('\t');
-            out.push_str(description);
-        }
+        out.push_str(&line(project, project.description.as_deref()));
         out.push('\n');
     }
     out
+}
+
+/// One project as `ls` and the project index give it, with `description`
+/// in place of its own, and without the newline.
+pub fn line(project: &Project, description: Option<&str>) -> String {
+    let mut line = format!("{}\t{}", project.id, project.path.display());
+    if let Some(description) = description {
+        line.push('\t');
+        line.push_str(description);
+    }
+    line
 }
 
 #[derive(Serialize)]
