@@ -23,6 +23,7 @@ mod git_conduct;
 mod greenfield;
 mod policy;
 mod policy_rules;
+mod project_defaults;
 mod project_index;
 mod targets;
 

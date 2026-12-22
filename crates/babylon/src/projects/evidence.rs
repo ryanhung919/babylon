@@ -50,6 +50,16 @@ impl Ecosystem {
             Ecosystem::TaskRunner => PackageManager::Just,
         }
     }
+
+    /// Babylon's own default for a project that declares none, if there is
+    /// one. A task runner is optional, so its absence there is no silence to
+    /// fill.
+    pub(super) fn project_default(self) -> Option<PackageManager> {
+        match self {
+            Ecosystem::JavaScript | Ecosystem::Python => Some(self.default_manager()),
+            Ecosystem::TaskRunner => None,
+        }
+    }
 }
 
 /// A package manager a repository can declare. `make` is not one: a
@@ -126,6 +136,9 @@ pub enum Evidence {
     /// Nothing in the repository: Babylon's default, in this greenfield
     /// directory.
     Default(PathBuf),
+    /// Nothing in the repository: Babylon's default, in the project with
+    /// this ID.
+    ProjectDefault(String),
 }
 
 impl fmt::Display for Evidence {
@@ -139,6 +152,7 @@ impl fmt::Display for Evidence {
                 "Babylon's default in the greenfield directory {}",
                 folder.display()
             ),
+            Evidence::ProjectDefault(id) => write!(f, "Babylon's default in project `{id}`"),
         }
     }
 }

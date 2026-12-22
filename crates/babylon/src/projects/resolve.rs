@@ -323,9 +323,10 @@ impl Resolver {
     ///
     /// The registry's override comes first, then the nearest evidence from
     /// the path up to the top of its repository, or to its greenfield
-    /// directory when that is nearer. In a greenfield directory Babylon's
-    /// default stands in where there is neither evidence nor a sign of other
-    /// tooling, but not in another repository nested below that directory.
+    /// directory when that is nearer. Where there is neither evidence nor a
+    /// sign of other tooling, Babylon's default stands in: in a greenfield
+    /// directory, and in a project for the ecosystems that have a default
+    /// there, but not in another repository nested below either.
     pub fn declared(&self, resolution: &Resolution, ecosystem: Ecosystem) -> Option<Declared> {
         // The nearest repository, even one that is no project: neither the
         // override nor the evidence around a submodule says what the
@@ -361,19 +362,30 @@ impl Resolver {
             Some(Found::Undeclared) => return None,
             None => {}
         }
-        let greenfield = greenfield.as_ref()?;
-        // A linked worktree below the directory is still the directory's
-        // own repository.
-        let own = limit == greenfield
-            || self.worktree(greenfield).map(|main| main.common_dir)
-                == nearest.as_ref().map(|worktree| worktree.common_dir.clone());
-        if !own || folders().any(|folder| evidence::other_tooling(folder, ecosystem)) {
-            return None;
-        }
-        Some(Declared {
-            manager: ecosystem.default_manager(),
-            evidence: Evidence::Default(greenfield.clone()),
-        })
+        // A linked worktree below the greenfield directory is still the
+        // directory's own repository.
+        let own = |greenfield: &&PathBuf| {
+            limit == *greenfield
+                || self.worktree(greenfield).map(|main| main.common_dir)
+                    == nearest.as_ref().map(|worktree| worktree.common_dir.clone())
+        };
+        let (manager, evidence) = match greenfield.as_ref().filter(own) {
+            Some(greenfield) => (
+                ecosystem.default_manager(),
+                Evidence::Default(greenfield.clone()),
+            ),
+            None => {
+                let project = resolution.project.as_ref();
+                let project = project.filter(|project| Some(&project.worktree) == top)?;
+                (
+                    ecosystem.project_default()?,
+                    Evidence::ProjectDefault(project.id.clone()),
+                )
+            }
+        };
+        // Lists each folder, so it is asked last.
+        let has_other_tooling = folders().any(|folder| evidence::other_tooling(folder, ecosystem));
+        (!has_other_tooling).then_some(Declared { manager, evidence })
     }
 }
 
