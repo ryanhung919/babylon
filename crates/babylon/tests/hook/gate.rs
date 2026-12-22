@@ -519,47 +519,65 @@ fn a_chain_over_the_limit_is_named_and_never_cut() {
     });
 }
 
+/// Gives two projects rules of these texts, and returns a command that names
+/// both.
+fn two_projects(home: &Home, agent: &Session, dragunov: &str, nodal: &str) -> String {
+    let file = agent.adapter.file;
+    home.write(&format!("{DRAGUNOV}/{file}"), dragunov);
+    home.write(&format!("SMU/x-men/{file}"), nodal);
+    format!("diff ~/{DRAGUNOV}/a ~/SMU/x-men/b")
+}
+
 /// A command names two projects whose chains do not fit in one message. It
 /// runs with the one that fits and the files of the other, whose chain comes
-/// with the next call there, where it fits alone. The first chain is whole
-/// and the message within the limit for each length of that chain near it.
+/// with the next call there, where it fits alone.
 #[test]
-fn a_command_gets_the_chains_that_fit_and_the_files_of_the_rest() {
+fn a_command_gets_the_chain_that_fits_and_the_files_of_the_other() {
     each(|home, agent| {
+        let command = two_projects(home, agent, &"d".repeat(6_000), &"n".repeat(6_000));
         let nodal = format!("SMU/x-men/{}", agent.adapter.file);
-        home.write(&nodal, &"n".repeat(6_000));
-        let command = format!("diff ~/{DRAGUNOV}/a ~/SMU/x-men/b");
-        home.write(
-            &format!("{DRAGUNOV}/{}", agent.adapter.file),
-            &"d".repeat(6_000),
-        );
-        let text = attached(
-            &agent.shell(&command),
-            &["ddd", "Read them yourself", &nodal],
-        );
+        let out = agent.shell(&command);
+        let text = attached(&out, &["ddd", "Read them yourself", &nodal]);
         assert!(!text.contains("nnn"), "{text}");
         attached(&agent.shell("ls ~/SMU/x-men"), &["nnn"]);
         agent.boundary();
         silent(&agent.write("SMU/x-men/a.txt"));
         silent(&agent.write(&format!("{DRAGUNOV}/a.txt")));
+    });
+}
 
-        home.write(&nodal, &"N".repeat(12_000));
-        for length in (7_600..9_400).step_by(100) {
+/// The other project's files are named for as long as the message, up to
+/// their names, is 8,900 long: the 1,100 left hold the longest path macOS
+/// takes. For each length near that the first chain is whole and the message
+/// within the limit.
+#[test]
+fn the_files_of_the_other_chain_are_named_while_the_longest_path_fits() {
+    each(|home, agent| {
+        let nodal = format!("SMU/x-men/{}", agent.adapter.file);
+        let given = |length: usize| {
             let rules = "D".repeat(length);
-            home.write(&format!("{DRAGUNOV}/{}", agent.adapter.file), &rules);
-            let text = attached(&agent.shell(&command), &[]);
-            assert!(!text.contains("NNN"), "{text}");
+            let command = two_projects(home, agent, &rules, &"N".repeat(12_000));
+            let text = attached(&agent.shell(&command), &[&rules]);
+            assert!(!text.contains("NNN"), "{length}: {text}");
             assert!(text.len() <= 10_000, "{length}: {}", text.len());
-            assert!(text.contains(&rules), "{length}: {text}");
-            assert!(text.contains(&nodal) || length > 8_000, "{length}: {text}");
+            text
+        };
+        let text = given(6_000);
+        let (before_names, _) = text.split_once(" The files:").expect("the files");
+        let around = before_names.len() + " The files:".len() - 6_000;
+        let last = 8_900 - around;
+        for length in (7_600..9_400).step_by(100).chain([last, last + 1]) {
+            let named = given(length).contains(&nodal);
+            assert_eq!(named, length <= last, "{length}, the last is {last}");
         }
+    });
+}
 
-        // Each fits alone, and neither beside the other's file names.
-        home.write(&nodal, &"m".repeat(8_800));
-        home.write(
-            &format!("{DRAGUNOV}/{}", agent.adapter.file),
-            &"e".repeat(8_800),
-        );
+/// Each chain fits alone, and neither beside the other's file names.
+#[test]
+fn of_two_chains_that_each_fill_a_message_the_second_comes_with_the_next_call() {
+    each(|home, agent| {
+        let command = two_projects(home, agent, &"e".repeat(8_800), &"m".repeat(8_800));
         attached(&agent.shell(&command), &["eee", "A later call gives them"]);
         attached(&agent.shell(&command), &["mmm"]);
         silent(&agent.shell(&command));
