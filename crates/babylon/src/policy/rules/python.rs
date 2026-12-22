@@ -217,9 +217,6 @@ static POETRY: Program = Program {
         "--group",
         "-E",
         "--extras",
-        "--with",
-        "--without",
-        ONLY,
         "--all-extras",
         "--all-groups",
     ],
@@ -368,24 +365,12 @@ const UV_SYNC: Equivalent = to(
         ("--no-interaction", ""),
         ("--sync", ""),
         ("--no-root", "--no-install-project"),
-        ("--with", "--group"),
-        ("--without", "--no-group"),
-        (ONLY, "--only-group"),
-        (ONLY_MAIN, "--no-dev"),
         ("-E", "--extra"),
         ("--extras", "--extra"),
         ("--all-extras", "--all-extras"),
         ("--all-groups", "--all-groups"),
     ],
 );
-const UPDATE_TO_UV: Flags = &[
-    ("-q", "-q"),
-    ("--quiet", "--quiet"),
-    ("--with", "--group"),
-    ("--without", "--no-group"),
-    (ONLY, "--only-group"),
-    (ONLY_MAIN, "--no-dev"),
-];
 /// pip has no groups, and always installs what is recorded.
 const PIP_REQUIREMENTS: Equivalent = with_requirements("pip install", FROM_POETRY_TO_PIP);
 const FROM_POETRY_TO_PIP: Flags = &[
@@ -498,10 +483,10 @@ pub static RIVALS: &[Rival] = &[
             packages(&["lock"], Some(to("uv lock", QUIET)), None),
             packages(
                 &["update"],
-                Some(to("uv sync --upgrade", UPDATE_TO_UV)),
+                Some(to("uv sync --upgrade", QUIET)),
                 Some(Equivalent {
                     takes_one: true,
-                    ..to("uv sync --upgrade-package", UPDATE_TO_UV)
+                    ..to("uv sync --upgrade-package", QUIET)
                 }),
             ),
             runs(&["run"], Script::Next, &[to("uv run", QUIET)]),

@@ -16,6 +16,7 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
         cwd: Path::new("/"),
         home: Path::new("/"),
         has_cdpath: false,
+        is_top: &|_| false,
     };
     let refused = refusal(
         line,
@@ -27,7 +28,7 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
                 _ => (1, PackageManager::Uv),
             };
             times[at] += 1;
-            let evidence = Evidence::Default(PathBuf::from("/new"));
+            let evidence = Evidence::ProjectDefault("a".to_string());
             Some(Declared { manager, evidence })
         },
     );
@@ -41,6 +42,7 @@ fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
         cwd: Path::new("/a/b"),
         home: Path::new("/"),
         has_cdpath: false,
+        is_top: &|_| false,
     };
     refusal(
         line,
@@ -278,7 +280,7 @@ fn a_rival_inside_quotes_is_never_refused() {
 fn only_so_many_folders_are_judged() {
     let temp = crate::testing::Temp::new();
     let mut line = String::new();
-    for folder in 0..JUDGED + 5 {
+    for folder in 0..45 {
         std::fs::create_dir(temp.join(&folder.to_string())).expect("a folder");
         line += &format!("(cd {folder} && npm ci); ");
     }
@@ -286,6 +288,7 @@ fn only_so_many_folders_are_judged() {
         cwd: temp.path(),
         home: temp.path(),
         has_cdpath: false,
+        is_top: &|_| false,
     };
     let mut times = 0;
     let refused = refusal(
@@ -297,7 +300,7 @@ fn only_so_many_folders_are_judged() {
             None
         },
     );
-    assert_eq!((refused, times), (None, JUDGED));
+    assert_eq!((refused, times), (None, 40));
 }
 
 /// Looking at the disk is what costs time, so the evidence of an ecosystem

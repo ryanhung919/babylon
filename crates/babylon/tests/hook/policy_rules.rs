@@ -5,28 +5,17 @@
 
 use super::agent::*;
 use super::policy::assert_verdicts;
-use super::support::Home;
 
 mod flags;
-mod groups;
 mod tasks;
 
 /// The registry of the installed checkout.
 const REGISTRY: &str = "Projects/babylon/config/projects.toml";
 
-/// A project whose files are `files`, each empty but for its manifest.
-fn project(home: &Home, folder: &str, files: &[&str]) {
-    home.git_repo(folder);
-    home.write(&format!("{folder}/package.json"), "{}");
-    for file in files {
-        home.write(&format!("{folder}/{file}"), "");
-    }
-}
-
 #[test]
 fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -129,7 +118,7 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
 #[test]
 fn an_npm_script_install_or_initializer_carries_only_the_flags_pnpm_reads_alike() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -194,7 +183,7 @@ fn an_npm_script_install_or_initializer_carries_only_the_flags_pnpm_reads_alike(
 #[test]
 fn a_tool_the_project_may_have_installed_is_also_run_from_there() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -247,9 +236,9 @@ fn a_tool_the_project_may_have_installed_is_also_run_from_there() {
 #[test]
 fn an_initializer_is_named_unless_it_is_a_repository() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
-        project(home, "Projects/b", &["package-lock.json"]);
-        project(home, "Projects/c", &["yarn.lock"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
+        home.project("Projects/b", &["package.json", "package-lock.json"]);
+        home.project("Projects/c", &["package.json", "yarn.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -288,8 +277,8 @@ fn an_initializer_is_named_unless_it_is_a_repository() {
 #[test]
 fn a_yarn_install_for_production_stays_one() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
-        project(home, "Projects/b", &["package-lock.json"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
+        home.project("Projects/b", &["package.json", "package-lock.json"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -331,7 +320,7 @@ fn a_yarn_install_for_production_stays_one() {
 #[test]
 fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["package-lock.json"]);
+        home.project("Projects/a", &["package.json", "package-lock.json"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -405,8 +394,8 @@ fn pnpm_and_yarn_are_refused_where_npm_is_declared() {
 #[test]
 fn a_pattern_of_scripts_is_not_named_to_another_manager() {
     each(|home, agent| {
-        project(home, "Projects/a", &["package-lock.json"]);
-        project(home, "Projects/b", &["yarn.lock"]);
+        home.project("Projects/a", &["package.json", "package-lock.json"]);
+        home.project("Projects/b", &["package.json", "yarn.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -433,7 +422,7 @@ fn a_pattern_of_scripts_is_not_named_to_another_manager() {
 #[test]
 fn npm_and_pnpm_are_refused_where_yarn_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["yarn.lock"]);
+        home.project("Projects/a", &["package.json", "yarn.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -476,7 +465,7 @@ fn npm_and_pnpm_are_refused_where_yarn_is_declared() {
 #[test]
 fn pip_is_refused_where_uv_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["uv.lock"]);
+        home.project("Projects/a", &["package.json", "uv.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -533,7 +522,7 @@ fn pip_is_refused_where_uv_is_declared() {
 #[test]
 fn venv_and_virtualenv_are_refused_where_uv_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["uv.lock"]);
+        home.project("Projects/a", &["package.json", "uv.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -600,7 +589,7 @@ fn venv_and_virtualenv_are_refused_where_uv_is_declared() {
 #[test]
 fn poetry_is_refused_where_uv_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["uv.lock"]);
+        home.project("Projects/a", &["package.json", "uv.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -618,8 +607,8 @@ fn poetry_is_refused_where_uv_is_declared() {
                 ("poetry remove -D pytest", Some("uv remove --dev pytest")),
                 ("poetry install", Some("uv sync")),
                 (
-                    "poetry install --with docs,test --no-root",
-                    Some("uv sync --group docs --group test --no-install-project"),
+                    "poetry install --no-root",
+                    Some("uv sync --no-install-project"),
                 ),
                 (
                     "poetry install -E 'a b' --compile",
@@ -637,6 +626,20 @@ fn poetry_is_refused_where_uv_is_declared() {
                     Some("uv sync --upgrade-package pandas"),
                 ),
                 ("poetry update a b", Some("uv sync --upgrade-package")),
+                (
+                    "poetry update -q pandas",
+                    Some("uv sync -q --upgrade-package pandas"),
+                ),
+                ("poetry update 'a\nb'", Some("uv sync --upgrade-package")),
+                // Poetry's own flags for groups are not carried over.
+                ("poetry install --only main,docs", Some("uv sync")),
+                ("poetry install -q --with=docs", Some("uv sync")),
+                ("poetry sync --without dev --no-root", Some("uv sync")),
+                ("poetry update --only docs", Some("uv sync --upgrade")),
+                (
+                    "poetry update --with docs pandas",
+                    Some("uv sync --upgrade-package"),
+                ),
                 ("poetry run pytest -k 'a b'", Some("uv run pytest -k 'a b'")),
                 ("poetry show", None),
                 ("poetry build", None),
@@ -652,7 +655,7 @@ fn poetry_is_refused_where_uv_is_declared() {
 #[test]
 fn uv_and_poetry_are_refused_where_pip_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["requirements.txt"]);
+        home.project("Projects/a", &["package.json", "requirements.txt"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -719,7 +722,10 @@ fn the_requirements_file_of_a_pip_project_is_named_from_any_folder() {
             ("Projects/b c", true),
             ("Projects/d$(x)`'e", true),
         ] {
-            project(home, folder, &["requirements.txt", "api/src/a.py"]);
+            home.project(
+                folder,
+                &["package.json", "requirements.txt", "api/src/a.py"],
+            );
             let there = home.join(&format!("{folder}/requirements.txt"));
             let there = there.to_str().expect("UTF-8").to_string();
             let there = if quoted {
@@ -779,7 +785,7 @@ fn the_requirements_file_of_a_pip_project_is_named_from_any_folder() {
 #[test]
 fn a_flag_joined_to_its_value_is_carried_over_like_one_beside_it() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -806,7 +812,7 @@ fn a_flag_joined_to_its_value_is_carried_over_like_one_beside_it() {
 #[test]
 fn pip_and_uv_are_refused_where_poetry_is_declared() {
     each(|home, agent| {
-        project(home, "Projects/a", &["poetry.lock"]);
+        home.project("Projects/a", &["package.json", "poetry.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -879,7 +885,7 @@ fn a_makefile_or_conflicting_evidence_leaves_every_manager_alone() {
             "uv.lock",
             "poetry.lock",
         ];
-        project(home, "Projects/a", &files);
+        home.project("Projects/a", &files);
         let commands = [
             "make test",
             "npm run a",
@@ -903,7 +909,7 @@ fn a_makefile_or_conflicting_evidence_leaves_every_manager_alone() {
 #[test]
 fn a_registry_override_changes_the_verdicts() {
     each(|home, agent| {
-        project(home, "Projects/a", &["pnpm-lock.yaml", "uv.lock"]);
+        home.project("Projects/a", &["package.json", "pnpm-lock.yaml", "uv.lock"]);
         assert_verdicts(
             agent,
             "Projects/a",
@@ -928,10 +934,14 @@ fn a_registry_override_changes_the_verdicts() {
 #[test]
 fn a_mixed_repository_and_a_nested_package_are_judged_by_the_nearest_manifest() {
     each(|home, agent| {
-        project(
-            home,
+        home.project(
             "Projects/a",
-            &["pnpm-lock.yaml", "api/uv.lock", "old/package-lock.json"],
+            &[
+                "package.json",
+                "pnpm-lock.yaml",
+                "api/uv.lock",
+                "old/package-lock.json",
+            ],
         );
         home.write("Projects/a/old/requirements.txt", "");
         home.write("Projects/a/api/src/a.py", "");
@@ -940,10 +950,7 @@ fn a_mixed_repository_and_a_nested_package_are_judged_by_the_nearest_manifest() 
             let cases: Vec<_> = commands.into_iter().zip(expected).collect();
             assert_verdicts(agent, folder, &cases);
         };
-        judged(
-            "Projects/a",
-            [Some("pnpm run a"), None, Some("uv add a"), None],
-        );
+        judged("Projects/a", [Some("pnpm run a"), None, None, None]);
         judged(
             "Projects/a/api/src",
             [Some("pnpm run a"), None, Some("uv add a"), None],

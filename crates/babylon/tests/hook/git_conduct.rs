@@ -1,4 +1,4 @@
-//! The Git conduct rules: commands as agents write them, each
+//! The Git conduct rule on the identity: commands as agents write them, each
 //! with a verdict written by hand from the owner's rules and checked against
 //! what Git itself does with the command. A new case is one more line.
 
@@ -10,15 +10,15 @@ use super::agent::*;
 use super::policy::{assert_verdicts, corrections, furnish, run};
 
 /// Declares pnpm.
-const WEB: &str = "Projects/web";
+pub const WEB: &str = "Projects/web";
 /// Declares npm.
-const NPM: &str = "Projects/shop";
+pub const NPM: &str = "Projects/shop";
 /// A folder that is not there yet, where the defaults stand in.
-const NEW: &str = "Projects/scratch";
+pub const NEW: &str = "Projects/scratch";
 /// A repository outside the projects root.
-const OUTSIDE: &str = "Elsewhere/lib";
+pub const OUTSIDE: &str = "Elsewhere/lib";
 /// A repository nested in a project, which is no project itself.
-const NESTED: &str = "Projects/web/vendor/lib";
+pub const NESTED: &str = "Projects/web/vendor/lib";
 
 /// A verdict: what is to be removed from each refused command.
 type Removed = &'static [&'static str];
@@ -226,10 +226,22 @@ const CORPUS: &[(&str, Removed)] = &[
     ("git config user.name Jo && git init fx", &["git config user.name Jo"]),
 ];
 
-/// What the refusal `out` has removed from each command, and that command
-/// where it is another text; empty for one that passed with nothing to say.
+/// The same as [`removals_for`], for the rule on the identity.
 #[track_caller]
 fn removals(out: &super::support::Outcome, case: &str) -> Vec<(String, String)> {
+    let rule = "commits are made under the identity the owner configured";
+    removals_for(rule, out, case)
+}
+
+/// What the refusal `out`, which gives `rule`, has removed from each command,
+/// and that command where it is another text; empty for one that passed with
+/// nothing to say.
+#[track_caller]
+pub fn removals_for(
+    rule: &str,
+    out: &super::support::Outcome,
+    case: &str,
+) -> Vec<(String, String)> {
     if out.code == Some(0) {
         let said = (out.stdout.as_str(), out.stderr.as_str());
         assert_eq!(said, ("", ""), "{case}");
@@ -237,9 +249,9 @@ fn removals(out: &super::support::Outcome, case: &str) -> Vec<(String, String)> 
     }
     assert_eq!((out.code, out.stdout.as_str()), (Some(2), ""), "{case}");
     let start = "babylon hook: Babylon refused this command and nothing in it ran: remove ";
-    let end = " (commits are made under the identity the owner configured).\n";
+    let end = format!(" ({rule}).\n");
     let said = out.stderr.strip_prefix(start);
-    let Some(clauses) = said.and_then(|said| said.strip_suffix(end)) else {
+    let Some(clauses) = said.and_then(|said| said.strip_suffix(&end)) else {
         panic!("{case}: {}", out.stderr);
     };
     assert!(!clauses.contains(char::is_control), "{case}: {clauses:?}");
@@ -260,16 +272,14 @@ fn assert_removed(agent: &Session, cwd: &str, command: &str, expected: &[&str]) 
 }
 
 /// Gives `home` the folders the corpus names.
-fn furnish_all(home: &super::support::Home) {
+pub fn furnish_all(home: &super::support::Home) {
     furnish(home);
     for (folder, lockfile) in [
         (NPM, "package-lock.json"),
         (OUTSIDE, "pnpm-lock.yaml"),
         (NESTED, "pnpm-lock.yaml"),
     ] {
-        home.git_repo(folder);
-        home.write(&format!("{folder}/package.json"), "{}\n");
-        home.write(&format!("{folder}/{lockfile}"), "");
+        home.project(folder, &["package.json", lockfile]);
     }
     for project in [WEB, NPM] {
         home.folder(&format!("{project}/fx"));
@@ -351,16 +361,44 @@ fn only_a_project_or_a_greenfield_directory_has_the_rules() {
     });
 }
 
-/// A `git init` where the line starts makes no other repository.
+/// A `git init` there makes no other repository, however it is reached.
 #[test]
 fn a_git_init_of_the_project_itself_changes_nothing() {
     each(|home, agent| {
         furnish_all(home);
+        home.folder("Projects/web/src");
+        home.folder(&format!("{NEW}/src"));
         for cwd in [WEB, NEW] {
-            for init in ["git init", "git init -q -b main"] {
+            for init in [
+                "git init",
+                "git init -q -b main",
+                "git init .",
+                "mkdir -p src; cd src; cd .. && git init",
+            ] {
                 let command = format!("{init} && git config user.name Jo");
                 assert_removed(agent, cwd, &command, &["git config user.name Jo"]);
             }
+        }
+        let writes: &[&str] = &["git config user.name Jo"];
+        home.folder("Projects/idea");
+        home.worktree(&home.join(WEB), "Elsewhere/tree");
+        for (cwd, init, removed) in [
+            ("Projects/web/src", "cd .. && git init", writes),
+            // The top of a project that is not under the projects root.
+            ("Elsewhere/tree", "git init .", writes),
+            (OUTSIDE, "cd ~/Projects/idea && git init -q", writes),
+            (
+                OUTSIDE,
+                "git init ~/Projects/idea; cd ~/Projects/idea",
+                writes,
+            ),
+            // One in another folder may be the start of another repository.
+            ("Projects/web/src", "git init", &[]),
+            (WEB, "git init \"$DIR\"", &[]),
+            (WEB, "git init missing", &[]),
+        ] {
+            let command = format!("{init} && git config user.name Jo");
+            assert_removed(agent, cwd, &command, removed);
         }
     });
 }

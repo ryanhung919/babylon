@@ -27,6 +27,9 @@ pub struct Start<'a> {
     pub home: &'a Path,
     /// Whether `CDPATH` is set: `cd a` may lead to an `a` elsewhere then.
     pub has_cdpath: bool,
+    /// Whether a `git init` in a folder makes no other repository than the
+    /// one that commands there are judged by.
+    pub is_top: &'a dyn Fn(&Path) -> bool,
 }
 
 /// A folder as a line writes it.
@@ -233,12 +236,6 @@ impl<'a> Folders<'a> {
     /// The folder the next command runs in.
     pub fn current(&self) -> Option<Rc<Path>> {
         self.frame.pipeline.folder.clone()
-    }
-
-    /// Whether `folder` is another than the one the line starts in, or not
-    /// known. Never without a start.
-    pub fn is_away(&self, folder: Option<&Path>) -> bool {
-        self.start.is_some_and(|start| folder != Some(start.cwd))
     }
 
     /// Notes that the line sets the variable `name`; one that is no plain

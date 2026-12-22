@@ -25,11 +25,13 @@ use super::HOOKS;
 use crate::files;
 use crate::statusline_slot::{OnInstall, OnUninstall, SavedOriginal, StatuslineSlot};
 
+mod attribution;
 mod layers;
 mod md_excludes;
 mod project_instructions;
 mod statusline;
 
+pub use attribution::attribution_added;
 pub use layers::Layers;
 pub use md_excludes::md_excludes;
 pub use project_instructions::project_instructions;

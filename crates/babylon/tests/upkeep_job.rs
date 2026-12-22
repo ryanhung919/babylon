@@ -151,7 +151,7 @@ fn assert_doctor_fails(home: &Home, checkout: &Path, problem: &str) {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 13 checks failed (upkeep-job)\n"),
+            .ends_with("unhealthy: 1 of 14 checks failed (upkeep-job)\n"),
         "{out:?}"
     );
     assert_eq!(out.code, Some(1));
@@ -175,6 +175,7 @@ fn assert_session_start_names(home: &Home, problem: &str) {
 #[test]
 fn the_job_file_install_writes_passes_at_session_start_and_in_doctor() {
     let (home, checkout) = uninstalled();
+    home.claude_settings(r#"{"attribution": {"commit": "", "pr": ""}}"#);
     let out = install(&home, &checkout);
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
 

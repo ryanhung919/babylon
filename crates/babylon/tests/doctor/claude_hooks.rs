@@ -10,6 +10,7 @@ use super::{assert_fails, doctor, healthy, section, session_start, support};
 /// 0021 wrote them: the hook table's shape, the former command. Written by
 /// hand.
 const FORMER_HOOKS: &str = r#"{
+  "attribution": { "commit": "", "pr": "" },
   "hooks": {
     "PreToolUse": [
       {
@@ -66,7 +67,8 @@ fn the_check_on_claude_codes_hook_entries_is_named_for_it_in_text_and_json() {
             "tools",
             "claude-code-version",
             "codex-version",
-            "upkeep-job"
+            "upkeep-job",
+            "claude-attribution"
         ]
     );
 

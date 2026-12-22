@@ -65,6 +65,33 @@ pub fn statusline(context: &Context) -> Vec<Problem> {
     vec![problem(text, install_fix(context))]
 }
 
+/// The user-level settings have Claude Code add no attribution to commits or
+/// pull requests. The setting is the owner's: Babylon never writes it.
+/// Settings that cannot be read as JSON are the hooks check's to report.
+pub fn attribution(context: &Context) -> Vec<Problem> {
+    if context.not_installed {
+        return Vec::new();
+    }
+    let added = settings::attribution_added(&context.home);
+    if added.is_empty() {
+        return Vec::new();
+    }
+    let user = settings::user_settings(&context.home);
+    let user = user.display();
+    let places: Vec<&str> = added.iter().map(|added| added.to).collect();
+    let keys = added
+        .iter()
+        .map(|added| format!("`attribution.{}`", added.key));
+    let keys = keys.collect::<Vec<_>>().join(" and ");
+    vec![problem(
+        format!(
+            "Claude Code adds its attribution to {}: {user} does not set {keys} to \"\"",
+            places.join(" and ")
+        ),
+        format!("only the owner can act: set {keys} to \"\" in {user}"),
+    )]
+}
+
 /// No project's own settings hold a managed hook entry as well. Reads
 /// the settings of the checkout and of every project.
 pub fn project_settings(context: &Context) -> Vec<Problem> {

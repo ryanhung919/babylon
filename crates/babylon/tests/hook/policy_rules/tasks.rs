@@ -1,13 +1,12 @@
 //! `make` where a `justfile` declares `just`.
 
-use super::project;
 use crate::agent::*;
 use crate::policy::assert_verdicts;
 
 #[test]
 fn make_is_refused_where_a_justfile_stands_alone() {
     each(|home, agent| {
-        project(home, "Projects/a", &["justfile"]);
+        home.project("Projects/a", &["package.json", "justfile"]);
         assert_verdicts(
             agent,
             "Projects/a",

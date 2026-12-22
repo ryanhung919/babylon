@@ -8,7 +8,7 @@ mod support;
 use std::path::PathBuf;
 
 use serde_json::json;
-use support::{Home, Outcome, default_managers, project_defaults};
+use support::{Home, Outcome, default_managers};
 
 /// A home with a Babylon checkout and one project, `~/Projects/app`, with a
 /// manifest and no evidence of any package manager.
@@ -19,8 +19,7 @@ struct Fixture {
 
 const REGISTRY: &str = "projects_root = \"~/Projects\"\n";
 
-/// What fills `app`'s silence about JavaScript, and about Python.
-const PNPM: &str = "javascript: pnpm (Babylon's default in project `app`)";
+/// What fills the silence of `app` about Python. It has no `package.json`.
 const UV: &str = "python: uv (Babylon's default in project `app`)";
 
 impl Fixture {
@@ -92,11 +91,11 @@ fn each_lockfile_declares_its_manager() {
         ("package-lock.json", "javascript: npm", &[], &[UV]),
         ("npm-shrinkwrap.json", "javascript: npm", &[], &[UV]),
         ("yarn.lock", "javascript: yarn", &[], &[UV]),
-        ("uv.lock", "python: uv", &[PNPM], &[]),
-        ("poetry.lock", "python: poetry", &[PNPM], &[]),
-        ("requirements.txt", "python: pip", &[PNPM], &[]),
-        ("justfile", "task runner: just", &[PNPM, UV], &[]),
-        (".justfile", "task runner: just", &[PNPM, UV], &[]),
+        ("uv.lock", "python: uv", &[], &[]),
+        ("poetry.lock", "python: poetry", &[], &[]),
+        ("requirements.txt", "python: pip", &[], &[]),
+        ("justfile", "task runner: just", &[UV], &[]),
+        (".justfile", "task runner: just", &[UV], &[]),
     ] {
         let fixture = Fixture::with_files(&[file]);
         let declared = format!("{expected} (~/Projects/app/{file})");
@@ -167,7 +166,7 @@ fn unknown_or_unreadable_evidence_ends_the_walk_with_no_answer() {
     for file in ["Pipfile.lock", "pdm.lock"] {
         let fixture = Fixture::with_files(&["uv.lock", "svc/requirements.txt"]);
         fixture.home.write(&format!("Projects/app/svc/{file}"), "");
-        assert_eq!(fixture.managers("Projects/app/svc"), [PNPM], "{file}");
+        assert_eq!(fixture.managers("Projects/app/svc"), [""; 0], "{file}");
     }
 }
 
@@ -216,7 +215,7 @@ fn two_lockfiles_of_different_managers_declare_none_and_of_one_manager_that_one(
         "python: uv (~/Projects/app/uv.lock)",
         "task runner: just (~/Projects/app/justfile)",
     ]);
-    Fixture::with_files(&["uv.lock", "poetry.lock"]).assert_app(&[PNPM]);
+    Fixture::with_files(&["uv.lock", "poetry.lock"]).assert_app(&[]);
     Fixture::with_files(&["package-lock.json", "bun.lock"]).assert_app(&[UV]);
     // npm itself prefers its shrinkwrap file.
     Fixture::with_files(&["package-lock.json", "npm-shrinkwrap.json"])
@@ -233,27 +232,23 @@ fn a_conflict_in_a_nested_folder_is_not_settled_by_a_folder_above() {
 #[test]
 fn a_uv_or_poetry_lockfile_beats_a_requirements_file() {
     Fixture::with_files(&["uv.lock", "requirements.txt"])
-        .assert_app(&[PNPM, "python: uv (~/Projects/app/uv.lock)"]);
+        .assert_app(&["python: uv (~/Projects/app/uv.lock)"]);
     Fixture::with_files(&["poetry.lock", "requirements.txt"])
-        .assert_app(&[PNPM, "python: poetry (~/Projects/app/poetry.lock)"]);
+        .assert_app(&["python: poetry (~/Projects/app/poetry.lock)"]);
 }
 
 #[test]
 fn a_makefile_beside_a_justfile_or_nearer_than_one_leaves_the_task_runner_undeclared() {
     for makefile in ["Makefile", "makefile", "GNUmakefile"] {
-        Fixture::with_files(&["justfile", makefile]).assert_app(&[PNPM, UV]);
+        Fixture::with_files(&["justfile", makefile]).assert_app(&[UV]);
         let nested = Fixture::with_files(&["justfile", &format!("c/{makefile}")]);
-        assert_eq!(nested.managers("Projects/app/c"), [PNPM, UV], "{makefile}");
+        assert_eq!(nested.managers("Projects/app/c"), [UV], "{makefile}");
     }
     // Only one beside the justfile counts.
     let above = Fixture::with_files(&["Makefile", "tools/justfile"]);
     assert_eq!(
         above.managers("Projects/app/tools"),
-        [
-            PNPM,
-            UV,
-            "task runner: just (~/Projects/app/tools/justfile)"
-        ]
+        [UV, "task runner: just (~/Projects/app/tools/justfile)"]
     );
 }
 
@@ -332,7 +327,7 @@ fn a_linked_worktree_answers_from_its_own_files() {
         fixture.home.write(&format!("{worktree}/yarn.lock"), "");
         assert_eq!(
             fixture.managers(&format!("{worktree}/src")),
-            [&*format!("javascript: yarn (~/{worktree}/yarn.lock)"), UV]
+            [format!("javascript: yarn (~/{worktree}/yarn.lock)")]
         );
     }
 }
@@ -364,13 +359,13 @@ fn a_folder_with_a_lockfiles_name_is_no_evidence_and_a_symlink_to_a_file_is() {
         "Projects/app/poetry.lock",
     );
     // Such a folder is still a sign of other Python tooling.
-    fixture.assert_app(&[PNPM]);
+    fixture.assert_app(&[]);
 
     fixture.home.symlink(
         &fixture.home.join("Projects/app/shared/uv.lock"),
         "Projects/app/uv.lock",
     );
-    fixture.assert_app(&[PNPM, "python: uv (~/Projects/app/uv.lock)"]);
+    fixture.assert_app(&["python: uv (~/Projects/app/uv.lock)"]);
 }
 
 /// `just` finds its file in any case, `make` in the two its manual names.
@@ -380,10 +375,10 @@ fn a_folder_with_a_lockfiles_name_is_no_evidence_and_a_symlink_to_a_file_is() {
 fn a_capitalised_justfile_counts() {
     let fixture = Fixture::with_files(&["Justfile"]);
     let lines = fixture.managers("Projects/app");
-    assert_eq!(lines[..2], [PNPM, UV]);
-    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert_eq!(lines[..1], [UV]);
+    assert_eq!(lines.len(), 2, "{lines:?}");
     assert_eq!(
-        lines[2].to_lowercase(),
+        lines[1].to_lowercase(),
         "task runner: just (~/projects/app/justfile)"
     );
 }
@@ -422,17 +417,14 @@ fn a_registry_override_replaces_the_evidence_of_its_ecosystem_project_wide() {
             "{path}"
         );
     }
-    assert_eq!(fixture.managers("scratch/spike"), [npm, UV]);
+    assert_eq!(fixture.managers("scratch/spike"), [npm]);
     // Another project keeps its evidence.
     fixture.home.git_repo("Projects/other");
     fixture.home.write("Projects/other/package.json", "{}");
     fixture.home.write("Projects/other/yarn.lock", "");
     assert_eq!(
         fixture.managers("Projects/other"),
-        [
-            "javascript: yarn (~/Projects/other/yarn.lock)",
-            "python: uv (Babylon's default in project `other`)"
-        ]
+        ["javascript: yarn (~/Projects/other/yarn.lock)"]
     );
 }
 
@@ -452,13 +444,9 @@ fn a_registry_override_does_not_reach_a_repository_nested_in_the_project() {
         ["javascript: npm (~/Projects/app/vendor/lib/package-lock.json)"]
     );
     assert_eq!(fixture.managers("Projects/app/vendor/bare"), [""; 0]);
-    for own in ["Projects/app/vendor", "Projects/app/.trees/spike/src"] {
-        assert_eq!(
-            fixture.managers(own),
-            ["javascript: pnpm (Babylon's registry)", UV],
-            "{own}"
-        );
-    }
+    let pnpm = "javascript: pnpm (Babylon's registry)";
+    assert_eq!(fixture.managers("Projects/app/vendor"), [pnpm, UV]);
+    assert_eq!(fixture.managers("Projects/app/.trees/spike/src"), [pnpm]);
 }
 
 #[test]
@@ -467,7 +455,7 @@ fn a_registry_override_settles_a_conflict() {
     for file in ["justfile", "Makefile"] {
         fixture.home.write(&format!("Projects/app/{file}"), "");
     }
-    fixture.assert_app(&[PNPM, UV, "task runner: just (Babylon's registry)"]);
+    fixture.assert_app(&[UV, "task runner: just (Babylon's registry)"]);
 }
 
 #[test]
@@ -630,10 +618,10 @@ fn a_sign_of_other_python_tooling_leaves_the_evidence_alone() {
     let package = Fixture::with_files(&["uv.lock", "svc/setup.py", "svc/requirements-dev.txt"]);
     assert_eq!(
         package.managers("Projects/app/svc"),
-        [PNPM, "python: uv (~/Projects/app/uv.lock)"]
+        ["python: uv (~/Projects/app/uv.lock)"]
     );
     Fixture::with_files(&["requirements.txt", "requirements-dev.txt", "setup.py"])
-        .assert_app(&[PNPM, "python: pip (~/Projects/app/requirements.txt)"]);
+        .assert_app(&["python: pip (~/Projects/app/requirements.txt)"]);
 
     let fixture = Fixture::new();
     fixture.home.write("Projects/setup.py", "");
@@ -715,10 +703,11 @@ fn a_repository_nested_below_a_greenfield_directory_gets_no_defaults() {
     }
 }
 
-/// `just` is a default in a greenfield directory alone. A listed project is
-/// none, with a manifest or without, and a linked worktree is its project's.
+/// A project gets the default of an ecosystem whose manifest is found from
+/// the folder up to its top, and never `just`. A linked worktree has its own
+/// files.
 #[test]
-fn a_project_that_declares_no_manager_gets_babylons_pnpm_and_uv_but_not_just() {
+fn a_project_gets_the_default_of_the_ecosystems_it_has_a_manifest_of() {
     let fixture = Fixture::with_registry(
         "projects_root = \"~/Projects\"\n\n\
          [[project]]\nid = \"nodal\"\npath = \"~/SMU/x-men\"\n",
@@ -726,20 +715,23 @@ fn a_project_that_declares_no_manager_gets_babylons_pnpm_and_uv_but_not_just() {
     let home = &fixture.home;
     let nodal = home.git_repo("SMU/x-men");
     home.worktree(&nodal, "scratch/spike");
-    // A sign speaks for its own folder and those below it.
-    home.write("Projects/app/svc/setup.py", "");
+    home.furnish("scratch/spike", &["package.json"]);
+    home.furnish("Projects/app", &["web/package.json", "svc/setup.py"]);
     home.folder("Projects/app/svc/src");
 
-    for (path, id) in [
-        ("Projects/app", "app"),
-        ("Projects/app/web/new.js", "app"),
-        ("SMU/x-men", "nodal"),
-        ("scratch/spike", "nodal"),
+    let pnpm = "javascript: pnpm (Babylon's default in project `app`)";
+    let spiked = "javascript: pnpm (Babylon's default in project `nodal`)";
+    for (path, expected) in [
+        ("Projects/app", &[UV][..]),
+        ("Projects/app/new/a.js", &[UV]),
+        ("Projects/app/web/new.js", &[pnpm, UV]),
+        // A sign speaks for its own folder and those below it.
+        ("Projects/app/svc", &[]),
+        ("Projects/app/svc/src", &[]),
+        ("SMU/x-men", &[]),
+        ("scratch/spike", &[spiked]),
     ] {
-        assert_eq!(fixture.managers(path), project_defaults(id), "{path}");
-    }
-    for path in ["Projects/app/svc", "Projects/app/svc/src"] {
-        assert_eq!(fixture.managers(path), [PNPM], "{path}");
+        assert_eq!(fixture.managers(path), expected, "{path}");
     }
 }
 
@@ -767,11 +759,6 @@ fn json_lists_the_declared_managers_and_their_evidence() {
     assert_eq!(
         answer["package_managers"],
         json!([
-            {
-                "ecosystem": "javascript",
-                "manager": "pnpm",
-                "evidence": "Babylon's default in project `app`",
-            },
             {
                 "ecosystem": "python",
                 "manager": "uv",

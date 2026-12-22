@@ -1,9 +1,11 @@
-//! The Git conduct rules: the owner's rules on the Git identity, which hold
-//! in every project and greenfield directory, whatever the repository
-//! declares.
+//! The Git conduct rules: the owner's rules on the Git identity and on AI
+//! attribution, which hold in every project and greenfield directory,
+//! whatever the repository declares.
 //!
-//! A command that sets the identity some other way than these rules name
-//! passes, as does all that is not certain.
+//! Which arguments hold the text of a commit or a pull request is read here;
+//! what credits an assistant in one is in `git_conduct/attribution.rs`. A
+//! command that breaks a rule some other way than these name passes, as does
+//! all that is not certain.
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -12,6 +14,14 @@ use std::rc::Rc;
 use super::commands::{Call, Calls, Named, name};
 use super::{JUDGED, fits, line_of};
 use crate::resolver::Word;
+
+mod attribution;
+
+use attribution::{Text, credits};
+
+/// The rules, as a refusal says them.
+const IDENTITY: &str = "commits are made under the identity the owner configured";
+const ATTRIBUTION: &str = "commits and pull requests carry no AI attribution";
 
 /// The configuration keys that hold the identity.
 const KEYS: [&str; 2] = ["user.name", "user.email"];
@@ -96,7 +106,9 @@ const COMMIT_VALUED: [&str; 14] = [
 pub struct Removals {
     /// The folders asked about so far, and whether the rules hold there.
     known: Vec<(Rc<Path>, bool)>,
-    clauses: Vec<String>,
+    /// What breaks the rule on the identity, and what the one on attribution.
+    identity: Vec<String>,
+    attribution: Vec<String>,
 }
 
 /// Whether `call` breaks one of the rules, if it is where they hold.
@@ -128,27 +140,28 @@ impl Removals {
                 holds
             }
         };
-        if holds {
-            let clause = breach.clause(call);
-            if !self.clauses.contains(&clause) {
-                self.clauses.push(clause);
-            }
+        if !holds {
+            return;
+        }
+        for (clauses, clause) in [
+            (&mut self.identity, breach.identity(call)),
+            (&mut self.attribution, breach.attribution(call)),
+        ] {
+            clauses.extend(clause.filter(|clause| !clauses.contains(clause)));
         }
     }
 
-    /// How many commands it names.
+    /// How many commands it names, one that breaks both rules twice.
     pub fn len(&self) -> usize {
-        self.clauses.len()
+        self.identity.len() + self.attribution.len()
     }
 
-    /// All of it with the rule, for a refusal. `None` when there is nothing.
-    pub fn clause(self) -> Option<String> {
-        (!self.clauses.is_empty()).then(|| {
-            format!(
-                "{} (commits are made under the identity the owner configured)",
-                self.clauses.join("; ")
-            )
-        })
+    /// All of it, for a refusal: a clause for each rule that is broken.
+    pub fn clauses(self) -> impl Iterator<Item = String> {
+        [(self.identity, IDENTITY), (self.attribution, ATTRIBUTION)]
+            .into_iter()
+            .filter(|(clauses, _)| !clauses.is_empty())
+            .map(|(clauses, rule)| format!("{} ({rule})", clauses.join("; ")))
     }
 }
 
@@ -156,8 +169,10 @@ impl Removals {
 struct Breach<'a> {
     /// The folders that lead from where the command runs to where Git works.
     folders: Vec<Option<Named<'a>>>,
-    /// The parts of the command that break one.
+    /// The parts of the command that set the identity.
     parts: Vec<String>,
+    /// The lines of its text that credit an assistant.
+    credits: Vec<String>,
     /// The key that the command writes: then all of it breaks the rule.
     writes: Option<&'static str>,
     /// What the command is called without its arguments.
@@ -165,33 +180,46 @@ struct Breach<'a> {
 }
 
 impl Breach<'_> {
-    /// What to remove of `call`.
-    fn clause(&self, call: &Call) -> String {
-        let [first, rest @ ..] = call.words() else {
-            return String::new();
+    /// What to remove of `call` for the rule on the identity, if it breaks
+    /// that one.
+    fn identity(&self, call: &Call) -> Option<String> {
+        let Some(key) = self.writes else {
+            return self.without(&self.parts, call);
         };
-        let written = line_of(first.raw, rest.iter().map(|word| word.raw));
-        let written = fits(&written).then(|| format!("`{written}`"));
-        if let Some(key) = self.writes {
-            let short = || format!("the `git config` that writes `{key}`");
-            return format!("remove {}", written.unwrap_or_else(short));
-        }
-        let parts = match self.parts.split_last() {
-            Some((last, others)) if !others.is_empty() => {
-                format!("{} and {last}", others.join(", "))
-            }
-            _ => self.parts.concat(),
-        };
-        let written = written.as_deref().unwrap_or(self.short);
-        format!("remove {parts} from {written}")
+        let short = || format!("the `git config` that writes `{key}`");
+        Some(format!("remove {}", written(call).unwrap_or_else(short)))
     }
+
+    /// The same for the rule on attribution.
+    fn attribution(&self, call: &Call) -> Option<String> {
+        self.without(&self.credits, call)
+    }
+
+    /// That `parts` are to be removed from `call`, if there are any.
+    fn without(&self, parts: &[String], call: &Call) -> Option<String> {
+        let (last, others) = parts.split_last()?;
+        let parts = match others {
+            [] => last.clone(),
+            others => format!("{} and {last}", others.join(", ")),
+        };
+        let written = written(call);
+        let written = written.as_deref().unwrap_or(self.short);
+        Some(format!("remove {parts} from {written}"))
+    }
+}
+
+/// `call` as it is written, if that fits in a refusal.
+fn written(call: &Call) -> Option<String> {
+    let (first, rest) = call.words().split_first()?;
+    let written = line_of(first.raw, rest.iter().map(|word| word.raw));
+    fits(&written).then(|| format!("`{written}`"))
 }
 
 /// How `call` breaks the rules, if it is in a folder where they hold. `None`
 /// when it does not, or that is not certain. The disk is not looked at.
 fn breach<'a>(call: &Call<'a>) -> Option<Breach<'a>> {
     let is_git = call.program == "git";
-    if !is_git && call.variables.is_empty() {
+    if !is_git && call.program != "gh" && call.variables.is_empty() {
         return None;
     }
     let exported = exported(call);
@@ -203,6 +231,7 @@ fn breach<'a>(call: &Call<'a>) -> Option<Breach<'a>> {
     let mut breach = Breach {
         folders: Vec::new(),
         parts: set.map(|name| format!("`{name}`")).collect(),
+        credits: Vec::new(),
         writes: None,
         short: "the command",
     };
@@ -215,15 +244,23 @@ fn breach<'a>(call: &Call<'a>) -> Option<Breach<'a>> {
             "config" => breach.writes = written_key(git.arguments, call),
             "commit" => {
                 breach.short = "`git commit`";
-                if names_author(git.arguments) {
+                let commit = Commit::read(git.arguments);
+                if commit.names_author {
                     breach.parts.push("`--author`".to_string());
                 }
+                breach.credits = credits(&commit.texts);
             }
             _ => {}
         }
         breach.folders = git.folders;
+    } else if call.program == "gh"
+        && let Some((short, texts)) = pull_request(call.arguments())
+    {
+        breach.short = short;
+        breach.credits = credits(&texts);
     }
-    let is_broken = breach.writes.is_some() || !breach.parts.is_empty();
+    let is_broken =
+        breach.writes.is_some() || !breach.parts.is_empty() || !breach.credits.is_empty();
     // Git may work in another repository then.
     let is_elsewhere = || call.is_configured_for("git");
     (is_broken && !is_elsewhere()).then_some(breach)
@@ -349,34 +386,88 @@ fn written_key(arguments: &[Word], call: &Call) -> Option<&'static str> {
     (!call.is_configured_for(scope)).then_some(key)
 }
 
-/// Whether `git commit` with `arguments` names an author.
-fn names_author(arguments: &[Word]) -> bool {
-    let mut words = arguments.iter();
+/// What the arguments of a `git commit` say of the commit.
+#[derive(Default)]
+struct Commit<'a> {
+    names_author: bool,
+    /// Its message, each part as an argument holds it.
+    texts: Vec<Text<'a>>,
+}
+
+impl<'a> Commit<'a> {
+    fn read(arguments: &[Word<'a>]) -> Commit<'a> {
+        let mut commit = Commit::default();
+        let mut words = arguments.iter();
+        while let Some(word) = words.next() {
+            let text = word.text();
+            if text == "--" {
+                break;
+            }
+            if text.starts_with("--") {
+                let (flag, joined) = split(&text);
+                let is_known = |known: &&str| known.starts_with(flag);
+                let value = match joined {
+                    Some(_) => Some(after_equals(word)),
+                    None if COMMIT_VALUED.iter().any(is_known) => words.next().map(|word| word.raw),
+                    None => None,
+                };
+                match flag {
+                    "--author" => commit.names_author |= value.is_some(),
+                    "--message" => commit.texts.extend(value.map(Text::message)),
+                    "--trailer" => commit.texts.extend(value.map(Text::trailer)),
+                    _ => {}
+                }
+            } else if let Some(bundle) = text.strip_prefix('-') {
+                // The rest of the word is the value of the first that takes one,
+                // and only `-S` and `-u` do without.
+                let takes = |c| matches!(c, 'm' | 'F' | 'C' | 'c' | 't' | 'U' | 'S' | 'u');
+                let Some(at) = bundle.find(takes) else {
+                    continue;
+                };
+                let (flags, value) = text.split_at(at + 2);
+                let value = match value {
+                    "" if flags.ends_with(['S', 'u']) => None,
+                    "" => words.next().map(|word| word.raw),
+                    _ => word.raw.strip_prefix(flags),
+                };
+                if flags.ends_with('m') {
+                    commit.texts.extend(value.map(Text::message));
+                }
+            }
+        }
+        commit
+    }
+}
+
+/// What a `gh pr create` or `gh pr edit` is called, and the title and the
+/// body in its `arguments`. `None` for any other `gh`.
+fn pull_request<'a>(arguments: &[Word<'a>]) -> Option<(&'static str, Vec<Text<'a>>)> {
+    let [group, subcommand, rest @ ..] = arguments else {
+        return None;
+    };
+    let short = match (group.raw, subcommand.raw) {
+        ("pr", "create") => "`gh pr create`",
+        ("pr", "edit") => "`gh pr edit`",
+        _ => return None,
+    };
+    let mut texts = Vec::new();
+    let mut words = rest.iter();
     while let Some(word) = words.next() {
         let text = word.text();
-        if text == "--" {
-            return false;
-        }
-        if text.starts_with("--") {
-            match split(&text) {
-                ("--author", Some(_)) => return true,
-                ("--author", None) => return words.next().is_some(),
-                (flag, None) if COMMIT_VALUED.iter().any(|known| known.starts_with(flag)) => {
-                    words.next();
-                }
-                _ => {}
-            }
-        } else if let Some(bundle) = text.strip_prefix('-') {
-            // The rest of the word is the value of the first that takes one,
-            // and only `-S` and `-u` do without.
-            let takes = |c| matches!(c, 'm' | 'F' | 'C' | 'c' | 't' | 'U' | 'S' | 'u');
-            let value = bundle.split_once(takes).map(|(_, value)| value);
-            if value == Some("") && !bundle.ends_with(['S', 'u']) {
-                words.next();
-            }
-        }
+        let value = match split(&text) {
+            ("--", None) => break,
+            ("-t" | "--title" | "-b" | "--body", None) => words.next().map(|word| word.raw),
+            ("-t" | "--title" | "-b" | "--body", Some(_)) => Some(after_equals(word)),
+            _ => None,
+        };
+        texts.extend(value.map(Text::message));
     }
-    false
+    Some((short, texts))
+}
+
+/// The value that a `=` joins to the flag `word`, as it is written.
+fn after_equals<'a>(word: &Word<'a>) -> &'a str {
+    word.raw.split_once('=').map_or("", |(_, value)| value)
 }
 
 #[cfg(test)]

@@ -18,14 +18,8 @@ const API: &str = "Projects/api";
 
 /// Gives [`home`] a project that declares pnpm and one that declares uv.
 pub fn furnish(home: &Home) {
-    for (project, manifest, lockfile) in [
-        (WEB, "package.json", "pnpm-lock.yaml"),
-        (API, "pyproject.toml", "uv.lock"),
-    ] {
-        home.git_repo(project);
-        home.write(&format!("{project}/{manifest}"), "{}\n");
-        home.write(&format!("{project}/{lockfile}"), "");
-    }
+    home.project(WEB, &["package.json", "pnpm-lock.yaml"]);
+    home.project(API, &["pyproject.toml", "uv.lock"]);
 }
 
 /// `command` run in `cwd` by the agent `who`, whose state is its own.
@@ -620,6 +614,7 @@ fn a_project_that_declares_another_manager_or_contradicts_itself_is_left_alone()
                 "npm",
                 vec![("package-lock.json", ""), ("requirements.txt", "")],
             ),
+            ("none", vec![("Cargo.toml", "")]),
             ("both", vec![("pnpm-lock.yaml", ""), ("yarn.lock", "")]),
             (
                 "broken",
@@ -640,9 +635,8 @@ fn a_project_that_declares_another_manager_or_contradicts_itself_is_left_alone()
             }
             let commands = ["npm install axios", "npm ci", "pip install pandas"];
             let commands = commands.map(|command| (command, None));
-            // The conflict and the unreadable files are about JavaScript
-            // alone, so uv is the default beside them.
-            let count = if name == "npm" { 3 } else { 2 };
+            // With no manifest `both` is greenfield, where uv is the default.
+            let count = if name == "both" { 2 } else { 3 };
             assert_verdicts(agent, &project, &commands[..count]);
         }
         // Evidence that cannot be read declares nothing.

@@ -485,7 +485,7 @@ fn with_an_invalid_registry_why_answers_from_the_snapshot_with_a_warning() {
             nodal.display(),
             home.join("SMU/x-men").display(),
             home.join("SMU/x-men").display(),
-            support::project_default_lines("nodal")
+            "package managers: none\n"
         )
     );
     assert_eq!(out.stderr, degraded_warning(&home, &checkout));
