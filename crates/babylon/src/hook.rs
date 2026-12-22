@@ -16,9 +16,10 @@
 //! events, such as a finished response, the provider acts on a block too,
 //! so once the event is known such a hook never blocks (`docs/hooks.md`).
 
+use std::env;
 use std::ffi::OsString;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -243,8 +244,19 @@ impl Received {
         agent_state: Option<&AgentState>,
     ) -> Ended {
         if let Tool::Shell { command } = tool {
-            let declared = |ecosystem| paths.declared(ecosystem, &installation.resolver);
-            if let Some(reason) = policy::refusal(command, declared) {
+            let resolver = &installation.resolver;
+            // Where the command runs decides, whatever other paths it names.
+            let declared = |folder: &Path, ecosystem| {
+                let there = resolver.resolve(folder);
+                let is_policed = resolver.polices(&there);
+                is_policed.then(|| resolver.declared(&there, ecosystem))?
+            };
+            let start = policy::Start {
+                cwd: &self.event.cwd,
+                home: &installation.home,
+                has_cdpath: env::var_os("CDPATH").is_some_and(|folders| !folders.is_empty()),
+            };
+            if let Some(reason) = policy::refusal(command, start, declared) {
                 return self.answer(&Decision::Refuse(reason)).into();
             }
         }
