@@ -174,8 +174,11 @@ fn entries_the_owner_approved_pass_in_doctor_and_at_every_providers_session_star
     assert_eq!(&names[2..4], ["claude-hooks", "codex-hooks"]);
     assert_both_session_starts_silent(&home);
     // The check only reads: nothing in the home was written, a trust
-    // record least of all.
-    assert_eq!(support::changes(&before, &home.files()), [] as [&str; 0]);
+    // record least of all. The two starts left what every start does, the
+    // mark of the epoch it began (ADR 0006).
+    let mut changes = support::changes(&before, &home.files());
+    changes.retain(|change| !change.contains(".local/state/babylon/agents"));
+    assert_eq!(changes, [] as [&str; 0]);
 
     // Hooks turned on by name, and a record that says the entry is on,
     // change nothing.
