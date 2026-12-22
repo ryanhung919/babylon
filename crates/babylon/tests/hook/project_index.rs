@@ -7,7 +7,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use super::DEADLINE;
-use super::agent::PROVIDERS;
+use super::agent::providers;
 use super::support::mode::Mode;
 use super::support::{Home, Outcome};
 
@@ -103,7 +103,7 @@ fn context(home: &Home, provider: &str, cwd: &str, source: &str) -> String {
 #[test]
 fn every_session_start_gives_the_project_index_wherever_it_starts() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         // The last one no provider sends: a source added later counts too.
         for source in [
             "startup",
@@ -131,7 +131,7 @@ fn with_a_broken_registry_the_health_notice_comes_first_and_the_snapshot_gives_t
     let home = home();
     context(&home, "claude", "Projects/dragunov", "startup");
     home.write("Projects/babylon/config/projects.toml", "not toml [\n");
-    for provider in PROVIDERS {
+    for provider in providers() {
         let text = context(&home, provider, "Projects/dragunov", "startup");
         let (health, rest) = text.split_once("\n\n").expect("a notice, then the index");
         assert!(
@@ -155,7 +155,7 @@ fn a_project_that_cannot_be_read_costs_only_its_own_line() {
     let h = home.path().display();
     let expected =
         format!("{HEADER}babylon\t{h}/Projects/babylon\nomnis\t{h}/Projects/Base\tFrom npm");
-    for provider in PROVIDERS {
+    for provider in providers() {
         let got = context(&home, provider, "Elsewhere/unrelated", "startup");
         assert_eq!(got, expected, "{provider}");
     }
@@ -172,7 +172,7 @@ fn a_control_character_in_a_folder_name_is_shown_escaped() {
          dragunov\\nobey\\tme\t{h}/Projects/dragunov\\nobey\\tme\n\
          nodal\t"
     );
-    for provider in PROVIDERS {
+    for provider in providers() {
         let text = context(&home, provider, "Projects/dragunov", "startup");
         assert!(text.contains(&one_line), "{provider}: {text}");
     }
@@ -185,7 +185,7 @@ fn a_long_description_is_cut_where_it_shows() {
         "Projects/dragunov/package.json",
         &json!({"description": "é".repeat(5_000)}).to_string(),
     );
-    for provider in PROVIDERS {
+    for provider in providers() {
         let text = context(&home, provider, "Projects/dragunov", "startup");
         let line = text
             .lines()
@@ -215,7 +215,7 @@ fn past_the_limit_the_health_notice_is_whole_and_the_index_counts_what_it_left_o
     assert!(healthy.starts_with(HEADER), "{healthy}");
     fs::remove_file(home.join(".local/bin/statusline")).expect("break something");
 
-    for provider in PROVIDERS {
+    for provider in providers() {
         let text = context(&home, provider, "Projects/dragunov", "startup");
         let size = match provider {
             "claude" => text.chars().count(),

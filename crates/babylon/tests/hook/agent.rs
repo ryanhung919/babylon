@@ -9,7 +9,12 @@ use serde_json::{Value, json};
 use super::installed;
 use super::support::{Home, Outcome};
 
-pub const PROVIDERS: [&str; 2] = ["claude", "codex"];
+/// The providers, each printed as its turn comes: a failure then says whose
+/// turn it was.
+pub fn providers() -> impl Iterator<Item = &'static str> {
+    let names = ADAPTERS.each_ref().map(|adapter| adapter.name);
+    names.into_iter().inspect(|name| eprintln!("on {name}"))
+}
 
 pub const DRAGUNOV: &str = "Projects/dragunov";
 

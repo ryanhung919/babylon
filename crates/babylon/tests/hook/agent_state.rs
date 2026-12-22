@@ -67,7 +67,7 @@ fn make_old(home: &Home, provider: &str, session: &str, age: Duration) {
 #[test]
 fn a_session_start_credits_the_chain_of_its_working_directory_at_its_content() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         assert_eq!(
             holds(&home, provider, "s", None),
             standing(provider, Value::Null, "not_held")
@@ -92,7 +92,7 @@ fn a_session_start_credits_the_chain_of_its_working_directory_at_its_content() {
     for name in ["CLAUDE.md", "AGENTS.md"] {
         home.write(&format!("{DRAGUNOV}/{name}"), "Changed.\n");
     }
-    for provider in PROVIDERS {
+    for provider in providers() {
         assert_eq!(
             holds(&home, provider, "s", None),
             standing(provider, json!(2), "not_held"),
@@ -143,7 +143,7 @@ fn why_says_in_text_what_an_agent_holds() {
 #[test]
 fn any_other_start_credits_nothing_and_drops_what_was_held() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         for source in ["clear", "resume", "fork", "compact", "unheard-of"] {
             let session = format!("s-{source}");
             start(&home, provider, &session, "startup");
@@ -204,7 +204,7 @@ fn unrecorded_start(home: &Home, provider: &str, source: &str, cwd: &str, why: &
 #[test]
 fn a_start_that_cannot_take_the_lock_ends_the_epoch_before_it() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         for source in ["compact", "clear"] {
             start(&home, provider, "s", "startup");
             assert_eq!(holds(&home, provider, "s", None)[1][0][1], "native_held");
@@ -231,7 +231,7 @@ fn a_start_that_cannot_take_the_lock_ends_the_epoch_before_it() {
 #[test]
 fn a_start_that_cannot_write_says_so_and_no_credit_is_trusted() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         for (mark_mode, cwds) in [
             (0o600, &[DRAGUNOV][..]),
             (0o400, &[DRAGUNOV, "Elsewhere/unrelated"]),
@@ -263,7 +263,7 @@ fn a_start_that_cannot_write_says_so_and_no_credit_is_trusted() {
 #[test]
 fn a_subagent_has_state_of_its_own_that_inherits_nothing() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         start(&home, provider, "s", "startup");
         tool(&home, provider, "s", &home.join(DRAGUNOV), Some("main"));
         let started = json!({"agent_id": "b", "agent_type": "default"});
@@ -339,7 +339,7 @@ fn a_version_not_held_whole_at_the_start_is_not_credited() {
 #[test]
 fn a_session_end_removes_its_state_and_no_other() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         for session in ["s", "t"] {
             start(&home, provider, session, "startup");
             tool(&home, provider, session, &home.join(DRAGUNOV), Some("a"));
@@ -374,7 +374,7 @@ fn a_session_end_removes_its_state_and_no_other() {
 #[test]
 fn state_that_cannot_be_trusted_is_discarded_and_replaced() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         start(&home, provider, "s", "startup");
         let file = state_file(&home, provider, "s");
         let whole = fs::read_to_string(&file).expect("the state");
@@ -428,7 +428,7 @@ fn state_that_cannot_be_trusted_is_discarded_and_replaced() {
 fn a_state_folder_that_cannot_be_used_stops_no_hook() {
     let home = home();
     home.write(".local/state/babylon/agents", "");
-    for provider in PROVIDERS {
+    for provider in providers() {
         start(&home, provider, "s", "startup");
         tool(&home, provider, "s", &home.join(DRAGUNOV), None);
         send(
@@ -447,7 +447,7 @@ fn a_state_folder_that_cannot_be_used_stops_no_hook() {
 #[test]
 fn a_tool_call_that_changes_nothing_writes_nothing() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         start(&home, provider, "s", "startup");
         let modified = || {
             [
@@ -480,7 +480,7 @@ fn a_tool_call_that_changes_nothing_writes_nothing() {
 #[test]
 fn a_session_start_prunes_stale_sessions_and_never_an_active_one() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         let used = [
             "active",
             "outside",
@@ -535,7 +535,7 @@ fn a_session_start_prunes_stale_sessions_and_never_an_active_one() {
 #[test]
 fn a_session_is_recorded_as_seen_at_most_once_a_day() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         start(&home, provider, "s", "startup");
         make_old(&home, provider, "s", 25 * HOUR);
         let folder = session_folder(&home, provider, "s");
@@ -560,7 +560,7 @@ fn a_session_is_recorded_as_seen_at_most_once_a_day() {
 #[test]
 fn agents_of_one_session_racing_each_keep_their_own_state() {
     let home = home();
-    for provider in PROVIDERS {
+    for provider in providers() {
         start(&home, provider, "s", "startup");
         let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
         std::thread::scope(|scope| {

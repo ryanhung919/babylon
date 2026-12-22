@@ -181,17 +181,21 @@ impl<'a> Talk<'a> {
     }
 
     /// Runs `payload`'s hook, kills it `after` it was started if it still
-    /// runs then, and returns what it had written. The provider throws that
-    /// away. Its status is `None` when the kill came before it exited.
-    fn killed(&self, payload: &Value, after: Duration) -> Outcome {
+    /// runs then, and returns what it had written and how long it had until
+    /// the kill, which is longer than `after` when this process was held up.
+    /// The provider throws what it wrote away. Its status is `None` when the
+    /// kill came before it exited.
+    fn killed(&self, payload: &Value, after: Duration) -> (Outcome, Duration) {
         let Session { home, adapter, .. } = self.agent;
         let mut hook = home
             .installed_babylon(["hook", adapter.name])
             .stdin(payload.to_string())
             .spawn();
+        let started = Instant::now();
         std::thread::sleep(after);
+        let had = started.elapsed();
         let _ = hook.kill();
-        hook.wait_with_output().expect("it ends").into()
+        (hook.wait_with_output().expect("it ends").into(), had)
     }
 }
 
@@ -370,7 +374,8 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
         };
         // How long a whole hook takes here, when nothing slows it: the kills
         // are spread over that and half as much again. Each hook that ends
-        // before its kill corrects a time that other work had stretched.
+        // before its kill corrects a time that other work had stretched, to
+        // the time it had: never below what a hook takes.
         let whole = (0..6).map(|n| {
             let call = first(n % 2 == 0);
             let started = Instant::now();
@@ -379,34 +384,35 @@ fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
             started.elapsed()
         });
         let mut whole = whole.min().expect("a time");
-        let mut late_kills = 0;
+        let mut latest_kill = Duration::ZERO;
         for step in 0..=12 {
             let after = whole * step / 8;
             agent.refused_once();
             let boundary = agent.boundary().expect("a boundary");
             agent.killed(&boundary, after);
-            assert_eq!(agent.top(), "emitted", "{after:?}");
+            assert_eq!(agent.top(), "emitted", "a boundary, {after:?}");
             agent.until_it_passes();
 
             for is_write in [true, false] {
-                let out = agent.killed(&first(is_write), after);
+                let (out, had) = agent.killed(&first(is_write), after);
+                let case = format!("a write: {is_write}, killed after {had:?}");
                 let answered = format!("{}{}", out.stdout, out.stderr).contains("Rules.");
                 let recorded = agent.top() == "emitted";
-                assert_ne!(agent.top(), "delivered", "{after:?}");
-                assert!(answered || !recorded, "{after:?}: {out:?}");
+                assert_ne!(agent.top(), "delivered", "{case}");
+                assert!(answered || !recorded, "{case}: {out:?}");
                 match out.code {
                     Some(_) => {
-                        assert!(recorded, "{after:?}: {out:?}");
-                        whole = whole.min(after);
+                        assert!(recorded, "{case}: {out:?}");
+                        whole = whole.min(had);
                     }
-                    None => late_kills += u32::from(step >= 4),
+                    None => latest_kill = latest_kill.max(had),
                 }
                 let again = agent.until_it_passes().concat().contains("Rules.");
-                assert_eq!(again, !recorded, "{after:?}: {out:?}");
+                assert_eq!(again, !recorded, "{case}: {out:?}");
             }
         }
         assert!(
-            late_kills > 0,
+            latest_kill > whole / 2,
             "every kill past half of {whole:?} came after the exit"
         );
     };

@@ -398,7 +398,10 @@ fn the_files_of_the_other_chain_are_named_while_the_longest_path_fits() {
         let (before_names, _) = text.split_once(" The files:").expect("the files");
         let around = before_names.len() + " The files:".len() - 6_000;
         let last = 8_900 - around;
-        for length in (7_600..9_400).step_by(100).chain([last, last + 1]) {
+        // Each length once: rules already given are not given again.
+        let sweep = (7_600..9_400).step_by(100);
+        let sweep = sweep.filter(|length| ![last, last + 1].contains(length));
+        for length in sweep.chain([last, last + 1]) {
             let named = given(length).contains(&nodal);
             assert_eq!(named, length <= last, "{length}, the last is {last}");
         }
