@@ -190,10 +190,7 @@ pub fn dialect(files: InstructionFiles, excludes: Vec<String>) -> Dialect {
         // ADR 0007; the memory documentation, "Exclude specific CLAUDE.md
         // files": `claudeMdExcludes`, read from every settings layer a hook
         // can see ([`super::settings::md_excludes`]).
-        exclusions: vec![Exclusion::Patterns {
-            setting: super::settings::MD_EXCLUDES_SETTING,
-            patterns: excludes,
-        }],
+        exclusions: vec![Exclusion::Patterns { patterns: excludes }],
         // The memory documentation, `code.claude.com/docs/en/memory`, read
         // on 2026-12-22, "My CLAUDE.md is too large": "Claude Code skips a
         // file over 4 MiB", and an import is a file it loads. A smaller

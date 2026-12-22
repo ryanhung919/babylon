@@ -8,82 +8,27 @@
 //! is read from the user settings, a `--settings` file or the managed
 //! settings, and ignored in a project's settings. The settings
 //! documentation, "Settings precedence": a managed value wins over the
-//! user's. The managed settings documentation: `managed-settings.json`,
-//! then each `*.json` file of `managed-settings.d/` beside it, in
-//! alphabetical order, each overriding the one before.
-//!
-//! Not read, so invisible to a hook: a `--settings` file, and managed
-//! settings an MDM profile or the server delivers. That is a known
-//! limitation (`docs/hooks.md`). A value Babylon does not
-//! know is read as unset.
-
-use std::fs;
-use std::path::{Path, PathBuf};
+//! user's. A value Babylon does not know is read as unset.
 
 use serde_json::Value;
 
 use super::super::declaration::InstructionFiles;
+use super::layers::Layers;
 
 /// The plugin IDs the setting sits under, the current one first.
 const PLUGIN_IDS: [&str; 2] = ["cc-plugin-agents-md@builtin", "agents-md@builtin"];
 
-/// The folder holding the managed settings file and its drop-in folder.
-#[cfg(target_os = "macos")]
-const MANAGED_FOLDER: &str = "/Library/Application Support/ClaudeCode";
-#[cfg(not(target_os = "macos"))]
-const MANAGED_FOLDER: &str = "/etc/claude-code";
-
-/// In a debug build, the folder the tests put managed settings in instead
-/// of [`MANAGED_FOLDER`], which they must never write to or depend on. A
-/// release build, which `just install` makes, does not read it.
-#[cfg(debug_assertions)]
-const MANAGED_FOLDER_IN_TESTS: &str = "BABYLON_TEST_CLAUDE_MANAGED_FOLDER";
-
-/// The setting as Claude Code would resolve it on this machine.
-pub fn project_instructions(home: &Path) -> InstructionFiles {
-    let managed = managed_files(&managed_folder())
-        .iter()
-        .rev()
-        .find_map(|file| in_file(file));
-    managed
-        .or_else(|| in_file(&super::user_settings(home)))
+/// The setting as Claude Code would resolve it from `layers`.
+pub fn project_instructions(layers: &Layers) -> InstructionFiles {
+    let mut highest_first = layers.managed.iter().rev().chain(&layers.user);
+    highest_first
+        .find_map(set_in)
         .unwrap_or(InstructionFiles::ClaudeMdOrAgentsMd)
 }
 
-pub(super) fn managed_folder() -> PathBuf {
-    #[cfg(debug_assertions)]
-    if let Some(folder) = std::env::var_os(MANAGED_FOLDER_IN_TESTS) {
-        return PathBuf::from(folder);
-    }
-    PathBuf::from(MANAGED_FOLDER)
-}
-
-/// The managed settings files in `folder`, in the order Claude Code merges
-/// them: `managed-settings.json`, then the drop-ins by name, hidden files
-/// and names not ending in `.json` left out.
-pub(super) fn managed_files(folder: &Path) -> Vec<PathBuf> {
-    let mut drop_ins: Vec<PathBuf> = fs::read_dir(folder.join("managed-settings.d"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| !name.starts_with('.') && name.ends_with(".json"))
-        })
-        .collect();
-    drop_ins.sort();
-    let mut files = vec![folder.join("managed-settings.json")];
-    files.extend(drop_ins);
-    files
-}
-
-/// The setting in the settings file at `path`, when it is set there to a
-/// value Babylon knows. A file that is missing or not JSON sets nothing.
-fn in_file(path: &Path) -> Option<InstructionFiles> {
-    let text = fs::read_to_string(path).ok()?;
-    let settings: Value = serde_json::from_str(&text).ok()?;
+/// The setting in one settings file, when it is set there to a value
+/// Babylon knows.
+fn set_in(settings: &Value) -> Option<InstructionFiles> {
     let configs = settings.get("pluginConfigs")?;
     PLUGIN_IDS.iter().find_map(|id| {
         configs
@@ -97,8 +42,15 @@ fn in_file(path: &Path) -> Option<InstructionFiles> {
 
 #[cfg(test)]
 mod tests {
-    use super::{InstructionFiles, in_file, managed_files};
+    use std::path::Path;
+
+    use super::super::layers::settings_in;
+    use super::{InstructionFiles, set_in};
     use crate::testing::Temp;
+
+    fn in_file(path: &Path) -> Option<InstructionFiles> {
+        set_in(&settings_in(path)?)
+    }
 
     fn setting(id: &str, value: &str) -> String {
         format!(r#"{{"pluginConfigs":{{"{id}":{{"options":{{"instructionFiles":"{value}"}}}}}}}}"#)
@@ -148,21 +100,5 @@ mod tests {
             r#"{"pluginConfigs":{"cc-plugin-agents-md@builtin":{"options":{"instructionFiles":3}}}}"#,
         );
         assert_eq!(in_file(&number), None);
-    }
-
-    #[test]
-    fn managed_drop_ins_follow_the_file_by_name_hidden_and_other_files_left_out() {
-        let temp = Temp::new();
-        for name in ["20-b.json", ".hidden.json", "10-a.json", "notes.txt"] {
-            temp.write(&format!("managed-settings.d/{name}"), "{}");
-        }
-        assert_eq!(
-            managed_files(temp.path()),
-            [
-                temp.join("managed-settings.json"),
-                temp.join("managed-settings.d/10-a.json"),
-                temp.join("managed-settings.d/20-b.json"),
-            ]
-        );
     }
 }

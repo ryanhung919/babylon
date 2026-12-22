@@ -14,6 +14,16 @@ Default five-label vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, 
 
 Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
+## Finding code
+
+This repo is indexed by CodeGraph. Use the cheapest lookup that answers the question; for this repo these rules replace any general advice to start with `explore`.
+
+- A function or type you can name: `codegraph node <name> --file <path>`.
+- Who calls it: `codegraph callers <name>`.
+- Text, settings, docs, or a name you half know: grep.
+- An area you don't know, where you would otherwise read several whole files: `codegraph explore "<names>"`, once. Name symbols; a plain question often misses some. It costs about 5,000 tokens.
+- To edit, read the lines around the change. Read a whole file only when you need most of it, and only once.
+
 ## Orchestrating a spec
 
 Running implement-spec, or delegating slices to subagents: read `docs/agents/orchestrator.md`.  

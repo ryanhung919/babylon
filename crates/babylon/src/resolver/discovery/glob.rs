@@ -40,7 +40,8 @@ fn expand(pattern: &str) -> Vec<String> {
             Some((open, close)) => {
                 // Reversed onto the stack, so the first choice is expanded
                 // first.
-                for choice in choices(&one[open + 1..close]).into_iter().rev() {
+                let choices = split_outside_braces(&one[open + 1..close]);
+                for choice in choices.into_iter().rev() {
                     pending.push(format!("{}{choice}{}", &one[..open], &one[close + 1..]));
                 }
             }
@@ -79,24 +80,26 @@ fn braces(pattern: &str) -> Option<(usize, usize)> {
     None
 }
 
-/// The comma-separated choices inside a brace, split at its own depth.
-fn choices(inside: &str) -> Vec<&str> {
-    let mut found = Vec::new();
-    let mut depth = 0;
+/// The parts of `text` between its commas. A comma inside braces is part of
+/// a pattern, not a separator.
+pub fn split_outside_braces(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0_usize;
     let mut start = 0;
-    for (at, byte) in inside.bytes().enumerate() {
+    for (at, byte) in text.bytes().enumerate() {
         match byte {
             b'{' => depth += 1,
-            b'}' => depth -= 1,
+            // A `}` that closes nothing leaves the depth at none.
+            b'}' => depth = depth.saturating_sub(1),
             b',' if depth == 0 => {
-                found.push(&inside[start..at]);
+                parts.push(&text[start..at]);
                 start = at + 1;
             }
             _ => {}
         }
     }
-    found.push(&inside[start..]);
-    found
+    parts.push(&text[start..]);
+    parts
 }
 
 /// Whether the folder names `path` match the pattern's `pattern`, filling
@@ -242,9 +245,7 @@ fn set(pattern: &[u8]) -> Option<(Members<'_>, bool, &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
-    use super::matches;
+    use super::{expand, matches};
 
     #[test]
     fn a_double_star_matches_any_number_of_folders_none_included() {
@@ -297,37 +298,27 @@ mod tests {
     #[test]
     fn braces_that_would_explode_are_cut_at_a_bound() {
         let pattern = "{a,b}".repeat(20);
+        assert!(expand(&pattern).len() <= 1_000);
         assert!(matches(&pattern, &"a".repeat(20)));
     }
 
-    /// Runs `check` and fails when it takes longer than [`GENEROUS`]: each
-    /// pattern below takes microseconds matched in polynomial time, and
-    /// minutes matched by backtracking.
-    fn quickly(check: impl FnOnce()) {
-        const GENEROUS: Duration = Duration::from_secs(5);
-        let started = Instant::now();
-        check();
-        assert!(started.elapsed() < GENEROUS, "took {:?}", started.elapsed());
-    }
+    // Matched by backtracking, the patterns below would outlast nextest's
+    // limit on one test.
 
     #[test]
     fn many_double_stars_against_a_deep_path_take_no_time() {
-        let pattern = format!("{}x.none", "**/".repeat(14));
-        let deep: String = (0..20).map(|n| format!("/f{n}")).collect();
-        quickly(|| {
-            assert!(!matches(&pattern, &format!("{deep}/RULES.md")));
-            assert!(matches(&pattern, &format!("{deep}/x.none")));
-        });
+        let pattern = format!("{}x.none", "**/".repeat(30));
+        let deep: String = (0..60).map(|n| format!("/f{n}")).collect();
+        assert!(!matches(&pattern, &format!("{deep}/RULES.md")));
+        assert!(matches(&pattern, &format!("{deep}/x.none")));
     }
 
     #[test]
     fn many_stars_against_a_long_name_take_no_time() {
-        let pattern = format!("{}b", "*a".repeat(10));
-        let name = "a".repeat(40);
-        quickly(|| {
-            assert!(!matches(&pattern, &name));
-            assert!(matches(&pattern, &format!("{name}b")));
-            assert!(matches("*[!b]?*a", "xyzba"));
-        });
+        let pattern = format!("{}b", "*a".repeat(30));
+        let name = "a".repeat(120);
+        assert!(!matches(&pattern, &name));
+        assert!(matches(&pattern, &format!("{name}b")));
+        assert!(matches("*[!b]?*a", "xyzba"));
     }
 }

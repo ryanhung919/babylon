@@ -340,7 +340,14 @@ fn with_no_emission_waiting_a_boundary_takes_no_lock_and_writes_nothing() {
     store.finished(&agent).expect("finished");
     assert_eq!(temp.names(""), Vec::<String>::new());
     begin(&store, &agent, &["a"]);
+    let state = || {
+        let file = store.file(&agent);
+        let written = fs::metadata(&file).and_then(|data| data.modified());
+        (fs::read(&file).expect("state"), written.expect("its time"))
+    };
+    let before = state();
     let _lock = store.lock(&agent).expect("another hook's lock");
     store.boundary(&agent, &[]).expect("boundary");
     store.finished(&agent).expect("finished");
+    assert_eq!(state(), before);
 }
