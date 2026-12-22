@@ -10,7 +10,9 @@
 #   [[project]]    a repository outside the projects root, or an override
 #                  for one inside it. Keys: path (required; absolute or
 #                  starting with ~/), id (defaults to the folder name),
-#                  description, package_manager.
+#                  description, package_manager (npm, pnpm, yarn, pip,
+#                  poetry, uv or just; it replaces what the repository's
+#                  own files declare).
 #
 # Agents change this file with `babylon add` and `babylon rm`.
 

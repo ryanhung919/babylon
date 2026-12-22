@@ -261,6 +261,24 @@ fn nonce_in(text: &str) -> (String, usize) {
     found[0].clone()
 }
 
+/// The managers `babylon why` says a greenfield directory declares when it
+/// holds no evidence of any: Babylon's defaults, one line each.
+pub fn default_managers(greenfield: &str) -> [String; 3] {
+    ["javascript: pnpm", "python: uv", "task runner: just"].map(|declared| {
+        format!("{declared} (Babylon's default in the greenfield directory {greenfield})")
+    })
+}
+
+/// The lines `babylon why` prints for the greenfield directory `path`, which
+/// holds no evidence of any package manager.
+pub fn greenfield_lines(path: &str) -> String {
+    let [javascript, python, task_runner] = default_managers(path);
+    format!(
+        "greenfield directory: {path}\npackage managers:\n  {javascript}\n  {python}\n  \
+         {task_runner}\n"
+    )
+}
+
 /// A temporary home directory, deleted when the test ends.
 pub struct Home {
     root: PathBuf,
