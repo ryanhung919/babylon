@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -182,8 +182,10 @@ impl<'a> Talk<'a> {
         refused(&self.write(DRAGUNOV), &CHAIN);
     }
 
-    /// Runs `payload`'s hook and kills it `after` it was started.
-    fn killed(&self, payload: &Value, after: Duration) {
+    /// Runs `payload`'s hook, kills it `after` it was started if it still
+    /// runs then, and returns what it had written. The provider throws that
+    /// away. Its status is `None` when the kill came before it exited.
+    fn killed(&self, payload: &Value, after: Duration) -> Outcome {
         let Session { home, adapter, .. } = self.agent;
         let mut hook = home
             .installed_babylon(["hook", adapter.name])
@@ -191,7 +193,7 @@ impl<'a> Talk<'a> {
             .spawn();
         std::thread::sleep(after);
         let _ = hook.kill();
-        hook.wait().expect("it ends");
+        hook.wait_with_output().expect("it ends").into()
     }
 }
 
@@ -349,32 +351,68 @@ fn a_boundary_that_fails_leaves_the_chain_emitted() {
     });
 }
 
-/// A hook killed at any of these moments, of a boundary, of a first write or
-/// of a first command, leaves state the next hook uses, and no credit. One killed between
-/// recording its answer and exiting is an accepted exception (ADR 0002).
+/// A hook killed at any moment of a boundary, of a first write or of a first
+/// command leaves state the next hook uses, and no credit: the chain comes
+/// again. The accepted exception (ADR 0002) is a kill between recording and
+/// exiting. The hook has then written its whole answer, which counts as
+/// given although the provider throws it away.
 #[test]
 fn a_hook_killed_at_any_moment_leaves_usable_state_and_no_credit() {
     each(|_, agent| {
-        for step in 0..12 {
-            let after = Duration::from_micros(400 * step);
+        let Session { home, adapter, .. } = agent.agent;
+        let file = format!("{DRAGUNOV}/a.txt");
+        // The first touch of a new epoch.
+        let first = |is_write: bool| {
+            start(home, adapter.name, "s", "clear");
+            agent.prompt();
+            let call = if is_write {
+                agent.call(agent.agent.write_call(&[&file]))
+            } else {
+                agent.shell(&format!("cat ~/{file}"))
+            };
+            agent.payload("PreToolUse", call)
+        };
+        // How long a whole hook takes here, when nothing slows it: the kills
+        // are spread over that and half as much again. Each hook that ends
+        // before its kill corrects a time that other work had stretched.
+        let whole = (0..6).map(|n| {
+            let call = first(n % 2 == 0);
+            let started = Instant::now();
+            let hook = home.installed_babylon(["hook", adapter.name]);
+            hook.stdin(call.to_string()).run();
+            started.elapsed()
+        });
+        let mut whole = whole.min().expect("a time");
+        let mut late_kills = 0;
+        for step in 0..=15 {
+            let after = whole * step / 10;
             agent.refused_once();
             let boundary = agent.boundary().expect("a boundary");
             agent.killed(&boundary, after);
             assert_eq!(agent.top(), "emitted", "{after:?}");
             agent.until_it_passes();
 
-            let Session { home, adapter, .. } = agent.agent;
-            let write = agent.agent.write_call(&[&format!("{DRAGUNOV}/a.txt")]);
-            let look = agent.shell(&format!("cat ~/{DRAGUNOV}/a.txt"));
-            for call in [write, look] {
-                start(home, adapter.name, "s", "clear");
-                agent.prompt();
-                let call = agent.payload("PreToolUse", agent.call(call));
-                agent.killed(&call, after);
+            for is_write in [true, false] {
+                let out = agent.killed(&first(is_write), after);
+                let answered = format!("{}{}", out.stdout, out.stderr).contains("Rules.");
+                let recorded = agent.top() == "emitted";
                 assert_ne!(agent.top(), "delivered", "{after:?}");
-                agent.until_it_passes();
+                assert!(answered || !recorded, "{after:?}: {out:?}");
+                match out.code {
+                    Some(_) => {
+                        assert!(recorded, "{after:?}: {out:?}");
+                        whole = whole.min(after);
+                    }
+                    None => late_kills += u32::from(step >= 5),
+                }
+                let again = agent.until_it_passes().concat().contains("Rules.");
+                assert_eq!(again, !recorded, "{after:?}: {out:?}");
             }
         }
+        assert!(
+            late_kills > 0,
+            "every kill past half of {whole:?} came after the exit"
+        );
     });
 }
 
