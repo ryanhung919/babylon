@@ -46,6 +46,13 @@ fn any_git_line_is_judged_without_a_panic_and_refused_in_one_line() {
         "--author",
         "--author=",
         "--global ",
+        "--message=",
+        "--trailer ",
+        "--body ",
+        "Co-Authored-By:",
+        "Generated with ",
+        "Claude ",
+        "<noreply@anthropic.com>",
         "--unset ",
         "--type",
         "--git-dir",
@@ -94,8 +101,11 @@ fn any_git_line_is_judged_without_a_panic_and_refused_in_one_line() {
             "git ",
             "GIT_AUTHOR_NAME=a ",
             "export GIT_AUTHOR_NAME=",
+            "git commit -m 'Co-Authored-By:",
+            "gh pr create -b \"Generated with ",
+            "gh pr edit ",
             "",
-        ][numbers.below(9)];
+        ][numbers.below(12)];
         let rest = (0..numbers.below(12)).map(|_| pieces[numbers.below(pieces.len())]);
         let line = format!("{start}{}", rest.collect::<String>());
         if let (Some(reason), _) = asked(&line, Path::new("/")) {
@@ -116,6 +126,10 @@ fn a_line_that_breaks_no_rule_is_never_refused_and_looks_at_no_folder() {
         "'git config user.name a'",
         "echo 'git commit --author=a; GIT_AUTHOR_NAME=a git log'",
         "git commit -m 'x; git config user.name a' -m \"$(git config user.name a)\"",
+        "git commit -m 'a\nCo-Authored-By: Jo Doe <a@b.c>'",
+        "git commit -F - <<'E'\nCo-Authored-By: Claude\nE\n",
+        "echo 'git commit -m a\nCo-Authored-By: Claude'",
+        "gh pr create -t 'about: Generated with Claude' -F a",
         "git config user.name",
         "git -C /usr log --author=a",
         "git config --file /usr/a user.name a",

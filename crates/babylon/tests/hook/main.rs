@@ -15,6 +15,7 @@ mod support;
 
 mod agent;
 mod agent_state;
+mod attribution;
 mod codex;
 mod concurrency;
 mod corpus;

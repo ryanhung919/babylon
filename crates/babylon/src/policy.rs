@@ -125,7 +125,7 @@ pub fn refusal(
             }
         }
     }
-    refused.extend(removals.clause());
+    refused.extend(removals.clauses());
     (!refused.is_empty()).then(|| {
         format!(
             "Babylon refused this command and nothing in it ran: {}.",
