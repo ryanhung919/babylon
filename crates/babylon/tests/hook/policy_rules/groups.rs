@@ -46,6 +46,15 @@ fn the_groups_poetry_is_told_of_are_named_to_uv() {
                     "poetry install --only docs --only main",
                     Some("uv sync --group docs --no-dev"),
                 ),
+                // `--no-dev` beats `--group dev`.
+                (
+                    "poetry install --only main,dev",
+                    Some("uv sync --group dev"),
+                ),
+                (
+                    "poetry sync --only dev,docs --only main",
+                    Some("uv sync --group dev --group docs"),
+                ),
                 (
                     "poetry install --only main -E a --no-root",
                     Some("uv sync --extra a --no-install-project --no-dev"),
@@ -99,6 +108,10 @@ fn an_update_keeps_the_groups_poetry_is_told_of() {
                 (
                     "poetry update --only main",
                     Some("uv sync --upgrade --no-dev"),
+                ),
+                (
+                    "poetry update --only main,dev",
+                    Some("uv sync --upgrade --group dev"),
                 ),
                 (
                     "poetry update --with docs --sync",

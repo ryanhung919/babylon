@@ -521,16 +521,22 @@ impl Request<'_> {
             _ => true,
         });
         if has_main {
+            let mut has_dev = false;
             for part in &mut self.parts {
-                if let Part::Groups { flag, .. } = part
+                if let Part::Groups { flag, names } = part
                     && *flag == ONLY
                 {
                     *flag = "--with";
+                    has_dev |= names.iter().flatten().any(|name| name == "dev");
                 }
             }
-            let names = Some(Vec::new());
-            let flag = ONLY_MAIN;
-            self.parts.push(Part::Groups { flag, names });
+            // uv installs `dev` unless told not to, and `--no-dev` beats
+            // `--group dev`.
+            if !has_dev {
+                let names = Some(Vec::new());
+                let flag = ONLY_MAIN;
+                self.parts.push(Part::Groups { flag, names });
+            }
         }
     }
 
