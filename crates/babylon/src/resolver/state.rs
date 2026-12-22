@@ -536,17 +536,23 @@ mod tests {
     fn a_prune_is_bounded_and_later_ones_reach_every_stale_session() {
         let temp = Temp::new();
         let (store, id) = (Store::new(temp.path()), installation());
+        // As many in use, so that one start's share can hold no stale one.
+        for n in 0..100 {
+            store
+                .ensure(&id, &agent(&format!("new-{n}")))
+                .expect("state");
+        }
         for n in 0..150 {
             let session = format!("old-{n}");
             store.ensure(&id, &agent(&session)).expect("state");
             make_stale(&store, &session);
         }
         store.prune(&agent("first"));
-        assert_eq!(sessions(&temp), 150 - 64);
-        for n in 0..50 {
+        assert!(sessions(&temp) >= 250 - 64);
+        for n in 0..100 {
             store.prune(&agent(&format!("later-{n}")));
         }
-        assert_eq!(sessions(&temp), 0);
+        assert_eq!(sessions(&temp), 100);
     }
 
     /// Whoever holds a stale session's lock is using it: a prune leaves it,
