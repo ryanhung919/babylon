@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::agent_state::{holds, home, sent, start};
+use super::support::mode::Mode;
 use super::support::{Home, INSTALL_RECORD, Outcome, REGISTRY};
 
 struct Adapter {
@@ -18,6 +19,8 @@ struct Adapter {
     boundary: &'static str,
     /// Whether it has structured read and search tools.
     reads: bool,
+    /// Whether its instruction files can import others.
+    imports: bool,
 }
 
 const ADAPTERS: [Adapter; 2] = [
@@ -26,12 +29,14 @@ const ADAPTERS: [Adapter; 2] = [
         file: "CLAUDE.md",
         boundary: "PostToolBatch",
         reads: true,
+        imports: true,
     },
     Adapter {
         name: "codex",
         file: "AGENTS.md",
         boundary: "PreModelRequest",
         reads: false,
+        imports: false,
     },
 ];
 
@@ -232,9 +237,10 @@ fn of_parallel_first_writes_one_gives_the_chain_and_none_passes() {
         assert_eq!(top(), "emitted");
         // The call is the proof, even where that cannot be recorded.
         let folder = format!("{AGENTS}/sessions/{}/s", agent.adapter.name);
-        home.set_mode(&folder, 0o500);
+        let at = home.join(&folder);
+        let read_only = Mode::set(&at, 0o500, 0o700);
         silent(&agent.write(&file));
-        home.set_mode(&folder, 0o700);
+        drop(read_only);
         assert_eq!(top(), "emitted");
         silent(&agent.write(&file));
         assert_eq!(top(), "delivered");
@@ -286,9 +292,10 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
         both();
         drop(locks);
         let folder = format!("{AGENTS}/sessions/{}/s", agent.adapter.name);
-        home.set_mode(&folder, 0o500);
+        let at = home.join(&folder);
+        let read_only = Mode::set(&at, 0o500, 0o700);
         both();
-        home.set_mode(&folder, 0o700);
+        drop(read_only);
         home.write(&format!("Projects/babylon/{REGISTRY}"), "[[");
         both();
         home.write(&format!("{folder}/main.json"), "{\"schema\":2,");
@@ -296,6 +303,71 @@ fn a_boundary_and_a_finished_response_are_silent_whatever_is_wrong() {
         std::fs::remove_dir_all(home.join(AGENTS)).expect("remove the state");
         home.write(AGENTS, "");
         both();
+    });
+}
+
+/// An import that is not delivered is named once, with why, before the
+/// files (ADR 0007), on a refusal and on a read. Where instruction files
+/// import nothing, the same text is only text.
+#[test]
+fn an_import_that_is_not_delivered_is_named_with_the_reason() {
+    each(|home, agent| {
+        let file = agent.adapter.file;
+        let rules = "Rules.\n@../outside.md\n@gone.md\n@gone.md\n@here.md\n";
+        home.write(&format!("{DRAGUNOV}/{file}"), rules);
+        home.write("Projects/outside.md", "Outside.\n");
+        home.write(&format!("{DRAGUNOV}/here.md"), "Here.\n");
+        let named = "the later one counts.\n\
+                     Not delivered: the import `../outside.md` of CLAUDE.md (outside the worktree).\n\
+                     Not delivered: the import `gone.md` of CLAUDE.md (not found).\n\n\
+                     --- CLAUDE.md ---\nRules.";
+        let out = agent.write(&format!("{DRAGUNOV}/a.txt"));
+        refused(&out, &CHAIN);
+        assert!(!out.stderr.contains("Outside."), "{}", out.stderr);
+        if agent.adapter.imports {
+            refused(&out, &[named, "--- here.md (imported by CLAUDE.md) ---"]);
+        } else {
+            assert!(!out.stderr.contains("Not delivered"), "{}", out.stderr);
+        }
+        if agent.adapter.reads {
+            let subagent = Session {
+                subagent: Some("a"),
+                ..*agent
+            };
+            let out = subagent.read("Read", "file_path", &format!("{DRAGUNOV}/a"));
+            let answer: Value = serde_json::from_str(&out.stdout).expect("JSON");
+            let context = &answer["hookSpecificOutput"]["additionalContext"];
+            let context = context.as_str().expect("text");
+            assert!(context.contains(named), "{context}");
+        }
+    });
+}
+
+/// The lines that name them count towards the limit: a chain that would fit
+/// without them is too long with them, and is never cut.
+#[test]
+fn the_lines_that_name_undelivered_imports_count_towards_the_limit() {
+    each(|home, agent| {
+        if !agent.adapter.imports {
+            return;
+        }
+        let file = format!("{DRAGUNOV}/{}", agent.adapter.file);
+        // 100 lines of 60 characters, then the same as imports: each is
+        // then named in a line of its own, past the limit of 10,000.
+        let lines = |at: &str| -> String {
+            (0..100)
+                .map(|n| format!("{at}{n:0>58}\n"))
+                .collect::<String>()
+        };
+        home.write(&file, &lines("x"));
+        refused(
+            &agent.write(&format!("{DRAGUNOV}/a.txt")),
+            &["x000", CHAIN[1]],
+        );
+        home.write(&file, &lines("@"));
+        let out = agent.write(&format!("{DRAGUNOV}/a.txt"));
+        refused(&out, &["shorten or split", &file]);
+        assert!(!out.stderr.contains("Not delivered"), "{}", out.stderr);
     });
 }
 

@@ -102,6 +102,15 @@ pub enum Unresolved {
     NotFound,
 }
 
+impl fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Unresolved::OutsideWorktree => "outside the worktree",
+            Unresolved::NotFound => "not found",
+        })
+    }
+}
+
 /// The content hash of an instruction version: XXH3, 128 bits, over the
 /// file's bytes and then each import it resolves, in the order they are
 /// reached (depth first), each as a zero byte, its path from the worktree's

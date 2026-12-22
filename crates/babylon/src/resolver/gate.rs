@@ -233,7 +233,8 @@ fn compose(lead: &str, missing: &[Missing], limit: Limit) -> (String, Vec<Versio
     (text, sent)
 }
 
-/// The text of `missing`: which repository it applies to, then each file.
+/// The text of `missing`: which repository it applies to, each import that
+/// is not delivered with it and why (ADR 0007), then each file.
 fn block(missing: &Missing) -> String {
     let mut text = format!(
         "\n\nInstructions of project `{}`. They apply only to the repository at {}. Where two \
@@ -241,6 +242,17 @@ fn block(missing: &Missing) -> String {
         missing.touched.project,
         missing.touched.worktree.display()
     );
+    for (_, version) in &missing.versions {
+        for (number, import) in version.not_delivered.iter().enumerate() {
+            if version.not_delivered[..number].contains(import) {
+                continue;
+            }
+            text.push_str(&format!(
+                "\nNot delivered: the import `{}` of {} ({}).",
+                import.import, version.path, import.reason
+            ));
+        }
+    }
     for (_, version) in &missing.versions {
         for (number, part) in version.parts.iter().enumerate() {
             let from = match number {

@@ -225,11 +225,10 @@ fn render_text(resolution: &Resolution, chains: &[Chain]) -> String {
 
 /// The line under a version that names an import not delivered with it.
 fn not_delivered_line(import: &NotDelivered) -> String {
-    let reason = match import.reason {
-        Unresolved::OutsideWorktree => "outside the worktree",
-        Unresolved::NotFound => "not found",
-    };
-    format!("    import not delivered: {} ({reason})\n", import.import)
+    format!(
+        "    import not delivered: {} ({})\n",
+        import.import, import.reason
+    )
 }
 
 #[derive(serde::Serialize)]
