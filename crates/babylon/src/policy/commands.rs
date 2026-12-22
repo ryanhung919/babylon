@@ -7,8 +7,10 @@ use crate::resolver::{Step, Word, steps};
 /// other name for `cd`.
 const MOVES: [&str; 4] = ["cd", "pushd", "popd", "chdir"];
 
-/// One simple command that surely runs, with its program known.
+/// One simple command.
 pub struct Call<'a> {
+    /// The command word as it is written. One that is quoted, expands or is
+    /// an assignment is no program's name.
     pub program: &'a str,
     words: Vec<Word<'a>>,
 }
@@ -20,10 +22,9 @@ impl<'a> Call<'a> {
 }
 
 /// The commands of `line` that run in the folder the line starts in, in
-/// order. Left out are those whose command word is quoted, expands or
-/// follows an assignment, and everything after a word that could move the
-/// shell elsewhere, wherever in its command that word is: `builtin cd a`
-/// moves it too.
+/// order. Left out is everything after a word that could move the shell
+/// elsewhere, wherever in its command that word is: `builtin cd a` moves it
+/// too.
 pub fn calls(line: &str) -> impl Iterator<Item = Call<'_>> {
     steps(line)
         .map_while(|step| match step {
@@ -39,10 +40,7 @@ pub fn calls(line: &str) -> impl Iterator<Item = Call<'_>> {
         })
         .flatten()
         .filter_map(|words| {
-            let first = words.first()?;
-            (!first.quoted && !first.expands).then_some(Call {
-                program: first.raw,
-                words,
-            })
+            let program = words.first()?.raw;
+            Some(Call { program, words })
         })
 }
