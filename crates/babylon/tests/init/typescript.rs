@@ -49,6 +49,7 @@ impl Machine {
 #[test]
 fn a_typescript_project_has_its_tools_and_passes_its_own_check() {
     let (machine, node) = Machine::with_node();
+    let major = node.split('.').next().expect("a major version");
 
     machine.create("--typescript");
 
@@ -59,7 +60,7 @@ fn a_typescript_project_has_its_tools_and_passes_its_own_check() {
     );
     assert_eq!(
         machine.home.read("Projects/demo/.node-version"),
-        format!("{node}\n")
+        format!("{major}\n")
     );
     let package = machine.package();
     let newest = machine.in_project(
@@ -90,7 +91,6 @@ fn a_typescript_project_has_its_tools_and_passes_its_own_check() {
         ["@types/node", "oxfmt", "oxlint", "typescript", "vitest"]
     );
     let types = package["devDependencies"]["@types/node"].as_str();
-    let major = node.split('.').next().expect("a major version");
     assert!(types.is_some_and(|types| types.starts_with(&format!("^{major}."))));
     for file in FILES.lines() {
         let text = machine.home.read(&format!("Projects/demo/{file}"));
@@ -102,7 +102,14 @@ fn a_typescript_project_has_its_tools_and_passes_its_own_check() {
     let check = machine.just(&["check"]);
     succeeds(&check);
     assert!(said(&check).contains("1 passed"), "{}", said(&check));
-    for recipe in ["fmt", "build", "dev"] {
+    let code = "Projects/demo/src/greeting.ts";
+    let good = machine.home.read(code);
+    machine
+        .home
+        .write(code, &good.replace("  return", "return"));
+    succeeds(&machine.just(&["fmt"]));
+    assert_eq!(machine.home.read(code), good);
+    for recipe in ["build", "dev"] {
         let out = machine.just(&[recipe]);
         succeeds(&out);
         assert!(recipe != "dev" || said(&out).contains("Hello from demo!"));
@@ -145,6 +152,34 @@ fn a_typescript_check_finds_each_kind_of_problem_and_changes_no_file() {
     assert_eq!(machine.home.read("Projects/demo/pnpm-lock.yaml"), lockfile);
 }
 
+/// Every file `vitest` takes for a test by itself, and none that Git ignores.
+#[test]
+fn a_typescript_check_runs_a_test_wherever_it_is() {
+    let (machine, _) = Machine::with_node();
+    machine.create("--typescript");
+    let failing = "import { expect, test } from \"vitest\";\n\ntest(\"one is two\", () => {\n  \
+                   expect(1).toBe(2);\n});\n";
+
+    for file in ["dist/a.test.js", ".claude/worktrees/one/tests/a.test.ts"] {
+        machine
+            .home
+            .write(&format!("Projects/demo/{file}"), failing);
+    }
+    let out = machine.just(&["check"]);
+    succeeds(&out);
+    assert!(said(&out).contains("1 passed"), "{}", said(&out));
+
+    for file in ["tests/a.spec.ts", "tests/b.test.tsx", "src/c.test.ts"] {
+        let path = machine
+            .home
+            .write(&format!("Projects/demo/{file}"), failing);
+        let out = machine.just(&["check"]);
+        fails(&out, "1 failed");
+        assert!(said(&out).contains(file), "{}", said(&out));
+        std::fs::remove_file(path).expect("remove it");
+    }
+}
+
 #[test]
 fn a_typescript_commit_checks_the_staged_files_only() {
     let (machine, _) = Machine::with_node();
@@ -152,18 +187,36 @@ fn a_typescript_commit_checks_the_staged_files_only() {
     machine.create("--typescript");
     let write = |file: &str, text: &str| machine.home.write(&format!("Projects/demo/{file}"), text);
     write("src/other.ts", "debugger\n");
-    for (text, problem) in [
-        ("export const x = 1;\n", None),
-        ("export const x  = 1;\n", Some("Format issues found")),
-        ("debugger;\n", Some("no-debugger")),
+    let manifest = machine.home.read("Projects/demo/package.json");
+    let workflow = machine.home.read("Projects/demo/.github/workflows/ci.yml");
+    let (code, unformatted) = ("src/with space.ts", Some("Format issues found"));
+    for (file, text, problem) in [
+        (code, "export const x = 1;\n", None),
+        (code, "export const x  = 1;\n", unformatted),
+        (code, "debugger;\n", Some("no-debugger")),
+        // `oxfmt` formats more than code, and `just check` runs it on all.
+        (
+            "package.json",
+            &manifest.replace("  \"name\"", "\"name\""),
+            unformatted,
+        ),
+        (
+            ".github/workflows/ci.yml",
+            &workflow.replace("name: CI", "name:   CI"),
+            unformatted,
+        ),
+        // It has no format for these.
+        ("notes.txt", "a  b\n", None),
+        ("README.md", "*  a\n", None),
     ] {
-        write("src/with space.ts", text);
-        succeeds(&machine.in_demo("git", &["add", "src/with space.ts"]));
-        let out = machine.commit("feat: add a constant");
+        write(file, text);
+        succeeds(&machine.in_demo("git", &["add", file]));
+        let out = machine.commit("feat: change a file");
         match problem {
             None => succeeds(&out),
             Some(why) => fails(&out, why),
         }
+        succeeds(&machine.in_demo("git", &["restore", "--staged", "."]));
     }
 }
 
@@ -172,10 +225,10 @@ fn a_typescript_commit_checks_the_staged_files_only() {
 #[test]
 fn a_resumed_typescript_run_keeps_what_is_recorded() {
     let (machine, node) = Machine::with_node();
-    let major = node.split('.').next().expect("a major version");
+    // A new project records `26`.
     machine
         .home
-        .write("Projects/demo/.node-version", &format!("{major}\n"));
+        .write("Projects/demo/.node-version", &format!("{node}\n"));
     let manifest = "{\n  \"name\": \"mine\",\n  \"type\": \"module\",\n  \"scripts\": { \"dev\": \"node mine.ts\" }\n}\n";
     machine.home.write("Projects/demo/package.json", manifest);
 
@@ -188,7 +241,7 @@ fn a_resumed_typescript_run_keeps_what_is_recorded() {
     assert_eq!(package["scripts"]["lint"], "oxlint");
     assert_eq!(
         machine.home.read("Projects/demo/.node-version"),
-        format!("{major}\n")
+        format!("{node}\n")
     );
 }
 

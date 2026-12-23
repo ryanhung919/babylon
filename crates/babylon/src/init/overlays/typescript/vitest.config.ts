@@ -1,5 +1,8 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
-  test: { include: ["tests/**/*.test.ts"] },
+  test: {
+    // Git ignores these too: build results and the checkouts of other branches.
+    exclude: [...configDefaults.exclude, "dist/**", ".claude/worktrees/**"],
+  },
 });

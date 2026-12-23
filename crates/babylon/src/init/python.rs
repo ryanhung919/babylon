@@ -253,6 +253,7 @@ pub const LAYER: Layer = Layer {
         let script = script(&project.name);
         Ok(text
             .replace("PROJECT_TOOLS", "uv")
+            .replace("PROJECT_FORMATTED", "*.{py,pyi,ipynb}")
             .replace("PROJECT_CODE", "*.{py,pyi,ipynb}")
             .replace("PROJECT_SCRIPT", &script)
             .replace("PROJECT_MODULE", &module(&script)))

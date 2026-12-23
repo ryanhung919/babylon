@@ -134,6 +134,7 @@ pub const LAYER: Layer = Layer {
     fill: |project, text| {
         let text = text
             .replace("PROJECT_TOOLS", "rustup cargo-nextest")
+            .replace("PROJECT_FORMATTED", "*.rs")
             .replace("PROJECT_CODE", "*.rs");
         if !text.contains("PROJECT_RUST") {
             return Ok(text);
