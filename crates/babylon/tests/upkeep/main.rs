@@ -26,7 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use support::{Home, INSTALL_RECORD, INSTALLATION, Outcome, RELEASE};
+use support::{Home, INSTALL_RECORD, INSTALLATION, Outcome, RELEASE, real_program};
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -321,15 +321,6 @@ fn modified_nanos(path: &std::path::Path) -> u128 {
         .duration_since(UNIX_EPOCH)
         .expect("after 1970")
         .as_nanos()
-}
-
-/// The program `name` as the test's own `PATH` finds it.
-fn real_program(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH is set");
-    std::env::split_paths(&path)
-        .map(|folder| folder.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("{name} is not on the test's PATH"))
 }
 
 fn seconds_now() -> u64 {
