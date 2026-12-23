@@ -84,7 +84,7 @@ fn other_spelling(name: &str, root: &Path) -> Result<Option<String>, String> {
 
 /// The manifest, of whatever stack, by which the project's folder holds an
 /// established project: one at its root, or anywhere among the files its
-/// repository tracks. `None` where there is none, and where an unfinished
+/// repository tracks or has in its last commit. `None` where there is none, and where an unfinished
 /// run left its marker.
 pub fn established_by(project: &Project) -> Result<Option<String>, String> {
     if marker::is_there(project) {
@@ -101,8 +101,12 @@ pub fn established_by(project: &Project) -> Result<Option<String>, String> {
         git(project).args(["ls-files", "-z", "--"]).args(anywhere),
         "",
     )?;
-    let first = tracked.split('\0').find(|path| !path.is_empty());
-    Ok(first.map(str::to_string))
+    if let Some(first) = tracked.split('\0').find(|path| !path.is_empty()) {
+        return Ok(Some(first.to_string()));
+    }
+    // The owner may be taking it out: it is staged for removal.
+    let manifest = project.initializer().manifest;
+    Ok(is_committed(project)?.then(|| manifest.to_string()))
 }
 
 /// That `project` is an established one, by its `manifest`.

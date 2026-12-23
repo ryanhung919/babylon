@@ -22,6 +22,7 @@ mod repository;
 mod rust;
 mod typescript;
 
+use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -190,6 +191,8 @@ struct Project {
     rust: rust::Latest,
     passed: finish::Passed,
     github: github::GitHub,
+    /// Whether this run has removed the marker.
+    finished: Cell<bool>,
 }
 
 impl Project {
@@ -241,74 +244,79 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         rust: rust::Latest::default(),
         passed: finish::Passed::default(),
         github: github::GitHub::new(!options.local),
+        finished: Cell::default(),
     };
     let named = format!("{}\t{}\n", project.name, project.folder.display());
     let nothing = format!("nothing to do: {named}");
     if options.dry_run {
-        if is_finished(&project)? {
+        let steps = steps_left(&project)?;
+        if steps.is_empty() {
             return Ok(nothing);
         }
-        let left = pipeline::walk(&steps(&project), &project, Walk::DryRun)?;
+        let left = pipeline::walk(&steps, &project, Walk::DryRun)?;
         return Ok(left.iter().map(|step| format!("{step}\n")).collect());
     }
     // One run at a time, from before it looks at the project to its end.
     let early = project.folder.is_dir().then(|| marker::lock(&project));
     let early = early.transpose()?;
-    if is_finished(&project)? {
-        return Ok(nothing);
-    }
-    pipeline::walk(project.github.first_steps(), &project, Walk::Act)?;
-    pipeline::walk(profile.first_steps(), &project, Walk::Act)?;
-    pipeline::walk(&[FOLDER], &project, Walk::Act)?;
+    let mut steps = steps_left(&project)?;
     let _lock = match early {
         Some(lock) => lock,
         None => {
+            pipeline::walk(project.github.first_steps(), &project, Walk::Act)?;
+            pipeline::walk(profile.first_steps(), &project, Walk::Act)?;
+            pipeline::walk(&[FOLDER], &project, Walk::Act)?;
             let lock = marker::lock(&project)?;
             // Another run may have come and gone while there was no folder
             // to lock.
-            if is_finished(&project)? {
-                return Ok(nothing);
-            }
+            steps = steps_left(&project)?;
             lock
         }
     };
-    pipeline::walk(&steps(&project), &project, Walk::Act)?;
+    if steps.is_empty() {
+        return Ok(nothing);
+    }
+    pipeline::walk(&steps, &project, Walk::Act)?;
     Ok(format!("created {named}"))
 }
 
-/// Whether the project is a finished run's, which lacks nothing. One that
-/// lacks only the steps on GitHub was finished without them, and is gone on
-/// with. Any other that is not this command's to work on is an error.
-fn is_finished(project: &Project) -> Result<bool, String> {
+/// The steps of the project's run after [`PREFLIGHT`], in order, without the
+/// local ones once the first commit is made: what the project is since then is
+/// the owner's doing. None are left of a finished project. One that is not
+/// this command's to work on is an error.
+fn steps_left(project: &Project) -> Result<Vec<Step>, String> {
     marker::check(project)?;
-    refusal::check_content(project)?;
     pipeline::walk(&[PREFLIGHT], project, Walk::DryRun)?;
-    let manifest = refusal::established_by(project)
-        .map_err(|problem| pipeline::stopped(&PREFLIGHT, &problem))?;
-    let Some(manifest) = manifest else {
-        return Ok(false);
+    let [before, after] = if marker::is_past_commit(project)? {
+        [Vec::new(), Vec::new()]
+    } else {
+        refusal::check_content(project)?;
+        let local = local_steps(project);
+        let manifest = refusal::established_by(project)
+            .map_err(|problem| pipeline::stopped(&PREFLIGHT, &problem))?;
+        if let Some(manifest) = manifest {
+            let left = pipeline::walk(&local.concat(), project, Walk::DryRun);
+            if !left.is_ok_and(|left| left.is_empty()) {
+                return Err(refusal::established(project, &manifest));
+            }
+            if github::is_finished(project)? {
+                return Ok(Vec::new());
+            }
+            [Vec::new(), Vec::new()]
+        } else {
+            local
+        }
     };
-    let here = local_steps(project).concat();
-    let left = pipeline::walk(&here, project, Walk::DryRun);
-    if !left.is_ok_and(|left| left.is_empty()) {
-        return Err(refusal::established(project, &manifest));
-    }
-    let left = pipeline::walk(project.github.steps(), project, Walk::DryRun)?;
-    Ok(left.is_empty())
-}
-
-/// Every step of a run after [`PREFLIGHT`], in order.
-fn steps(project: &Project) -> Vec<Step> {
-    let [before, after] = local_steps(project);
-    [
+    Ok([
         project.github.first_steps(),
         &before,
         &[marker::START],
         &after,
+        &[marker::COMMITTED],
         project.github.steps(),
         &[marker::FINISH],
     ]
-    .concat()
+    .concat())
 }
 
 /// The steps that make the project on this machine: those before the marker
@@ -331,10 +339,8 @@ fn local_steps(project: &Project) -> [Vec<Step>; 2] {
     ]
 }
 
-/// The programs every profile's run needs.
-const TOOLS: [&str; 2] = ["git", "just"];
-
-/// Finds the tools the run needs and the owner's identity for its commit. A
+/// Finds the tools the run needs and the owner's identity for its commit, or,
+/// once that is made, only those of the steps after it. A
 /// missing one stops the run, a dry run too, so there is never anything left
 /// for this step to do.
 const PREFLIGHT: Step = Step {
@@ -342,19 +348,24 @@ const PREFLIGHT: Step = Step {
     line: |_| "find the tools the run needs".to_string(),
     done: |project| {
         let folders = path_folders();
-        let missing: Vec<&str> = TOOLS
-            .iter()
-            .chain(project.profile.tools())
-            .chain(project.github.tools())
-            .copied()
+        // Without git nothing tells, and it is named among the others.
+        let has_git = find_program(&folders, "git").is_some();
+        let is_past_commit = has_git && marker::is_past_commit(project)?;
+        let mut needed = vec!["git"];
+        if !is_past_commit {
+            needed.push("just");
+            needed.extend(project.profile.tools());
+        }
+        needed.extend(project.github.tools());
+        let missing: Vec<&str> = needed
+            .into_iter()
             .filter(|tool| find_program(&folders, tool).is_none())
             .collect();
         if !missing.is_empty() {
             return Err(format!("not found on PATH: {}", missing.join(", ")));
         }
         // Where only the repository can tell, its own step asks again.
-        repository::finds_identity(project)?;
-        Ok(true)
+        Ok(is_past_commit || repository::finds_identity(project).map(|_| true)?)
     },
     act: |_| Ok(()),
 };
@@ -395,6 +406,7 @@ mod tests {
                 rust: rust::Latest::default(),
                 passed: finish::Passed::default(),
                 github: github::GitHub::default(),
+                finished: Cell::default(),
             };
             (FOLDER.act)(&project).is_ok()
         };

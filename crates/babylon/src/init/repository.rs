@@ -137,11 +137,22 @@ pub fn git(project: &Project) -> Command {
     command
 }
 
-/// [`git`] for a command that talks to a remote: where a login is asked for,
-/// that is an error and not a question.
+/// The commit that `name` leads to, where the repository has it.
+pub fn commit_at(project: &Project, name: &str) -> Result<Option<String>, String> {
+    let commit = format!("{name}^{{commit}}");
+    ask(git(project).args(["rev-parse", "--verify", "--quiet", &commit]))
+}
+
+/// [`git`] for a command that talks to a remote: what would be a question, for
+/// a login, a passphrase or an unknown host, is an error. `ssh` is told by
+/// variables, as a command of its own would replace the one the owner has
+/// set: it asks the program `false`, which has no answer.
 pub fn git_online(project: &Project) -> Command {
     let mut command = git(project);
-    command.env("GIT_TERMINAL_PROMPT", "0");
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("SSH_ASKPASS", "false");
     command
 }
 

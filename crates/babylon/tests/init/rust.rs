@@ -314,6 +314,7 @@ fn a_rust_run_that_cannot_work_stops_before_anything_is_created() {
              hooks\n\
              run `just check` in it\n\
              commit everything in it as `chore: scaffold the project`\n\
+             note in that mark that the project is committed\n\
              remove that mark\n",
             machine.demo()
         )

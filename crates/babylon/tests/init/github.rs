@@ -5,10 +5,10 @@
 use crate::machine::{MARKER, Machine};
 use crate::support::{Outcome, changes};
 
-const ARGS: [&str; 3] = ["init", "demo", "--python"];
+pub const ARGS: [&str; 3] = ["init", "demo", "--python"];
 
 /// Where the stand-in keeps the repository of the owner's account.
-const REPOSITORY: &str = "github/Owner/demo.git";
+pub const REPOSITORY: &str = "github/Owner/demo.git";
 
 const RESUME: &str = "\nOnce that is fixed, run the same command again: it resumes at this step.\n";
 
@@ -24,6 +24,7 @@ impl Machine {
         self.stand_in(
             "tools/gh",
             r#"echo "$*" >> "$HOME/gh-log"
+[ -z "$CLICOLOR_FORCE$GH_FORCE_TTY" ] || printf '\033[1;37m'
 repo="$HOME/github/Owner/demo.git"
 case "$GH_HOST $*" in
 'github.com api user --jq .login') echo Owner ;;
@@ -39,14 +40,15 @@ case "$GH_HOST $*" in
     empty=true
     [ -z "$(git --git-dir="$repo" for-each-ref)" ] || empty=false
     echo "{\"isEmpty\":$empty,\"nameWithOwner\":\"$name\",\"sshUrl\":\"git@github.com:$name.git\",\"url\":\"https://github.com/$name\",\"visibility\":\"$visibility\"}" ;;
-"github.com repo create Owner/demo --private --source $HOME/Projects/demo --remote origin")
+"github.com repo create Owner/demo --private --source $HOME/Projects/demo --remote origin" | \
+'github.com repo create Owner/demo --private')
     if [ -d "$repo" ]; then
         echo 'GraphQL: Name already exists on this account (createRepository)' >&2
         exit 1
     fi
     git init --quiet --bare --initial-branch=main "$repo" || exit
     echo https://github.com/Owner/demo
-    git -C "$HOME/Projects/demo" remote add origin https://github.com/Owner/demo.git ;;
+    case "$*" in *--source*) git -C "$HOME/Projects/demo" remote add origin https://github.com/Owner/demo.git ;; esac ;;
 *) echo "unexpected: $GH_HOST $*" >&2; exit 9 ;;
 esac"#,
         );
@@ -58,7 +60,7 @@ esac"#,
     }
 
     /// Makes the repository there by hand, as `visibility` and empty.
-    fn github_repository(&self, visibility: &str) {
+    pub fn github_repository(&self, visibility: &str) {
         let folder = self.home.folder(REPOSITORY);
         self.home
             .git(&folder, ["init", "--quiet", "--bare", "-b", "main"]);
@@ -76,7 +78,7 @@ esac"#,
     }
 
     /// Takes the project back to where `--local` left it.
-    fn forget_github(&self) {
+    pub fn forget_github(&self) {
         for remote in self.git_says(&["remote"]).lines() {
             self.git_says(&["remote", "remove", remote]);
         }
@@ -90,7 +92,7 @@ esac"#,
     }
 
     /// Every command line `gh` was run with.
-    fn gh_log(&self) -> String {
+    pub fn gh_log(&self) -> String {
         if self.home.join("gh-log").exists() {
             self.home.read("gh-log")
         } else {
@@ -101,7 +103,7 @@ esac"#,
     /// Asserts that `out` created `demo` or went on with it to the end, and
     /// that GitHub has its `main` and nothing else.
     #[track_caller]
-    fn assert_on_github(&self, out: &Outcome) {
+    pub fn assert_on_github(&self, out: &Outcome) {
         assert_eq!(out.code, Some(0), "{out:?}");
         assert_eq!(out.stdout, format!("created demo\t{}\n", self.demo()));
         let main = self.git_says(&["rev-parse", "main"]);
@@ -119,7 +121,7 @@ esac"#,
 
     /// Asserts that `out` stopped at `step` by `problem`.
     #[track_caller]
-    fn assert_stopped(&self, out: &Outcome, step: &str, problem: &str) {
+    pub fn assert_stopped(&self, out: &Outcome, step: &str, problem: &str) {
         assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
         assert_eq!(
             out.stderr,
@@ -129,7 +131,7 @@ esac"#,
 }
 
 /// A machine whose `demo` was finished with `--local`.
-fn finished_locally() -> Machine {
+pub fn finished_locally() -> Machine {
     let machine = Machine::new();
     machine.create_demo();
     // No step of that run asked `gh` anything: the one there fails.
@@ -419,7 +421,7 @@ fn the_projects_own_remote_is_gone_on_with_while_it_is_private() {
         machine.git_says(&["remote", "add", "origin", url]);
         let out = machine.babylon(&[&ARGS, &["--dry-run"][..]].concat());
         assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{url}");
-        assert!(!out.stdout.contains("create the"), "{out:?}");
+        assert!(!out.stdout.contains("as its remote origin"), "{out:?}");
     }
     machine.forget_github();
     machine.git_says(&[
@@ -489,7 +491,7 @@ fn a_push_that_left_github_otherwise_is_not_confirmed() {
     let out = machine.babylon_with(&machine.intercept("git push", &publish), &ARGS);
     machine.assert_stopped(&out, "verify", is_public);
     let out = machine.babylon(&ARGS);
-    machine.assert_stopped(&out, "verify", is_public);
+    machine.assert_stopped(&out, "push", is_public);
     std::fs::remove_file(visibility).expect("make it private");
 
     let not_held = "the main there does not hold the project as it is here";

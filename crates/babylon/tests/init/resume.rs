@@ -62,16 +62,15 @@ const AFTER: [Command; 4] = [
 /// the same for every profile, so one is stopped there: with them, a run of
 /// each takes too long on a busy machine.
 const LOGIN: Command = command("gh api user", "login");
-const ON_GITHUB: [Command; 6] = [
+const ON_GITHUB: [Command; 5] = [
     command("gh repo create", "remote"),
     // First `gh` runs it, with the repository made on GitHub. The next run
     // finds that one and sets the remote itself.
     command_then_changes("remote add origin", "remote"),
-    command("gh repo view", "push"),
+    command("gh repo view", "remote"),
+    command("git ls-remote origin", "push"),
+    // The step after it changes nothing before the marker is removed.
     command_then_changes("git push", "push"),
-    command("gh repo view", "verify"),
-    // The marker is removed.
-    command_then_changes("git ls-remote origin", "verify"),
 ];
 
 #[test]
@@ -284,6 +283,14 @@ fn a_folder_that_cannot_be_written_to_names_the_step() {
     let lines = "\"$real\" \"$@\" && chmod 555 .git; exit";
     let out = machine.babylon_with(&machine.intercept("git commit", lines), &args);
     machine.home.set_mode("Projects/demo/.git", 0o755);
+    assert_names_step(&out.stderr, "committed");
+
+    machine
+        .home
+        .write(MARKER, "profile = \"python\"\ncommitted = true\n");
+    machine.home.set_mode("Projects/demo/.git", 0o555);
+    let out = machine.babylon(&args);
+    machine.home.set_mode("Projects/demo/.git", 0o755);
     assert_names_step(&out.stderr, "finish");
 
     machine.create_demo();
@@ -319,6 +326,7 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
     // As a run leaves it that was stopped while it moved the initializer's
     // files out of the scratch folder.
     machine.mark_unfinished("python");
+    machine.git_says(&["update-ref", "-d", "HEAD"]);
     machine
         .home
         .write("Projects/demo/.git/babylon-init/README.md", "");
@@ -330,12 +338,12 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
 
     let out = machine.babylon(&args);
 
-    // The project is committed, so its setup did not run again.
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    machine.assert_created(&out, "demo");
     assert_eq!(missing.clone().map(|file| machine.home.read(&file)), texts);
     let mut touched = changes(&whole, &machine.files());
-    // They are staged too, as the commit has them.
-    touched.retain(|change| !change.contains(" Projects/demo/.git/"));
+    // They are staged too, as the commit has them, and the check ran again.
+    touched
+        .retain(|change| !change.contains(" Projects/demo/.git/") && !change.contains("_cache/"));
     assert_eq!(touched, missing.map(|file| format!("rewritten {file}")));
     assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
 }

@@ -6,7 +6,9 @@ use std::process::Command;
 
 use super::Project;
 use super::pipeline::{Step, read, run};
-use super::repository::{exists, git, in_its_own_repository, is_committed};
+use super::repository::{
+    commit_at, exists, git, has_manifest, in_its_own_repository, is_committed,
+};
 
 /// The title of the first commit. The project's own hook checks it.
 const TITLE: &str = "chore: scaffold the project";
@@ -99,6 +101,45 @@ pub const COMMIT: Step = Step {
         Ok(())
     },
 };
+
+/// The scaffold commit on `branch`: by its title, or, where the owner has
+/// reworded it, the one that added the manifest. The last such one, and along
+/// first parents, so that no commit of another project stands in for it that
+/// was merged, or that this one was put on top of.
+pub fn scaffold(project: &Project, branch: &str) -> Result<Option<String>, String> {
+    if !exists(project)? || commit_at(project, branch)?.is_none() {
+        return Ok(None);
+    }
+    if let Some(commit) = titled(project, branch)? {
+        return Ok(Some(commit));
+    }
+    let manifest = project.initializer().manifest;
+    let added = ["--diff-filter=A", "--max-count=1", "--", manifest];
+    let added = log(project, branch, &added)?;
+    Ok(added.split_once(' ').map(|(commit, _)| commit.to_string()))
+}
+
+/// The last commit on `branch` that has the title of the scaffold commit and
+/// the project's manifest.
+pub fn titled(project: &Project, branch: &str) -> Result<Option<String>, String> {
+    let commits = log(project, branch, &["--"])?;
+    let commits = commits.lines().filter_map(|line| line.split_once(' '));
+    for (commit, _) in commits.filter(|(_, title)| *title == TITLE) {
+        if has_manifest(project, commit)? {
+            return Ok(Some(commit.to_string()));
+        }
+    }
+    Ok(None)
+}
+
+/// The commits on `branch` along first parents, the last one first: a line
+/// for each, of its hash and its title. `more` ends the command line.
+fn log(project: &Project, branch: &str, more: &[&str]) -> Result<String, String> {
+    // Settings of the owner's that would change what it prints.
+    let settings = ["-c", "log.showSignature=false", "-c", "log.follow=false"];
+    let log = ["log", "--first-parent", "--format=%H %s", branch];
+    read(git(project).args(settings).args(log).args(more), "")
+}
 
 /// The project's recipe `recipe`, as a contributor runs it.
 fn just(project: &Project, recipe: &str) -> Command {

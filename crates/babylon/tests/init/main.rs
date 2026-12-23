@@ -6,7 +6,9 @@
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
 //! check and the first commit, `ignored.rs` what stays out of that
-//! commit, `github.rs` the private repository and the push, `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
+//! commit, `github.rs` the private repository and the push, `pushed.rs` what
+//! counts as pushed and what is left once the project is committed,
+//! `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
 //! `refusals.rs` what no project is created in, `typescript.rs` and
 //! `rust.rs` what only those profiles have, `fastapi.rs` and `nextjs.rs`
 //! what a framework adds, `e2e.rs` the end-to-end runs of `just e2e`, and
@@ -25,6 +27,7 @@ mod machine;
 mod nextjs;
 mod overlaps;
 mod overlays;
+mod pushed;
 mod refusals;
 mod resume;
 mod rust;
@@ -231,6 +234,7 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 hooks\n\
                 run `just check` in it\n\
                 commit everything in it as `chore: scaffold the project`\n\
+                note in that mark that the project is committed\n\
                 remove that mark\n";
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     assert_eq!(out.stdout, format!("{name}{folder}{rest}"));
