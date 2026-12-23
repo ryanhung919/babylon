@@ -626,3 +626,23 @@ fn a_name_python_or_a_development_tool_uses_is_refused_with_the_reason() {
         );
     }
 }
+
+/// Of the shell that `init` runs in, or in the projects root.
+#[test]
+fn a_module_of_another_environment_refuses_no_name() {
+    let machine = Machine::new();
+    let [uv, python] = machine.newest();
+    let root = machine.home.join("Projects");
+    let uv = format!("uv@{uv}");
+    let made = machine.in_project(
+        &root,
+        "uv",
+        &["tool", "run", &uv, "venv", "--python", &python],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let minor = python.rsplit_once('.').expect("a patch version").0;
+    let module = format!("Projects/.venv/lib/python{minor}/site-packages/demo.py");
+    machine.home.write(&module, "");
+
+    machine.create_demo();
+}

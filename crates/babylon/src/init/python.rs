@@ -132,10 +132,11 @@ fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>,
     if needed {
         return Ok(Some(format!("{needing} the package of that name")));
     }
-    // In an environment of its own, which is in `uv`'s cache.
+    // In an environment of its own, in `uv`'s cache: without `--isolated` it
+    // is one on top of the active environment, or of a `.venv` in `root`.
     let reason = read(
         uv_in(project, root)?
-            .args(["run", "--no-project"])
+            .args(["run", "--no-project", "--isolated"])
             .args(on_it)
             .args(wanted.iter().flat_map(|package| ["--with", package]))
             .args(["python", "-I", "-", &module(&script)]),
