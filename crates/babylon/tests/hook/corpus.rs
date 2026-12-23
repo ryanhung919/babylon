@@ -175,6 +175,8 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (ROOT, "mkdir -p idea && cd idea && git init && uv init --python 3.13", &["~/.local/bin/babylon init idea --python"]),
     (OUTSIDE, "mkdir -p ~/Projects/idea\ncd ~/Projects/idea\npnpm create vite . --template react-ts", &["~/.local/bin/babylon init idea --typescript"]),
     (ROOT, "mkdir idea && tar xzf idea.tgz -C idea && cd idea && uv init", PASSES),
+    (ROOT, "npx create-next-app@latest store --ts && mkdir -p store/api && cd store/api && uv init", PASSES),
+    (ROOT, "npx create-vite store && cargo new store/native", PASSES),
     (OUTSIDE, "mkdir api && cd api && uv init", PASSES),
     (NEW, "mkdir api && cd api && npm install axios", PASSES),
     (NEW, "git clone https://example.com/foo . && cargo init", PASSES),

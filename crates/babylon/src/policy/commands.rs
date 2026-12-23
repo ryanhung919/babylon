@@ -70,6 +70,8 @@ pub struct Call<'a> {
     in_front: usize,
     /// Which of [`SETTINGS`] the line set before it.
     exported: [bool; SETTINGS.len()],
+    /// Whether something before it in the line could write.
+    is_after_write: bool,
     words: Vec<Word<'a>>,
     /// Where its arguments start in `words`.
     arguments: usize,
@@ -120,6 +122,7 @@ pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
         steps: steps(line),
         folders: Folders::new(start),
         exported: [false; SETTINGS.len()],
+        has_written: false,
         is_over: false,
         makes_folders: false,
     }
@@ -127,7 +130,9 @@ pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
 
 /// The same, with every folder known that `line` itself makes and enters: by
 /// a literal `mkdir`, with or without `-p`, of a folder that is not there. It
-/// ends with the first command after one that could put something in it.
+/// ends with the first command after one that could put something in it. After
+/// something that could write, a `mkdir -p` is not followed: it succeeds too
+/// where that made the folder and filled it.
 pub fn calls_in_new_folders<'a>(line: &'a str, start: Start<'a>) -> Calls<'a> {
     Calls {
         makes_folders: true,
@@ -141,6 +146,8 @@ pub struct Calls<'a> {
     folders: Folders<'a>,
     /// Which of [`SETTINGS`] the line set so far, for all that follow.
     exported: [bool; SETTINGS.len()],
+    /// Whether anything read so far could write.
+    has_written: bool,
     /// Whether nothing after what was read is certain.
     is_over: bool,
     /// Whether a folder that the line makes is followed.
@@ -153,16 +160,19 @@ impl<'a> Iterator for Calls<'a> {
     fn next(&mut self) -> Option<Call<'a>> {
         while !self.is_over {
             let step = self.steps.next()?;
+            let could_write = self.steps.may_have_written() || could_write(&step);
             if self.makes_folders {
-                self.follow_new_folders(&step);
+                self.follow_new_folders(&step, could_write);
             }
+            let is_after_write = self.has_written;
+            self.has_written |= could_write;
             match step {
                 Step::Operator(operator) => self.folders.operator(operator),
                 Step::Reserved(word) => self.folders.reserved(word),
                 Step::Unknown(_) => return None,
                 Step::Command(command) => {
                     self.is_over |= clones(&command.words);
-                    if let Some(call) = self.call(command.words) {
+                    if let Some(call) = self.call(command.words, is_after_write) {
                         self.is_over |= self.makes_repository(&call);
                         return Some(call);
                     }
@@ -185,34 +195,34 @@ impl<'a> Calls<'a> {
         })
     }
 
-    /// The path that `word`, an argument of a command run in `from`, names,
-    /// whether or not anything is there. `None` when that is not sure.
-    pub fn path(&self, from: &Path, word: &Word<'a>) -> Option<PathBuf> {
-        self.folders.path(Some(from), &Named::of(word)?)
+    /// The path that `word`, an argument of `call`, names from the folder
+    /// `from`, whether or not anything is there. `None` when that is not
+    /// sure, or when nothing is there yet and something before `call` may
+    /// have made and filled it.
+    pub fn path(&mut self, call: &Call<'a>, from: &Path, word: &Word<'a>) -> Option<PathBuf> {
+        let named = Named::of(word)?;
+        if call.is_after_write {
+            self.folders.entered(Some(from), &named)?;
+        }
+        self.folders.path(Some(from), &named)
     }
 
     /// Notes the folders that `step` makes, and that nothing after it is
-    /// certain when it could fill one: only `cd`, `mkdir` and `git init`
-    /// surely put no file in it. What runs beside the rest of the line may
-    /// do so at any time.
-    fn follow_new_folders(&mut self, step: &Step<'a>) {
-        let mut could_fill = self.steps.may_have_written();
+    /// certain when it could fill one. What runs beside the rest of the line
+    /// may do so at any time.
+    fn follow_new_folders(&mut self, step: &Step<'a>, could_write: bool) {
         match step {
             Step::Operator(Operator::Background) => self.is_over = true,
             Step::Command(Command { words }) => {
-                could_fill |= words.iter().any(|word| word.expands);
-                match &words[..] {
-                    [first, arguments @ ..] if first.raw == "mkdir" => {
-                        self.folders.mkdir(arguments);
-                    }
-                    [first, ..] if first.raw == "cd" => {}
-                    [first, second, ..] if first.raw == "git" && second.raw == "init" => {}
-                    _ => could_fill = true,
+                if let [first, arguments @ ..] = &words[..]
+                    && first.raw == "mkdir"
+                {
+                    self.folders.mkdir(arguments, self.has_written);
                 }
             }
             _ => {}
         }
-        self.is_over |= could_fill && self.folders.has_new();
+        self.is_over |= could_write && self.folders.has_new();
     }
 
     /// Whether `call` is a `git init` that may make another repository than
@@ -238,7 +248,7 @@ impl<'a> Calls<'a> {
 
     /// The command of `words`, and what it does to the shell. `None` when it
     /// surely runs no program, or it is not sure which.
-    fn call(&mut self, words: Vec<Word<'a>>) -> Option<Call<'a>> {
+    fn call(&mut self, words: Vec<Word<'a>>, is_after_write: bool) -> Option<Call<'a>> {
         let mut front = Front::default();
         let program = front.read(&words);
         for name in &front.variables {
@@ -264,6 +274,7 @@ impl<'a> Calls<'a> {
             in_front: front.in_front.unwrap_or(front.variables.len()),
             variables: front.variables,
             exported: self.exported,
+            is_after_write,
             words,
             arguments: at + 1,
         })
@@ -292,6 +303,21 @@ impl<'a> Calls<'a> {
             _ => {}
         }
     }
+}
+
+/// Whether `step` could put a file in a folder, apart from its redirections:
+/// only `cd`, `mkdir` and `git init` surely put none, where no word of theirs
+/// holds a substitution.
+fn could_write(step: &Step) -> bool {
+    let Step::Command(Command { words }) = step else {
+        return false;
+    };
+    let writes_none = match &words[..] {
+        [first, second, ..] if first.raw == "git" => second.raw == "init",
+        [first, ..] => matches!(first.raw, "cd" | "mkdir"),
+        [] => true,
+    };
+    !writes_none || words.iter().any(|word| word.expands)
 }
 
 /// What stands in front of a program in its command.

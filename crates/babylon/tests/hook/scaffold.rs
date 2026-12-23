@@ -84,6 +84,8 @@ fn the_folder_an_initializer_names_decides() {
                 ("uv init", Some("~/.local/bin/babylon init <name> --python")),
                 ("uv init idea", Some(PYTHON)),
                 ("uv init ./idea/api", Some(PYTHON)),
+                // It is there and holds nothing yet, whatever ran before.
+                ("ls && uv init idea", Some(PYTHON)),
                 ("pnpm create next-app idea --ts", Some(NEXTJS)),
                 // Perhaps `idea` is the value of the flag.
                 (
@@ -343,6 +345,12 @@ fn a_folder_the_line_makes_is_followed() {
                     "echo a > a.log; mkdir idea && cd idea && uv init",
                     Some(PYTHON),
                 ),
+                ("echo a > a.log; mkdir idea && uv init idea", Some(PYTHON)),
+                (
+                    "cd ~/Projects && mkdir -p idea/api && cargo new idea/b",
+                    Some(RUST),
+                ),
+                ("uv init idea > a.log", Some(PYTHON)),
                 (
                     "cd ~/Projects && mkdir idea; cd idea; uv init",
                     Some(PYTHON),
@@ -407,6 +415,16 @@ fn a_folder_that_is_perhaps_not_new_and_empty_is_not_followed() {
             "mkdir idea && cd idea && npm install axios",
             "mkdir idea && cd idea && git config user.name Jo",
             "mkdir idea && cd idea && npx create-vite .",
+            // Perhaps it was made and filled before.
+            "npx create-next-app shop && mkdir -p shop/api && cd shop/api && uv init",
+            "~/.local/bin/babylon init shop --typescript && mkdir -p shop/api && cd shop/api && uv init",
+            "cp -r web shop && mkdir -p shop/api && cd shop/api && uv init",
+            "tar xf shop.tar; mkdir -p shop/api; cd shop/api; uv init",
+            "$(npx create-next-app shop) mkdir -p shop && cd shop && uv init",
+            "npx create-vite shop && cargo new shop/native",
+            "npx create-vite shop; uv init shop",
+            "npx create-vite shop && mkdir idea && cargo new shop/native",
+            "cp -r web shop && pnpm create vite --template vue shop/app",
         ];
         assert_verdicts(agent, "Projects", &passing.map(|command| (command, None)));
         assert!(!home.join(IDEA).exists());

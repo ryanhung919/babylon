@@ -293,6 +293,11 @@ fn a_folder_the_line_makes_is_known_only_where_that_is_asked_for() {
         ("mkdir say/n; cd say/n; p", "?"),
         ("mkdir -p f/n && cd f/n && p", "?"),
         ("mkdir '' && cd n && p", "?"),
+        // Something may have made and filled it before.
+        ("cp -R d n && mkdir -p n/m && cd n/m && p", "?"),
+        ("cd . > g; mkdir -p n && cd n && p", "?"),
+        ("cp -R d n; mkdir n && cd n && p", "n"),
+        ("cd a && mkdir -p n && cd n && p", "a/n"),
     ] {
         fs::write(top.join("f"), "").expect("a file");
         let folder = |mut each: Calls| {

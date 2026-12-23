@@ -88,7 +88,7 @@ pub fn refusal(
         let Some(folder) = call.folder.as_ref().filter(|_| !call.is_configured()) else {
             continue;
         };
-        if let Some(clause) = by_hand(&call, folder, &each, &mut looks, &mut greenfield) {
+        if let Some(clause) = by_hand(&call, folder, &mut each, &mut looks, &mut greenfield) {
             if !refused.contains(&clause) {
                 refused.push(clause);
             }
@@ -116,7 +116,7 @@ pub fn refusal(
         {
             let folder = call.folder.as_ref().filter(|_| !call.is_configured());
             let clause = folder
-                .and_then(|folder| by_hand(&call, folder, &each, &mut looks, &mut greenfield));
+                .and_then(|folder| by_hand(&call, folder, &mut each, &mut looks, &mut greenfield));
             refused.extend(clause.filter(|clause| !refused.contains(clause)));
         }
     }
@@ -212,10 +212,10 @@ fn has_manifest(there: &Declared) -> bool {
 /// What a refusal says of `call`, run in `folder`, when it starts a project by
 /// hand in a greenfield directory. `looks` is how many more folders may be
 /// asked about.
-fn by_hand(
-    call: &Call,
+fn by_hand<'a>(
+    call: &Call<'a>,
     folder: &Path,
-    calls: &Calls,
+    calls: &mut Calls<'a>,
     looks: &mut usize,
     mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
 ) -> Option<String> {
@@ -225,7 +225,7 @@ fn by_hand(
         greenfield(path)
     };
     let here = || Some(folder.to_path_buf());
-    let at = |word| calls.path(folder, word);
+    let mut at = |word| calls.path(call, folder, word);
     let place = match started.folder {
         Folder::Here => scaffold::started(iter::once(here()), greenfield),
         Folder::Named(word) => scaffold::started(iter::once(at(word)), greenfield),

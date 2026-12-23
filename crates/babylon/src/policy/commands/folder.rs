@@ -273,10 +273,11 @@ impl<'a> Folders<'a> {
 
     /// Follows a `mkdir` with `arguments`, so that a `cd` into what it makes
     /// is followed too. One that perhaps fails or makes something else
-    /// changes nothing.
-    pub fn mkdir(&mut self, arguments: &[Word]) {
+    /// changes nothing, and so does one with `-p` after something that could
+    /// write (`is_after_write`): it succeeds too where that made the folder.
+    pub fn mkdir(&mut self, arguments: &[Word], is_after_write: bool) {
         let from = self.frame.pipeline.clone();
-        let Some(new) = self.made(&from, arguments) else {
+        let Some(new) = self.made(&from, arguments, is_after_write) else {
             return;
         };
         self.has_new = true;
@@ -299,8 +300,14 @@ impl<'a> Folders<'a> {
 
     /// The folders the line has made after a `mkdir` with `arguments` at
     /// `from`. `None` when it is not sure that it makes one and succeeds.
-    fn made(&mut self, from: &Place, arguments: &[Word]) -> Option<Vec<PathBuf>> {
+    fn made(
+        &mut self,
+        from: &Place,
+        arguments: &[Word],
+        is_after_write: bool,
+    ) -> Option<Vec<PathBuf>> {
         let (has_parents, arguments) = match arguments {
+            [first, ..] if first.raw == "-p" && is_after_write => return None,
             [first, rest @ ..] if first.raw == "-p" => (true, rest),
             all => (false, all),
         };
