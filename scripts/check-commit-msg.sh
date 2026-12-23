@@ -1,26 +1,33 @@
-#!/usr/bin/env bash
-# Checks a commit message file, as lefthook's commit-msg hook passes it:
+#!/bin/sh
+# Checks a commit message file, as a commit-msg hook gets it from git:
 #
 # - the first line is a Conventional Commit, `type(scope): subject` or
-#   `type: subject`, with a type this repository uses. A merge is titled
-#   `merge: ...`, never git's own "Merge branch ...".
+#   `type: subject`, with a type from the list below, or a title git writes
+#   itself: a merge, `Revert "..."`, `Reapply "..."`, `fixup! `, `squash! `
+#   and `amend! `. With --refuse-merge-title a merge is to be titled
+#   `merge: ...`, and git's own "Merge branch ..." is refused.
 # - no line credits an AI: no Co-Authored-By naming an AI product or
 #   signed with an AI tool's address, and no line such as "Generated with
 #   Claude Code" or "Written by Claude." that credits one. A line that
 #   only mentions an AI product passes.
 #
-# Subjects git writes itself, `fixup! `, `squash! `, `amend! `,
-# `Revert "..."` and `Reapply "..."`, pass. Lines starting with `#` are
-# git's comments and are ignored, and so is everything below the scissors
-# line `git commit --verbose` adds.
+# Lines starting with `#` are git's comments and are ignored, and so is
+# everything below the scissors line `git commit --verbose` adds.
 #
-# Usage: scripts/check-commit-msg.sh <message-file>
-set -euo pipefail
+# Needs a POSIX shell, grep, sed and tr, and nothing else.
+#
+# Usage: check-commit-msg.sh [--refuse-merge-title] <message-file>
+set -eu
 
 types='build|chore|ci|docs|feat|fix|merge|perf|refactor|test'
 
-if (( $# != 1 )) || [[ ! -r "$1" ]]; then
-    echo "usage: $0 <message-file>" >&2
+refuse_merge_title=false
+if [ "${1:-}" = --refuse-merge-title ]; then
+    refuse_merge_title=true
+    shift
+fi
+if [ $# -ne 1 ] || [ ! -r "$1" ]; then
+    echo "usage: $0 [--refuse-merge-title] <message-file>" >&2
     exit 2
 fi
 
@@ -29,47 +36,60 @@ fail() {
     exit 1
 }
 
+newline='
+'
+
 # The message as git will keep it: comments and the verbose diff dropped.
-lines=()
-while IFS= read -r line || [[ -n "${line}" ]]; do
-    [[ "${line}" == '# ------------------------ >8 ------------------------' ]] && break
-    [[ "${line}" == '#'* ]] && continue
-    lines+=("${line}")
-done < "$1"
+# Byte by byte (LC_ALL=C), because that diff may be in any encoding.
+message="$(LC_ALL=C sed \
+    -e '/^# ------------------------ >8 ------------------------$/,$d' \
+    -e '/^#/d' <"$1")"
 
-subject=''
-for line in ${lines[@]+"${lines[@]}"}; do
-    if [[ "${line}" =~ [^[:space:]] ]]; then
-        subject="${line}"
-        break
+# In a UTF-8 locale macOS's tr stops at a byte that is not UTF-8, and its
+# grep and sed cannot be relied on after one.
+printf '%s\n' "$message" | tr '[:upper:]' '[:lower:]' >/dev/null 2>&1 ||
+    fail "the message is not text in the encoding of this shell's locale." \
+        'Write it in UTF-8.'
+
+subject="$(printf '%s\n' "$message" | sed -n '/[^[:space:]]/p' | sed -n 1p)"
+[ -n "$subject" ] || fail 'the message is empty'
+
+# Whether the subject matches the extended regular expression $1.
+subject_is() {
+    printf '%s\n' "$subject" | grep -E -e "$1" >/dev/null
+}
+
+conventional="^($types)(\\([a-z0-9][a-z0-9._/-]*\\))?!?: [^[:space:]]"
+# What git merges: names in quotes, or the HEAD of another repository, given
+# by its URL or path.
+git_merge="^Merge (((remote-tracking )?branch(es)?|tags?|commits?) '|HEAD( |\$)|[^[:space:]]*[:/][^[:space:]]*( into .*)?\$)"
+
+case "$subject" in
+'fixup! '* | 'squash! '* | 'amend! '* | 'Revert "'* | 'Reapply "'*) ;;
+*)
+    if [ "$refuse_merge_title" = true ] && subject_is '^Merge '; then
+        fail "\"$subject\" is git's own merge title." \
+            "Title a merge 'merge: <what it brings in>', e.g. git merge --no-ff -m 'merge: ...'."
     fi
-done
-[[ -n "${subject}" ]] || fail 'the message is empty'
-
-conventional="^(${types})(\\([a-z0-9][a-z0-9._/-]*\\))?!?: [^[:space:]]"
-git_written='^((fixup|squash|amend)! |(Revert|Reapply) ")'
-git_merge='^Merge '
-if [[ "${subject}" =~ ${git_merge} ]]; then
-    fail "\"${subject}\" is git's own merge title." \
-        "Title a merge 'merge: <what it brings in>', e.g. git merge --no-ff -m 'merge: ...'."
-elif ! [[ "${subject}" =~ ${conventional} || "${subject}" =~ ${git_written} ]]; then
-    fail "\"${subject}\" is not a Conventional Commit." \
-        "Write 'type(scope): subject' or 'type: subject', with type one of: ${types//|/, }."
-fi
+    subject_is "$conventional" || subject_is "$git_merge" ||
+        fail "\"$subject\" is not a Conventional Commit." \
+            "Write 'type(scope): subject' or 'type: subject', with type one of: $(printf '%s' "$types" | sed 's/|/, /g')."
+    ;;
+esac
 
 # AI attribution. An honest message must never be refused, so each test is
 # narrow: a person may be called Claude, Devin, Gemini or Cursor, a
 # co-author may work at a `.ai` domain, and a message may discuss Claude
-# Code. Everything is matched in lower case.
+# Code. Everything is matched in any case.
 
+trailer='^[[:space:]]*(co-authored-by|co-developed-by):'
 # An AI product in a co-author's name, the part before `<`. A first name
 # alone is not one; a model or product after it is.
-product='(^|[^[:alnum:]])(anthropic|openai|chatgpt|copilot|codex|aider|gpt(-?[0-9][a-z0-9.]*)?|claude[ -](code|opus|sonnet|haiku|instant|fable|[0-9])|gemini[ -](code|cli|pro|flash|ultra|[0-9])|google gemini|cursor[ -](agent|ai|bot)|devin[ -]ai)([^[:alnum:]]|$)'
+product='(anthropic|openai|chatgpt|copilot|codex|aider|gpt(-?[0-9][a-z0-9.]*)?|claude[ -](code|opus|sonnet|haiku|instant|fable|[0-9])|gemini[ -](code|cli|pro|flash|ultra|[0-9])|google gemini|cursor[ -](agent|ai|bot)|devin[ -]ai)([^[:alnum:]]|$)'
 # A GitHub app account, `name[bot]`, that is an AI product's.
-bot='(claude|gemini|cursor|devin|copilot|codex|openai|chatgpt)[^@ ]*\[bot\]'
+bot='(claude|gemini|cursor|devin|copilot|codex|openai|chatgpt)[^@ <]*\[bot\]'
 # The addresses AI tools sign their co-author lines with.
-noreply="^(noreply@(anthropic\\.com|openai\\.com|aider\\.chat)|cursoragent@cursor\\.com|([0-9]+\\+)?(copilot|${bot})@users\\.noreply\\.github\\.com)\$"
-address='<([^>]*)>'
+noreply="(noreply@(anthropic\\.com|openai\\.com|aider\\.chat)|cursoragent@cursor\\.com|([0-9]+\\+)?(copilot|$bot)@users\\.noreply\\.github\\.com)"
 
 # A line whose point is to credit an AI for the commit: it opens with a
 # verb such as "generated", "written" or "made", then "with", "by" or
@@ -78,24 +98,10 @@ address='<([^>]*)>'
 # does a claude.ai link anywhere but in such a line.
 ai_product='(claude|anthropic|openai|chatgpt|codex|copilot|gemini|cursor|devin|aider|gpt(-?[0-9][a-z0-9.]*)?)([^[:alnum:]]|$)'
 ai_generic='(ai|llms?|language model)( (assistant|model|agent|tool|coding assistant|coding agent|pair programmer))?([^[:alnum:] ]|$)'
-credit="^[^[:alnum:]]*(this (commit|change|patch|pr|pull request) (was|is) )?(co-?)?(generated|written|made|created|authored|built|produced|drafted|coded|developed|assisted|powered|pair[- ]programmed)( (entirely|partly|partially|mostly|largely|fully|in part))? (with|by|using|via|through) ((the )?(help|assistance) (of|from) )?(an? |the )?\\[?(${ai_product}|${ai_generic})"
+credit="^[^[:alnum:]]*(this (commit|change|patch|pr|pull request) (was|is) )?(co-?)?(generated|written|made|created|authored|built|produced|drafted|coded|developed|assisted|powered|pair[- ]programmed)( (entirely|partly|partially|mostly|largely|fully|in part))? (with|by|using|via|through) ((the )?(help|assistance) (of|from) )?(an? |the )?\\[?($ai_product|$ai_generic)"
 
-for line in ${lines[@]+"${lines[@]}"}; do
-    lower="$(printf '%s' "${line}" | tr '[:upper:]' '[:lower:]')"
-    credits_ai=false
-    if [[ "${lower}" =~ ^[[:space:]]*(co-authored-by|co-developed-by):(.*)$ ]]; then
-        value="${BASH_REMATCH[2]}"
-        email=''
-        if [[ "${value}" =~ ${address} ]]; then
-            email="${BASH_REMATCH[1]}"
-        fi
-        if [[ "${value%%<*}" =~ ${product} || "${value%%<*}" =~ ${bot} || "${email}" =~ ${noreply} ]]; then
-            credits_ai=true
-        fi
-    elif [[ "${lower}" =~ ^[[:space:]]*(assisted-by|generated-by|ai-assisted): || "${lower}" =~ ${credit} ]]; then
-        credits_ai=true
-    fi
-    if [[ "${credits_ai}" == true ]]; then
-        fail "\"${line}\" credits an AI. Commits carry no AI attribution."
-    fi
-done
+credited="${trailer}([^<]*[^[:alnum:]<])?$product|${trailer}[^<]*($bot|<$noreply>)|^[[:space:]]*(assisted-by|generated-by|ai-assisted):|$credit"
+# grep exits 1 for no match, and higher when it could not look.
+credits="$(printf '%s\n' "$message" | grep -Ei -e "$credited" || [ $? -eq 1 ])"
+[ -z "$credits" ] ||
+    fail "\"${credits%%"$newline"*}\" credits an AI. Commits carry no AI attribution."
