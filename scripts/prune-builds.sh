@@ -20,6 +20,9 @@
 # project's build, never anything outside the base. It prints one line when
 # it removed something and never fails: a recipe it runs in goes on.
 #
+# It also removes the scratch folders that killed or failed tests left in
+# TMPDIR, once PRUNE_AFTER_DAYS days old.
+#
 # BABYLON_PRUNE_BASE and BABYLON_PRUNE_AFTER_DAYS replace the base and the
 # age, for tests.
 #
@@ -61,6 +64,24 @@ if [[ "${1:-}" == "--mark" ]]; then
     mkdir -p "${current}" && printf '%s\n' "${root}" > "${current}/${MARKER}" ||
         warn "could not write ${current}/${MARKER}"
     exit 0
+fi
+
+# The scratch folders of tests that were killed or failed: named by the
+# tests' `fresh::folder`, and unused for as long. The age keeps a run in
+# progress, and a failed live case its owner has yet to read.
+leftovers=0
+if [[ -n "${TMPDIR:-}" ]]; then
+    while IFS= read -r folder; do
+        [[ "${folder##*/}" =~ ^babylon-(test|unit)-[0-9]+-[0-9]+$ ]] || continue
+        if rm -rf "${folder}"; then
+            leftovers=$((leftovers + 1))
+        else
+            warn "could not remove ${folder}"
+        fi
+    done < <(find "${TMPDIR%/}/" -mindepth 1 -maxdepth 1 -type d -name 'babylon-*' -mmin "+$((PRUNE_AFTER_DAYS * 1440))" 2> /dev/null)
+fi
+if ((leftovers > 0)); then
+    echo "prune-builds: removed ${leftovers} old test $( ((leftovers == 1)) && echo folder || echo folders) from ${TMPDIR}"
 fi
 
 # The build-dir template Cargo uses here: the environment's first, then the

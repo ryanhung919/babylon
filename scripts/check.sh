@@ -30,7 +30,19 @@ if [[ "${1:-}" == --passed ]]; then
     exit 1
 fi
 
-just fmt-check lint test
+# One check at a time over all worktrees: several at once overload the
+# machine, and tests with a time limit fail. The lock is this shell's alone
+# (`9>&-` below), so nothing a test leaves running can hold it. It goes
+# with the shell, however that ends.
+if [[ -z "${CI:-}" ]] && command -v lockf > /dev/null; then
+    exec 9> "$(git rev-parse --path-format=absolute --git-common-dir)/babylon-check.lock"
+    if ! lockf -s -t 0 9; then
+        echo "waiting for the \`just check\` of another checkout to end"
+        lockf -s 9 || echo "note: could not wait for the other check, so both run" >&2
+    fi
+fi
+
+just fmt-check lint test 9>&-
 if [[ -n "${CI:-}" ]]; then
     just e2e
 else

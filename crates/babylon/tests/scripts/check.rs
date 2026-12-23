@@ -2,8 +2,9 @@
 //! `just` that passes, fails or edits a file, in a scratch repository.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Output, Stdio};
 
 use super::support::Home;
 use super::{run_script, stand_in, stderr, stdout};
@@ -129,4 +130,46 @@ fn the_end_to_end_tests_run_in_ci_and_are_said_to_be_left_out_elsewhere() {
 
     // They fail the second time, and with them the check.
     assert_eq!(in_ci().status.code(), Some(1));
+}
+
+/// The first run's stand-in checks hold it until the file `~/go` is there,
+/// which is written once the second has said that it waits.
+#[test]
+fn a_second_check_in_another_worktree_waits_for_the_first_to_end() {
+    let (home, repo) = repository(
+        "mkdir \"$HOME/running\" || exit 8\n\
+         touch \"$HOME/started\"\n\
+         until [ -e \"$HOME/go\" ]; do sleep 0.02; done\n\
+         rmdir \"$HOME/running\"",
+    );
+    home.git(
+        &repo,
+        ["worktree", "add", "--quiet", "--detach", "../other"],
+    );
+    let start = |dir: &Path| {
+        run_script("check.sh", home.path(), &home.join("bin"), dir)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start scripts/check.sh")
+    };
+
+    let first = start(&repo);
+    while !home.join("started").exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let mut second = start(&home.join("other"));
+    // Kept to the end: a script that prints to a closed pipe is killed.
+    let mut output = BufReader::new(second.stdout.take().expect("its output"));
+    let mut said = String::new();
+    output.read_line(&mut said).expect("read its first line");
+    home.write("go", "");
+
+    let first = first.wait_with_output().expect("the first ends");
+    assert_eq!(first.status.code(), Some(0), "{first:?}");
+    assert!(!stdout(&first).contains("waiting"), "{first:?}");
+    assert_eq!(
+        said,
+        "waiting for the `just check` of another checkout to end\n"
+    );
+    assert_eq!(second.wait().expect("the second ends").code(), Some(0));
 }

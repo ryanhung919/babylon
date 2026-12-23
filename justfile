@@ -23,7 +23,7 @@ check: prune-builds
 checked:
     scripts/check.sh --passed
 
-# Remove the build folders under ~/.cargo/build of workspaces that are gone, and of unmarked ones unused for 3 days
+# Remove the build folders under ~/.cargo/build of workspaces that are gone, and of unmarked ones unused for 3 days; and test folders as old in the temporary folder
 prune-builds:
     -scripts/prune-builds.sh
 
