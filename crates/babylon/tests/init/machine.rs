@@ -241,6 +241,14 @@ impl Machine {
         self.home.write(MARKER, &text);
     }
 
+    /// [`Machine::mark_unfinished`] where the owner has committed by hand what
+    /// the stopped run left, so that the local steps are still to be done.
+    pub fn mark_unfinished_and_committed_by_hand(&self, profile: &str) {
+        self.mark_unfinished(profile);
+        let reword = ["commit", "--quiet", "--amend", "--only", "--no-verify"];
+        self.git_says(&[&reword[..], &["--message", "wip"]].concat());
+    }
+
     pub fn demo(&self) -> String {
         self.home.join("Projects/demo").display().to_string()
     }
