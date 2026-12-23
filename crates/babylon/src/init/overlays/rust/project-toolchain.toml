@@ -1,0 +1,6 @@
+# The exact Rust this project is built with, which rustup installs the first
+# time it is needed. To take a newer one, change it here.
+[toolchain]
+channel = "PROJECT_RUST"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

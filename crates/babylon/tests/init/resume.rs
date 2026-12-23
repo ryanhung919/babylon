@@ -312,7 +312,8 @@ fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
                 &format!(
                     "babylon: {} was left by an unfinished run, and init cannot tell from it \
                      which one: write in it the profile that run was started with, as the line \
-                     `profile = \"python\"` or `profile = \"typescript\"`, and nothing else\n",
+                     `profile = \"python\"` or `profile = \"typescript\"` or `profile = \"rust\"`, \
+                     and nothing else\n",
                     marker.display()
                 ),
             );

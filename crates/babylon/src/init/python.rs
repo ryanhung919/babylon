@@ -71,13 +71,7 @@ pub const NAME: Step = Step {
         Ok(project.folder.join(MANIFEST).is_file() || project.python.python.get().is_some())
     },
     act: |project| {
-        let root = project.folder.parent().unwrap_or(Path::new("/"));
-        if !root.is_dir() {
-            return Err(Problem::Failed(format!(
-                "{} is not a folder",
-                root.display()
-            )));
-        }
+        let root = project.root()?;
         let (release, python) = match recorded_python(project)? {
             Some(version) => (version.clone(), version),
             None => {
@@ -101,8 +95,7 @@ pub const NAME: Step = Step {
     },
 };
 
-/// The newest `uv`, run in `folder`: it reads its settings from there, and
-/// those of the folder `babylon` was called from are another project's.
+/// The newest `uv`, run in `folder`, from which it reads its settings.
 fn uv_in(project: &Project, folder: &Path) -> Result<Command, String> {
     let mut uv = uv(project)?;
     uv.current_dir(folder);
@@ -253,21 +246,12 @@ pub const LAYER: Layer = Layer {
         },
     ],
     ignored: include_str!("overlays/python/gitignore"),
+    settings: include_str!("overlays/python/settings.just"),
+    recipes: include_str!("overlays/python/recipes.just"),
+    install: include_str!("overlays/python/install.sh"),
     fill: |project, text| {
         let script = script(&project.name);
         Ok(text
-            .replace(
-                "PROJECT_SETTINGS\n",
-                include_str!("overlays/python/settings.just"),
-            )
-            .replace(
-                "PROJECT_RECIPES\n",
-                include_str!("overlays/python/recipes.just"),
-            )
-            .replace(
-                "PROJECT_INSTALL\n",
-                include_str!("overlays/python/install.sh"),
-            )
             .replace("PROJECT_TOOLS", "uv")
             .replace("PROJECT_FORMATTED", "*.{py,pyi,ipynb}")
             .replace("PROJECT_CODE", "*.{py,pyi,ipynb}")

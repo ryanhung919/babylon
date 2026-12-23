@@ -5,10 +5,10 @@
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
-//! check and the first commit, `resume.rs` the runs that were stopped,
-//! `refusals.rs` what no project is created in, `typescript.rs` what only
-//! the TypeScript profile has, `e2e.rs` the end-to-end runs of `just e2e`,
-//! and `machine.rs` what they all run on.
+//! check and the first commit, `resume.rs` the runs that were stopped or
+//! overlap, `refusals.rs` what no project is created in, `typescript.rs` and
+//! `rust.rs` what only those profiles have, `e2e.rs` the end-to-end runs of
+//! `just e2e`, and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
@@ -20,6 +20,7 @@ mod machine;
 mod overlays;
 mod refusals;
 mod resume;
+mod rust;
 mod setup;
 mod typescript;
 
@@ -485,7 +486,7 @@ fn a_wrong_command_line_is_a_usage_error() {
         (&["init", "--python", "--local"], "init needs a name"),
         (
             &["init", "demo", "--local"],
-            "init needs a profile: --python or --typescript",
+            "init needs a profile: --python or --typescript or --rust",
         ),
         (
             &["init", "demo", "--python", "--python"],

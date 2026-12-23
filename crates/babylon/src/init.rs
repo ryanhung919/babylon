@@ -15,10 +15,11 @@ mod pipeline;
 mod python;
 mod refusal;
 mod repository;
+mod rust;
 mod typescript;
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::health::{find_program, path_folders};
 use crate::projects::Resolver;
@@ -31,16 +32,18 @@ use pipeline::{Step, Walk};
 pub enum Profile {
     Python,
     TypeScript,
+    Rust,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 2] = [Profile::Python, Profile::TypeScript];
+    pub const ALL: [Profile; 3] = [Profile::Python, Profile::TypeScript, Profile::Rust];
 
     /// The flag that asks for it on the command line.
     pub fn flag(self) -> &'static str {
         match self {
             Profile::Python => "--python",
             Profile::TypeScript => "--typescript",
+            Profile::Rust => "--rust",
         }
     }
 
@@ -49,6 +52,7 @@ impl Profile {
         match self {
             Profile::Python => &["uv"],
             Profile::TypeScript => &["fnm", "pnpm"],
+            Profile::Rust => &["cargo", "curl", "rustup"],
         }
     }
 
@@ -57,6 +61,7 @@ impl Profile {
         match self {
             Profile::Python => python::INITIALIZER,
             Profile::TypeScript => typescript::INITIALIZER,
+            Profile::Rust => rust::INITIALIZER,
         }
     }
 
@@ -65,6 +70,7 @@ impl Profile {
         match self {
             Profile::Python => python::LOCKFILE,
             Profile::TypeScript => typescript::LOCKFILE,
+            Profile::Rust => rust::LOCKFILE,
         }
     }
 
@@ -73,6 +79,7 @@ impl Profile {
         match self {
             Profile::Python => &[python::LAYER],
             Profile::TypeScript => &[typescript::LAYER],
+            Profile::Rust => &[rust::LAYER],
         }
     }
 
@@ -81,6 +88,7 @@ impl Profile {
         match self {
             Profile::Python => &[python::NAME],
             Profile::TypeScript => &[typescript::VERSIONS],
+            Profile::Rust => &[rust::TOOLCHAIN],
         }
     }
 
@@ -89,6 +97,7 @@ impl Profile {
         match self {
             Profile::Python => &[python::DEPENDENCIES],
             Profile::TypeScript => &[typescript::MANIFEST_FIELDS, typescript::DEPENDENCIES],
+            Profile::Rust => &[rust::DEPENDENCIES],
         }
     }
 }
@@ -110,7 +119,22 @@ struct Project {
     profile: Profile,
     python: python::Latest,
     typescript: typescript::Latest,
+    rust: rust::Latest,
     passed: finish::Passed,
+}
+
+impl Project {
+    /// The projects root, where a step runs what it needs before the
+    /// project's folder is there: `uv`, `pnpm` and `cargo` follow the
+    /// settings of the folder they run in, and the one `babylon` was called
+    /// from is another project's.
+    fn root(&self) -> Result<&Path, String> {
+        let root = self.folder.parent().unwrap_or(Path::new("/"));
+        if !root.is_dir() {
+            return Err(format!("{} is not a folder", root.display()));
+        }
+        Ok(root)
+    }
 }
 
 /// Creates the project `options` describe under the projects root, or says
@@ -133,6 +157,7 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         profile,
         python: python::Latest::default(),
         typescript: typescript::Latest::default(),
+        rust: rust::Latest::default(),
         passed: finish::Passed::default(),
     };
     marker::check(&project)?;

@@ -1,12 +1,11 @@
 //! The TypeScript profile.
 
 use std::cell::OnceCell;
-use std::path::Path;
 use std::process::Command;
 
 use super::initializer::Initializer;
 use super::overlay::{File, Layer};
-use super::pipeline::{Problem, Step, read, run};
+use super::pipeline::{Problem, Step, ask_once, read, run};
 use super::{Project, name};
 use crate::files;
 
@@ -45,7 +44,7 @@ fn newest_pnpm(project: &Project) -> Result<&str, String> {
     ask_once(&project.typescript.pnpm, || {
         let mut pnpm = Command::new("pnpm");
         pnpm.args(["with", "latest", "--version"]);
-        at_root(project, &mut pnpm)
+        read(pnpm.current_dir(project.root()?), "")
     })
 }
 
@@ -55,37 +54,9 @@ fn newest_node(project: &Project) -> Result<&str, String> {
         let mut fnm = Command::new("fnm");
         fnm.args(["ls-remote", "--lts", "--latest"]);
         // `v26.15.1 (Lithium)`
-        at_root(project, &mut fnm)
+        read(fnm.current_dir(project.root()?), "")
     })?;
     Ok(version.split('.').next().unwrap_or(version))
-}
-
-/// The version `ask` is answered with, asked for only the first time.
-fn ask_once(
-    known: &OnceCell<String>,
-    ask: impl Fn() -> Result<String, String>,
-) -> Result<&str, String> {
-    if known.get().is_none() {
-        let said = ask()?;
-        let version = said.split_whitespace().next().unwrap_or_default();
-        let version = version.strip_prefix('v').unwrap_or(version);
-        if !version.starts_with(|c: char| c.is_ascii_digit()) {
-            return Err(format!("this is no version: {said}"));
-        }
-        known.get_or_init(|| version.to_string());
-    }
-    known.get().map(String::as_str).ok_or_else(String::new)
-}
-
-/// Runs `command` in the projects root: `pnpm` follows the manifest of the
-/// folder it runs in, and the one `babylon` was called from is another
-/// project's.
-fn at_root(project: &Project, command: &mut Command) -> Result<String, String> {
-    let root = project.folder.parent().unwrap_or(Path::new("/"));
-    if !root.is_dir() {
-        return Err(format!("{} is not a folder", root.display()));
-    }
-    read(command.current_dir(root), "")
 }
 
 /// Refuses the one name with which `pnpm` cannot work, and asks for the
@@ -164,20 +135,11 @@ pub const LAYER: Layer = Layer {
         },
     ],
     ignored: include_str!("overlays/typescript/gitignore"),
+    settings: include_str!("overlays/typescript/settings.just"),
+    recipes: include_str!("overlays/typescript/recipes.just"),
+    install: include_str!("overlays/typescript/install.sh"),
     fill: |project, text| {
         let text = text
-            .replace(
-                "PROJECT_SETTINGS\n",
-                include_str!("overlays/typescript/settings.just"),
-            )
-            .replace(
-                "PROJECT_RECIPES\n",
-                include_str!("overlays/typescript/recipes.just"),
-            )
-            .replace(
-                "PROJECT_INSTALL\n",
-                include_str!("overlays/typescript/install.sh"),
-            )
             .replace("PROJECT_TOOLS", "fnm pnpm")
             // `oxfmt` leaves out the files it has no format for.
             .replace("PROJECT_FORMATTED", "*")

@@ -2,6 +2,7 @@
 //! its own result before it acts. A rerun therefore resumes where the last
 //! run stopped, and a dry run is the same walk without the acting.
 
+use std::cell::OnceCell;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
@@ -99,6 +100,23 @@ pub fn read(command: &mut Command, input: &str) -> Result<String, String> {
     } else {
         Err(failure(command, &output))
     }
+}
+
+/// The version `ask` is answered with, asked for only the first time.
+pub fn ask_once(
+    known: &OnceCell<String>,
+    ask: impl Fn() -> Result<String, String>,
+) -> Result<&str, String> {
+    if known.get().is_none() {
+        let said = ask()?;
+        let version = said.split_whitespace().next().unwrap_or_default();
+        let version = version.strip_prefix('v').unwrap_or(version);
+        if !version.starts_with(|c: char| c.is_ascii_digit()) {
+            return Err(format!("this is no version: {said}"));
+        }
+        known.get_or_init(|| version.to_string());
+    }
+    known.get().map(String::as_str).ok_or_else(String::new)
 }
 
 /// Whether `command` succeeds, whatever it prints.
