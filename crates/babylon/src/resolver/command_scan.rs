@@ -66,6 +66,7 @@ pub fn steps(line: &str) -> Steps<'_> {
     Steps {
         scan: scan(line),
         after: None,
+        may_write: false,
     }
 }
 
@@ -207,6 +208,16 @@ pub struct Steps<'a> {
     scan: Scan<'a>,
     /// The operator that ended the last command, not given yet.
     after: Option<Operator>,
+    /// Whether a redirection was read that may write a file.
+    may_write: bool,
+}
+
+impl Steps<'_> {
+    /// Whether a redirection since the last time this was asked may write a
+    /// file: its target is neither a descriptor (`2>&1`) nor `/dev/null`.
+    pub fn may_have_written(&mut self) -> bool {
+        mem::take(&mut self.may_write)
+    }
 }
 
 impl<'a> Iterator for Steps<'a> {
@@ -224,7 +235,11 @@ impl<'a> Iterator for Steps<'a> {
                     start.get_or_insert(self.scan.at - word.raw.len());
                     words.push(word);
                 }
-                Some(Token::Redirection(_) | Token::Comment(_) | Token::HereDocument(_)) => {}
+                Some(Token::Redirection(target)) => {
+                    let is_descriptor = target.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+                    self.may_write |= !is_descriptor && target != "/dev/null";
+                }
+                Some(Token::Comment(_) | Token::HereDocument(_)) => {}
                 Some(Token::Operator(operator)) if words.is_empty() => {
                     return Some(Step::Operator(operator));
                 }

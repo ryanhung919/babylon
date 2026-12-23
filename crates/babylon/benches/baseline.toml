@@ -17,3 +17,13 @@ time_ratio = 1.345
 [codex]
 instructions = 19027808
 peak_memory = 1130832
+
+# Each provider's hook refusing `mkdir idea && cd idea && uv init`, a line
+# that is read twice, with the `babylon init` command to run.
+[claude_redirect]
+instructions = 18729935
+peak_memory = 1179960
+
+[codex_redirect]
+instructions = 18757378
+peak_memory = 1179960

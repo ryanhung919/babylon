@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::layout::{Layout, Standing};
-use super::{RELEASE_RECORD, STABLE_SYMLINKS, check_settings_location, upkeep_job};
+use super::{RELEASE_RECORD, STABLE_SYMLINKS, check_settings_location, skill, upkeep_job};
 use crate::checkout;
 use crate::files::{self, Lock};
 use crate::projects::{self, Projects, Roots, SnapshotUse};
@@ -28,7 +28,8 @@ fn anything_installed(home: &Path, layout: &Layout) -> Result<bool, String> {
         || fs::symlink_metadata(projects::snapshot_path(home)).is_ok()
         // The upkeep job file alone counts: an uninstall that could not
         // remove it can be run again once the cause is put right.
-        || fs::symlink_metadata(job::file(home)).is_ok();
+        || fs::symlink_metadata(job::file(home)).is_ok()
+        || skill::is_linked(home, layout);
     for name in STABLE_SYMLINKS {
         installed |= layout.stable_symlink(name)? == Standing::Ours;
     }
@@ -148,6 +149,8 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
             Standing::Nothing => {}
         }
     }
+    // Before the folder they lead to, which goes with the share folder.
+    skill::unlink(home, &layout);
     // The snapshot goes first: alone, it would make the next uninstall look
     // for a checkout that neither the record nor a release still names.
     remove_with_leftovers(&projects::snapshot_path(home))?;

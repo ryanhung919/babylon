@@ -9,6 +9,7 @@ mod checkout;
 mod files;
 mod health;
 mod hook;
+mod init;
 mod install;
 mod json_edit;
 mod ls;
@@ -42,6 +43,13 @@ commands:
   why <path> [--json]                        say which project and worktree a path belongs to,
       [--provider <claude|codex>             which package managers it declares and, for a
        --session ID [--agent ID]]            session, which chain versions its agent holds
+  init <name> --python|--typescript|--rust   create a project under the projects root with its
+      [--fastapi|--nextjs] [--local]         stack's own initializer, and push it to a new
+      [--dry-run]                            private GitHub repository; --fastapi, with
+                                             --python, starts it on FastAPI, and --nextjs,
+                                             with --typescript, on Next.js; --local leaves
+                                             GitHub out; with --dry-run, only print the
+                                             steps left
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
@@ -70,6 +78,9 @@ enum Command {
         json: bool,
         /// The agent whose holdings are asked for, if any.
         agent: Option<resolver::Agent>,
+    },
+    Init {
+        options: init::Options,
     },
     Add {
         path: PathBuf,
@@ -123,6 +134,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             parse_only_flag("doctor", "--json", rest).map(|json| Command::Doctor { json })
         }
         Some("why") => parse_why(rest),
+        Some("init") => parse_init(rest),
         Some("add") => parse_add(rest),
         Some("rm") => parse_rm(rest),
         Some("install") => parse_install(rest),
@@ -232,6 +244,71 @@ fn parse_why(rest: &[OsString]) -> Result<Command, String> {
     Ok(Command::Why { path, json, agent })
 }
 
+/// `init` takes exactly one name, one profile flag and at most one flag for a
+/// framework of that profile, with `--local` and `--dry-run`, in any order. A
+/// name that is not UTF-8 is refused later, as any other invalid name.
+fn parse_init(rest: &[OsString]) -> Result<Command, String> {
+    let mut name = None;
+    let mut profile = None;
+    let mut framework: Option<init::Framework> = None;
+    let (mut local, mut dry_run) = (false, false);
+    for arg in rest {
+        let text = arg.to_string_lossy();
+        if let Some(asked) = init::Profile::ALL
+            .into_iter()
+            .find(|profile| profile.flag() == text)
+        {
+            if profile.is_some() {
+                return Err(format!(
+                    "init takes one profile, and {text} is a second one"
+                ));
+            }
+            profile = Some(asked);
+            continue;
+        }
+        if let Some(asked) = init::Framework::ALL
+            .into_iter()
+            .find(|framework| framework.flag() == text)
+        {
+            if framework.is_some() {
+                return Err(format!(
+                    "init takes one framework, and {text} is a second one"
+                ));
+            }
+            framework = Some(asked);
+            continue;
+        }
+        match &*text {
+            "--local" if !local => local = true,
+            "--dry-run" if !dry_run => dry_run = true,
+            _ if name.is_none() && !text.starts_with('-') => name = Some(text.into_owned()),
+            _ => return Err(unexpected_argument("init", arg)),
+        }
+    }
+    let name = name.ok_or("init needs a name")?;
+    let profile = profile.ok_or_else(|| {
+        let flags = init::Profile::ALL.map(init::Profile::flag);
+        format!("init needs a profile: {}", flags.join(" or "))
+    })?;
+    if let Some(framework) = framework.filter(|framework| framework.profile() != profile) {
+        return Err(format!(
+            "{} goes with {}, not with {}",
+            framework.flag(),
+            framework.profile().flag(),
+            profile.flag()
+        ));
+    }
+    Ok(Command::Init {
+        options: init::Options {
+            name,
+            profile,
+            framework,
+            local,
+            dry_run,
+        },
+    })
+}
+
 fn parse_add(args: &[OsString]) -> Result<Command, String> {
     let mut path = None;
     let mut id = None;
@@ -286,6 +363,7 @@ fn run(command: Command) -> ExitCode {
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Ls { json } => ls(json),
         Command::Why { path, json, agent } => why(&path, json, agent),
+        Command::Init { options } => init(options),
         Command::Add {
             path,
             id,
@@ -334,17 +412,7 @@ fn ls(json: bool) -> Result<(), String> {
 fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), String> {
     let home = home()?;
     let located = agent_checkout(&home)?;
-    let roots = Roots {
-        checkout: &located.checkout,
-        home: &home,
-    };
-    let resolver = Resolver::load(
-        roots,
-        SnapshotUse::for_command(located.installation_id.as_ref()),
-    )?;
-    if let Some(warning) = resolver.source().warning() {
-        eprintln!("babylon: warning: {warning}");
-    }
+    let resolver = agent_resolver(&home, &located)?;
     // A relative path is taken from the current directory.
     let path = std::path::absolute(path)
         .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
@@ -365,6 +433,12 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
         view.as_ref(),
         json,
     )?)
+}
+
+fn init(options: init::Options) -> Result<(), String> {
+    let home = home()?;
+    let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
+    print(&init::init(options, &resolver)?)
 }
 
 fn add(path: &Path, id: Option<&str>, description: Option<&str>) -> Result<(), String> {
@@ -429,17 +503,34 @@ fn doctor(json: bool) -> ExitCode {
 }
 
 /// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,
-/// `add`, `rm`). Such a command honours the development override when
+/// `init`, `add`, `rm`). Such a command honours the development override when
 /// Babylon is not installed. The installation identity comes with the
 /// checkout when the install record names it.
 fn agent_checkout(home: &Path) -> Result<checkout::Located, String> {
     checkout::locate(home, dev_override().as_deref())
 }
 
+/// The resolver for such a command. A registry that had to be replaced by
+/// its snapshot is a warning on standard error.
+fn agent_resolver(home: &Path, located: &checkout::Located) -> Result<Resolver, String> {
+    let roots = Roots {
+        checkout: &located.checkout,
+        home,
+    };
+    let resolver = Resolver::load(
+        roots,
+        SnapshotUse::for_command(located.installation_id.as_ref()),
+    )?;
+    if let Some(warning) = resolver.source().warning() {
+        eprintln!("babylon: warning: {warning}");
+    }
+    Ok(resolver)
+}
+
 /// The development override, `BABYLON_ROOT`, when it is set and not empty.
 /// This is the only place that reads it, and only commands a person or
-/// agent runs by hand (`ls`, `why`, `add`, `rm`, `doctor`) call it. A hook
-/// never does: it calls `checkout::locate` with `None` instead.
+/// agent runs by hand (`ls`, `why`, `init`, `add`, `rm`, `doctor`) call
+/// it. A hook never does: it calls `checkout::locate` with `None` instead.
 fn dev_override() -> Option<PathBuf> {
     std::env::var_os(checkout::DEV_OVERRIDE)
         .filter(|value| !value.is_empty())

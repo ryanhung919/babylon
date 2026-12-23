@@ -11,6 +11,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use babylon_shared::{Longer, Worktree, read_small_file};
 use serde::Deserialize;
 
 use crate::toml_problem;
@@ -450,12 +451,63 @@ fn head_in(git_dir: &Path, common_dir: &Path) -> Option<String> {
 /// The commit `packed-refs` gives for the ref `name`.
 fn packed_ref(common_dir: &Path, name: &str) -> Option<String> {
     let text = fs::read_to_string(common_dir.join("packed-refs")).ok()?;
+    refs_in(&text).find_map(|line| {
+        let (commit, refname) = line.split_once(' ')?;
+        (refname.trim() == name).then(|| commit.to_string())
+    })
+}
+
+/// The lines of a `packed-refs` file that each give a ref.
+fn refs_in(text: &str) -> impl Iterator<Item = &str> {
     text.lines()
         .filter(|line| !line.starts_with('#') && !line.starts_with('^'))
-        .find_map(|line| {
-            let (commit, refname) = line.split_once(' ')?;
-            (refname.trim() == name).then(|| commit.to_string())
-        })
+}
+
+/// How much [`has_no_commit`] reads of a file. The first ref in
+/// `packed-refs` comes long before.
+const START_OF_FILE: u64 = 4096;
+
+/// Whether the repository of `worktree` surely has no commit yet: `HEAD`
+/// names a branch, and there is no branch, tag or other ref at all. Read from
+/// files only, as [`head_commit`] does. `false` when that cannot be told:
+/// something is damaged, or the refs are kept in git's `reftable`, which
+/// leaves a file where the folder of branches would be.
+pub fn has_no_commit(worktree: &Worktree) -> bool {
+    let start_of = |path: &Path| {
+        let bytes = read_small_file(path, START_OF_FILE, Longer::WholeLines)?;
+        String::from_utf8(bytes).ok()
+    };
+    let head = start_of(&worktree.git_dir.join("HEAD"));
+    if !head.is_some_and(|head| head.starts_with("ref: refs/")) {
+        return false;
+    }
+    let packed = worktree.common_dir.join("packed-refs");
+    let is_missing = |error: io::Error| error.kind() == io::ErrorKind::NotFound;
+    let holds_none = || start_of(&packed).is_some_and(|text| refs_in(&text).next().is_none());
+    if !fs::symlink_metadata(&packed).is_err_and(is_missing) && !holds_none() {
+        return false;
+    }
+    let mut folders = vec![worktree.common_dir.join("refs")];
+    while let Some(folder) = folders.pop() {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return false;
+        };
+        for entry in entries {
+            // The kind of the entry itself: a symlink is not followed.
+            match entry.and_then(|entry| Ok((entry.file_type()?, entry.path()))) {
+                Ok((kind, path)) if kind.is_dir() => folders.push(path),
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Whether the worktree has an index, which git writes with the first file
+/// that is staged, or may have one: only a lookup that finds nothing says no.
+pub fn has_index(worktree: &Worktree) -> bool {
+    let index = fs::symlink_metadata(worktree.git_dir.join("index"));
+    !index.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 /// Whether `text` is a full commit name: 40 hexadecimal digits, or 64 in a

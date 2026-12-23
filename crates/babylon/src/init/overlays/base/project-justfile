@@ -1,0 +1,16 @@
+# The project's recipes. Run `just` with no arguments to list them.
+#
+PROJECT_SETTINGS
+
+[private]
+default:
+    @just --list
+
+# Install the tools that are missing and the dependencies, and activate the Git hooks
+setup:
+    bash scripts/setup.sh
+
+# Run everything CI runs, changing no file
+check: fmt-check lint test
+
+PROJECT_RECIPES

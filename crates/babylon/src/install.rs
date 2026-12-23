@@ -7,6 +7,9 @@
 //! ~/.local/share/babylon/releases/<release>/babylon      the binaries of one build
 //! ~/.local/share/babylon/releases/<release>/statusline
 //! ~/.local/share/babylon/releases/<release>/install.toml where its checkout is
+//! ~/.local/share/babylon/skills/project-bootstrap/       the skill for creating a project
+//! ~/.agents/skills/project-bootstrap                     -> that folder
+//! ~/.claude/skills/project-bootstrap                     -> that folder
 //! ~/.local/bin/babylon          -> the release's babylon      the stable symlinks
 //! ~/.local/bin/statusline       -> the release's statusline
 //! ~/.local/bin/babylon-previous -> the babylon of the release active before
@@ -88,6 +91,7 @@ use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 mod activation;
 mod layout;
 mod rollback;
+mod skill;
 mod status;
 mod uninstall;
 mod upkeep_job;

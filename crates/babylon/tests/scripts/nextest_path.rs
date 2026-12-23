@@ -55,3 +55,32 @@ fn without_cargo_nothing_runs() {
         "error: no `cargo` on PATH; run `just setup`\n"
     );
 }
+
+/// `just e2e` needs the real `uv` and `lefthook` on `PATH`.
+#[test]
+fn a_recipe_can_name_more_programs_to_have_on_path() {
+    let home = Home::new();
+    let cargo = home.folder("rustup/bin");
+    let tools = home.folder("local/bin");
+    stand_in(&cargo, "cargo", "echo \"$PATH\"\n");
+    stand_in(&tools, "uv", "");
+
+    let out = run_script("nextest.sh", home.path(), &cargo, home.path())
+        .env("BABYLON_TEST_PROGRAMS", "uv lefthook")
+        .env(
+            "PATH",
+            format!("{}:{}:/usr/bin:/bin", cargo.display(), tools.display()),
+        )
+        .output()
+        .expect("run scripts/nextest.sh");
+
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "{}:/usr/bin:{}:/bin:/usr/sbin:/sbin\n",
+            cargo.display(),
+            tools.display()
+        )
+    );
+}

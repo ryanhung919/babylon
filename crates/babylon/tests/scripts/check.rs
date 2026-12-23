@@ -20,9 +20,11 @@ fn repository(body: &str) -> (Home, PathBuf) {
 }
 
 /// Writes the stand-in `just`: it runs the shell `body` when asked for the
-/// three checks.
+/// three checks. Asked for the end-to-end tests, it writes so to `~/e2e`,
+/// and fails when that is there already.
 fn stand_in_just(home: &Home, body: &str) {
-    let asked = "[ \"$*\" = 'fmt-check lint test' ] || exit 9\n";
+    let asked = "[ \"$*\" != e2e ] || { mkdir \"$HOME/e2e\"; exit; }\n\
+                 [ \"$*\" = 'fmt-check lint test' ] || exit 9\n";
     stand_in(&home.folder("bin"), "just", &format!("{asked}{body}\n"));
 }
 
@@ -101,4 +103,30 @@ fn a_pass_that_cannot_be_recorded_is_still_a_pass() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(stderr(&out).contains("could not be recorded"), "{out:?}");
     assert!(!passed(&home, &repo));
+}
+
+#[test]
+fn the_end_to_end_tests_run_in_ci_and_are_said_to_be_left_out_elsewhere() {
+    let (home, repo) = repository("exit 0");
+    let left_out = "left out: the end-to-end tests of `babylon init`, which `just e2e` runs and \
+                    CI always does\n";
+
+    let out = check(&home, &repo, &[]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stdout(&out), left_out);
+    assert!(!home.join("e2e").exists());
+
+    let in_ci = || {
+        run_script("check.sh", home.path(), &home.join("bin"), &repo)
+            .env("CI", "true")
+            .output()
+            .expect("run scripts/check.sh")
+    };
+    let out = in_ci();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(stdout(&out), "");
+    assert!(home.join("e2e").exists());
+
+    // They fail the second time, and with them the check.
+    assert_eq!(in_ci().status.code(), Some(1));
 }

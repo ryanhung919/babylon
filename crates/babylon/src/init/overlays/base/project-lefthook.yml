@@ -1,0 +1,17 @@
+# Git hooks, run by lefthook. The format and the lint are each checked where a
+# staged file matches the job's `glob`: the rest stays in `just check`. Without
+# lefthook, a commit goes through.
+pre-commit:
+  jobs:
+    - name: format
+      glob: "PROJECT_FORMATTED"
+      run: just fmt-staged {staged_files}
+    - name: lint
+      glob: "PROJECT_CODE"
+      run: just lint-staged {staged_files}
+
+commit-msg:
+  jobs:
+    # `{1}` is the file git passes, holding the message.
+    - name: message
+      run: sh scripts/check-commit-msg.sh "{1}"

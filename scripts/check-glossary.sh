@@ -30,14 +30,15 @@ exempt() {
 # The reason is the third argument: it is documentation, not used.
 exempt 'Babylon hook' '`babylon hook[^`]*`|/babylon hook|^babylon hook:|"babylon hook[ :"]|babylon hook"' \
     'the `babylon hook` command as code: in backticks, at the end of a path, as the prefix of its messages on stderr, and at the start or end of a string literal (a command line, or a message about the command). Elsewhere the phrase is prose, in either case, and is caught'
-exempt 'Workspace' 'workspace-write|workspace = true|"workspace"|"Workspace"|":workspace"|workspace\.[a-z_]+|\.workspace|\{workspace-path-hash\}|--workspace|--ignore-workspace' \
-    "Cargo's workspace inheritance in Cargo.toml, its build-dir placeholder {workspace-path-hash} and its --workspace option, the package managers' own flags (Yarn's --ignore-workspace-root-check), and the providers' own telemetry fields: Claude Code's and Codex's \`workspace\` objects and Codex's \"Workspace\" permission profile, and its \`workspace-write\` sandbox mode"
-exempt 'Reset' '[Rr]eset times?|--reset-author' \
-    "a quota's reset time in the statusline, the providers' \`resets_at\`, and Git's flag"
-exempt 'Self-update' '"self-update"|yarn self-update' \
-    "pnpm's and Yarn's command of that name, in the rule table of command policy"
-exempt 'Template' '"--template"' \
-    "Git's flag of that name, in the Git conduct rules"
+exempt 'Workspace' 'workspace-write|workspace = true|"workspace"|"Workspace"|":workspace"|workspace\.[a-z_]+|\.workspace|\{workspace-path-hash\}|--workspace|--ignore-workspace|--no-workspace' \
+    "Cargo's workspace inheritance in Cargo.toml, its build-dir placeholder {workspace-path-hash} and its --workspace option, the package managers' own flags (Yarn's --ignore-workspace-root-check, uv's --no-workspace), and the providers' own telemetry fields: Claude Code's and Codex's \`workspace\` objects and Codex's \"Workspace\" permission profile, and its \`workspace-write\` sandbox mode"
+exempt 'Reset' '[Rr]eset times?|--reset-author|"reset", "--|git reset --soft' \
+    "a quota's reset time in the statusline, the providers' \`resets_at\`, and Git's flag and command"
+exempt 'Self-update' '"self-update"|yarn self-update|--no-self-update' \
+    "pnpm's and Yarn's command of that name, in the rule table of command policy, and rustup's flag"
+exempt 'Built-in' "Rust's built-in test library" "what cargo says of the name \`test\`, which it refuses"
+exempt 'Template' '--template' \
+    "Git's flag of that name, in the Git conduct rules, and create-vite's, in commands that agents write"
 exempt 'home' '.*' 'the home directory and $HOME, which every path is built from'
 exempt 'read' '.*' 'reading files and standard input'
 exempt 'session' '.*' "a Claude Code session, the provider's own word, as in SessionStart"

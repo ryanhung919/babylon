@@ -99,9 +99,10 @@ pub struct Baseline {
     pub time_ratio: f64,
 }
 
-/// The committed hook baseline (ADR 0017), one case per provider: Claude
-/// Code's run, gated on work done and the time ratio, and Codex's, gated
-/// on work done alone, as `just install` gates both.
+/// The committed hook baseline (ADR 0017), two cases per provider. Of the
+/// no-op runs, Claude Code's is gated on work done and the time ratio, and
+/// Codex's on work done alone, as `just install` gates both. The redirected
+/// ones are gated on work done.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HookBaseline {
@@ -109,6 +110,10 @@ pub struct HookBaseline {
     pub claude: Baseline,
     /// One `babylon hook codex` answering Codex's recorded `PreToolUse`.
     pub codex: WorkBaseline,
+    /// One `babylon hook claude` refusing a line that starts a project.
+    pub claude_redirect: WorkBaseline,
+    /// One `babylon hook codex` refusing the same line.
+    pub codex_redirect: WorkBaseline,
 }
 
 impl HookBaseline {
@@ -138,12 +143,26 @@ impl HookBaseline {
              # CPU instructions, and peak memory in bytes.\n\
              [codex]\n\
              instructions = {}\n\
+             peak_memory = {}\n\
+             \n\
+             # Each provider's hook refusing `mkdir idea && cd idea && uv init`, a line\n\
+             # that is read twice, with the `babylon init` command to run.\n\
+             [claude_redirect]\n\
+             instructions = {}\n\
+             peak_memory = {}\n\
+             \n\
+             [codex_redirect]\n\
+             instructions = {}\n\
              peak_memory = {}\n",
             self.claude.instructions,
             self.claude.peak_memory,
             self.claude.time_ratio,
             self.codex.instructions,
-            self.codex.peak_memory
+            self.codex.peak_memory,
+            self.claude_redirect.instructions,
+            self.claude_redirect.peak_memory,
+            self.codex_redirect.instructions,
+            self.codex_redirect.peak_memory
         )
     }
 }

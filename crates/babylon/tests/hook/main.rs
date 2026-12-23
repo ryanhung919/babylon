@@ -26,6 +26,7 @@ mod policy;
 mod policy_rules;
 mod project_defaults;
 mod project_index;
+mod scaffold;
 mod targets;
 
 use std::fs;
@@ -211,7 +212,7 @@ fn the_canonical_checkout_outside_the_root_and_its_worktrees_are_answered() {
 
     for cwd in [&checkout, &worktree] {
         for name in ALL_FIXTURES {
-            let out = hook(&home, fixture(&home, name, cwd));
+            let out = hook(&home, fixture(&home, name, cwd)).without_index();
             assert_silent(&out, &format!("{name} in {}", cwd.display()));
         }
     }

@@ -31,8 +31,62 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
             let evidence = Evidence::ProjectDefault("a".to_string());
             Some(Declared { manager, evidence })
         },
+        |_| None,
     );
     (refused, times)
+}
+
+/// Where a project would be started costs a look at the disk, so it is asked
+/// once for a folder, and only for a refusal that names `uv add`.
+#[test]
+fn where_a_project_is_started_is_asked_once_and_only_for_a_certain_refusal() {
+    let times = |line: &str| {
+        let mut times = 0;
+        let start = Start {
+            cwd: Path::new("/a"),
+            home: Path::new("/"),
+            has_cdpath: false,
+            is_top: &|_| false,
+        };
+        let _ = refusal(
+            line,
+            start,
+            |_| true,
+            |folder, ecosystem| {
+                Some(Declared {
+                    manager: match ecosystem {
+                        Ecosystem::JavaScript => PackageManager::Pnpm,
+                        _ => PackageManager::Uv,
+                    },
+                    evidence: Evidence::GreenfieldDefault {
+                        folder: folder.to_path_buf(),
+                        has_manifest: false,
+                    },
+                })
+            },
+            |_| {
+                times += 1;
+                Some(Greenfield { folder: None })
+            },
+        );
+        times
+    };
+    for (line, expected) in [
+        ("cargo build; uv sync; git status", 0),
+        // Refused, with a command that needs no project.
+        ("npm install axios", 0),
+        ("python -m venv .venv", 0),
+        // Not refused after all.
+        ("pip install -r requirements.txt", 0),
+        ("pip install a", 1),
+        (
+            "pip install a; pip install b; poetry add c; pip install a",
+            1,
+        ),
+        ("pip install a; cd /; pip install a", 2),
+    ] {
+        assert_eq!(times(line), expected, "{line}");
+    }
 }
 
 /// The refusal of `line` in `/a/b`, where the requirements file `path`
@@ -54,6 +108,7 @@ fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
                 evidence: Evidence::File(PathBuf::from(path)),
             })
         },
+        |_| Some(Greenfield { folder: None }),
     )
 }
 
@@ -92,6 +147,12 @@ const STARTS: &[&str] = &[
     "uv add ",
     "uv run ",
     "make ",
+    "uv init ",
+    "cargo new ",
+    "npm create ",
+    "pnpm create a ",
+    "mkdir a && cd a && uv init ",
+    "mkdir -p ",
     "",
 ];
 
@@ -152,6 +213,8 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
         "<<a",
         "\na\n",
         "cd",
+        "mkdir ",
+        "uv init",
         "A=1",
         "[[ ",
         " ]]",
@@ -299,6 +362,7 @@ fn only_so_many_folders_are_judged() {
             times += 1;
             None
         },
+        |_| None,
     );
     assert_eq!((refused, times), (None, 40));
 }

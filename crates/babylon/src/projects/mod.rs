@@ -17,11 +17,14 @@ mod registry;
 mod resolve;
 mod snapshot;
 
-pub use resolve::{Resolution, Resolver, WorktreeKind, main_checkout_of};
+pub use resolve::{
+    Greenfield, Resolution, Resolver, WorktreeKind, main_checkout_of, repository_below,
+};
 pub use snapshot::{FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
 
 pub use edit::{add, remove};
 pub use evidence::{Declared, Ecosystem, Evidence, PackageManager};
+pub use manifest::{NAMES as MANIFESTS, at_root as manifest_at_root};
 pub use registry::PATH as REGISTRY_PATH;
 
 use std::collections::{BTreeMap, HashMap};

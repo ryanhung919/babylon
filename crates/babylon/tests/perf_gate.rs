@@ -258,8 +258,8 @@ fn an_error_while_measuring_again_is_an_error() {
 
 // The baseline file.
 
-/// A hook baseline: Claude Code's run, gated on work and time, and
-/// Codex's, on work alone.
+/// A hook baseline: Claude Code's run, gated on work and time, Codex's, on
+/// work alone, and each provider's redirected one.
 fn hook_baseline() -> HookBaseline {
     HookBaseline {
         claude: Baseline {
@@ -271,13 +271,23 @@ fn hook_baseline() -> HookBaseline {
             instructions: 17_000_000,
             peak_memory: 1_200_000,
         },
+        claude_redirect: WorkBaseline {
+            instructions: 18_000_000,
+            peak_memory: 1_300_000,
+        },
+        codex_redirect: WorkBaseline {
+            instructions: 19_000_000,
+            peak_memory: 1_400_000,
+        },
     }
 }
 
 #[test]
 fn the_baseline_is_read_from_toml() {
     let text = "[claude]\ninstructions = 16400000\npeak_memory = 1131000\ntime_ratio = 1.5\n\n\
-                [codex]\ninstructions = 17000000\npeak_memory = 1200000\n";
+                [codex]\ninstructions = 17000000\npeak_memory = 1200000\n\n\
+                [claude_redirect]\ninstructions = 18000000\npeak_memory = 1300000\n\n\
+                [codex_redirect]\ninstructions = 19000000\npeak_memory = 1400000\n";
     assert_eq!(HookBaseline::parse(text).expect("parses"), hook_baseline());
 }
 
@@ -291,11 +301,19 @@ fn a_written_baseline_reads_back_the_same() {
 #[test]
 fn a_baseline_missing_a_case_or_a_field_or_with_an_unknown_one_is_an_error() {
     let claude = "[claude]\ninstructions = 1\npeak_memory = 2\ntime_ratio = 1.0\n";
-    let codex = "[codex]\ninstructions = 1\npeak_memory = 2\n";
+    let work = |name: &str| format!("[{name}]\ninstructions = 1\npeak_memory = 2\n");
+    let (for_claude, for_codex) = (work("claude_redirect"), work("codex_redirect"));
+    let redirects = format!("{for_claude}{for_codex}");
+    let codex = &format!("{redirects}{}", work("codex"));
     assert!(HookBaseline::parse(&format!("{claude}{codex}")).is_ok());
     // A case missing.
     assert!(HookBaseline::parse(claude).is_err());
     assert!(HookBaseline::parse(codex).is_err());
+    assert!(HookBaseline::parse(&format!("{claude}{redirects}")).is_err());
+    for redirect in [for_claude, for_codex] {
+        let codex = work("codex");
+        assert!(HookBaseline::parse(&format!("{claude}{codex}{redirect}")).is_err());
+    }
     // Claude Code's run without its time ratio.
     assert!(
         HookBaseline::parse(&format!(
