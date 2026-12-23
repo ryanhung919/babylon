@@ -7,9 +7,8 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
 
-use support::{Entry, Home, Outcome, changes};
+use support::{Entry, Home, Outcome, changes, real_program};
 
 /// A home whose projects root is `~/Projects`, with the Babylon checkout
 /// outside it, so that a new project is the only one there.
@@ -25,8 +24,8 @@ impl Machine {
         let checkout = home.git_repo("babylon");
         home.registry(&checkout, "projects_root = \"~/Projects\"\n");
         home.folder("Projects");
-        home.symlink(&real("just", "BABYLON_TEST_JUST"), "tools/just");
-        home.symlink(&real("uv", "BABYLON_TEST_UV"), "tools/uv");
+        home.symlink(&real_program("just"), "tools/just");
+        home.symlink(&real_uv(), "tools/uv");
         Machine { home, checkout }
     }
 
@@ -59,17 +58,47 @@ impl Machine {
 
     /// What git prints in the project `demo`, without the last line break.
     fn git_says(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .env("HOME", self.home.path())
-            .current_dir(self.demo())
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {out:?}");
-        String::from_utf8(out.stdout)
-            .expect("UTF-8")
-            .trim_end()
-            .to_string()
+        self.home.git(&self.home.join("Projects/demo"), args)
+    }
+
+    /// Puts the shell script `lines` in place of `uv`, and returns a `PATH`
+    /// that finds it there with the other tools behind it.
+    fn uv_stand_in(&self, lines: &str) -> String {
+        self.home
+            .write("stand-in/uv", &format!("#!/bin/sh\n{lines}"));
+        self.home.set_mode("stand-in/uv", 0o755);
+        let [stand_in, tools] = ["stand-in", "tools"].map(|folder| self.home.join(folder));
+        format!("{}:{}:/usr/bin:/bin", stand_in.display(), tools.display())
+    }
+
+    /// The names of what the project `demo` holds at its top, in order.
+    fn demo_entries(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.demo())
+            .expect("read the project's folder")
+            .map(|entry| entry.expect("read an entry").file_name())
+            .map(|name| name.into_string().expect("UTF-8"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Asserts that `demo` holds every file `uv init` makes.
+    #[track_caller]
+    fn assert_demo_is_complete(&self) {
+        assert_eq!(
+            self.demo_entries(),
+            [
+                ".git",
+                ".python-version",
+                "README.md",
+                "pyproject.toml",
+                "src"
+            ]
+        );
+        let manifest = self.home.read("Projects/demo/pyproject.toml");
+        assert!(manifest.contains("name = \"demo\"\n"), "{manifest}");
+        let code = self.home.read("Projects/demo/src/demo/__init__.py");
+        assert!(code.contains("def main()"), "{code}");
     }
 
     /// The home's files, without the cache `uv` keeps there.
@@ -89,20 +118,12 @@ impl Machine {
     }
 }
 
-/// The machine's own program `name`: the one the variable names, which
-/// `scripts/nextest.sh` sets for a program it leaves off `PATH`, else the
-/// one on `PATH`.
-fn real(name: &str, variable: &str) -> PathBuf {
-    let handed_over = std::env::var_os(variable).filter(|path| !path.is_empty());
-    let on_path = || {
-        std::env::split_paths(&std::env::var_os("PATH")?)
-            .map(|folder| folder.join(name))
-            .find(|program| program.is_file())
-    };
-    handed_over
-        .map(PathBuf::from)
-        .or_else(on_path)
-        .unwrap_or_else(|| panic!("no `{name}` on PATH: run `just setup`"))
+/// The machine's own `uv`: the one `scripts/nextest.sh` hands over, which
+/// leaves it off `PATH`, else the one on `PATH`.
+fn real_uv() -> PathBuf {
+    std::env::var_os("BABYLON_TEST_UV")
+        .filter(|path| !path.is_empty())
+        .map_or_else(|| real_program("uv"), PathBuf::from)
 }
 
 #[test]
@@ -202,18 +223,28 @@ fn an_empty_repository_of_the_owner_is_used_and_moved_to_main() {
     );
 }
 
-/// What a run killed inside `git init` may leave.
+/// What a run killed inside `git init` leaves: git makes `objects` last,
+/// after the settings, `refs` and `HEAD`.
 #[test]
 fn a_half_made_repository_is_finished() {
     let machine = Machine::new();
-    machine.home.folder("Projects/demo/.git/objects");
+    let demo = machine.home.folder("Projects/demo");
+    machine
+        .home
+        .git(&demo, ["init", "--quiet", "--initial-branch=main"]);
+    std::fs::remove_dir_all(demo.join(".git/objects")).expect("remove the objects");
 
     machine.create_demo();
 
     assert_eq!(
+        machine.git_says(&["status", "--porcelain", "src"]),
+        "?? src/"
+    );
+    assert_eq!(
         machine.git_says(&["symbolic-ref", "HEAD"]),
         "refs/heads/main"
     );
+    assert_eq!(machine.git_says(&["config", "core.bare"]), "false");
 }
 
 #[test]
@@ -323,31 +354,80 @@ fn every_missing_tool_is_named_before_anything_is_created() {
     }
 }
 
+/// The stand-in for `uv` fails with the manifest and half of the source
+/// written.
 #[test]
 fn a_failed_step_is_named_with_what_its_program_said_and_the_next_run_resumes() {
     let machine = Machine::new();
-    // The initializer refuses a folder that has the manifest already.
-    let manifest = machine.home.write(
-        "Projects/demo/pyproject.toml",
-        "[project]\nname = \"demo\"\n",
+    let path = machine.uv_stand_in(
+        "mkdir src\necho half > pyproject.toml\necho half > README.md\n\
+         echo 'the disk is full' >&2\nexit 3\n",
     );
+
+    let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
+
+    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
+    assert_eq!(
+        out.stderr,
+        "babylon: init stopped at the step `initializer`: `uv init --app --package --vcs none \
+         --no-workspace --name demo` failed (exit status: 3)\n\
+         the disk is full\n\
+         Once that is fixed, run the same command again: it resumes at this step.\n"
+    );
+    assert_eq!(machine.demo_entries(), [".git"]);
+
+    machine.create_demo();
+
+    machine.assert_demo_is_complete();
+    // Nothing of either run is left beside the project's own files.
+    assert!(
+        !machine
+            .home
+            .join("Projects/demo/.git/babylon-init")
+            .exists()
+    );
+}
+
+#[test]
+fn a_file_already_in_the_folder_is_kept() {
+    let machine = Machine::new();
+    machine.home.write("Projects/demo/README.md", "mine\n");
+    machine
+        .home
+        .write("Projects/demo/src/demo/notes.txt", "mine\n");
+
+    machine.create_demo();
+
+    assert_eq!(machine.home.read("Projects/demo/README.md"), "mine\n");
+    assert_eq!(
+        machine.home.read("Projects/demo/src/demo/notes.txt"),
+        "mine\n"
+    );
+    machine.assert_demo_is_complete();
+}
+
+/// The manifest is what says that the step is done, so it is in place only
+/// once every other file is. Here `src` cannot be written to.
+#[test]
+fn files_that_could_not_all_be_moved_are_moved_by_the_next_run() {
+    let machine = Machine::new();
+    machine.home.folder("Projects/demo/src");
+    machine.home.set_mode("Projects/demo/src", 0o555);
 
     let out = machine.babylon(&["init", "demo", "--python", "--local"]);
 
     assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
-    let lines: Vec<&str> = out.stderr.lines().collect();
     assert!(
-        lines[0].starts_with("babylon: init stopped at the step `initializer`: `uv init "),
+        out.stderr
+            .starts_with("babylon: init stopped at the step `initializer`: cannot move "),
         "{out:?}"
     );
-    assert!(out.stderr.contains("already initialized"), "{out:?}");
-    assert_eq!(
-        lines.last(),
-        Some(&"Once that is fixed, run the same command again: it resumes at this step.")
-    );
+    assert!(!machine.home.join("Projects/demo/pyproject.toml").exists());
 
-    std::fs::remove_file(manifest).expect("remove the manifest");
+    machine.home.set_mode("Projects/demo/src", 0o755);
     machine.create_demo();
+
+    machine.assert_demo_is_complete();
 }
 
 /// The stand-in for `uv` reports success without having done its work, and
@@ -355,16 +435,7 @@ fn a_failed_step_is_named_with_what_its_program_said_and_the_next_run_resumes() 
 #[test]
 fn a_step_whose_result_is_missing_afterwards_has_failed() {
     let machine = Machine::new();
-    machine.home.write(
-        "idle/uv",
-        "#!/bin/sh\nprintf '%s' \"$*\" > \"$HOME/arguments\"\n",
-    );
-    machine.home.set_mode("idle/uv", 0o755);
-    let path = format!(
-        "{}:{}:/usr/bin:/bin",
-        machine.home.join("idle").display(),
-        machine.home.join("tools").display()
-    );
+    let path = machine.uv_stand_in("printf '%s' \"$*\" > \"$HOME/arguments\"\n");
 
     let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
 

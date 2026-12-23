@@ -5,6 +5,7 @@
 //! profile adds what only it needs from a file of its own, so a new one is
 //! a [`Profile`] and that file. Nothing here is used by a hook.
 
+mod initializer;
 mod name;
 mod pipeline;
 mod python;
@@ -14,6 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::health::{find_program, path_folders};
+use initializer::Initializer;
 use pipeline::{Step, Walk};
 
 /// The stack a project is provisioned for.
@@ -39,8 +41,8 @@ impl Profile {
         }
     }
 
-    /// The step that runs the stack's official initializer.
-    fn initializer(self) -> Step {
+    /// The stack's official initializer.
+    fn initializer(self) -> Initializer {
         match self {
             Profile::Python => python::INITIALIZER,
         }
@@ -87,7 +89,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
     } else {
         Walk::Act
     };
-    let taken = pipeline::walk(&steps(profile), &project, walk)?;
+    let taken = pipeline::walk(&steps(), &project, walk)?;
     let named = format!("{}\t{}\n", project.name, project.folder.display());
     Ok(match walk {
         _ if taken.is_empty() => format!("nothing to do: {named}"),
@@ -97,8 +99,8 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
 }
 
 /// Every step of a run, in order.
-fn steps(profile: Profile) -> Vec<Step> {
-    vec![PREFLIGHT, FOLDER, repository::STEP, profile.initializer()]
+fn steps() -> Vec<Step> {
+    vec![PREFLIGHT, FOLDER, repository::STEP, initializer::STEP]
 }
 
 /// The programs every profile's run needs.

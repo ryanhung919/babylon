@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use super::Project;
-use super::pipeline::{Step, ask, run};
+use super::pipeline::{Step, ask, run, succeeds};
 
 const PUSH_SETTING: &str = "push.autoSetupRemote";
 
@@ -15,7 +15,7 @@ pub const STEP: Step = Step {
     done: |project| Ok(created(project)? && on_main(project)? && push_is_set(project)?),
     act: |project| {
         if !created(project)? {
-            // Finishes a repository that an earlier run left incomplete too.
+            // Safe to repeat: it adds only what is missing.
             run(git(project).args(["init", "--quiet", "--initial-branch=main"]))?;
         }
         if !on_main(project)? {
@@ -25,7 +25,8 @@ pub const STEP: Step = Step {
     },
 };
 
-/// Whether the project's folder is the main checkout of a repository. A
+/// Whether git accepts the project's folder as the main checkout of a
+/// repository, which it does not after a `git init` stopped part-way. A
 /// worktree or a submodule is an error: its branches and settings are those
 /// of another repository.
 fn created(project: &Project) -> Result<bool, String> {
@@ -36,7 +37,7 @@ fn created(project: &Project) -> Result<bool, String> {
             git_folder.display()
         ));
     }
-    Ok(git_folder.join("HEAD").exists())
+    Ok(git_folder.is_dir() && succeeds(git(project).args(["rev-parse", "--git-dir"]))?)
 }
 
 /// Whether the repository has the branch `main` or, before the first commit,

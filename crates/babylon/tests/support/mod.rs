@@ -289,6 +289,15 @@ pub fn project_default_lines(id: &str) -> String {
     format!("package managers:\n  javascript: pnpm (Babylon's default in project `{id}`)\n")
 }
 
+/// The program `name` as the test's own `PATH` finds it.
+pub fn real_program(name: &str) -> PathBuf {
+    let path = std::env::var_os("PATH").expect("PATH is set");
+    std::env::split_paths(&path)
+        .map(|folder| folder.join(name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| panic!("{name} is not on the test's PATH: run `just setup`"))
+}
+
 /// A temporary home directory, deleted when the test ends.
 pub struct Home {
     root: PathBuf,

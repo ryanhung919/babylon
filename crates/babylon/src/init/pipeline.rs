@@ -69,6 +69,11 @@ pub fn run(command: &mut Command) -> Result<(), String> {
     }
 }
 
+/// Whether `command` succeeds, whatever it prints.
+pub fn succeeds(command: &mut Command) -> Result<bool, String> {
+    Ok(output(command)?.status.success())
+}
+
 /// Asks `command` a question: what it printed, without the line break, or
 /// `None` when it ended with status 1, by which git says "there is none".
 pub fn ask(command: &mut Command) -> Result<Option<String>, String> {
