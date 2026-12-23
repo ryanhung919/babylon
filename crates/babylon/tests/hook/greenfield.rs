@@ -10,10 +10,7 @@ use super::policy::{assert_refused, assert_verdicts};
 const RIVALS: [(&str, Option<&str>); 4] = [
     ("npm install axios", Some("pnpm add axios")),
     ("npm run dev", Some("pnpm run dev")),
-    (
-        "pip install pandas",
-        Some("uv init --bare` and then `uv add pandas"),
-    ),
+    ("python -m venv .venv", Some("uv venv .venv")),
     ("make test", Some("just test")),
 ];
 
@@ -31,12 +28,7 @@ fn npm_pip_and_make_are_refused_in_a_greenfield_directory() {
             "Projects/fresh/api",
         ] {
             assert_verdicts(agent, folder, &RIVALS);
-            let correct = [
-                "pnpm add axios",
-                "uv add pandas",
-                "just test",
-                "cargo new a",
-            ];
+            let correct = ["pnpm add axios", "uv add pandas", "just test"];
             assert_verdicts(agent, folder, &correct.map(|command| (command, None)));
         }
         assert_verdicts(
@@ -50,7 +42,7 @@ fn npm_pip_and_make_are_refused_in_a_greenfield_directory() {
             "npm install axios && pip install pandas && make test",
             "Babylon refused this command and nothing in it ran: run `pnpm add axios`, not `npm \
              install axios` (pnpm is declared here by Babylon's default in the greenfield \
-             directory ~/Projects/idea); run `uv init --bare` and then `uv add pandas`, not `pip install pandas` (uv is \
+             directory ~/Projects/idea); run `~/.local/bin/babylon init idea --python` and then `uv add pandas`, not `pip install pandas` (uv is \
              declared here by Babylon's default in the greenfield directory ~/Projects/idea); run \
              `just test`, not `make test` (just is declared here by Babylon's default in the \
              greenfield directory ~/Projects/idea).",

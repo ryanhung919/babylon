@@ -36,8 +36,8 @@ exempt 'Reset' '[Rr]eset times?|--reset-author' \
     "a quota's reset time in the statusline, the providers' \`resets_at\`, and Git's flag"
 exempt 'Self-update' '"self-update"|yarn self-update' \
     "pnpm's and Yarn's command of that name, in the rule table of command policy"
-exempt 'Template' '"--template"' \
-    "Git's flag of that name, in the Git conduct rules"
+exempt 'Template' '--template' \
+    "Git's flag of that name, in the Git conduct rules, and create-vite's, in commands that agents write"
 exempt 'home' '.*' 'the home directory and $HOME, which every path is built from'
 exempt 'read' '.*' 'reading files and standard input'
 exempt 'session' '.*' "a Claude Code session, the provider's own word, as in SessionStart"

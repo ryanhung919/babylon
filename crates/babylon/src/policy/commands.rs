@@ -7,7 +7,7 @@
 //! nothing, as `command -v` does.
 
 use std::borrow::Cow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::resolver::{Step, Steps, Word, steps, words};
@@ -165,6 +165,12 @@ impl<'a> Calls<'a> {
         targets.iter().fold(from, |from, target| {
             self.folders.entered(from.as_deref(), target.as_ref()?)
         })
+    }
+
+    /// The path that `word`, an argument of a command run in `from`, names,
+    /// whether or not anything is there. `None` when that is not sure.
+    pub fn path(&self, from: &Path, word: &Word<'a>) -> Option<PathBuf> {
+        self.folders.path(Some(from), &Named::of(word)?)
     }
 
     /// Whether `call` is a `git init` that may make another repository than

@@ -283,18 +283,18 @@ fn a_project_without_the_manifest_of_an_ecosystem_gets_no_default_for_it() {
 }
 
 #[test]
-fn a_new_folder_is_told_to_make_the_pyproject_toml_that_uv_adds_to() {
+fn a_new_folder_is_told_to_start_the_project_that_uv_adds_to() {
     each(|home, agent| {
         home.furnish("Projects/idea", &["notes.txt", "api/pyproject.toml"]);
         assert_refused(
             agent,
             "Projects/idea",
             "pip install pandas",
-            "Babylon refused this command and nothing in it ran: run `uv init --bare` and then \
+            "Babylon refused this command and nothing in it ran: run `~/.local/bin/babylon init idea --python` and then \
              `uv add pandas`, not `pip install pandas` (uv is declared here by Babylon's default \
              in the greenfield directory ~/Projects/idea).",
         );
-        let added = Some("uv init --bare` and then `uv add pandas");
+        let added = Some("~/.local/bin/babylon init idea --python` and then `uv add pandas");
         assert_verdicts(
             agent,
             "Projects/idea",

@@ -253,15 +253,23 @@ impl Received {
                 is_policed.then(|| resolver.declared(&there, ecosystem))?
             };
             let is_top = |folder: &Path| resolver.is_top(&resolver.resolve(folder));
+            let greenfield = |path: &Path| resolver.started_in(&resolver.resolve(path));
             let start = policy::Start {
                 cwd: &self.event.cwd,
                 home: &installation.home,
                 has_cdpath: env::var_os("CDPATH").is_some_and(|folders| !folders.is_empty()),
                 is_top: &is_top,
             };
-            if let Some(reason) = policy::refusal(command, start, is_policed, declared) {
+            if let Some(reason) = policy::refusal(command, start, is_policed, declared, greenfield)
+            {
                 return self.answer(&Decision::Refuse(reason)).into();
             }
+        }
+        if matches!(tool, Tool::Write { .. })
+            && let Some((folder, manifest)) = paths.starts_project(&installation.resolver)
+        {
+            let reason = policy::write_refusal(&folder, manifest);
+            return self.answer(&Decision::Refuse(reason)).into();
         }
         let Some(agent_state) = agent_state else {
             return self
