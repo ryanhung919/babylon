@@ -30,6 +30,6 @@ lint-staged +files:
 test:
     {{ run }} test
 
-# Build the project into dist/
+# Build the project with the `build` script of package.json
 build:
     {{ run }} build

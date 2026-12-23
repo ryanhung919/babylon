@@ -9,10 +9,10 @@ use serde::Deserialize;
 use super::initializer::Initializer;
 use super::overlay::{File, Layer};
 use super::pipeline::{Problem, Step, read, run};
-use super::{Project, name};
+use super::{Framework, Project, fastapi, name};
 use crate::files;
 
-const MANIFEST: &str = "pyproject.toml";
+pub const MANIFEST: &str = "pyproject.toml";
 
 pub const LOCKFILE: &str = "uv.lock";
 
@@ -96,29 +96,26 @@ pub const NAME: Step = Step {
 };
 
 /// The newest `uv`, run in `folder`, from which it reads its settings.
-fn uv_in(project: &Project, folder: &Path) -> Result<Command, String> {
+pub fn uv_in(project: &Project, folder: &Path) -> Result<Command, String> {
     let mut uv = uv(project)?;
     uv.current_dir(folder);
     Ok(uv)
 }
 
-/// What uses the project's name already, as a reason to refuse it: `python`,
-/// or the packages `uv` finds for the development tools on any system.
+/// What uses the project's name already, as a reason to refuse it: a package
+/// `uv` finds for the framework and the development tools on any system, or a
+/// module that `python` finds with those packages installed.
 fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>, String> {
     let on_it = ["--managed-python", "--python", python];
     let script = script(&project.name);
     if let Some(reason) = in_the_way(&script) {
         return Ok(Some(reason.to_string()));
     }
-    let reason = read(
-        uv_in(project, root)?
-            .args(["run", "--no-project"])
-            .args(on_it)
-            .args(["python", "-I", "-", &module(&script)]),
-        TAKEN,
-    )?;
-    if !reason.trim().is_empty() {
-        return Ok(Some(reason.trim().to_string()));
+    let mut wanted = TOOLS.to_vec();
+    let mut needing = "the development tools need";
+    if project.framework == Some(Framework::FastApi) {
+        wanted.push(fastapi::PACKAGE);
+        needing = "FastAPI or the development tools need";
     }
     // One package a line: `colorama==0.4.6 ; sys_platform == 'win32'`.
     let packages = read(
@@ -127,16 +124,30 @@ fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>,
             .args(["--no-header", "--no-annotate"])
             .args(on_it)
             .arg("-"),
-        &TOOLS.join("\n"),
+        &wanted.join("\n"),
     )?;
     let needed = packages
         .lines()
         .any(|line| line.split("==").next() == Some(&script));
-    Ok(needed.then(|| "the development tools need the package of that name".to_string()))
+    if needed {
+        return Ok(Some(format!("{needing} the package of that name")));
+    }
+    // In an environment of its own, in `uv`'s cache: without `--isolated` it
+    // is one on top of the active environment, or of a `.venv` in `root`.
+    let reason = read(
+        uv_in(project, root)?
+            .args(["run", "--no-project", "--isolated"])
+            .args(on_it)
+            .args(wanted.iter().flat_map(|package| ["--with", package]))
+            .args(["python", "-I", "-", &module(&script)]),
+        TAKEN,
+    )?;
+    let reason = reason.trim();
+    Ok((!reason.is_empty()).then(|| reason.to_string()))
 }
 
 /// What a project whose program is `script` would collide with that neither
-/// Python nor `uv`'s resolution tells of.
+/// `uv`'s resolution nor Python tells of.
 fn in_the_way(script: &str) -> Option<&'static str> {
     let is_python = script
         .strip_prefix("python")
@@ -144,20 +155,22 @@ fn in_the_way(script: &str) -> Option<&'static str> {
     match script {
         _ if is_python => Some("uv keeps that name for Python's own program"),
         "tests" => Some("the project's tests are in a folder of that name"),
-        "py" => Some("pytest brings a module of that name"),
         _ => None,
     }
 }
 
 /// Asks Python what it uses the module name given for. Prints nothing for
-/// one that is free.
+/// one that is free. The standard library's names are those of any system.
 const TAKEN: &str = "\
-import keyword, sys
+import importlib.metadata, importlib.util, keyword, sys
 name = sys.argv[1]
 if keyword.iskeyword(name):
     print('it is a keyword of Python')
 elif name in sys.stdlib_module_names:
     print('Python has a module of that name in its standard library')
+elif importlib.util.find_spec(name):
+    packages = importlib.metadata.packages_distributions().get(name, [name])
+    print(f'the package {packages[0]} brings a module of that name')
 ";
 
 /// The version in the project's `.python-version`, which an interrupted run
@@ -214,17 +227,20 @@ fn minor(release: &str) -> String {
 pub const INITIALIZER: Initializer = Initializer {
     line: "run `uv init` in it, for a package with a source directory on that Python",
     manifest: MANIFEST,
-    command: |project| {
-        let python = project.python.python.get();
-        let python = python.ok_or("no Python was chosen for the project")?;
-        let mut command = uv(project)?;
-        command
-            .args(["init", "--app", "--package", "--vcs", "none"])
-            .args(["--no-workspace", "--no-readme", "--python", python])
-            .args(["--name", &project.name]);
-        Ok(command)
-    },
+    commands: |project| Ok(vec![uv_init(project)?]),
 };
+
+/// `uv init` for a package, as every Python project starts.
+pub fn uv_init(project: &Project) -> Result<Command, String> {
+    let python = project.python.python.get();
+    let python = python.ok_or("no Python was chosen for the project")?;
+    let mut command = uv(project)?;
+    command
+        .args(["init", "--app", "--package", "--vcs", "none"])
+        .args(["--no-workspace", "--no-readme", "--python", python])
+        .args(["--name", &project.name]);
+    Ok(command)
+}
 
 pub const LAYER: Layer = Layer {
     files: &[
@@ -239,10 +255,6 @@ pub const LAYER: Layer = Layer {
         File {
             path: "pytest.toml",
             text: include_str!("overlays/python/pytest.toml"),
-        },
-        File {
-            path: "tests/test_main.py",
-            text: include_str!("overlays/python/tests/test_main.py"),
         },
     ],
     ignored: include_str!("overlays/python/gitignore"),
@@ -260,9 +272,22 @@ pub const LAYER: Layer = Layer {
     },
 };
 
+/// The test of the program that `uv init` writes, and how it is run.
+pub const PLAIN: Layer = Layer {
+    files: &[File {
+        path: "tests/test_main.py",
+        text: include_str!("overlays/python/tests/test_main.py"),
+    }],
+    fill: |project, text| {
+        let run = format!("uv run {}", script(&project.name));
+        Ok(text.replace("PROJECT_DEV", &run))
+    },
+    ..Layer::EMPTY
+};
+
 /// What `uv init` calls the program of the project `name`: each run of `-`
 /// and `_` is one `-`. The package has the same name.
-fn script(name: &str) -> String {
+pub fn script(name: &str) -> String {
     let words: Vec<&str> = name
         .split(['-', '_'])
         .filter(|word| !word.is_empty())
@@ -271,7 +296,7 @@ fn script(name: &str) -> String {
 }
 
 /// The module of the program `script`.
-fn module(script: &str) -> String {
+pub fn module(script: &str) -> String {
     script.replace('-', "_")
 }
 
@@ -301,15 +326,16 @@ fn lockfile(project: &Project) -> PathBuf {
 /// The development tools the manifest does not name yet. One it names stays
 /// as it is, whatever the version.
 fn missing_tools(project: &Project) -> Result<Vec<&'static str>, String> {
-    let named = development_tools(&project.folder.join(MANIFEST))?;
+    let named = requirements(project, &["dependency-groups", "dev"])?;
     let missing = |tool: &&str| !named.iter().any(|name| name == tool);
     Ok(TOOLS.into_iter().filter(missing).collect())
 }
 
-/// The packages in the manifest's `dev` group, by name. None where there is
-/// no manifest, as in a dry run.
-fn development_tools(manifest: &Path) -> Result<Vec<String>, String> {
-    let Some(text) = files::read(manifest)? else {
+/// The packages, by name, in the list at `keys` in the manifest. None where
+/// there is no manifest, as in a dry run.
+pub fn requirements(project: &Project, keys: &[&str]) -> Result<Vec<String>, String> {
+    let manifest = project.folder.join(MANIFEST);
+    let Some(text) = files::read(&manifest)? else {
         return Ok(Vec::new());
     };
     let table: toml::Table = std::str::from_utf8(&text)
@@ -319,11 +345,12 @@ fn development_tools(manifest: &Path) -> Result<Vec<String>, String> {
                 .map_err(|error: toml::de::Error| error.to_string())
         })
         .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
-    let group = table
-        .get("dependency-groups")
-        .and_then(|groups| groups.get("dev"))
+    let table = toml::Value::Table(table);
+    let list = keys
+        .iter()
+        .try_fold(&table, |value, key| value.get(key))
         .and_then(toml::Value::as_array);
-    Ok(group
+    Ok(list
         .into_iter()
         .flatten()
         // A requirement such as `ruff>=0.17`. Another group, included by a

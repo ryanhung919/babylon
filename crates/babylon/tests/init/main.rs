@@ -8,18 +8,21 @@
 //! check and the first commit, `ignored.rs` what stays out of that
 //! commit, `github.rs` the private repository and the push, `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
 //! `refusals.rs` what no project is created in, `typescript.rs` and
-//! `rust.rs` what only those profiles have, `e2e.rs` the end-to-end runs of
-//! `just e2e`, and `machine.rs` what they all run on.
+//! `rust.rs` what only those profiles have, `fastapi.rs` and `nextjs.rs`
+//! what a framework adds, `e2e.rs` the end-to-end runs of `just e2e`, and
+//! `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
 mod support;
 
 mod e2e;
+mod fastapi;
 mod finish;
 mod github;
 mod ignored;
 mod machine;
+mod nextjs;
 mod overlaps;
 mod overlays;
 mod refusals;
@@ -477,6 +480,26 @@ fn a_wrong_command_line_is_a_usage_error() {
         (
             &["init", "demo", "--python", "--python"],
             "init takes one profile, and --python is a second one",
+        ),
+        (
+            &["init", "demo", "--fastapi", "--typescript", "--local"],
+            "--fastapi goes with --python, not with --typescript",
+        ),
+        (
+            &["init", "demo", "--rust", "--fastapi", "--local"],
+            "--fastapi goes with --python, not with --rust",
+        ),
+        (
+            &["init", "demo", "--fastapi", "--local"],
+            "init needs a profile: --python or --typescript or --rust",
+        ),
+        (
+            &["init", "demo", "--python", "--fastapi", "--fastapi"],
+            "init takes one framework, and --fastapi is a second one",
+        ),
+        (
+            &["init", "demo", "--nextjs", "--python", "--local"],
+            "--nextjs goes with --typescript, not with --python",
         ),
         (
             &["init", "demo", "--python", "--public"],

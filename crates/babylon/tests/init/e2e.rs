@@ -27,15 +27,37 @@ fn path(machine: &Machine) -> String {
 fn a_python_project_is_complete_checked_and_committed() {
     let machine = Machine::new();
     let path = path(&machine);
-    is_complete_checked_and_committed(&machine, &path, "--python", crate::overlays::FILES);
+    is_complete_checked_and_committed(&machine, &path, &["--python"], crate::overlays::FILES);
 }
 
 #[test]
 #[ignore = "slow and needs the network: `just e2e` runs it"]
 fn a_typescript_project_is_complete_checked_and_committed() {
+    let (machine, _) = Machine::with_node();
+    let path = path(&machine);
+    is_complete_checked_and_committed(&machine, &path, &["--typescript"], crate::typescript::FILES);
+}
+
+#[test]
+#[ignore = "slow and needs the network: `just e2e` runs it"]
+fn a_nextjs_project_is_complete_checked_and_committed() {
+    let (machine, _) = Machine::with_node();
+    let path = path(&machine);
+    let flags = ["--typescript", "--nextjs"];
+    is_complete_checked_and_committed(&machine, &path, &flags, crate::nextjs::FILES);
+}
+
+#[test]
+#[ignore = "slow and needs the network: `just e2e` runs it"]
+fn a_fastapi_project_is_complete_checked_and_committed() {
     let machine = Machine::new();
     let path = path(&machine);
-    is_complete_checked_and_committed(&machine, &path, "--typescript", crate::typescript::FILES);
+    is_complete_checked_and_committed(
+        &machine,
+        &path,
+        &["--python", "--fastapi"],
+        crate::fastapi::FILES,
+    );
 }
 
 /// The latest stable release is Babylon's own Rust here, which is installed.
@@ -45,7 +67,7 @@ fn a_rust_project_is_complete_checked_and_committed() {
     let machine = Machine::new();
     let path = path(&machine);
     machine.stand_in_for_rust_downloads("no-installer");
-    is_complete_checked_and_committed(&machine, &path, "--rust", crate::rust::FILES);
+    is_complete_checked_and_committed(&machine, &path, &["--rust"], crate::rust::FILES);
 }
 
 /// Rust's own channel file is read, and nothing is installed or created.
@@ -74,13 +96,13 @@ fn the_rust_that_is_asked_for_is_the_latest_stable_release() {
 }
 
 #[track_caller]
-fn is_complete_checked_and_committed(machine: &Machine, path: &str, profile: &str, files: &str) {
+fn is_complete_checked_and_committed(machine: &Machine, path: &str, flags: &[&str], files: &str) {
     let run = |program: &str, args: &[&str]| -> Output {
         machine.run_in(Path::new(&machine.demo()), path, &[], program, args)
     };
 
     let out = machine
-        .prepared_with_github(path, &["init", "demo", profile, "--local"])
+        .prepared_with_github(path, &[&["init", "demo", "--local"], flags].concat())
         .run();
 
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");

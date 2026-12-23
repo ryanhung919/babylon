@@ -5,6 +5,7 @@ use crate::machine::{MARKER, Machine};
 use crate::support::changes;
 
 /// A command that a step runs.
+#[derive(Clone, Copy)]
 struct Command {
     /// Its command line, or a part no other one has.
     line: &'static str,
@@ -35,8 +36,7 @@ const fn command_then_changes(line: &'static str, step: &'static str) -> Command
 const STAGE: &str = "git --literal-pathspecs add --force";
 
 /// What every profile's run does, before and after the profile's own steps.
-const BEFORE: [Command; 3] = [
-    command("gh api user", "login"),
+const BEFORE: [Command; 2] = [
     command("git init --quiet", "repository"),
     // The marker is written.
     command_then_changes("git config --local push.autoSetupRemote", "repository"),
@@ -51,11 +51,18 @@ const GIVE_AND_OVERLAY: [Command; 5] = [
     command_then_changes(STAGE, "overlay"),
     command("update-index --add", "lockfile"),
 ];
-const AFTER: [Command; 10] = [
+const AFTER: [Command; 4] = [
     command("just setup", "setup"),
     command("just check", "check"),
     command("git add --all", "commit"),
     command("git commit", "commit"),
+];
+
+/// What a run without `--local` does before all others and after them. It is
+/// the same for every profile, so one is stopped there: with them, a run of
+/// each takes too long on a busy machine.
+const LOGIN: Command = command("gh api user", "login");
+const ON_GITHUB: [Command; 6] = [
     command("gh repo create", "remote"),
     // First `gh` runs it, with the repository made on GitHub. The next run
     // finds that one and sets the remote itself.
@@ -72,9 +79,16 @@ fn a_python_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [stopped, whole] = [Machine::new(), Machine::new()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        "--python",
-        command("init --app", "initializer"),
-        &[command("add --dev", "dependencies")],
+        &["--python"],
+        &[
+            &[LOGIN][..],
+            &every_stop(
+                command("init --app", "initializer"),
+                &[command("add --dev", "dependencies")],
+            ),
+            &ON_GITHUB,
+        ]
+        .concat(),
     );
 }
 
@@ -84,12 +98,14 @@ fn a_typescript_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [(stopped, _), (whole, _)] = [Machine::with_node(), Machine::with_node()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        "--typescript",
-        command("init --bare", "initializer"),
-        &[
-            command("pkg set", "manifest"),
-            command("add -D", "dependencies"),
-        ],
+        &["--typescript", "--local"],
+        &every_stop(
+            command("init --bare", "initializer"),
+            &[
+                command("pkg set", "manifest"),
+                command("add -D", "dependencies"),
+            ],
+        ),
     );
 }
 
@@ -99,44 +115,85 @@ fn a_rust_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [stopped, whole] = [Machine::with_rust(), Machine::with_rust()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        "--rust",
+        &["--rust", "--local"],
         // Not the one that asks `cargo` about the name.
-        command("--name demo;", "initializer"),
-        &[command("generate-lockfile", "dependencies")],
+        &every_stop(
+            command("--name demo;", "initializer"),
+            &[command("generate-lockfile", "dependencies")],
+        ),
     );
+}
+
+/// A test of its own for the same reason, as each framework's is.
+#[test]
+fn a_fastapi_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
+    let [stopped, whole] = [Machine::new(), Machine::new()];
+    resumes_after_every_stop(
+        [&stopped, &whole],
+        &["--python", "--fastapi", "--local"],
+        &every_stop(
+            command("init --app", "initializer"),
+            &[
+                command("add --no-sync", "framework"),
+                command("add --dev", "dependencies"),
+            ],
+        ),
+    );
+}
+
+/// Stopped only where it is another run than plain TypeScript's: in its
+/// initializer, and while it is given what that and the overlay hold. All of
+/// its commands take too long on a busy machine.
+#[test]
+fn a_nextjs_run_stopped_at_a_step_of_its_own_ends_as_an_uninterrupted_one() {
+    let [(stopped, _), (whole, _)] = [Machine::with_node(), Machine::with_node()];
+    let initializer = [
+        command("fnm install", "initializer"),
+        command("create-next-app@latest", "initializer"),
+        command("pkg set name=", "initializer"),
+        command("pkg delete", "initializer"),
+    ];
+    resumes_after_every_stop(
+        [&stopped, &whole],
+        &["--typescript", "--nextjs", "--local"],
+        &[&initializer[..], &GIVE_AND_OVERLAY].concat(),
+    );
+}
+
+/// Every command of a run with `--local`, given those of its initializer and those that
+/// follow the overlay.
+fn every_stop(initializer: Command, own: &[Command]) -> Vec<Command> {
+    [&BEFORE, &[initializer][..], &GIVE_AND_OVERLAY, own, &AFTER].concat()
 }
 
 /// Stops one run after another on the first machine, each further on than
 /// the last: at each command by its failure and, where that is another case,
 /// by a kill once it has done its work. The second machine's run is whole.
 #[track_caller]
-fn resumes_after_every_stop(
-    machines: [&Machine; 2],
-    profile: &str,
-    initializer: Command,
-    own: &[Command],
-) {
-    let args = ["init", "demo", profile];
+fn resumes_after_every_stop(machines: [&Machine; 2], flags: &[&str], stops: &[Command]) {
+    let args = [&["init", "demo"], flags].concat();
+    let on_github = !flags.contains(&"--local");
     let [stopped, whole] = machines;
     for machine in machines {
-        machine.add_github();
+        if on_github {
+            machine.add_github();
+        }
         machine.home.write("Projects/demo/README.md", "mine\n");
         machine.home.write("Projects/demo/.gitignore", "mine\n");
         // Files of every step that writes some, so that one a stopped run
         // did not stage is missing from the commit.
         machine.home.write(
             ".config/git/ignore",
-            "pyproject.toml\npackage.json\nCargo.*\nsrc/\njustfile\nscripts/\n*.lock\n*-lock.yaml\n",
+            "pyproject.toml\npackage.json\nCargo.*\nsrc/\napp/\njustfile\nscripts/\n*.lock\n*-lock.yaml\n",
         );
         machine.add_lefthook();
     }
 
-    let commands = BEFORE.iter().chain([&initializer]).chain(&GIVE_AND_OVERLAY);
     for Command {
         line,
         step,
         then_changes,
-    } in commands.chain(own).chain(&AFTER)
+    } in stops
     {
         let path = stopped.intercept(line, "echo 'no room' >&2; exit 9");
         let out = stopped.babylon_with(&path, &args);
@@ -160,10 +217,14 @@ fn resumes_after_every_stop(
         machine.assert_created(&out, "demo");
     }
     assert_eq!(state(stopped), state(whole));
-    assert_eq!(
-        stopped.on_github(&["rev-parse", "main"]),
-        stopped.git_says(&["rev-parse", "main"])
-    );
+    if on_github {
+        let branches = ["log", "--all", "--format=%D %s"];
+        assert_eq!(stopped.on_github(&branches), whole.on_github(&branches));
+        assert_eq!(
+            stopped.on_github(&["rev-parse", "main"]),
+            stopped.git_says(&["rev-parse", "main"])
+        );
+    }
     assert_eq!(stopped.home.read("Projects/demo/README.md"), "mine\n");
     assert_eq!(
         stopped.git_says(&["log", "--format=%s"]),
@@ -172,9 +233,9 @@ fn resumes_after_every_stop(
 }
 
 /// Every committed file with its checksum, what is not committed, the
-/// repository's settings, the names at the top of the project and of its
-/// `.git` folder, and the branches on GitHub with their commits' titles.
-fn state(machine: &Machine) -> [String; 6] {
+/// repository's settings, and the names at the top of the project and of its
+/// `.git` folder.
+fn state(machine: &Machine) -> [String; 5] {
     let entries = |folder: &str| {
         let folder = machine.home.join(folder).display().to_string();
         let out = machine.in_demo("ls", &["-A", &folder]);
@@ -186,7 +247,6 @@ fn state(machine: &Machine) -> [String; 6] {
         machine.git_says(&["config", "--local", "--list"]),
         entries("Projects/demo"),
         entries("Projects/demo/.git"),
-        machine.on_github(&["log", "--all", "--format=%D %s"]),
     ]
 }
 
@@ -321,6 +381,43 @@ fn an_unfinished_run_is_resumed_with_its_own_profile_only() {
     machine.assert_refused(&before, &out, &format!("babylon: {reason}\n"));
 }
 
+/// A framework is a part of what the run was started for, and so is none.
+#[test]
+fn an_unfinished_run_is_resumed_with_its_own_framework_only() {
+    let init = |flags: &str| -> Vec<String> {
+        let words = format!("init demo --local {flags}");
+        words.split(' ').map(str::to_string).collect()
+    };
+    let machine = Machine::new();
+    let refuses = |started: &str, asked: &str| {
+        let before = machine.files();
+        for dry_run in ["", " --dry-run"] {
+            let args = init(&format!("{asked}{dry_run}"));
+            let out = machine.babylon(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            let reason = other_profile(&machine, started, asked);
+            machine.assert_refused(&before, &out, &format!("babylon: {reason}\n"));
+        }
+    };
+
+    let path = machine.intercept("init --app", "exit 9");
+    let args = ["init", "demo", "--fastapi", "--python", "--local"];
+    let out = machine.babylon_with(&path, &args);
+    assert_names_step(&out.stderr, "initializer");
+    assert_eq!(
+        machine.home.read(MARKER),
+        "# `babylon init` has not finished this project: run the same command again.\n\
+         profile = \"python\"\nframework = \"fastapi\"\n"
+    );
+    refuses("--python --fastapi", "--python");
+    refuses("--python --fastapi", "--typescript --nextjs");
+
+    machine.mark_unfinished("python");
+    refuses("--python", "--python --fastapi");
+    machine.mark_unfinished("typescript\"\nframework = \"nextjs");
+    refuses("--typescript --nextjs", "--typescript");
+    refuses("--typescript --nextjs", "--python --fastapi");
+}
+
 /// No profile can be told from it, so none is put in the folder.
 #[test]
 fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
@@ -335,6 +432,8 @@ fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
         b"framework = \"fastapi\"\n",
         // Of a later Babylon: this one cannot finish what it asked for.
         b"profile = \"python\"\nframework = \"cobweb\"\n",
+        b"profile = \"python\"\nframework = \"nextjs\"\n",
+        b"profile = \"rust\"\nframework = \"fastapi\"\n",
         b"\xff\xfe",
     ] {
         machine.home.write(MARKER, "");
@@ -350,7 +449,8 @@ fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
                     "babylon: {} was left by an unfinished run, and init cannot tell from it \
                      which one: write in it the profile that run was started with, as the line \
                      `profile = \"python\"` or `profile = \"typescript\"` or `profile = \"rust\"`, \
-                     and nothing else\n",
+                     under it the framework, if it was started with one, as the line \
+                     `framework = \"fastapi\"` or `framework = \"nextjs\"`, and nothing else\n",
                     marker.display()
                 ),
             );

@@ -54,7 +54,7 @@ pub fn is_committed(project: &Project) -> Result<bool, String> {
 
 /// Whether `commit` is one the repository has, with the project's manifest.
 pub fn has_manifest(project: &Project, commit: &str) -> Result<bool, String> {
-    let manifest = format!("{commit}:{}", project.profile.initializer().manifest);
+    let manifest = format!("{commit}:{}", project.initializer().manifest);
     Ok(exists(project)? && succeeds(git(project).args(["cat-file", "-e", &manifest]))?)
 }
 

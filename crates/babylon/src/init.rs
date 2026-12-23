@@ -3,14 +3,17 @@
 //!
 //! The work is the list of steps in [`steps`], walked by [`pipeline`]. A
 //! profile adds what only it needs from a file of its own, so a new one is
-//! a [`Profile`] and that file. Only [`name`] is used by a hook.
+//! a [`Profile`] and that file, and so is a [`Framework`] on its profile.
+//! Only [`name`] is used by a hook.
 
 mod actions;
+mod fastapi;
 mod finish;
 mod github;
 mod initializer;
 mod marker;
 pub mod name;
+mod nextjs;
 mod overlay;
 mod pipeline;
 mod python;
@@ -84,6 +87,15 @@ impl Profile {
         }
     }
 
+    /// The files it adds only where the project starts on no framework.
+    fn plain_layers(self) -> &'static [Layer] {
+        match self {
+            Profile::Python => &[python::PLAIN],
+            Profile::TypeScript => &[typescript::PLAIN],
+            Profile::Rust => &[],
+        }
+    }
+
     /// The steps only it has that come before anything is created.
     fn first_steps(self) -> &'static [Step] {
         match self {
@@ -103,10 +115,64 @@ impl Profile {
     }
 }
 
+/// A framework a project can start on: one more layer on its profile, with
+/// its own packages.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Framework {
+    FastApi,
+    NextJs,
+}
+
+impl Framework {
+    pub const ALL: [Framework; 2] = [Framework::FastApi, Framework::NextJs];
+
+    /// The flag that asks for it on the command line.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Framework::FastApi => "--fastapi",
+            Framework::NextJs => "--nextjs",
+        }
+    }
+
+    /// The one profile it goes with.
+    pub fn profile(self) -> Profile {
+        match self {
+            Framework::FastApi => Profile::Python,
+            Framework::NextJs => Profile::TypeScript,
+        }
+    }
+
+    /// The initializer that makes its project.
+    fn initializer(self) -> Initializer {
+        match self {
+            Framework::FastApi => fastapi::INITIALIZER,
+            Framework::NextJs => nextjs::INITIALIZER,
+        }
+    }
+
+    /// The files it adds to its profile's, in place of a plain project's.
+    fn layers(self) -> &'static [Layer] {
+        match self {
+            Framework::FastApi => &[fastapi::LAYER],
+            Framework::NextJs => &[nextjs::LAYER],
+        }
+    }
+
+    /// The steps only it has, which come before its profile's.
+    fn steps(self) -> &'static [Step] {
+        match self {
+            Framework::FastApi => &[fastapi::DEPENDENCY],
+            Framework::NextJs => &[],
+        }
+    }
+}
+
 /// What the command line asks for.
 pub struct Options {
     pub name: String,
     pub profile: Profile,
+    /// One of the profile's, if any.
+    pub framework: Option<Framework>,
     /// Stop before any GitHub step.
     pub local: bool,
     /// Print the steps left and take none.
@@ -118,6 +184,7 @@ struct Project {
     name: String,
     folder: PathBuf,
     profile: Profile,
+    framework: Option<Framework>,
     python: python::Latest,
     typescript: typescript::Latest,
     rust: rust::Latest,
@@ -137,12 +204,30 @@ impl Project {
         }
         Ok(root)
     }
+
+    fn initializer(&self) -> Initializer {
+        self.framework
+            .map_or_else(|| self.profile.initializer(), Framework::initializer)
+    }
+
+    /// The files it is given besides those every project gets.
+    fn layers(&self) -> impl Iterator<Item = &'static Layer> {
+        let code = self
+            .framework
+            .map_or_else(|| self.profile.plain_layers(), Framework::layers);
+        self.profile.layers().iter().chain(code)
+    }
 }
 
 /// Creates the project `options` describe under the projects root, or says
 /// what is left to do. Returns what to print.
 pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
-    let Options { name, profile, .. } = options;
+    let Options {
+        name,
+        profile,
+        framework,
+        ..
+    } = options;
     name::check(&name).map_err(|reason| name::refusal(&name, &reason))?;
     let folder = resolver.projects_root().join(&name);
     refusal::check(&name, &folder, resolver)?;
@@ -150,6 +235,7 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         folder,
         name,
         profile,
+        framework,
         python: python::Latest::default(),
         typescript: typescript::Latest::default(),
         rust: rust::Latest::default(),
@@ -202,7 +288,7 @@ fn is_finished(project: &Project) -> Result<bool, String> {
     let Some(manifest) = manifest else {
         return Ok(false);
     };
-    let here = local_steps(project.profile).concat();
+    let here = local_steps(project).concat();
     let left = pipeline::walk(&here, project, Walk::DryRun);
     if !left.is_ok_and(|left| left.is_empty()) {
         return Err(refusal::established(project, &manifest));
@@ -213,7 +299,7 @@ fn is_finished(project: &Project) -> Result<bool, String> {
 
 /// Every step of a run after [`PREFLIGHT`], in order.
 fn steps(project: &Project) -> Vec<Step> {
-    let [before, after] = local_steps(project.profile);
+    let [before, after] = local_steps(project);
     [
         project.github.first_steps(),
         &before,
@@ -227,13 +313,17 @@ fn steps(project: &Project) -> Vec<Step> {
 
 /// The steps that make the project on this machine: those before the marker
 /// is written, and those after.
-fn local_steps(profile: Profile) -> [Vec<Step>; 2] {
+fn local_steps(project: &Project) -> [Vec<Step>; 2] {
+    let Project {
+        profile, framework, ..
+    } = project;
     [
         [profile.first_steps(), &[FOLDER, repository::STEP]].concat(),
         [
             &[repository::IDENTITY, initializer::LEFTOVERS][..],
             &[initializer::STEP, overlay::STEP],
             &[finish::LOCKFILE],
+            framework.map(Framework::steps).unwrap_or_default(),
             profile.steps(),
             &[finish::SETUP, finish::CHECK, finish::COMMIT],
         ]
@@ -299,6 +389,7 @@ mod tests {
                 name: "demo".to_string(),
                 folder: Path::new(env!("CARGO_MANIFEST_DIR")).join(folder),
                 profile: Profile::Rust,
+                framework: None,
                 python: python::Latest::default(),
                 typescript: typescript::Latest::default(),
                 rust: rust::Latest::default(),

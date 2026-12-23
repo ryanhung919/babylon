@@ -8,9 +8,10 @@
 //! No other step knows which files they are, and the commit takes in no
 //! ignored file. So each file that was moved is staged, and only such a one:
 //! at a path where the owner has something, that stays in place and is the
-//! owner's alone. The files are listed beside the scratch folder first, for
-//! the run after one that is stopped on the way ([`LEFTOVERS`]). The overlay
-//! step gives the project its files in the same way.
+//! owner's alone. Only `.gitignore` gains the lines it lacks, before
+//! anything is staged. The files are listed beside the scratch folder first,
+//! for the run after one that is stopped on the way ([`LEFTOVERS`]). The
+//! overlay step gives the project its files in the same way.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -18,9 +19,9 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::Project;
 use super::pipeline::{Step, read, run};
 use super::repository::git;
+use super::{Project, overlay};
 use crate::files;
 
 /// What a profile says about its stack's initializer.
@@ -29,22 +30,25 @@ pub struct Initializer {
     pub line: &'static str,
     /// The manifest it writes at the top of the project.
     pub manifest: &'static str,
-    /// The command, which is run in an empty folder.
-    pub command: fn(&Project) -> Result<Command, String>,
+    /// The commands, run one after the other in a folder that starts empty.
+    pub commands: fn(&Project) -> Result<Vec<Command>, String>,
 }
 
 pub const STEP: Step = Step {
     name: "initializer",
-    line: |project| project.profile.initializer().line.to_string(),
+    line: |project| project.initializer().line.to_string(),
     done: |project| {
-        let manifest = project.profile.initializer().manifest;
+        let manifest = project.initializer().manifest;
         Ok(project.folder.join(manifest).is_file())
     },
     act: |project| {
-        let initializer = project.profile.initializer();
+        let initializer = project.initializer();
         let scratch = new_scratch(project)?;
-        run((initializer.command)(project)?.current_dir(&scratch))?;
+        for mut command in (initializer.commands)(project)? {
+            run(command.current_dir(&scratch))?;
+        }
         let made = made(project, &scratch)?;
+        overlay::add_ignored(project, &scratch)?;
         give(project, &made, initializer.manifest)?;
         Ok(())
     },
