@@ -349,6 +349,47 @@ fn a_folder_that_holds_a_repository_is_not_redirected() {
     });
 }
 
+/// Nor may a refusal of another manager's command name it there.
+#[test]
+fn what_adds_to_a_folder_that_holds_a_repository_starts_the_project_without_init() {
+    each(|home, agent| {
+        home.git_repo("Projects/demo/api");
+        home.folder("Projects/demo/src");
+        let named = "uv init --bare` and then `uv add pandas";
+        assert_refused(
+            agent,
+            "Projects/demo",
+            "pip install pandas",
+            "Babylon refused this command and nothing in it ran: run `uv init --bare` and then \
+             `uv add pandas`, not `pip install pandas` (uv is declared here by Babylon's default \
+             in the greenfield directory ~/Projects/demo).",
+        );
+        for cwd in ["Projects/demo", "Projects/demo/src"] {
+            assert_verdicts(
+                agent,
+                cwd,
+                &[
+                    ("pip install pandas", Some(named)),
+                    ("poetry add pandas", Some(named)),
+                    ("uv init --bare && uv add pandas", None),
+                    ("npm install axios", Some("pnpm add axios")),
+                ],
+            );
+        }
+        let line = "cd demo && pip install pandas";
+        assert_verdicts(agent, "Projects", &[(line, Some(named))]);
+        // One that cannot be listed may hold evidence for pip.
+        home.set_mode("Projects/demo", 0o311);
+        assert_verdicts(agent, "Projects/demo", &[("pip install pandas", None)]);
+        home.set_mode("Projects/demo", 0o755);
+
+        // Further down is none directly below it.
+        home.git_repo("Projects/idea/libs/api");
+        let init = "~/.local/bin/babylon init idea --python` and then `uv add pandas";
+        assert_verdicts(agent, IDEA, &[("pip install pandas", Some(init))]);
+    });
+}
+
 /// `babylon init` refuses one that has a manifest staged, so the redirect
 /// must not name it there. A plain `git init` leaves no index.
 #[test]
