@@ -181,7 +181,7 @@ fn a_resumed_typescript_run_keeps_what_is_recorded() {
     machine
         .home
         .write("Projects/demo/.node-version", &format!("{major}\n"));
-    let manifest = "{\n  \"name\": \"mine\",\n  \"scripts\": { \"dev\": \"node mine.ts\" }\n}\n";
+    let manifest = "{\n  \"name\": \"mine\",\n  \"type\": \"module\",\n  \"scripts\": { \"dev\": \"node mine.ts\" }\n}\n";
     machine.home.write("Projects/demo/package.json", manifest);
 
     let out = machine.babylon(&INIT);
