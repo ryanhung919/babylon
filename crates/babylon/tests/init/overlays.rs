@@ -8,6 +8,12 @@ use std::process::Output;
 use crate::machine::Machine;
 use crate::support::changes;
 
+/// What `git ls-files` prints for a new project.
+pub const FILES: &str = ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
+         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
+         scripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\n\
+         tests/test_main.py\nty.toml\nuv.lock";
+
 const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];
 
 impl Machine {
@@ -77,12 +83,7 @@ fn a_project_is_given_these_files() {
 
     machine.create_demo();
 
-    assert_eq!(
-        machine.git_says(&["ls-files"]),
-        ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
-         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
-         scripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\ntests/test_main.py\nty.toml\nuv.lock"
-    );
+    assert_eq!(machine.git_says(&["ls-files"]), FILES);
     assert_eq!(
         machine.home.read("Projects/demo/.worktreeinclude"),
         "# Project skills and Claude's relative links to them.\n.agents/skills/\n\

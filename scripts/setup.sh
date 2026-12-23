@@ -15,7 +15,7 @@ cargo_home="${CARGO_HOME:-$HOME/.cargo}"
 export PATH="$cargo_home/bin:$PATH"
 
 build_dir_value='{cargo-cache-home}/build/{workspace-path-hash}'
-brew_tools=(cargo-nextest hyperfine lefthook uv)
+brew_tools=(cargo-nextest fnm hyperfine lefthook pnpm uv)
 
 say() { printf 'setup: %s\n' "$*"; }
 fail() {

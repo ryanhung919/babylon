@@ -3,7 +3,7 @@
 
 use std::process::{Command, Output};
 
-use crate::machine::{Machine, uv_folders};
+use crate::machine::{Machine, download_folders};
 use crate::overlays::{fails, said, succeeds};
 
 /// The recipe's `PATH`, behind stand-ins for the installers: a tool that is
@@ -23,6 +23,17 @@ fn path(machine: &Machine) -> String {
 #[test]
 #[ignore = "slow and needs the network: `just e2e` runs it"]
 fn a_python_project_is_complete_checked_and_committed() {
+    is_complete_checked_and_committed("--python", crate::overlays::FILES);
+}
+
+#[test]
+#[ignore = "slow and needs the network: `just e2e` runs it"]
+fn a_typescript_project_is_complete_checked_and_committed() {
+    is_complete_checked_and_committed("--typescript", crate::typescript::FILES);
+}
+
+#[track_caller]
+fn is_complete_checked_and_committed(profile: &str, files: &str) {
     let machine = Machine::new();
     let path = path(&machine);
     let run = |program: &str, args: &[&str]| -> Output {
@@ -33,13 +44,13 @@ fn a_python_project_is_complete_checked_and_committed() {
             .env("PATH", &path)
             .env("HOME", machine.home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs(uv_folders())
+            .envs(download_folders())
             .output()
             .unwrap_or_else(|error| panic!("run {program}: {error}"))
     };
 
     let out = machine
-        .prepared(&path, &["init", "demo", "--python", "--local"])
+        .prepared(&path, &["init", "demo", profile, "--local"])
         // GitHub itself, not the test's stand-in for it.
         .env("GIT_CONFIG_COUNT", "0")
         .run();
@@ -51,10 +62,7 @@ fn a_python_project_is_complete_checked_and_committed() {
     // The files, and the first commit on `main`, which holds them all.
     assert_eq!(
         machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
-        ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
-         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
-         scripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\n\
-         tests/test_main.py\nty.toml\nuv.lock"
+        files
     );
     assert_eq!(
         machine.git_says(&["log", "main", "--format=%s|%an <%ae>"]),

@@ -5,7 +5,8 @@
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
-//! check and the first commit, `e2e.rs` the end-to-end runs of `just e2e`,
+//! check and the first commit, `typescript.rs` what only the
+//! TypeScript profile has, `e2e.rs` the end-to-end runs of `just e2e`,
 //! and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
@@ -17,6 +18,7 @@ mod finish;
 mod machine;
 mod overlays;
 mod setup;
+mod typescript;
 
 use machine::{IDENTITY, Machine};
 use support::changes;
@@ -477,7 +479,7 @@ fn a_wrong_command_line_is_a_usage_error() {
         (&["init", "--python", "--local"], "init needs a name"),
         (
             &["init", "demo", "--local"],
-            "init needs a profile: --python",
+            "init needs a profile: --python or --typescript",
         ),
         (
             &["init", "demo", "--python", "--python"],

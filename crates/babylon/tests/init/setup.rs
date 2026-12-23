@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
-use crate::machine::{Machine, uv_folders};
+use crate::machine::{Machine, download_folders};
 use crate::overlays::{said, succeeds};
 
 /// The home of a contributor who cloned the project and has only `just`.
@@ -57,7 +57,7 @@ impl Contributor {
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("HOME", self.machine.home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs(uv_folders())
+            .envs(download_folders())
             .envs(env.iter().copied())
             .output()
             .expect("run it")

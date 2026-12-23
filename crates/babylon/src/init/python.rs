@@ -234,18 +234,6 @@ pub const INITIALIZER: Initializer = Initializer {
 pub const LAYER: Layer = Layer {
     files: &[
         File {
-            path: "justfile",
-            text: include_str!("overlays/python/justfile"),
-        },
-        File {
-            path: "scripts/setup.sh",
-            text: include_str!("overlays/python/scripts/setup.sh"),
-        },
-        File {
-            path: "lefthook.yml",
-            text: include_str!("overlays/python/lefthook.yml"),
-        },
-        File {
             path: "ruff.toml",
             text: include_str!("overlays/python/ruff.toml"),
         },
@@ -265,8 +253,23 @@ pub const LAYER: Layer = Layer {
     ignored: include_str!("overlays/python/gitignore"),
     fill: |project, text| {
         let script = script(&project.name);
-        text.replace("PROJECT_SCRIPT", &script)
-            .replace("PROJECT_MODULE", &module(&script))
+        Ok(text
+            .replace(
+                "PROJECT_SETTINGS\n",
+                include_str!("overlays/python/settings.just"),
+            )
+            .replace(
+                "PROJECT_RECIPES\n",
+                include_str!("overlays/python/recipes.just"),
+            )
+            .replace(
+                "PROJECT_INSTALL\n",
+                include_str!("overlays/python/install.sh"),
+            )
+            .replace("PROJECT_TOOLS", "uv")
+            .replace("PROJECT_CODE", "*.{py,pyi,ipynb}")
+            .replace("PROJECT_SCRIPT", &script)
+            .replace("PROJECT_MODULE", &module(&script)))
     },
 };
 
