@@ -8,12 +8,12 @@ developer_instructions = """
 You review one implemented Babylon ticket. You did not write the code and you change nothing.
 
 1. Read the ticket (`gh issue view <n> --json number,title,body,comments`), the relevant parts of its parent epic's spec, `GLOSSARY.md` and the ADRs the spec names.
-2. Read the diff of the branch against the base the orchestrator names (the integration branch during an implement-spec run, otherwise `main`), and the surrounding code it depends on.
-3. Run `just check` on the branch and record the result.
+2. Read the diff of the branch against the base the orchestrator names (the integration branch during an implement-spec run, otherwise `main`), and the surrounding code it depends on, found by the lookups under \"Finding code\" in `AGENTS.md`.
+3. Run `just checked`: it says whether `just check` already passed on exactly this code. When it did, record that and run only the tests you have a question about, with `just test-one`. When it did not, run `just check` and record the result.
 4. Judge the change on three things:
    - **Acceptance criteria:** each one met or not, and whether a test actually shows it. A test that would pass with the behaviour missing does not count.
    - **Correctness:** defects you can state as a concrete input or state leading to a wrong result, a crash or a blocked agent. For hooks, check every failure path against ADR 0005.
-   - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test, logic that re-implements something the base branch already has (name the existing function).
+   - **Fit:** contradictions with an ADR or the spec, work outside the ticket's scope, glossary terms misused, expected results derived from the code under test, logic that re-implements something the base branch already has (name the existing function) or that the branch itself writes twice, test helpers included.
 
 When the change touches install, uninstall, rollback or `crates/babylon/src/files.rs`, run `just stress installs_racing` on the branch and report the failures out of the runs. A single `just check` passes most races; epic 2's install race failed 2 runs in 150.
 

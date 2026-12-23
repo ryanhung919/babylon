@@ -16,7 +16,7 @@ Single-context: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
 
 ## Finding code
 
-This repo is indexed by CodeGraph. Use the cheapest lookup that answers the question; for this repo these rules replace any general advice to start with `explore`.
+This repo is indexed by CodeGraph, a command line tool. Nothing updates the index by itself: run `codegraph sync -q` (under a second) before a lookup that follows an edit, a commit or a merge. Use the cheapest lookup that answers the question.
 
 - A function or type you can name: `codegraph node <name> --file <path>`.
 - Who calls it: `codegraph callers <name>`.
