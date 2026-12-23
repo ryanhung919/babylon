@@ -7,8 +7,7 @@
 //! The hook entries are those `babylon install` wrote there, some with
 //! their command replaced by a stand-in. None has a trust record, so every
 //! session runs with `--dangerously-bypass-hook-trust`, except the one that
-//! shows a trust record is needed. What counts as Codex's model giving no
-//! answer is in `codex/unreachable.rs`.
+//! shows a trust record is needed.
 
 use std::fs;
 use std::process::{Command, Stdio};
@@ -18,13 +17,11 @@ use serde_json::{Value, json};
 
 use super::{
     ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
-    never_quoted, one_line, quoted_within,
+    never_quoted, one_line, quoted_within, release_binary,
 };
 
 #[path = "codex/session.rs"]
 mod session;
-#[path = "codex/unreachable.rs"]
-mod unreachable;
 
 use session::{BLOCKED, Case, FAILED_HOOK, Trust};
 

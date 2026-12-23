@@ -13,8 +13,7 @@
 //! session got no answer from the provider's model (signed out, at a usage
 //! limit, offline) still fails, but says so in one line that starts
 //! [`UNREACHABLE`], which upkeep reads. What counts as no answer is
-//! written per provider, from endings that were seen: `claude/unreachable.rs`
-//! and `codex/unreachable.rs`.
+//! configured per provider in `live/no-answer.toml`.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -25,10 +24,17 @@ use std::thread;
 
 use serde_json::Value;
 
+// The shared harness, for the tests here that start no session.
+mod support;
+
 #[path = "live/claude.rs"]
 mod claude;
 #[path = "live/codex.rs"]
 mod codex;
+#[path = "live/no_answer.rs"]
+mod no_answer;
+
+use no_answer::{Ended, no_answer};
 
 /// How a case whose session got no answer fails: one line,
 /// `UNREACHABLE <case>: <reason>`. `babylon upkeep` looks for it at the
@@ -59,8 +65,10 @@ const NOTICE_SESSIONS: usize = 3;
 
 /// One case's scratch folder: a working folder for the session and a home
 /// directory Babylon can be installed into. Deleted when the test passes,
-/// kept when it fails.
+/// kept when it fails, unless its session got no answer.
 struct Scratch {
+    /// The provider's name on the command line.
+    provider: &'static str,
     /// The case's name in the suite's output, the provider's name first.
     name: String,
     dir: PathBuf,
@@ -71,7 +79,7 @@ struct Scratch {
 impl Scratch {
     /// A new scratch folder for the case `case` of the provider named
     /// `provider` on the command line.
-    fn new(provider: &str, case: &str) -> Scratch {
+    fn new(provider: &'static str, case: &str) -> Scratch {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("{provider}-{case}");
         let root = std::env::temp_dir()
@@ -88,6 +96,7 @@ impl Scratch {
         fs::create_dir_all(&cwd).expect("create the working folder");
         fs::create_dir_all(&home).expect("create the scratch home");
         Scratch {
+            provider,
             name,
             dir,
             cwd,
@@ -105,10 +114,10 @@ impl Scratch {
         path.display().to_string()
     }
 
-    /// Runs `babylon install`, the release build, with the scratch home as
-    /// `HOME` and nothing in the environment that names another folder.
-    fn install(&self) {
-        let out = Command::new(release_binary())
+    /// Runs `babylon install`, the build at `binary`, with the scratch home
+    /// as `HOME` and nothing in the environment that names another folder.
+    fn install(&self, binary: &Path) {
+        let out = Command::new(binary)
             .arg("install")
             .env("HOME", &self.home)
             .env_remove("CLAUDE_CONFIG_DIR")
@@ -151,15 +160,25 @@ impl Scratch {
         project
     }
 
-    /// Fails the case as one whose session got no answer, by the line
-    /// upkeep reads. `provider` and `model` name who did not answer whom.
-    fn unanswered(&self, reason: &str, provider: &str, model: &str, output: &Path) -> ! {
-        panic!(
-            "{UNREACHABLE} {}: {reason}\n{model} gave {provider} no answer, so this case tested \
-             nothing; the session's output is in {}",
-            self.name,
-            output.display()
-        );
+    /// Fails the case by the line upkeep reads when its session, which did
+    /// not succeed, got no answer from the model; does nothing when it ended
+    /// otherwise. `stdout` and `stderr` are the files it wrote.
+    fn check_answered(&self, at_deadline: bool, stdout: &Path, stderr: &Path) {
+        let ended = Ended {
+            at_deadline,
+            events: &json_lines(stdout),
+            stderr: &fs::read_to_string(stderr).unwrap_or_default(),
+        };
+        if let Some(reason) = no_answer(self.provider, ended) {
+            // The reason says all there is to know, and upkeep tries again
+            // every hour or so: kept, the folders would pile up.
+            let _ = fs::remove_dir_all(&self.dir);
+            panic!(
+                "{UNREACHABLE} {}: {reason}\nthe session got no answer from its model, so this \
+                 case tested nothing",
+                self.name
+            );
+        }
     }
 
     fn pass(&self, detail: &str) {
@@ -173,7 +192,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if thread::panicking() {
+        if thread::panicking() && self.dir.exists() {
             eprintln!(
                 "FAIL {}: scratch folder kept at {}",
                 self.name,

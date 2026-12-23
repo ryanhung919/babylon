@@ -11,8 +11,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::unreachable::{no_answer, still_reconnecting};
-use super::{Scratch, json_lines};
+use super::{Scratch, json_lines, release_binary};
 
 /// The model every session runs, with low reasoning effort: the one the
 /// sessions that recorded Codex's hook contract ran (`docs/hooks.md`).
@@ -92,7 +91,7 @@ impl Case {
     /// Babylon's managed hook entries in its `.codex/hooks.json`, and
     /// returns that file.
     pub(super) fn installed_hooks(&self) -> Value {
-        self.install();
+        self.install(&release_binary());
         let text = fs::read_to_string(self.codex_home.join("hooks.json"))
             .expect("read the hooks file install wrote");
         serde_json::from_str(&text).expect("install wrote JSON")
@@ -148,9 +147,7 @@ impl Case {
             if started.elapsed() > SESSION_DEADLINE {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Some(reason) = still_reconnecting(&json_lines(&stdout), SESSION_DEADLINE) {
-                    self.unanswered(&reason, &stdout);
-                }
+                self.check_answered(true, &stdout, &stderr);
                 panic!(
                     "the session ran past {SESSION_DEADLINE:?}; its output is in {}",
                     stdout.display()
@@ -158,16 +155,16 @@ impl Case {
             }
             thread::sleep(Duration::from_millis(100));
         };
-        let events = json_lines(&stdout);
-        let errors = fs::read_to_string(&stderr).unwrap_or_default();
-        if let Some(reason) = no_answer(status.success(), &events, &errors) {
-            self.unanswered(&reason, &stderr);
+        if !status.success() {
+            self.check_answered(false, &stdout, &stderr);
         }
         assert!(
             status.success(),
-            "codex exited with {status}; stderr: {errors}; log: {}",
+            "codex exited with {status}; stderr: {}; log: {}",
+            fs::read_to_string(&stderr).unwrap_or_default(),
             stdout.display()
         );
+        let events = json_lines(&stdout);
         let session = Session {
             rollout: self.rollout(&events),
             events,
@@ -211,12 +208,6 @@ impl Case {
             "Codex kept no session file for thread {thread} under {}",
             self.codex_home.join("sessions").display()
         );
-    }
-
-    /// Fails the case as one whose session got no answer from the model.
-    fn unanswered(&self, reason: &str, output: &Path) -> ! {
-        self.scratch
-            .unanswered(reason, "Codex", "Codex's model", output)
     }
 }
 

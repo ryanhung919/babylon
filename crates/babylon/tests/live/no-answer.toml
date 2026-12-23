@@ -1,0 +1,83 @@
+# How a session of each provider ends when its model gave no answer (signed
+# out, at a usage limit, offline). `just live` reads this file; a case that
+# ended so tested nothing, and upkeep records it as unreachable, not failed.
+#
+# A provider's name is the one it has on the command line. To place another
+# ending, or a new provider's, copy what its session wrote into an entry:
+#
+#   reason       what happened, in words the owner reads
+#   events       JSON events the session wrote, each compared with the last one
+#                of its `type`; every one must fit. Only the fields given here
+#                count, and a list means any of its values
+#   stderr       or the start of a line on standard error, for a session that
+#                wrote no event at all
+#   at_deadline  true for a session still running when its time ran out: the
+#                one event must then fit the last event it wrote
+#   quote        where the first event holds the provider's own message, added
+#                to the reason
+#
+# Text ending in `*` fits any text that starts so. A curly apostrophe and a
+# straight one are the same. Place only endings that were seen or documented:
+# one placed too widely hides a real failure.
+
+# Claude Code names the kind of API error in the last assistant message
+# (`SDKAssistantMessageError` in the Agent SDK reference). `invalid_request`,
+# `model_not_found`, `max_output_tokens` and `unknown` are left out: they are
+# answers to a request the suite got wrong, or were never seen to mean this.
+[[claude]]
+reason = "Claude Code is not signed in"
+events = [
+    { type = "result", is_error = true, terminal_reason = "api_error" },
+    { type = "assistant", error = "authentication_failed" },
+]
+
+[[claude]]
+reason = "Claude Code is at a usage limit"
+events = [
+    { type = "result", is_error = true, terminal_reason = "api_error" },
+    { type = "assistant", error = "rate_limit" },
+]
+quote = "/result"
+
+# A lost connection ends so too, after about three minutes of retries.
+[[claude]]
+reason = "Claude Code could not reach Claude"
+events = [
+    { type = "result", is_error = true, terminal_reason = "api_error" },
+    { type = "assistant", error = ["server_error", "overloaded"] },
+]
+quote = "/result"
+
+[[claude]]
+reason = "Claude would not serve this account"
+events = [
+    { type = "result", is_error = true, terminal_reason = "api_error" },
+    { type = "assistant", error = [
+        "oauth_org_not_allowed",
+        "account_on_hold",
+        "billing_error",
+        "cloud_credential_error",
+    ] },
+]
+quote = "/result"
+
+[[claude]]
+reason = "Claude Code was still retrying its request to Claude when the session's time ran out"
+at_deadline = true
+events = [{ type = "system", subtype = "api_retry" }]
+
+[[codex]]
+reason = "Codex is not signed in"
+stderr = "Error: Not logged in.*"
+
+[[codex]]
+reason = "Codex is at a usage limit"
+events = [{ type = "turn.failed", error = { message = "You've hit your usage limit*" } }]
+quote = "/error/message"
+
+# With no connection Codex never ends by itself.
+[[codex]]
+reason = "Codex was still waiting for the network when the session's time ran out"
+at_deadline = true
+events = [{ type = "error", message = "Reconnecting... waiting for network*" }]
+quote = "/message"

@@ -21,8 +21,7 @@
 //! command that sets `HOME` first (see [`scratch_install_command`]).
 //!
 //! Sessions run the cheapest model with a one-line system prompt and only
-//! the Bash tool. What counts as Claude giving no answer is in
-//! `claude/unreachable.rs`.
+//! the Bash tool.
 
 use std::fs;
 use std::ops::Deref;
@@ -35,13 +34,8 @@ use serde_json::{Value, json};
 
 use super::{
     ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
-    never_quoted, one_line, quoted_within,
+    never_quoted, one_line, quoted_within, release_binary, support::Home,
 };
-
-#[path = "claude/unreachable.rs"]
-mod unreachable;
-
-use unreachable::{no_answer, still_retrying};
 
 /// The cheapest model.
 const MODEL: &str = "haiku";
@@ -283,11 +277,7 @@ fn a_healthy_install_gives_a_session_in_a_project_the_project_index_and_no_healt
         !responses.is_empty(),
         "babylon hook never ran at session start"
     );
-    let index = format!(
-        "Babylon's project index: the projects on this machine, one per line, as ID, path and \
-         description.\ndemo\t{}",
-        project.display()
-    );
+    let index = project_index(&project);
     for response in responses {
         let stdout = response["stdout"].as_str().unwrap_or_default();
         let output: Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
@@ -302,6 +292,53 @@ fn a_healthy_install_gives_a_session_in_a_project_the_project_index_and_no_healt
         "the SessionStart hook gave the project index alone; the model said: {}",
         one_line(&session.reply())
     ));
+}
+
+/// The session-start context of a healthy home whose one project is
+/// `project`.
+fn project_index(project: &Path) -> String {
+    format!(
+        "Babylon's project index: the projects on this machine, one per line, as ID, path and \
+         description.\ndemo\t{}",
+        project.display()
+    )
+}
+
+/// Not live: the home the cases install into is healthy. A new health check
+/// it does not meet fails here, in `just check`, not only in the live suite
+/// after a merge.
+#[test]
+fn the_home_of_the_claude_code_cases_is_healthy() {
+    let builds = Home::new();
+    let checkout = builds.git_repo("babylon");
+    builds.registry(&checkout, "projects_root = \"~/Projects\"\n");
+    let build = builds.release_build(&checkout, "live");
+    let case = Case::new("healthy-home");
+    case.installed_settings_of(&build);
+    let project = case.project();
+    let payload = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(FIXTURES)
+            .join("session-start.json"),
+    )
+    .expect("read the SessionStart fixture")
+    .replace("{HOME}", &case.home.display().to_string())
+    .replace("{CWD}", &project.display().to_string());
+
+    let out = builds
+        .run(
+            Path::new("/bin/sh"),
+            ["-c", &scratch_install_command(&case.home)],
+        )
+        .stdin(payload)
+        .run_within(Duration::from_secs(30));
+
+    let output: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
+    assert_eq!(
+        output["hookSpecificOutput"]["additionalContext"],
+        json!(project_index(&project)),
+        "{out:?}"
+    );
 }
 
 #[test]
@@ -493,16 +530,20 @@ impl Case {
         }
     }
 
-    /// Runs `babylon install`, the release build, with the scratch home as
-    /// `HOME`, and returns the Claude settings it wrote there. The home turns
+    fn installed_settings(&self) -> Value {
+        self.installed_settings_of(&release_binary())
+    }
+
+    /// Runs `babylon install`, the build at `binary`, with the scratch home
+    /// as `HOME`, and returns the Claude settings it wrote there. The home turns
     /// attribution off first, as the owner does: install never does it, and
     /// doctor reports a home where it is on.
-    fn installed_settings(&self) -> Value {
+    fn installed_settings_of(&self, binary: &Path) -> Value {
         let file = self.home.join(".claude/settings.json");
         fs::create_dir_all(self.home.join(".claude")).expect("make the settings folder");
         fs::write(&file, r#"{"attribution": {"commit": "", "pr": ""}}"#)
             .expect("write the owner's settings");
-        self.install();
+        self.install(binary);
         let text = fs::read_to_string(&file).expect("read the settings install wrote");
         serde_json::from_str(&text).expect("install wrote JSON")
     }
@@ -603,9 +644,7 @@ impl Case {
             if started.elapsed() > SESSION_DEADLINE {
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Some(reason) = still_retrying(&json_lines(&stdout), SESSION_DEADLINE) {
-                    self.unanswered(&reason, &stdout);
-                }
+                self.check_answered(true, &stdout, &stderr);
                 panic!(
                     "the session ran past {SESSION_DEADLINE:?}; its output is in {}",
                     stdout.display()
@@ -613,13 +652,10 @@ impl Case {
             }
             thread::sleep(Duration::from_millis(100));
         };
-        let events = json_lines(&stdout);
-        // Read before the exit status, which is not zero then: the result
-        // says why. Such a case still fails, as it showed nothing. A session
-        // whose request failed after a hook misbehaved in it is unreachable
-        // too, by design: the pair is run again within hours.
-        if let Some(reason) = no_answer(&events) {
-            self.unanswered(&reason, &stdout);
+        // A session whose request failed after a hook misbehaved in it is
+        // unreachable too, by design: the pair is run again within hours.
+        if !status.success() {
+            self.check_answered(false, &stdout, &stderr);
         }
         assert!(
             status.success(),
@@ -627,7 +663,9 @@ impl Case {
             fs::read_to_string(&stderr).unwrap_or_default(),
             stdout.display()
         );
-        let session = Session { events };
+        let session = Session {
+            events: json_lines(&stdout),
+        };
         session.check_version();
         println!(
             "  {}: Claude Code {}, {} session cost ${:.4}",
@@ -637,12 +675,6 @@ impl Case {
             session.cost()
         );
         session
-    }
-
-    /// Fails the case as one whose session got no answer from Claude.
-    fn unanswered(&self, reason: &str, stdout: &Path) -> ! {
-        self.scratch
-            .unanswered(reason, "Claude Code", "Claude", stdout)
     }
 }
 
