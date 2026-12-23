@@ -507,10 +507,7 @@ fn ci_runs_what_a_contributor_runs_and_nothing_else() {
 fn each_action_of_ci_is_at_the_newest_major_version_github_has() {
     let machine = Machine::new();
 
-    let out = machine
-        .prepared(&machine.path(), &INIT)
-        .env("GIT_CONFIG_COUNT", "0")
-        .run();
+    let out = machine.prepared_with_github(&machine.path(), &INIT).run();
 
     machine.assert_created(&out, "demo");
     let workflow = machine.home.read("Projects/demo/.github/workflows/ci.yml");

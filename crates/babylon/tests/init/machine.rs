@@ -94,6 +94,15 @@ impl Machine {
             .env("GIT_CONFIG_VALUE_1", "git@github.com:")
     }
 
+    /// [`Machine::prepared`], with GitHub itself in place of `~/github`, for
+    /// the public tags of the actions: only for a run with `--local`.
+    pub fn prepared_with_github(&self, path: &str, args: &[&str]) -> Run {
+        assert!(args.contains(&"--local"), "{args:?}");
+        self.prepared(path, args)
+            .env("GIT_CONFIG_COUNT", "0")
+            .env("GIT_ALLOW_PROTOCOL", "https")
+    }
+
     /// Runs `program` in the project `demo`, as [`Machine::in_project`] does.
     pub fn in_demo(&self, program: &str, args: &[&str]) -> Output {
         self.in_project(Path::new(&self.demo()), program, args)

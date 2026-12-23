@@ -80,10 +80,7 @@ fn is_complete_checked_and_committed(machine: &Machine, path: &str, profile: &st
     };
 
     let out = machine
-        .prepared(path, &["init", "demo", profile, "--local"])
-        // GitHub itself, not the test's stand-in for it.
-        .env("GIT_CONFIG_COUNT", "0")
-        .env("GIT_ALLOW_PROTOCOL", "https")
+        .prepared_with_github(path, &["init", "demo", profile, "--local"])
         .run();
 
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
