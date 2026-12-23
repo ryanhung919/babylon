@@ -6,7 +6,7 @@
 //! a [`Profile`] and that file. Nothing here is used by a hook.
 
 mod initializer;
-mod name;
+pub mod name;
 mod pipeline;
 mod python;
 mod repository;
