@@ -239,7 +239,7 @@ where
             }
         }?;
         let written = written(call, 0, started.command);
-        Some(scaffold::clause(&place, started.profile, &written))
+        Some(scaffold::clause(&place, started.stack, &written))
     }
 }
 

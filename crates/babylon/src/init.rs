@@ -4,7 +4,8 @@
 //! The work is the list of steps in [`steps_left`], walked by [`pipeline`]. A
 //! profile adds what only it needs from a file of its own, so a new one is
 //! a [`Profile`] and that file, and so is a [`Framework`] on its profile.
-//! Only [`name`] is used by a hook.
+//! A hook uses only [`name`] and what gives the command: [`Stack`] and
+//! [`flags`].
 
 mod actions;
 mod fastapi;
@@ -169,6 +170,16 @@ impl Framework {
             Framework::NextJs => &[],
         }
     }
+}
+
+/// What a project is provisioned for: a profile and one of its frameworks, if
+/// any.
+pub type Stack = (Profile, Option<Framework>);
+
+/// The flags that ask for `stack` on the command line.
+pub fn flags((profile, framework): Stack) -> String {
+    let framework = framework.map(|framework| format!(" {}", framework.flag()));
+    format!("{}{}", profile.flag(), framework.unwrap_or_default())
 }
 
 /// What the command line asks for.

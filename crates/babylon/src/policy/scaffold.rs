@@ -3,35 +3,15 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::init::name;
+use crate::init::{Profile, Stack, flags, name};
 use crate::projects::Greenfield;
 
-/// What `babylon init` is told to provision.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Profile {
-    Python,
-    TypeScript,
-    NextJs,
-    Rust,
-}
-
-impl Profile {
-    /// The profile of a project with this manifest at its root.
-    fn of_manifest(name: &str) -> Profile {
-        match name {
-            "Cargo.toml" => Profile::Rust,
-            "package.json" => Profile::TypeScript,
-            _ => Profile::Python,
-        }
-    }
-
-    fn flags(self) -> &'static str {
-        match self {
-            Profile::Python => "--python",
-            Profile::TypeScript => "--typescript",
-            Profile::NextJs => "--typescript --nextjs",
-            Profile::Rust => "--rust",
-        }
+/// The profile of a project with this manifest at its root.
+fn profile_of(manifest: &str) -> Profile {
+    match manifest {
+        "Cargo.toml" => Profile::Rust,
+        "package.json" => Profile::TypeScript,
+        _ => Profile::Python,
     }
 }
 
@@ -44,23 +24,23 @@ fn name(folder: &Greenfield) -> Option<&str> {
 
 /// The command that starts a project in `folder`, with `<name>` where that
 /// gives no name.
-fn init(folder: &Greenfield, profile: Profile) -> String {
+fn init(folder: &Greenfield, stack: Stack) -> String {
     let name = name(folder).unwrap_or("<name>");
-    format!("`~/.local/bin/babylon init {name} {}`", profile.flags())
+    format!("`~/.local/bin/babylon init {name} {}`", flags(stack))
 }
 
 /// Why a command that starts a project in `folder` is refused, where
 /// `written` is that command.
-pub fn clause(folder: &Greenfield, profile: Profile, written: &str) -> String {
+pub fn clause(folder: &Greenfield, stack: Stack, written: &str) -> String {
     format!(
         "run {}, not `{written}` (a new project directly under the projects root starts with it)",
-        init(folder, profile)
+        init(folder, stack)
     )
 }
 
 /// `add`, a command in backticks that adds to a `pyproject.toml`, after the
 /// one that makes it: the one that starts the project in `folder`, or, where
-/// none is to be started, `uv init`, which runs there.
+/// `babylon init` starts none there, `uv init`, which does.
 pub fn then_add(folder: Option<&Greenfield>, add: &str) -> String {
     let Some(folder) = folder else {
         return format!("`uv init --bare` and then {add}");
@@ -69,7 +49,10 @@ pub fn then_add(folder: Option<&Greenfield>, add: &str) -> String {
         Some(_) => "",
         None => ", in its folder,",
     };
-    format!("{} and then{there} {add}", init(folder, Profile::Python))
+    format!(
+        "{} and then{there} {add}",
+        init(folder, (Profile::Python, None))
+    )
 }
 
 /// Why a write is refused that creates `manifest` in the greenfield directory
@@ -78,7 +61,7 @@ pub fn write_refusal(folder: &Greenfield, manifest: &str) -> String {
     format!(
         "Babylon refused this change and nothing was written: run {}, not a `{manifest}` written \
          by hand (a new project directly under the projects root starts with it).",
-        init(folder, Profile::of_manifest(manifest))
+        init(folder, (profile_of(manifest), None))
     )
 }
 

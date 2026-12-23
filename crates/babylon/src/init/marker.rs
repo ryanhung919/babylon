@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::pipeline::Step;
 use super::repository;
-use super::{Framework, Profile, Project, finish, initializer};
+use super::{Framework, Profile, Project, Stack, finish, flags, initializer};
 use crate::files::{self, Lock};
 
 /// The marker as written, in TOML. A key it does not know is an error: a
@@ -46,7 +46,7 @@ fn read(project: &Project) -> Result<Option<Started>, String> {
 
 /// What the run was started for, or `None` where that is no profile, or a
 /// framework that does not go with it.
-fn asked(started: Started) -> Option<(Profile, Option<Framework>)> {
+fn asked(started: Started) -> Option<Stack> {
     let is = |flag: &str, word: &str| flag.trim_start_matches('-') == word;
     let profile = Profile::ALL
         .into_iter()
@@ -58,12 +58,6 @@ fn asked(started: Started) -> Option<(Profile, Option<Framework>)> {
         .into_iter()
         .find(|framework| framework.profile() == profile && is(framework.flag(), &word))?;
     Some((profile, Some(framework)))
-}
-
-/// The flags that ask for the two, as typed.
-fn flags((profile, framework): (Profile, Option<Framework>)) -> String {
-    let framework = framework.map(|framework| format!(" {}", framework.flag()));
-    format!("{}{}", profile.flag(), framework.unwrap_or_default())
 }
 
 /// The first step once there is a `.git` folder, and the first of a run that
