@@ -10,6 +10,7 @@ mod actions;
 mod fastapi;
 mod finish;
 mod github;
+mod gitignore;
 mod initializer;
 mod marker;
 pub mod name;

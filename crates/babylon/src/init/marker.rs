@@ -10,15 +10,13 @@
 //! owner's to change, and only what follows the commit is left to a run. A
 //! project that the owner has committed before that is not worked on.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use super::pipeline::Step;
 use super::repository;
-use super::{Framework, Profile, Project, finish};
+use super::{Framework, Profile, Project, finish, initializer};
 use crate::files::{self, Lock};
 
 /// The marker as written, in TOML. A key it does not know is an error: a
@@ -140,16 +138,9 @@ pub const FINISH: Step = Step {
     line: |_| "remove that mark".to_string(),
     done: |project| Ok(project.finished.get()),
     act: |project| {
-        let path = path(project);
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(format!("cannot remove {}: {error}", path.display()).into())
-            }
-            _ => {
-                project.finished.set(true);
-                Ok(())
-            }
-        }
+        initializer::remove_if_there(&path(project))?;
+        project.finished.set(true);
+        Ok(())
     },
 };
 
@@ -204,5 +195,5 @@ pub fn is_there(project: &Project) -> bool {
 }
 
 fn path(project: &Project) -> PathBuf {
-    project.folder.join(".git/babylon-unfinished")
+    repository::own(project, "unfinished")
 }

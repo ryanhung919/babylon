@@ -172,6 +172,12 @@ pub fn rev_list(project: &Project, args: &[&str]) -> Result<String, String> {
     read(git(project).arg("rev-list").args(args), "")
 }
 
+/// What `init` itself keeps in the project's `.git` folder under `name`, where
+/// git never sees it.
+pub fn own(project: &Project, name: &str) -> PathBuf {
+    git_folder(project).join(format!("babylon-{name}"))
+}
+
 /// Git on the project's own repository, whatever repository surrounds the
 /// folder or is named in the environment.
 pub fn git(project: &Project) -> Command {

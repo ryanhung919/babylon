@@ -157,8 +157,8 @@ const PUSH: Step = Step {
     act: |project| {
         check_private(project)?;
         if !is_on_github(project)? {
-            let main = "refs/heads/main:refs/heads/main";
-            run(git_online(project).args(["push", "--quiet", "--set-upstream", "origin", main]))?;
+            let main = format!("{MAIN}:{MAIN}");
+            run(git_online(project).args(["push", "--quiet", "--set-upstream", "origin", &main]))?;
         } else if ask(git(project).args(["config", "--get", "branch.main.merge"]))?.is_none() {
             // A push whose answer was lost.
             run(git(project).args(["branch", "--quiet", "--set-upstream-to=origin/main", "main"]))?;
