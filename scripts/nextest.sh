@@ -6,7 +6,9 @@
 # test that finds a program of the owner's, such as `claude` or `codex`, on
 # PATH passes here and fails in CI, so none is left on it: a test that needs
 # one gives itself a stand-in. `just live` does not come here: its sessions
-# need the real programs.
+# need the real programs. `uv` often lives beside `claude` in ~/.local/bin, so
+# its path is handed over in BABYLON_TEST_UV, for the tests that run the real
+# one.
 set -euo pipefail
 
 path=""
@@ -25,5 +27,8 @@ for program in cargo rustc cargo-nextest just git; do
     esac
 done
 for folder in /usr/bin /bin /usr/sbin /sbin; do add "${folder}"; done
+
+BABYLON_TEST_UV="$(command -v uv || true)"
+export BABYLON_TEST_UV
 
 PATH="${path}" exec cargo nextest run "$@"

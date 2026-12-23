@@ -21,7 +21,8 @@ impl Home {
     }
 
     /// Runs git in `dir`, isolated from the real machine's git configuration.
-    pub fn git<I, S>(&self, dir: &Path, args: I)
+    /// Returns what it printed, without the last line break.
+    pub fn git<I, S>(&self, dir: &Path, args: I) -> String
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
@@ -40,5 +41,9 @@ impl Home {
             "git failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8(output.stdout)
+            .expect("UTF-8")
+            .trim_end()
+            .to_string()
     }
 }

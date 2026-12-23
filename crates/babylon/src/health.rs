@@ -620,11 +620,16 @@ fn installed_build(context: &Context) -> Vec<Problem> {
 /// The folders a program is looked for in: `PATH`, then Cargo's own folder,
 /// which `just` puts on `PATH` for its recipes.
 pub fn search_path(home: &Path) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect())
-        .unwrap_or_default();
+    let mut folders = path_folders();
     folders.push(home.join(".cargo/bin"));
     folders
+}
+
+/// The folders on `PATH`.
+pub fn path_folders() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default()
 }
 
 /// The program `name` as a search of `folders` finds it.

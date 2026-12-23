@@ -1,0 +1,140 @@
+//! `babylon init`: provisions a new project under the projects root for one
+//! profile (ADR 0015).
+//!
+//! The work is the list of steps in [`steps`], walked by [`pipeline`]. A
+//! profile adds what only it needs from a file of its own, so a new one is
+//! a [`Profile`] and that file. Nothing here is used by a hook.
+
+mod initializer;
+mod name;
+mod pipeline;
+mod python;
+mod repository;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::health::{find_program, path_folders};
+use initializer::Initializer;
+use pipeline::{Step, Walk};
+
+/// The stack a project is provisioned for.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Profile {
+    Python,
+}
+
+impl Profile {
+    pub const ALL: [Profile; 1] = [Profile::Python];
+
+    /// The flag that asks for it on the command line.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Profile::Python => "--python",
+        }
+    }
+
+    /// The programs its steps run, besides the ones every profile needs.
+    fn tools(self) -> &'static [&'static str] {
+        match self {
+            Profile::Python => &["uv"],
+        }
+    }
+
+    /// The stack's official initializer.
+    fn initializer(self) -> Initializer {
+        match self {
+            Profile::Python => python::INITIALIZER,
+        }
+    }
+}
+
+/// What the command line asks for.
+pub struct Options {
+    pub name: String,
+    pub profile: Profile,
+    /// Stop before any GitHub step.
+    pub local: bool,
+    /// Print the steps left and take none.
+    pub dry_run: bool,
+}
+
+/// The project a run creates: what every step is given.
+struct Project {
+    name: String,
+    folder: PathBuf,
+    profile: Profile,
+}
+
+/// Creates the project `options` describe under `projects_root`, or says
+/// what is left to do. Returns what to print.
+pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
+    let Options { name, profile, .. } = options;
+    name::check(&name)
+        .map_err(|reason| format!("`{name}` cannot be a project's name: {reason}"))?;
+    if !options.local {
+        return Err(
+            "init cannot create the GitHub repository yet: give --local to create the \
+                    project on this machine only"
+                .to_string(),
+        );
+    }
+    let project = Project {
+        folder: projects_root.join(&name),
+        name,
+        profile,
+    };
+    let walk = if options.dry_run {
+        Walk::DryRun
+    } else {
+        Walk::Act
+    };
+    let taken = pipeline::walk(&steps(), &project, walk)?;
+    let named = format!("{}\t{}\n", project.name, project.folder.display());
+    Ok(match walk {
+        _ if taken.is_empty() => format!("nothing to do: {named}"),
+        Walk::DryRun => taken.iter().map(|step| format!("{step}\n")).collect(),
+        Walk::Act => format!("created {named}"),
+    })
+}
+
+/// Every step of a run, in order.
+fn steps() -> Vec<Step> {
+    vec![PREFLIGHT, FOLDER, repository::STEP, initializer::STEP]
+}
+
+/// The programs every profile's run needs.
+const TOOLS: [&str; 2] = ["git", "just"];
+
+/// Finds the tools the run needs. A missing one stops the run, a dry run
+/// too, so there is never anything left for this step to do.
+const PREFLIGHT: Step = Step {
+    name: "preflight",
+    line: |_| "find the tools the run needs".to_string(),
+    done: |project| {
+        let folders = path_folders();
+        let missing: Vec<&str> = TOOLS
+            .iter()
+            .chain(project.profile.tools())
+            .copied()
+            .filter(|tool| find_program(&folders, tool).is_none())
+            .collect();
+        if missing.is_empty() {
+            Ok(true)
+        } else {
+            Err(format!("not found on PATH: {}", missing.join(", ")))
+        }
+    },
+    act: |_| Ok(()),
+};
+
+/// Creates the project's folder. The projects root itself is never created.
+const FOLDER: Step = Step {
+    name: "folder",
+    line: |project| format!("create the folder {}", project.folder.display()),
+    done: |project| Ok(project.folder.is_dir()),
+    act: |project| {
+        fs::create_dir(&project.folder)
+            .map_err(|error| format!("cannot create {}: {error}", project.folder.display()))
+    },
+};
