@@ -249,5 +249,13 @@ fn a_failed_installer_fails_the_setup() {
 
     assert!(!out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("no network"), "{}", said(&out));
+    // It stops there, and does not go on to what needs `uv`.
+    assert_eq!(
+        told(&out),
+        [
+            "setup: missing: uv lefthook",
+            "setup: installing uv from https://astral.sh/uv/install.sh",
+        ]
+    );
     assert!(!contributor.clone.join(".venv").exists());
 }
