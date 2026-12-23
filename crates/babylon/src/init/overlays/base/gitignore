@@ -1,0 +1,14 @@
+# Secrets stay out; the example of them, which holds none, stays in.
+.env
+.env.*
+!.env.example
+
+# Agent configuration is shared, except what belongs to one person or checkout.
+!.agents/
+!.claude/
+!.codex/
+.claude/settings.local.json
+.claude/worktrees/
+
+# macOS
+.DS_Store

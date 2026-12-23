@@ -21,7 +21,7 @@ pub struct Initializer {
     /// The manifest it writes at the top of the project.
     pub manifest: &'static str,
     /// The command, which is run in an empty folder.
-    pub command: fn(&Project) -> Command,
+    pub command: fn(&Project) -> Result<Command, String>,
 }
 
 pub const STEP: Step = Step {
@@ -38,9 +38,10 @@ pub const STEP: Step = Step {
         clear(&scratch)?;
         fs::create_dir(&scratch)
             .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
-        run((initializer.command)(project).current_dir(&scratch))?;
+        run((initializer.command)(project)?.current_dir(&scratch))?;
         move_files(&scratch, &project.folder, initializer.manifest)?;
-        clear(&scratch)
+        clear(&scratch)?;
+        Ok(())
     },
 };
 

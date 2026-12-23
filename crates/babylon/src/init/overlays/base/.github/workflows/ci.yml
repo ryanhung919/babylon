@@ -1,0 +1,24 @@
+# The one CI workflow. It runs what a contributor runs, so the two cannot
+# drift: a check is added to `just check`, never here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@NEWEST
+      - uses: extractions/setup-just@NEWEST
+      - run: just setup
+      - run: just check

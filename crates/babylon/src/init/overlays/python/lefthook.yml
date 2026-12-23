@@ -1,0 +1,16 @@
+# Git hooks, run by lefthook. They check the staged files only: type checks
+# and tests stay in `just check`. Without lefthook, a commit goes through.
+pre-commit:
+  jobs:
+    - name: format
+      glob: "*.{py,pyi,ipynb}"
+      run: just fmt-staged {staged_files}
+    - name: lint
+      glob: "*.{py,pyi,ipynb}"
+      run: just lint-staged {staged_files}
+
+commit-msg:
+  jobs:
+    # `{1}` is the file git passes, holding the message.
+    - name: message
+      run: sh scripts/check-commit-msg.sh "{1}"

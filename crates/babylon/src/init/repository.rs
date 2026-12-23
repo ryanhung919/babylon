@@ -21,7 +21,8 @@ pub const STEP: Step = Step {
         if !on_main(project)? {
             run(git(project).args(["branch", "-m", "main"]))?;
         }
-        run(git(project).args(["config", "--local", PUSH_SETTING, "true"]))
+        run(git(project).args(["config", "--local", PUSH_SETTING, "true"]))?;
+        Ok(())
     },
 };
 
@@ -61,7 +62,7 @@ fn git_folder(project: &Project) -> PathBuf {
 
 /// Git on the project's own repository, whatever repository surrounds the
 /// folder or is named in the environment.
-fn git(project: &Project) -> Command {
+pub fn git(project: &Project) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(&project.folder)

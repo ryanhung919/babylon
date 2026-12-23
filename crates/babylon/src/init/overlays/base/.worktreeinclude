@@ -1,0 +1,6 @@
+# Project skills and Claude's relative links to them.
+.agents/skills/
+.claude/skills/
+.claude/agents/
+.claude/commands/
+.claude/rules/

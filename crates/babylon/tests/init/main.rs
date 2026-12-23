@@ -2,129 +2,19 @@
 //!
 //! The real `git`, `just` and `uv` run, as a contributor's would. Each test
 //! gives `babylon` a `PATH` of its own, so that a tool can be missing.
+//!
+//! This file holds the walk through the steps, `overlays.rs` the files and
+//! tools a new project is given, and `machine.rs` what both run on.
 
+// The shared harness lives beside this folder, in tests/support/.
+#[path = "../support/mod.rs"]
 mod support;
 
-use std::collections::BTreeMap;
-use std::path::PathBuf;
+mod machine;
+mod overlays;
 
-use support::{Entry, Home, Outcome, changes, real_program};
-
-/// A home whose projects root is `~/Projects`, with the Babylon checkout
-/// outside it, so that a new project is the only one there.
-struct Machine {
-    home: Home,
-    checkout: PathBuf,
-}
-
-impl Machine {
-    /// With `just` and `uv` in `~/tools`.
-    fn new() -> Machine {
-        let home = Home::new();
-        let checkout = home.git_repo("babylon");
-        home.registry(&checkout, "projects_root = \"~/Projects\"\n");
-        home.folder("Projects");
-        home.symlink(&real_program("just"), "tools/just");
-        home.symlink(&real_uv(), "tools/uv");
-        Machine { home, checkout }
-    }
-
-    /// Runs `babylon` with every tool on `PATH`.
-    fn babylon(&self, args: &[&str]) -> Outcome {
-        let tools = self.home.join("tools");
-        self.babylon_with(&format!("{}:/usr/bin:/bin", tools.display()), args)
-    }
-
-    fn babylon_with(&self, path: &str, args: &[&str]) -> Outcome {
-        self.home
-            .babylon(args)
-            .dev_override(&self.checkout)
-            .env("PATH", path)
-            // A missing interpreter fails here and never downloads one.
-            .env("UV_PYTHON_DOWNLOADS", "never")
-            .run()
-    }
-
-    /// Creates the project `demo` and asserts that it worked.
-    fn create_demo(&self) {
-        let out = self.babylon(&["init", "demo", "--python", "--local"]);
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
-        assert_eq!(out.stdout, format!("created demo\t{}\n", self.demo()));
-    }
-
-    fn demo(&self) -> String {
-        self.home.join("Projects/demo").display().to_string()
-    }
-
-    /// What git prints in the project `demo`, without the last line break.
-    fn git_says(&self, args: &[&str]) -> String {
-        self.home.git(&self.home.join("Projects/demo"), args)
-    }
-
-    /// Puts the shell script `lines` in place of `uv`, and returns a `PATH`
-    /// that finds it there with the other tools behind it.
-    fn uv_stand_in(&self, lines: &str) -> String {
-        self.home
-            .write("stand-in/uv", &format!("#!/bin/sh\n{lines}"));
-        self.home.set_mode("stand-in/uv", 0o755);
-        let [stand_in, tools] = ["stand-in", "tools"].map(|folder| self.home.join(folder));
-        format!("{}:{}:/usr/bin:/bin", stand_in.display(), tools.display())
-    }
-
-    /// The names of what the project `demo` holds at its top, in order.
-    fn demo_entries(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(self.demo())
-            .expect("read the project's folder")
-            .map(|entry| entry.expect("read an entry").file_name())
-            .map(|name| name.into_string().expect("UTF-8"))
-            .collect();
-        names.sort();
-        names
-    }
-
-    /// Asserts that `demo` holds every file `uv init` makes.
-    #[track_caller]
-    fn assert_demo_is_complete(&self) {
-        assert_eq!(
-            self.demo_entries(),
-            [
-                ".git",
-                ".python-version",
-                "README.md",
-                "pyproject.toml",
-                "src"
-            ]
-        );
-        let manifest = self.home.read("Projects/demo/pyproject.toml");
-        assert!(manifest.contains("name = \"demo\"\n"), "{manifest}");
-        let code = self.home.read("Projects/demo/src/demo/__init__.py");
-        assert!(code.contains("def main()"), "{code}");
-    }
-
-    /// The home's files, without the cache `uv` keeps there.
-    fn files(&self) -> BTreeMap<PathBuf, Entry> {
-        let mut files = self.home.files();
-        files.retain(|path, _| !path.starts_with(".cache"));
-        files
-    }
-
-    /// Asserts that `out` failed with `stderr` and that nothing has changed
-    /// since `before`.
-    #[track_caller]
-    fn assert_refused(&self, before: &BTreeMap<PathBuf, Entry>, out: &Outcome, stderr: &str) {
-        assert_eq!(out.stderr, stderr);
-        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
-        assert_eq!(changes(before, &self.files()), Vec::<String>::new());
-    }
-}
-
-/// The machine's own `uv`: the one `scripts/nextest.sh` hands over, which
-/// leaves it off `PATH`, else the one on `PATH`.
-fn real_uv() -> PathBuf {
-    std::env::var_os("BABYLON_TEST_UV")
-        .filter(|path| !path.is_empty())
-        .map_or_else(|| real_program("uv"), PathBuf::from)
-}
+use machine::Machine;
+use support::changes;
 
 #[test]
 fn a_python_project_is_a_package_in_a_repository_on_main() {
@@ -274,14 +164,10 @@ fn a_worktree_of_another_repository_is_not_touched() {
 fn a_repository_named_in_the_environment_is_not_touched() {
     let machine = Machine::new();
     let other = machine.home.git_repo("other");
-    let tools = machine.home.join("tools");
     let before = machine.home.read("other/.git/config");
 
     let out = machine
-        .home
-        .babylon(["init", "demo", "--python", "--local"])
-        .dev_override(&machine.checkout)
-        .env("PATH", format!("{}:/usr/bin:/bin", tools.display()))
+        .prepared(&machine.path(), &["init", "demo", "--python", "--local"])
         .env("GIT_DIR", other.join(".git"))
         .env("GIT_WORK_TREE", &other)
         .run();
@@ -312,17 +198,27 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
 
     let out = machine.babylon(&["init", "--dry-run", "--local", "--python", "demo"]);
 
+    let name = "check that `demo` is no name of the latest stable Python, which `uv` installs \
+                where it is missing, or of the development tools\n";
     let folder = format!("create the folder {}\n", machine.demo());
     let rest = "create a Git repository in it, on main, with push.autoSetupRemote set\n\
-                run `uv init` in it, for a package with a source directory\n";
+                run `uv init` in it, for a package with a source directory on that Python\n\
+                add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
+                scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
+                lefthook.yml, ruff.toml, ty.toml, pytest.toml, tests/test_main.py, and the lines \
+                .gitignore lacks\n\
+                run `uv add --dev` in it, for the latest ruff, ty and pytest\n";
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-    assert_eq!(out.stdout, format!("{folder}{rest}"));
+    assert_eq!(out.stdout, format!("{name}{folder}{rest}"));
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
 
     // Only what is left: the owner already made the folder.
     machine.home.folder("Projects/demo");
     let out = machine.babylon(&["init", "demo", "--python", "--local", "--dry-run"]);
-    assert_eq!((out.code, out.stdout.as_str()), (Some(0), rest));
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (Some(0), format!("{name}{rest}").as_str())
+    );
 }
 
 #[test]
@@ -359,9 +255,9 @@ fn every_missing_tool_is_named_before_anything_is_created() {
 #[test]
 fn a_failed_step_is_named_with_what_its_program_said_and_the_next_run_resumes() {
     let machine = Machine::new();
-    let path = machine.uv_stand_in(
-        "mkdir src\necho half > pyproject.toml\necho half > README.md\n\
-         echo 'the disk is full' >&2\nexit 3\n",
+    let path = machine.fake_uv(
+        "mkdir src; echo half > pyproject.toml; echo half > README.md; \
+         echo 'the disk is full' >&2; exit 3",
     );
 
     let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
@@ -369,8 +265,8 @@ fn a_failed_step_is_named_with_what_its_program_said_and_the_next_run_resumes() 
     assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
     assert_eq!(
         out.stderr,
-        "babylon: init stopped at the step `initializer`: `uv init --app --package --vcs none \
-         --no-workspace --name demo` failed (exit status: 3)\n\
+        "babylon: init stopped at the step `initializer`: `uv tool run uv@9.8.7 init --app \
+         --package --vcs none --no-workspace --no-readme --python 3.10.2 --name demo` failed (exit status: 3)\n\
          the disk is full\n\
          Once that is fixed, run the same command again: it resumes at this step.\n"
     );
@@ -386,6 +282,43 @@ fn a_failed_step_is_named_with_what_its_program_said_and_the_next_run_resumes() 
             .join("Projects/demo/.git/babylon-init")
             .exists()
     );
+}
+
+/// The stand-in for `uv` cannot fetch the newest one.
+#[test]
+fn a_run_without_the_network_stops_before_anything_is_created() {
+    let machine = Machine::new();
+    let path = machine.uv_stand_in("echo 'no network' >&2\nexit 2\n");
+    let before = machine.files();
+
+    let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
+
+    machine.assert_refused(
+        &before,
+        &out,
+        "babylon: init stopped at the step `name`: `uv tool run uv@latest --version` failed \
+         (exit status: 2)\n\
+         no network\n\
+         Once that is fixed, run the same command again: it resumes at this step.\n",
+    );
+}
+
+/// What a run stopped while the initializer's files were moved leaves.
+#[test]
+fn a_python_version_already_in_the_folder_is_the_one_used() {
+    let machine = Machine::new();
+    machine
+        .home
+        .write("Projects/demo/.python-version", "# ours\n3.12.1\n");
+    let path = machine.fake_uv("exit 3");
+
+    let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
+
+    assert_eq!(out.code, Some(1), "{out:?}");
+    let log = machine.home.read("uv-log");
+    assert!(!log.contains(" python list "), "{log}");
+    assert!(log.contains(" python install --no-bin 3.12.1\n"), "{log}");
+    assert!(log.ends_with(" --python 3.12.1 --name demo\n"), "{log}");
 }
 
 #[test]
@@ -430,12 +363,11 @@ fn files_that_could_not_all_be_moved_are_moved_by_the_next_run() {
     machine.assert_demo_is_complete();
 }
 
-/// The stand-in for `uv` reports success without having done its work, and
-/// keeps the arguments it was given.
+/// The stand-in for `uv` reports success without having done its work.
 #[test]
 fn a_step_whose_result_is_missing_afterwards_has_failed() {
     let machine = Machine::new();
-    let path = machine.uv_stand_in("printf '%s' \"$*\" > \"$HOME/arguments\"\n");
+    let path = machine.fake_uv(":");
 
     let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
 
@@ -445,11 +377,6 @@ fn a_step_whose_result_is_missing_afterwards_has_failed() {
         "babylon: init stopped at the step `initializer`: it ran without an error, but its \
          result is not there\n\
          Once that is fixed, run the same command again: it resumes at this step.\n"
-    );
-    // A repository of the initializer's own is ruled out in so many words.
-    assert_eq!(
-        machine.home.read("arguments"),
-        "init --app --package --vcs none --no-workspace --name demo"
     );
 }
 
