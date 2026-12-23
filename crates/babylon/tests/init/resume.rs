@@ -59,7 +59,7 @@ const AFTER: [Command; 10] = [
     command("gh repo create", "remote"),
     // First `gh` runs it, with the repository made on GitHub. The next run
     // finds that one and sets the remote itself.
-    command_then_changes("git remote add", "remote"),
+    command_then_changes("remote add origin", "remote"),
     command("gh repo view", "push"),
     command_then_changes("git push", "push"),
     command("gh repo view", "verify"),
@@ -140,7 +140,11 @@ fn resumes_after_every_stop(
     {
         let path = stopped.intercept(line, "echo 'no room' >&2; exit 9");
         let out = stopped.babylon_with(&path, &args);
-        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (Some(1), ""),
+            "at `{line}`: {out:?}"
+        );
         assert_names_step(&out.stderr, step);
         assert!(out.stderr.contains("no room"), "{out:?}");
 

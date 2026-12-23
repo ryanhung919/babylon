@@ -6,8 +6,8 @@
 # nextest stops it and the run fails, naming the test.
 #
 # The slowest tests are the three of tests/init/resume.rs that stop a run of
-# `babylon init` at every step, about 20 runs each: 43 to 89 seconds, measured on a
-# machine that other work kept busy. Another profile there is another test,
+# `babylon init` at every step, about 30 runs each: 132 to 146 seconds, measured
+# on a machine that other work kept busy (a load of 45 to 95). Another profile there is another test,
 # not a longer one. Next come those that wait out a 10-second lock
 # or deadline on purpose. Five minutes leaves room for a loaded machine.
 # The opt-in live suite (`just live`) sets its own longer limit below.

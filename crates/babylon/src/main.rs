@@ -44,9 +44,10 @@ commands:
       [--provider <claude|codex>             which package managers it declares and, for a
        --session ID [--agent ID]]            session, which chain versions its agent holds
   init <name> --python|--typescript|--rust   create a project under the projects root with its
-      [--local] [--dry-run]                  stack's own initializer; --local, for now
-                                             required, leaves GitHub out; with --dry-run,
-                                             only print the steps left
+      [--local] [--dry-run]                  stack's own initializer, and push it to a new
+                                             private GitHub repository; --local leaves
+                                             GitHub out; with --dry-run, only print the
+                                             steps left
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
