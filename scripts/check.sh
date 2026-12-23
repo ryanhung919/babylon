@@ -34,6 +34,6 @@ just fmt-check lint test
 # Not for code that changed meanwhile, which was checked in part only. The
 # checks passed, so a note that cannot be written changes no result.
 if [[ -n "${now}" && "$(tree || true)" == "${now}" ]]; then
-    { mkdir -p "${notes}" && find "${notes}" -type f -mtime +14 -delete && touch "${notes}/${now}"; } ||
+    { mkdir -p "${notes}" && touch "${notes}/${now}"; } ||
         echo "note: this pass could not be recorded for \`just checked\`" >&2
 fi

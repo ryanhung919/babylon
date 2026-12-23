@@ -159,13 +159,11 @@ fn doctor(home: &Home, args: &[&str]) -> Outcome {
 /// The session-start hook, in a project, with the same `PATH`, and its
 /// answer without the project index.
 fn session_start(home: &Home, cwd: &Path) -> Outcome {
-    let payload = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/claude-code/2.1.352/session-start.json"
-    ))
-    .expect("read fixture")
-    .replace("{CWD}", cwd.to_str().expect("UTF-8"))
-    .replace("{HOME}", home.path().to_str().expect("UTF-8"));
+    let payload = support::fixture::payload(
+        "tests/fixtures/claude-code/2.1.352/session-start.json",
+        home.path(),
+        cwd,
+    );
     home.babylon(["hook", "claude"])
         .env("PATH", home.join("stubs"))
         .stdin(payload)
@@ -544,16 +542,11 @@ fn missing_tools_and_an_unverified_claude_code_fail_doctor_but_not_session_start
 fn degraded_mode_fails_registry() {
     let (home, checkout) = healthy();
     // A hook run from the installed release writes the first snapshot.
-    let read = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/claude-code/2.1.352/pre-tool-use-read.json"
-    ))
-    .expect("fixture")
-    .replace(
-        "{CWD}",
-        home.join("Projects/dragunov").to_str().expect("UTF-8"),
-    )
-    .replace("{HOME}", home.path().to_str().expect("UTF-8"));
+    let read = support::fixture::payload(
+        "tests/fixtures/claude-code/2.1.352/pre-tool-use-read.json",
+        home.path(),
+        &home.join("Projects/dragunov"),
+    );
     let first = home
         .installed_babylon(["hook", "claude"])
         .stdin(read)

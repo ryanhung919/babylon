@@ -14,32 +14,16 @@ fn repository(body: &str) -> (Home, PathBuf) {
     let home = Home::new();
     let repo = home.git_repo("repo");
     home.write("repo/code.rs", "one\n");
-    commit(&repo);
-    checks(&home, body);
+    home.commit_all(&repo);
+    stand_in_just(&home, body);
     (home, repo)
 }
 
-fn commit(repo: &Path) {
-    git(repo, &["add", "--all"]);
-    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
-    git(
-        repo,
-        &[&who[..], &["commit", "--quiet", "-m", "one"]].concat(),
-    );
-}
-
-fn checks(home: &Home, body: &str) {
+/// Writes the stand-in `just`: it runs the shell `body` when asked for the
+/// three checks.
+fn stand_in_just(home: &Home, body: &str) {
     let asked = "[ \"$*\" = 'fmt-check lint test' ] || exit 9\n";
     stand_in(&home.folder("bin"), "just", &format!("{asked}{body}\n"));
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .output()
-        .expect("run git");
-    assert!(out.status.success(), "{out:?}");
 }
 
 fn check(home: &Home, repo: &Path, args: &[&str]) -> Output {
@@ -65,9 +49,9 @@ fn a_pass_holds_for_the_code_of_the_commit_checked_in_any_worktree() {
     assert!(!passed(&home, &repo));
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(0));
     assert!(passed(&home, &repo));
-    git(
+    home.git(
         &repo,
-        &["worktree", "add", "--quiet", "--detach", "../other"],
+        ["worktree", "add", "--quiet", "--detach", "../other"],
     );
     assert!(passed(&home, &home.join("other")));
 
@@ -78,7 +62,7 @@ fn a_pass_holds_for_the_code_of_the_commit_checked_in_any_worktree() {
     assert!(passed(&home, &repo));
     fs::write(repo.join("new.rs"), "new\n").expect("add a file");
     assert!(!passed(&home, &repo));
-    commit(&repo);
+    home.commit_all(&repo);
     assert!(!passed(&home, &repo));
 }
 
@@ -88,7 +72,7 @@ fn a_pass_with_a_file_uncommitted_does_not_hold_once_it_is_committed() {
     let (home, repo) = repository("exit 0");
     fs::write(repo.join("new.rs"), "new\n").expect("add a file");
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(0));
-    commit(&repo);
+    home.commit_all(&repo);
     assert!(!passed(&home, &repo));
 }
 
@@ -98,13 +82,13 @@ fn a_failed_check_and_code_committed_during_one_are_not_recorded() {
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(3));
     assert!(!passed(&home, &repo));
 
-    checks(
+    stand_in_just(
         &home,
         "echo two > code.rs; git -c user.name=t -c user.email=t@t commit --quiet -am two",
     );
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(0));
     assert!(!passed(&home, &repo));
-    git(&repo, &["checkout", "--quiet", "HEAD~1"]);
+    home.git(&repo, ["checkout", "--quiet", "HEAD~1"]);
     assert!(!passed(&home, &repo));
 }
 

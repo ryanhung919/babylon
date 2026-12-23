@@ -106,13 +106,11 @@ fn untrusted(home: &Home, events: &str, plural: bool) -> String {
 /// answer without the project index.
 pub(super) fn codex_session_start(home: &Home) -> Outcome {
     let cwd = home.join("Projects/dragunov");
-    let payload = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/codex/0.179.0/session-start.json"
-    ))
-    .expect("read fixture")
-    .replace("{CWD}", cwd.to_str().expect("UTF-8"))
-    .replace("{HOME}", home.path().to_str().expect("UTF-8"));
+    let payload = support::fixture::payload(
+        "tests/fixtures/codex/0.179.0/session-start.json",
+        home.path(),
+        &cwd,
+    );
     home.babylon(["hook", "codex"])
         .env("PATH", home.join("stubs"))
         .stdin(payload)

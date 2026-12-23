@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::{
     ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
-    never_quoted, one_line, quoted_within, release_binary,
+    never_quoted, one_line, quoted_within, release_binary, support::fixture,
 };
 
 #[path = "codex/session.rs"]
@@ -386,11 +386,7 @@ fn set_command(group: &mut Value, command: &str) {
 /// start of a session in `project`: its `additionalContext`, from the
 /// recorded `SessionStart` payload.
 fn notice_written(case: &Case, project: &std::path::Path) -> String {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(SESSION_START_FIXTURE);
-    let payload = fs::read_to_string(fixture)
-        .expect("read the SessionStart fixture")
-        .replace("{HOME}", &case.home.display().to_string())
-        .replace("{CWD}", &project.display().to_string());
+    let payload = fixture::payload(SESSION_START_FIXTURE, &case.home, project);
     let mut child = Command::new(case.home.join(".local/bin/babylon"))
         .args(["hook", "codex"])
         .env("HOME", &case.home)

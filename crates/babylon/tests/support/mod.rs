@@ -24,7 +24,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub mod fixture;
 mod fresh;
+mod git;
 pub mod mode;
 
 /// The registry's path inside a Babylon checkout.
@@ -659,28 +661,6 @@ impl Home {
             .current_dir(&self.root)
             .args(args);
         Run::new(command)
-    }
-
-    /// Runs git in `dir`, isolated from the real machine's git configuration.
-    fn git<I, S>(&self, dir: &Path, args: I)
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<OsStr>,
-    {
-        let output = Command::new("git")
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .env("HOME", &self.root)
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .current_dir(dir)
-            .args(args)
-            .output()
-            .expect("git runs");
-        assert!(
-            output.status.success(),
-            "git failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 }
 

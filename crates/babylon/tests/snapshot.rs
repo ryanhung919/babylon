@@ -138,9 +138,7 @@ fn add(home: &Home, path: &Path) -> Outcome {
 }
 
 fn fixture(home: &Home, name: &str, cwd: &Path) -> String {
-    let text = fs::read_to_string(format!("{FIXTURES}/{name}.json")).expect("read fixture");
-    text.replace("{CWD}", cwd.to_str().expect("UTF-8 path"))
-        .replace("{HOME}", home.path().to_str().expect("UTF-8 path"))
+    support::fixture::payload(&format!("{FIXTURES}/{name}.json"), home.path(), cwd)
 }
 
 fn hook(home: &Home, payload: impl Into<Vec<u8>>) -> Outcome {

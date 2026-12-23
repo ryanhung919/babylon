@@ -241,16 +241,11 @@ impl Machine {
     /// The session-start hook's health notice in a project, `None` when it
     /// gives none.
     fn notice(&self) -> Option<String> {
-        let payload = fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/claude-code/2.1.352/session-start.json"
-        ))
-        .expect("read fixture")
-        .replace(
-            "{CWD}",
-            self.home.join("Projects/dragunov").to_str().expect("UTF-8"),
-        )
-        .replace("{HOME}", self.home.path().to_str().expect("UTF-8"));
+        let payload = support::fixture::payload(
+            "tests/fixtures/claude-code/2.1.352/session-start.json",
+            self.home.path(),
+            &self.home.join("Projects/dragunov"),
+        );
         let out = self
             .home
             .babylon(["hook", "claude"])

@@ -126,26 +126,33 @@ fn events(lines: &str) -> Vec<Value> {
         .collect()
 }
 
-fn failed(provider: &str, lines: &str, stderr: &str) -> Option<String> {
-    no_answer(
+/// Why a session that wrote `lines` and `stderr` got no answer, by the
+/// entries in `endings`.
+fn placed(
+    endings: &str,
+    provider: &str,
+    at_deadline: bool,
+    lines: &str,
+    stderr: &str,
+) -> Option<String> {
+    let events = &events(lines);
+    placed_in(
+        endings,
         provider,
         Ended {
-            at_deadline: false,
-            events: &events(lines),
+            at_deadline,
+            events,
             stderr,
         },
     )
 }
 
+fn failed(provider: &str, lines: &str, stderr: &str) -> Option<String> {
+    placed(ENDINGS, provider, false, lines, stderr)
+}
+
 fn stopped(provider: &str, lines: &str) -> Option<String> {
-    no_answer(
-        provider,
-        Ended {
-            at_deadline: true,
-            events: &events(lines),
-            stderr: "",
-        },
-    )
+    placed(ENDINGS, provider, true, lines, "")
 }
 
 /// How Claude Code 2.1.353 ends a session whose request failed with an
@@ -300,14 +307,7 @@ fn another_providers_endings_are_placed_by_entries_alone() {
         events = [{ type = "end", code = [402, 429] }]
         quote = "/detail"
     "#;
-    let place = |lines: &str| {
-        let ended = Ended {
-            at_deadline: false,
-            events: &events(lines),
-            stderr: "",
-        };
-        placed_in(endings, "other", ended)
-    };
+    let place = |lines: &str| placed(endings, "other", false, lines, "");
     assert_eq!(
         place(r#"{"type":"end","code":429,"detail":"try later"}"#).as_deref(),
         Some("Other is out of credit (try later)")

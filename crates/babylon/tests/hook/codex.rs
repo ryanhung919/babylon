@@ -3,7 +3,6 @@
 //! where the path is the provider's own: reading the payload, the response
 //! Codex reads strictly, and writing it.
 
-use std::fs;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -31,13 +30,8 @@ const CODEX_TOOL_FIXTURES: &[&str] = &[
 
 /// Codex's recorded payload `name`, its working directory moved to `cwd`.
 fn codex_fixture(home: &Home, name: &str, cwd: &Path) -> String {
-    let path = format!(
-        "{}/tests/fixtures/codex/0.179.0/{name}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let text = fs::read_to_string(path).expect("read fixture");
-    text.replace("{CWD}", cwd.to_str().expect("UTF-8 path"))
-        .replace("{HOME}", home.path().to_str().expect("UTF-8 path"))
+    let path = format!("tests/fixtures/codex/0.179.0/{name}.json");
+    support::fixture::payload(&path, home.path(), cwd)
 }
 
 /// Runs `babylon hook codex` with `payload` on standard input.

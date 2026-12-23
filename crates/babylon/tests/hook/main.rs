@@ -102,9 +102,7 @@ fn installed() -> (Home, PathBuf) {
 /// The recorded payload `name`, with its working directory (and the paths
 /// recorded inside it) moved to `cwd`.
 fn fixture(home: &Home, name: &str, cwd: &Path) -> String {
-    let text = fs::read_to_string(format!("{FIXTURES}/{name}.json")).expect("read fixture");
-    text.replace("{CWD}", cwd.to_str().expect("UTF-8 path"))
-        .replace("{HOME}", home.path().to_str().expect("UTF-8 path"))
+    support::fixture::payload(&format!("{FIXTURES}/{name}.json"), home.path(), cwd)
 }
 
 /// The recorded payload `name` as JSON, to change one field.

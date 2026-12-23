@@ -256,15 +256,15 @@ fn a_file_write_in_a_folder_with_a_manifest_and_no_repository_is_not_gated() {
     });
 }
 
-/// uv can add nothing where there is no `pyproject.toml`, and pnpm is not
-/// what a project without JavaScript would run a tool with.
+/// uv can add nothing where there is no `pyproject.toml`, and a project
+/// without a `package.json` has no JavaScript for pnpm to manage.
 #[test]
 fn a_project_without_the_manifest_of_an_ecosystem_gets_no_default_for_it() {
     each(|home, agent| {
         home.project("Projects/rusty", &["Cargo.toml", "web/package.json"]);
         home.project("Projects/etl", &["pyproject.toml", "uv.lock"]);
         home.furnish("Projects/draft", &["Cargo.toml"]);
-        let npm = ["npx ctx7@latest library x", "npm install axios"];
+        let npm = ["npm exec tsc", "npm install axios"];
         let commands = [npm[0], npm[1], "pip install pandas"].map(|command| (command, None));
         for folder in ["Projects/rusty", "Projects/draft"] {
             assert_verdicts(agent, folder, &commands);
@@ -274,7 +274,7 @@ fn a_project_without_the_manifest_of_an_ecosystem_gets_no_default_for_it() {
             agent,
             "Projects/rusty/web",
             &[
-                (npm[0], None),
+                (npm[0], Some("pnpm exec tsc` or `pnpm dlx tsc")),
                 (npm[1], Some("pnpm add axios")),
                 ("pip install pandas", None),
             ],

@@ -81,7 +81,7 @@ const STARTS: &[&str] = &[
     "npm install ",
     "pip install ",
     "npm run ",
-    "npx ",
+    "npm exec ",
     "yarn ",
     "poetry install ",
     "poetry update ",

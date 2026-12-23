@@ -34,7 +34,8 @@ use serde_json::{Value, json};
 
 use super::{
     ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
-    never_quoted, one_line, quoted_within, release_binary, support::Home,
+    never_quoted, one_line, quoted_within, release_binary,
+    support::{self, Home},
 };
 
 /// The cheapest model.
@@ -316,14 +317,11 @@ fn the_home_of_the_claude_code_cases_is_healthy() {
     let case = Case::new("healthy-home");
     case.installed_settings_of(&build);
     let project = case.project();
-    let payload = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(FIXTURES)
-            .join("session-start.json"),
-    )
-    .expect("read the SessionStart fixture")
-    .replace("{HOME}", &case.home.display().to_string())
-    .replace("{CWD}", &project.display().to_string());
+    let payload = support::fixture::payload(
+        &format!("{FIXTURES}/session-start.json"),
+        &case.home,
+        &project,
+    );
 
     let out = builds
         .run(

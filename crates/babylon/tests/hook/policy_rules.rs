@@ -73,7 +73,6 @@ fn npm_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("npx -y prettier@3 --check .", None),
                 ("npx -p typescript tsc", None),
                 ("npm exec pnpm install", None),
-                ("npx --no-install tsc", None),
                 ("npm publish", None),
                 ("npm pack", None),
                 ("npm cache clean --force", None),
@@ -860,7 +859,7 @@ fn a_makefile_or_conflicting_evidence_leaves_every_manager_alone() {
         let commands = [
             "make test",
             "npm run a",
-            "npx a",
+            "npm exec a",
             "yarn",
             "pnpm i",
             "pip install a",
