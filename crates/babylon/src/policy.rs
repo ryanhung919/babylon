@@ -88,8 +88,9 @@ pub fn refusal(
         let Some(folder) = call.folder.as_ref().filter(|_| !call.is_configured()) else {
             continue;
         };
-        if let Some(clause) = by_hand(&call, folder, &mut each, &mut looks, &mut greenfield) {
-            if !refused.contains(&clause) {
+        if let Some(clause) = by_hand(&call, folder, &each, &mut looks, &mut greenfield) {
+            // Perhaps what ran before has started the project already.
+            if !call.is_after_write && !refused.contains(&clause) {
                 refused.push(clause);
             }
             // What a rival would name instead is refused here too.
@@ -112,11 +113,11 @@ pub fn refusal(
     if line.contains("mkdir") {
         let mut each = calls_in_new_folders(line, start);
         while refused.len() + removals.len() < NAMED
-            && let Some(call) = each.next()
+            && let Some(call) = each.next().filter(|call| !call.is_after_write)
         {
             let folder = call.folder.as_ref().filter(|_| !call.is_configured());
             let clause = folder
-                .and_then(|folder| by_hand(&call, folder, &mut each, &mut looks, &mut greenfield));
+                .and_then(|folder| by_hand(&call, folder, &each, &mut looks, &mut greenfield));
             refused.extend(clause.filter(|clause| !refused.contains(clause)));
         }
     }
@@ -212,10 +213,10 @@ fn has_manifest(there: &Declared) -> bool {
 /// What a refusal says of `call`, run in `folder`, when it starts a project by
 /// hand in a greenfield directory. `looks` is how many more folders may be
 /// asked about.
-fn by_hand<'a>(
-    call: &Call<'a>,
+fn by_hand(
+    call: &Call,
     folder: &Path,
-    calls: &mut Calls<'a>,
+    calls: &Calls,
     looks: &mut usize,
     mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
 ) -> Option<String> {
@@ -225,7 +226,7 @@ fn by_hand<'a>(
         greenfield(path)
     };
     let here = || Some(folder.to_path_buf());
-    let mut at = |word| calls.path(call, folder, word);
+    let at = |word| calls.path(folder, word);
     let place = match started.folder {
         Folder::Here => scaffold::started(iter::once(here()), greenfield),
         Folder::Named(word) => scaffold::started(iter::once(at(word)), greenfield),

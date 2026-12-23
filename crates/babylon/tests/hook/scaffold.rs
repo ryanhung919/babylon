@@ -84,8 +84,6 @@ fn the_folder_an_initializer_names_decides() {
                 ("uv init", Some("~/.local/bin/babylon init <name> --python")),
                 ("uv init idea", Some(PYTHON)),
                 ("uv init ./idea/api", Some(PYTHON)),
-                // It is there and holds nothing yet, whatever ran before.
-                ("ls && uv init idea", Some(PYTHON)),
                 ("pnpm create next-app idea --ts", Some(NEXTJS)),
                 // Perhaps `idea` is the value of the flag.
                 (
@@ -342,11 +340,6 @@ fn a_folder_the_line_makes_is_followed() {
                     Some(PYTHON),
                 ),
                 (
-                    "echo a > a.log; mkdir idea && cd idea && uv init",
-                    Some(PYTHON),
-                ),
-                ("echo a > a.log; mkdir idea && uv init idea", Some(PYTHON)),
-                (
                     "cd ~/Projects && mkdir -p idea/api && cargo new idea/b",
                     Some(RUST),
                 ),
@@ -415,20 +408,78 @@ fn a_folder_that_is_perhaps_not_new_and_empty_is_not_followed() {
             "mkdir idea && cd idea && npm install axios",
             "mkdir idea && cd idea && git config user.name Jo",
             "mkdir idea && cd idea && npx create-vite .",
-            // Perhaps it was made and filled before.
-            "npx create-next-app shop && mkdir -p shop/api && cd shop/api && uv init",
-            "~/.local/bin/babylon init shop --typescript && mkdir -p shop/api && cd shop/api && uv init",
-            "cp -r web shop && mkdir -p shop/api && cd shop/api && uv init",
-            "tar xf shop.tar; mkdir -p shop/api; cd shop/api; uv init",
-            "$(npx create-next-app shop) mkdir -p shop && cd shop && uv init",
-            "npx create-next-app shop; mkdir shop; cd shop; uv init",
-            "npx create-vite shop && cargo new shop/native",
-            "npx create-vite shop; uv init shop",
-            "npx create-vite shop && mkdir idea && cargo new shop/native",
-            "cp -r web shop && pnpm create vite --template vue shop/app",
         ];
         assert_verdicts(agent, "Projects", &passing.map(|command| (command, None)));
         assert!(!home.join(IDEA).exists());
+    });
+}
+
+/// Whatever could write before an initializer may have started the project
+/// already, in any folder, on disk or not.
+#[test]
+fn an_initializer_after_something_that_could_write_is_not_redirected() {
+    each(|home, agent| {
+        home.project("Projects/web", &["package.json"]);
+        let anywhere = [
+            "npx create-next-app idea && mkdir -p idea/api && cd idea/api && uv init",
+            "~/.local/bin/babylon init idea --typescript && mkdir -p idea/api && cd idea/api && uv init",
+            "cp -r web idea && mkdir -p idea/api && cd idea/api && uv init",
+            "tar xf idea.tar; mkdir -p idea/api; cd idea/api; uv init",
+            "$(npx create-next-app idea) mkdir -p idea && cd idea && uv init",
+            "npx create-next-app idea; mkdir idea; cd idea; uv init",
+            "npx create-next-app idea; mkdir idea && cd idea && uv init",
+            "npx create-vite idea && cargo new idea/native",
+            "npx create-vite idea; uv init idea",
+            "npx create-vite idea && mkdir other && cargo new idea/native",
+            "cp -r web idea && pnpm create vite --template vue idea/app",
+            "cp -r web idea && npm create vite --template vue idea/app",
+            "tar xf idea.tar & uv init idea",
+            "(npx create-vite idea) && uv init idea",
+            // What only reads, with a redirection or a substitution.
+            "echo a > a.log; mkdir idea && cd idea && uv init",
+            "echo a > idea/package.json; uv init idea",
+            "cat <<E > idea/package.json\n{}\nE\nuv init idea",
+            "ls \"$(npx create-vite idea)\"; uv init idea",
+            "echo `npx create-vite idea`; uv init idea",
+            "cat <(npx create-vite idea); uv init idea",
+            "export A=$(npx create-vite idea) && uv init idea",
+            "\"$(npx create-vite idea)\" --version; uv init idea",
+            "npx create-vite --version idea; uv init idea",
+        ];
+        let inside = [
+            "npx create-next-app . && uv init",
+            "npx create-next-app . && mkdir api && cd api && uv init",
+            "npx create-next-app .; mkdir -p api; cd api; uv init",
+            // Its rival's equivalent would be refused here.
+            "npx create-next-app . && npm init -y",
+            "> package.json; npm init -y",
+        ];
+        assert_verdicts(agent, "Projects", &anywhere.map(|line| (line, None)));
+        home.folder(IDEA);
+        assert_verdicts(agent, "Projects", &anywhere.map(|line| (line, None)));
+        assert_verdicts(agent, IDEA, &inside.map(|line| (line, None)));
+    });
+}
+
+/// A harmless start does not switch the redirect off.
+#[test]
+fn an_initializer_after_what_only_reads_is_redirected() {
+    each(|home, agent| {
+        let lines = [
+            "ls && uv init idea",
+            "uv --version && uv init idea",
+            "git --version; uv init idea",
+            "set -e; mkdir -p idea; cd idea; uv init",
+            "pwd; echo a; printf a; true; which uv; cat a.md; uv init idea",
+            "export CI=\"${CI:-1}\" && uv init idea",
+            "echo '$(cp a b)' && uv init idea",
+            "ls -la 2>/dev/null; which uv 2>&1; mkdir idea && cd idea && uv init",
+            "ls & uv init idea",
+        ];
+        let lines = lines.map(|line| (line, Some(PYTHON)));
+        assert_verdicts(agent, "Projects", &lines);
+        home.folder(IDEA);
+        assert_verdicts(agent, "Projects", &lines);
     });
 }
 

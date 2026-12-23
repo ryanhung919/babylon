@@ -201,10 +201,10 @@ fn lines_that_make_folders(count: usize) -> Vec<String> {
         "mkdir n",
         "mkdir n",
         "mkdir n",
+        "ls; mkdir n",
+        "cat f && mkdir n",
         "cp -R d n; mkdir n",
         "cp -R d n && mkdir -p n/m",
-        "cp -R d a/n; mkdir n",
-        "cp f n; mkdir n",
     ];
     // After a `&` the line waits: what follows would run beside the command
     // that is looked at, and could fill its folder at any moment.
@@ -246,6 +246,7 @@ fn place(at: std::path::PathBuf) -> std::path::PathBuf {
 /// in a folder the line makes, with that folder.
 fn says_in_new_folders<'a>(line: &'a str, place: &'a Path) -> Vec<(&'a str, Rc<Path>)> {
     calls_in_new_folders(line, from(place, place).expect("a start"))
+        .take_while(|call| !call.is_after_write)
         .filter(|call| call.program == "say")
         .filter_map(|call| {
             let folder = call.folder.clone().filter(|folder| !folder.exists())?;
@@ -318,12 +319,6 @@ fn a_folder_the_line_makes_is_known_only_where_that_is_asked_for() {
         ("mkdir say/n; cd say/n; p", "?"),
         ("mkdir -p f/n && cd f/n && p", "?"),
         ("mkdir '' && cd n && p", "?"),
-        // Something may have made and filled it before.
-        ("cp -R d n && mkdir -p n/m && cd n/m && p", "?"),
-        ("cd . > g; mkdir -p n && cd n && p", "?"),
-        ("cp -R d n; mkdir n && cd n && p", "n"),
-        ("cp -R d n; mkdir n; cd n; p", "?"),
-        ("cp -R d n; mkdir n\ncd n && p", "?"),
         ("cd a && mkdir -p n && cd n && p", "a/n"),
     ] {
         fs::write(top.join("f"), "").expect("a file");

@@ -2,10 +2,11 @@
 //! in, moved by the literal `cd`s before the command.
 //!
 //! It is sure or it is `None`. Not sure is a folder that is not there (the
-//! line may be about to make it, as `git clone` does) unless [`Folders::mkdir`]
-//! followed what makes it, a word the shell expands, and every `cd` whose effect depends on control flow or on which
-//! shell runs the line: in braces, an `if` or a loop, in a pipeline, or in a
-//! list that `&` ends. A subshell gives back the folder it started in.
+//! line may be about to make it, as `git clone` does) unless
+//! [`Folders::mkdir`] followed what makes it, a word the shell expands, and
+//! every `cd` whose effect depends on control flow or on which shell runs the
+//! line: in braces, an `if` or a loop, in a pipeline, or in a list that `&`
+//! ends. A subshell gives back the folder it started in.
 
 use std::borrow::Cow;
 use std::fs;
@@ -82,8 +83,6 @@ pub struct Folders<'a> {
     looks: usize,
     /// Whether the line sets a variable that `cd` goes by.
     is_misled: bool,
-    /// Whether a `mkdir` was followed.
-    has_new: bool,
     frame: Frame,
     /// The frames around it, the outermost first.
     outer: Vec<Frame>,
@@ -236,7 +235,6 @@ impl<'a> Folders<'a> {
             start,
             looks: LOOKS,
             is_misled: false,
-            has_new: false,
             frame: Frame::new(Kind::Line, start.map(|start| start.cwd.into()), None),
             outer: Vec::new(),
         }
@@ -273,43 +271,28 @@ impl<'a> Folders<'a> {
 
     /// Follows a `mkdir` with `arguments`, so that a `cd` into what it makes
     /// is followed too. One that perhaps fails or makes something else
-    /// changes nothing, and so does one with `-p` after something that could
-    /// write (`is_after_write`): it succeeds too where that made the folder.
-    pub fn mkdir(&mut self, arguments: &[Word], is_after_write: bool) {
+    /// changes nothing.
+    pub fn mkdir(&mut self, arguments: &[Word]) {
         let from = self.frame.pipeline.clone();
-        let Some(new) = self.made(&from, arguments, is_after_write) else {
+        let Some(new) = self.made(&from, arguments) else {
             return;
         };
-        self.has_new = true;
         self.frame.moves(Outcome {
             success: Place {
                 new: Some(new.into()),
                 ..from.clone()
             },
-            // It fails where something has made the folder, and the line may
-            // go on.
             failure: Place {
-                is_likely: from.is_likely && is_after_write,
+                is_likely: false,
                 ..from
             },
         });
     }
 
-    /// Whether the line has made a folder so far.
-    pub fn has_new(&self) -> bool {
-        self.has_new
-    }
-
     /// The folders the line has made after a `mkdir` with `arguments` at
     /// `from`. `None` when it is not sure that it makes one and succeeds.
-    fn made(
-        &mut self,
-        from: &Place,
-        arguments: &[Word],
-        is_after_write: bool,
-    ) -> Option<Vec<PathBuf>> {
+    fn made(&mut self, from: &Place, arguments: &[Word]) -> Option<Vec<PathBuf>> {
         let (has_parents, arguments) = match arguments {
-            [first, ..] if first.raw == "-p" && is_after_write => return None,
             [first, rest @ ..] if first.raw == "-p" => (true, rest),
             all => (false, all),
         };

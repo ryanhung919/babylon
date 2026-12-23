@@ -170,7 +170,12 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (NEW, "npx create-vite . && pnpm install", PASSES),
     (NEW, "uv init /tmp/x", PASSES),
     (NEW, "uv init --script job.py", PASSES),
-    // In a folder the line itself makes, if nothing before could fill it.
+    // Only if nothing before it could write.
+    (NEW, "ls -la && uv --version && uv init", &["~/.local/bin/babylon init scratch --python"]),
+    (NEW, "npx create-next-app@latest . --ts && uv init", PASSES),
+    (NEW, "npx create-next-app@latest . --ts && mkdir api && cd api && uv init", PASSES),
+    (NEW, "echo 3.13 > .python-version && uv init", PASSES),
+    // In a folder the line itself makes.
     (NEW, "mkdir api && cd api && uv init", &["~/.local/bin/babylon init scratch --python"]),
     (ROOT, "mkdir -p idea && cd idea && git init && uv init --python 3.13", &["~/.local/bin/babylon init idea --python"]),
     (OUTSIDE, "mkdir -p ~/Projects/idea\ncd ~/Projects/idea\npnpm create vite . --template react-ts", &["~/.local/bin/babylon init idea --typescript"]),
