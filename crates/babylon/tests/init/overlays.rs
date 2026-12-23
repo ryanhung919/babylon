@@ -228,6 +228,51 @@ fn an_existing_gitignore_gains_the_lines_it_lacks() {
 }
 
 #[test]
+fn a_gitignore_that_is_a_symlink_stays_one_and_the_file_it_leads_to_gains_the_lines() {
+    let machine = Machine::new();
+    let shared = machine.home.write("Projects/demo/config/ignored", "mine\n");
+    machine
+        .home
+        .symlink(Path::new("config/ignored"), "Projects/demo/.gitignore");
+
+    machine.create_demo();
+
+    let link = machine.home.join("Projects/demo/.gitignore");
+    assert_eq!(
+        std::fs::read_link(link).expect("still a symlink"),
+        Path::new("config/ignored")
+    );
+    let text = std::fs::read_to_string(shared).expect("read it");
+    assert!(text.starts_with("mine\n\n# Secrets"), "{text}");
+}
+
+#[test]
+fn a_gitignore_that_leads_nowhere_is_an_error_that_names_it() {
+    let machine = Machine::new();
+    let link = machine
+        .home
+        .symlink(Path::new("gone"), "Projects/demo/.gitignore");
+
+    let out = machine.babylon(&INIT);
+
+    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
+    assert_eq!(
+        out.stderr,
+        format!(
+            "babylon: init stopped at the step `overlay`: {} is a symlink to {}/gone, which is \
+             not there\n\
+             Once that is fixed, run the same command again: it resumes at this step.\n",
+            link.display(),
+            machine.demo()
+        )
+    );
+    assert_eq!(
+        std::fs::read_link(link).expect("still a symlink"),
+        Path::new("gone")
+    );
+}
+
+#[test]
 fn secrets_and_build_results_are_ignored_and_agent_configuration_is_not() {
     let machine = Machine::new();
     // The machine ignores what a project shares.
@@ -265,6 +310,9 @@ fn secrets_and_build_results_are_ignored_and_agent_configuration_is_not() {
 #[test]
 fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() {
     let machine = Machine::new();
+    let [uv, python] = machine.newest();
+    let resolved = "tool run uv@latest --version\n";
+    let newest = format!("tool run uv@{uv}");
     let path = machine.logged_uv();
     let run = |expected: &str| {
         machine.home.write("uv-log", "");
@@ -273,29 +321,43 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
         assert_eq!(machine.home.read("uv-log"), expected);
     };
 
-    run(
-        "init --app --package --vcs none --no-workspace --no-readme --python 3.14 --name demo\n\
-         add --dev --no-sync ruff ty==1.5.0 pytest\n",
+    let out = machine.babylon_with(&path, &INIT);
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    let log = machine.home.read("uv-log");
+    let (first, rest) = log.split_once('\n').expect("two lines");
+    assert_eq!(format!("{first}\n"), resolved);
+    assert!(
+        rest.lines().all(|line| line.starts_with(&newest)),
+        "the version is asked for once: {log}"
+    );
+    assert!(
+        rest.ends_with(&format!(
+            "{newest} init --app --package --vcs none --no-workspace --no-readme --python \
+             {python} --name demo\n{newest} add --dev --no-sync ruff ty pytest\n"
+        )),
+        "{log}"
     );
     let manifest = machine.home.read("Projects/demo/pyproject.toml");
-    assert!(manifest.contains("\"ty==1.5.0\""), "{manifest}");
     assert!(
-        manifest.contains("requires-python = \">=3.14\"\n"),
+        manifest.contains(&format!("requires-python = \">={python}\"\n")),
         "{manifest}"
     );
-    assert_eq!(machine.home.read("Projects/demo/.python-version"), "3.14\n");
+    assert_eq!(
+        machine.home.read("Projects/demo/.python-version"),
+        format!("{python}\n")
+    );
 
     run("");
 
     std::fs::remove_file(machine.home.join("Projects/demo/uv.lock")).expect("remove the lockfile");
-    run("lock\n");
+    run(&format!("{resolved}{newest} lock\n"));
 
     succeeds(&machine.in_demo("uv", &["remove", "--dev", "--no-sync", "ty", "ruff"]));
     machine.home.write("uv-log", "");
-    run("add --dev --no-sync ruff ty==1.5.0\n");
+    run(&format!("{resolved}{newest} add --dev --no-sync ruff ty\n"));
 
     // The owner's own version stays.
-    succeeds(&machine.in_demo("uv", &["add", "--dev", "--no-sync", "ty==1.4.0"]));
+    succeeds(&machine.in_demo("uv", &["add", "--dev", "--no-sync", "ty<1"]));
     run("");
 }
 
@@ -467,6 +529,92 @@ fn ci_runs_what_a_contributor_runs_and_nothing_else() {
     assert_eq!(values("runs-on:"), ["ubuntu-latest"]);
     assert_eq!(
         values("uses:"),
-        ["actions/checkout@v7", "extractions/setup-just@v4"]
+        ["actions/checkout@v10", "extractions/setup-just@v3"]
     );
+}
+
+/// GitHub itself is asked, by `init` and then by the test.
+#[test]
+fn each_action_of_ci_is_at_the_newest_major_version_github_has() {
+    let machine = Machine::new();
+
+    let out = machine
+        .prepared(&machine.path(), &INIT)
+        .env("GIT_CONFIG_COUNT", "0")
+        .run();
+
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    let workflow = machine.home.read("Projects/demo/.github/workflows/ci.yml");
+    for action in ["actions/checkout", "extractions/setup-just"] {
+        let (_, rest) = workflow
+            .split_once(&format!("uses: {action}@v"))
+            .expect("the action");
+        let version: u32 = rest
+            .lines()
+            .next()
+            .and_then(|version| version.parse().ok())
+            .expect("a number");
+        let url = format!("https://github.com/{action}");
+        let has = |version: u32| {
+            let tag = format!("refs/tags/v{version}");
+            !machine.git_says(&["ls-remote", &url, &tag]).is_empty()
+        };
+        assert!(has(version) && !has(version + 1), "{action}: v{version}");
+    }
+}
+
+#[test]
+fn an_action_whose_versions_cannot_be_read_stops_the_run_and_the_next_resumes() {
+    let machine = Machine::new();
+    let away = machine.home.join("github/extractions");
+    let gone = machine.home.join("github/gone");
+    std::fs::rename(&away, &gone).expect("move the repository away");
+
+    let out = machine.babylon(&INIT);
+
+    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
+    assert!(
+        out.stderr.starts_with(
+            "babylon: init stopped at the step `overlay`: `git ls-remote --tags --refs \
+             https://github.com/extractions/setup-just` failed "
+        ),
+        "{out:?}"
+    );
+    let workflow = Path::new(&machine.demo()).join(".github/workflows/ci.yml");
+    assert!(!workflow.exists());
+
+    std::fs::rename(&gone, &away).expect("move it back");
+    machine.create_demo();
+
+    machine.assert_demo_is_complete();
+}
+
+/// Each would make a project whose own check fails, or tests nothing.
+#[test]
+fn a_name_python_or_a_development_tool_uses_is_refused_with_the_reason() {
+    let machine = Machine::new();
+    machine.newest();
+    let before = machine.files();
+    let library = "Python has a module of that name in its standard library";
+    let tools = "the development tools need the package of that name";
+    for (name, reason) in [
+        ("class", "it is a keyword of Python"),
+        ("json", library),
+        ("calendar", library),
+        // The module would be `py_compile`.
+        ("py-compile", library),
+        ("pytest", tools),
+        ("ruff", tools),
+        ("ty", tools),
+        // A package that pytest brings, and one only on Windows.
+        ("pluggy", tools),
+        ("colorama", tools),
+    ] {
+        let out = machine.babylon(&["init", name, "--python", "--local"]);
+        machine.assert_refused(
+            &before,
+            &out,
+            &format!("babylon: `{name}` cannot be a project's name: {reason}\n"),
+        );
+    }
 }

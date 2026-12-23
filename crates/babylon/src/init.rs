@@ -5,6 +5,7 @@
 //! profile adds what only it needs from a file of its own, so a new one is
 //! a [`Profile`] and that file. Nothing here is used by a hook.
 
+mod actions;
 mod initializer;
 mod name;
 mod overlay;
@@ -57,6 +58,13 @@ impl Profile {
         }
     }
 
+    /// The steps only it has that come before anything is created.
+    fn first_steps(self) -> &'static [Step] {
+        match self {
+            Profile::Python => &[python::NAME],
+        }
+    }
+
     /// The steps only it has, which follow the ones every profile has.
     fn steps(self) -> &'static [Step] {
         match self {
@@ -80,14 +88,14 @@ struct Project {
     name: String,
     folder: PathBuf,
     profile: Profile,
+    python: python::Latest,
 }
 
 /// Creates the project `options` describe under `projects_root`, or says
 /// what is left to do. Returns what to print.
 pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
     let Options { name, profile, .. } = options;
-    name::check(&name)
-        .map_err(|reason| format!("`{name}` cannot be a project's name: {reason}"))?;
+    name::check(&name).map_err(|reason| name::refusal(&name, &reason))?;
     if !options.local {
         return Err(
             "init cannot create the GitHub repository yet: give --local to create the \
@@ -99,6 +107,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         folder: projects_root.join(&name),
         name,
         profile,
+        python: python::Latest::default(),
     };
     let walk = if options.dry_run {
         Walk::DryRun
@@ -116,15 +125,13 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
 
 /// Every step of a run, in order.
 fn steps(profile: Profile) -> Vec<Step> {
-    let mut steps = vec![
-        PREFLIGHT,
-        FOLDER,
-        repository::STEP,
-        initializer::STEP,
-        overlay::STEP,
-    ];
-    steps.extend_from_slice(profile.steps());
-    steps
+    [
+        &[PREFLIGHT],
+        profile.first_steps(),
+        &[FOLDER, repository::STEP, initializer::STEP, overlay::STEP],
+        profile.steps(),
+    ]
+    .concat()
 }
 
 /// The programs every profile's run needs.
@@ -159,6 +166,7 @@ const FOLDER: Step = Step {
     done: |project| Ok(project.folder.is_dir()),
     act: |project| {
         fs::create_dir(&project.folder)
-            .map_err(|error| format!("cannot create {}: {error}", project.folder.display()))
+            .map_err(|error| format!("cannot create {}: {error}", project.folder.display()))?;
+        Ok(())
     },
 };

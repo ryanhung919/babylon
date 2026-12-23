@@ -18,7 +18,7 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: extractions/setup-just@v4
+      - uses: actions/checkout@NEWEST
+      - uses: extractions/setup-just@NEWEST
       - run: just setup
       - run: just check

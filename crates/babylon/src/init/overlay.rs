@@ -9,8 +9,8 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
-use super::Project;
 use super::pipeline::Step;
+use super::{Project, actions};
 use crate::files;
 
 /// Files and `.gitignore` lines that belong together. Their texts are real
@@ -80,10 +80,11 @@ pub const STEP: Step = Step {
                 fs::create_dir_all(folder)
                     .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
             }
-            files::put(&path, (layer.fill)(project, file.text).as_bytes(), 0o644)?;
+            let text = actions::at_newest(project, (layer.fill)(project, file.text))?;
+            files::put(&path, text.as_bytes(), 0o644)?;
         }
         if let Some((existing, wanted)) = ignore_file(project)? {
-            let path = ignore_path(project);
+            let path = ignore_path(project)?;
             match existing {
                 Some(existing) => files::replace(&path, existing.as_bytes(), wanted.as_bytes())?,
                 None => files::put(&path, wanted.as_bytes(), 0o644)?,
@@ -116,14 +117,25 @@ fn missing_files(project: &Project) -> Result<Vec<(&'static Layer, &'static File
     Ok(missing)
 }
 
-fn ignore_path(project: &Project) -> PathBuf {
-    project.folder.join(".gitignore")
+/// The project's `.gitignore`, or the file it leads to when it is a symlink.
+/// One that leads nowhere is an error: whose file that was is not known.
+fn ignore_path(project: &Project) -> Result<PathBuf, String> {
+    let path = project.folder.join(".gitignore");
+    let file = files::follow_symlinks(&path)?;
+    if path.is_symlink() && !file.exists() {
+        return Err(format!(
+            "{} is a symlink to {}, which is not there",
+            path.display(),
+            file.display()
+        ));
+    }
+    Ok(file)
 }
 
 /// What `.gitignore` holds, if there is one, and what it should hold. `None`
 /// when it lacks no line.
 fn ignore_file(project: &Project) -> Result<Option<(Option<String>, String)>, String> {
-    let path = ignore_path(project);
+    let path = ignore_path(project)?;
     let existing = files::read(&path)?
         .map(String::from_utf8)
         .transpose()

@@ -14,7 +14,8 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// With `just` and `uv` in `~/tools`.
+    /// With `just` and `uv` in `~/tools`, and in `~/github` what git is
+    /// given for GitHub: two repositories with tags of this test's own.
     pub fn new() -> Machine {
         let home = Home::new();
         let checkout = home.git_repo("babylon");
@@ -22,6 +23,15 @@ impl Machine {
         home.folder("Projects");
         home.symlink(&real_program("just"), "tools/just");
         home.symlink(&real_uv(), "tools/uv");
+        for (action, tags) in ACTIONS {
+            let commit = "1".repeat(40);
+            let tags: String = tags
+                .iter()
+                .map(|tag| format!("{commit} refs/tags/{tag}\n"))
+                .collect();
+            home.git_repo(&format!("github/{action}"));
+            home.write(&format!("github/{action}/.git/packed-refs"), &tags);
+        }
         Machine { home, checkout }
     }
 
@@ -41,13 +51,20 @@ impl Machine {
 
     /// A run of `babylon`, not started yet.
     pub fn prepared(&self, path: &str, args: &[&str]) -> Run {
-        let [cache, python] = uv_folders();
-        self.home
+        let run = self
+            .home
             .babylon(args)
             .dev_override(&self.checkout)
-            .env("PATH", path)
-            .env(cache.0, cache.1)
-            .env(python.0, python.1)
+            .env("PATH", path);
+        uv_folders()
+            .into_iter()
+            .fold(run, |run, (key, folder)| run.env(key, folder))
+            .env("GIT_CONFIG_COUNT", "1")
+            .env(
+                "GIT_CONFIG_KEY_0",
+                format!("url.{}/.insteadOf", self.home.join("github").display()),
+            )
+            .env("GIT_CONFIG_VALUE_0", "https://github.com/")
     }
 
     /// Runs `program` in the project `demo`, as [`Machine::in_project`] does.
@@ -68,6 +85,27 @@ impl Machine {
             .envs(uv_folders())
             .output()
             .unwrap_or_else(|error| panic!("run {program}: {error}"))
+    }
+
+    /// The versions of the newest `uv` and of the newest stable Python it
+    /// knows, as their own source gives them today.
+    pub fn newest(&self) -> [String; 2] {
+        let uv = |args: &[&str]| {
+            let out = self.in_project(&self.home.join("tools"), "uv", args);
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).expect("UTF-8")
+        };
+        let version = uv(&["tool", "run", "uv@latest", "--version"]);
+        let version = version.split(' ').nth(1).expect("a version").to_string();
+        // The newest first: `cpython-3.16.0a3-macos-aarch64-none  <...>`.
+        let newest = format!("uv@{version}");
+        let list = uv(&["tool", "run", &newest, "python", "list", "--only-downloads"]);
+        let python = list
+            .lines()
+            .filter_map(|line| line.strip_prefix("cpython-")?.split('-').next())
+            .find(|python| python.chars().all(|c| c.is_ascii_digit() || c == '.'))
+            .expect("a stable Python");
+        [version, python.to_string()]
     }
 
     /// Creates the project `demo` and asserts that it worked.
@@ -94,6 +132,26 @@ impl Machine {
         self.home.set_mode("stand-in/uv", 0o755);
         let [stand_in, tools] = ["stand-in", "tools"].map(|folder| self.home.join(folder));
         format!("{}:{}:/usr/bin:/bin", stand_in.display(), tools.display())
+    }
+
+    /// A stand-in for `uv` that fetches nothing: its newest version is
+    /// 9.8.7, which knows the Pythons of [`PYTHONS`] and has nothing against
+    /// any name. It runs `init` for the initializer, with its arguments in
+    /// `$*`, and writes every command line to `~/uv-log`.
+    pub fn fake_uv(&self, init: &str) -> String {
+        self.home.write("pythons.json", PYTHONS);
+        self.uv_stand_in(&format!(
+            "echo \"$*\" >> \"$HOME/uv-log\"\n\
+             case \"$*\" in\n\
+             'tool run uv@latest --version') echo 'uv 9.8.7 (0123abc 2030-01-01)';;\n\
+             'tool run uv@9.8.7 python list '*) cat \"$HOME/pythons.json\";;\n\
+             'tool run uv@9.8.7 python install '*) ;;\n\
+             'tool run uv@9.8.7 run '*) ;;\n\
+             'tool run uv@9.8.7 pip compile '*) echo 'ruff==1.0.0';;\n\
+             'tool run uv@9.8.7 init '*) {init};;\n\
+             *) echo \"unexpected: $*\" >&2; exit 9;;\n\
+             esac\n"
+        ))
     }
 
     /// The names of what the project `demo` holds at its top, in order.
@@ -156,6 +214,35 @@ impl Machine {
     }
 }
 
+/// The actions a new project's workflow uses, with tags in no order. The
+/// newest major versions are v10 and v3.
+const ACTIONS: [(&str, &[&str]); 2] = [
+    (
+        "actions/checkout",
+        &[
+            "v10",
+            "v10.1.0",
+            "v11.0.0-beta",
+            "v11-rc",
+            "v2",
+            "v9",
+            "w12",
+        ],
+    ),
+    ("extractions/setup-just", &["v1", "v3", "v3.4.0"]),
+];
+
+/// A list as `uv python list` prints it, with the entries in no order. The
+/// newest stable Python is 3.10.2.
+const PYTHONS: &str = r#"[
+{"version": "3.11.0rc1", "implementation": "cpython", "variant": "default", "path": null},
+{"version": "3.11.0", "implementation": "cpython", "variant": "freethreaded", "path": null},
+{"version": "3.9.25", "implementation": "cpython", "variant": "default", "path": null},
+{"version": "3.10.2", "implementation": "cpython", "variant": "default", "path": null},
+{"version": "3.10.1", "implementation": "cpython", "variant": "default", "path": null},
+{"version": "7.3.0", "implementation": "pypy", "variant": "default", "path": null}
+]"#;
+
 /// The machine's own `uv`: the one `scripts/nextest.sh` hands over, which
 /// leaves it off `PATH`, else the one on `PATH`.
 fn real_uv() -> PathBuf {
@@ -168,10 +255,12 @@ fn real_uv() -> PathBuf {
 /// for all tests of this checkout, in its build folder. In each test's own
 /// home every project would download the Python interpreter and the
 /// development tools again.
-fn uv_folders() -> [(&'static str, PathBuf); 2] {
+fn uv_folders() -> [(&'static str, PathBuf); 3] {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     [
         ("UV_CACHE_DIR", folder.join("uv-cache")),
         ("UV_PYTHON_INSTALL_DIR", folder.join("uv-python")),
+        // Only a lock file: nothing here is installed as a tool.
+        ("UV_TOOL_DIR", folder.join("uv-tools")),
     ]
 }
