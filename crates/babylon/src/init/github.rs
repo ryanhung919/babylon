@@ -11,16 +11,16 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::Project;
 use super::finish::scaffold;
 use super::pipeline::{Step, ask, read, run, stopped};
-use super::repository::{commit_at, exists, git, git_online, in_its_own_repository};
+use super::repository::{MAIN, commit_at, exists, git, git_online, in_its_own_repository};
+use super::{Project, marker};
 
 /// What a run is to do on GitHub, and what it knows of it.
 #[derive(Default)]
 pub struct GitHub {
     /// Whether the project goes there at all.
-    wanted: bool,
+    pub wanted: bool,
     /// The owner's account.
     login: OnceCell<String>,
     /// Which of its steps this run has taken.
@@ -47,10 +47,11 @@ impl GitHub {
         if self.wanted { &[LOGIN] } else { &[] }
     }
 
-    /// The steps that follow the first commit.
+    /// The steps that follow the first commit, which is recorded first: they
+    /// may fail, and the project is the owner's to change by then.
     pub fn steps(&self) -> &'static [Step] {
         if self.wanted {
-            &[REMOTE, PUSH, VERIFY]
+            &[marker::COMMITTED, REMOTE, PUSH, VERIFY]
         } else {
             &[]
         }
@@ -182,8 +183,6 @@ const VERIFY: Step = Step {
         Ok(())
     },
 };
-
-const MAIN: &str = "refs/heads/main";
 
 /// The `main` of `origin` as git noted it here at the last push or fetch.
 const NOTED: &str = "refs/remotes/origin/main";

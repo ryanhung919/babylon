@@ -88,7 +88,11 @@ fn another_project_on_github_is_not_taken_for_this_one() {
         }
 
         machine.git_says(integrate);
+        // The scaffold is told by its title there, however git prints one.
+        let encoding = "i18n.logOutputEncoding";
+        machine.git_says(&["config", encoding, "UTF-16"]);
         machine.assert_on_github(&machine.babylon(&ARGS));
+        machine.git_says(&["config", "--unset", encoding]);
         machine.on_github(&["merge-base", "--is-ancestor", &other, "main"]);
     }
 }

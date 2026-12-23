@@ -207,7 +207,8 @@ fn a_dry_run_lists_the_github_steps_without_gh() {
     let local = local
         .strip_suffix("remove that mark\n")
         .expect("the last step");
-    assert_eq!(dry_run(&[]), format!("{login}{local}{there}"));
+    let note = "note in that mark that the project is committed\n";
+    assert_eq!(dry_run(&[]), format!("{login}{local}{note}{there}"));
 
     machine.create_demo();
     let mark = "mark the project as unfinished, in its .git folder\n";

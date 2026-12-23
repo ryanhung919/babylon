@@ -310,12 +310,11 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
     let resolved = "tool run uv@latest --version\n";
     let newest = format!("tool run uv@{uv}");
     let path = machine.logged_uv();
-    // Each is a run that was stopped and is resumed.
+    // Each is a run that was stopped and is resumed, up to its `just setup`.
     let run = |expected: &str| {
-        machine.mark_unfinished_and_committed_by_hand("python");
         machine.home.write("uv-log", "");
         let out = machine.babylon_with(&path, &INIT);
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+        assert!(out.stderr.contains("at the step `setup`"), "{out:?}");
         assert_eq!(machine.home.read("uv-log"), expected);
     };
 
@@ -351,6 +350,8 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
         format!("{python}\n")
     );
 
+    machine.mark_uncommitted("python");
+    machine.stand_in("stand-in/just", "exit 9");
     run("");
 
     std::fs::remove_file(machine.home.join("Projects/demo/uv.lock")).expect("remove the lockfile");

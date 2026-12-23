@@ -46,10 +46,23 @@ pub fn exists(project: &Project) -> Result<bool, String> {
     Ok(git_folder(project).is_dir() && succeeds(git(project).args(["rev-parse", "--git-dir"]))?)
 }
 
-/// Whether the project's manifest is committed on the branch checked out,
-/// which says that the first commit was made.
+/// The branch a project is made on and pushed from.
+pub const MAIN: &str = "refs/heads/main";
+
+/// Where the project's manifest is committed, which says that the first commit
+/// was made, by whomever: on `main`, which is what is pushed, or else on what
+/// is checked out. The owner may have switched from one to the other.
+pub fn committed_on(project: &Project) -> Result<Option<&'static str>, String> {
+    for place in [MAIN, "HEAD"] {
+        if has_manifest(project, place)? {
+            return Ok(Some(place));
+        }
+    }
+    Ok(None)
+}
+
 pub fn is_committed(project: &Project) -> Result<bool, String> {
-    has_manifest(project, "HEAD")
+    Ok(committed_on(project)?.is_some())
 }
 
 /// Whether `commit` is one the repository has, with the project's manifest.
@@ -113,10 +126,9 @@ fn outside() -> Command {
 /// Whether the repository has the branch `main` or, before the first commit,
 /// will have it. Another branch may be checked out later on.
 fn on_main(project: &Project) -> Result<bool, String> {
-    let main = "refs/heads/main";
     let head = ask(git(project).args(["symbolic-ref", "--quiet", "HEAD"]))?;
-    Ok(head.as_deref() == Some(main)
-        || ask(git(project).args(["show-ref", "--verify", "--quiet", main]))?.is_some())
+    Ok(head.as_deref() == Some(MAIN)
+        || ask(git(project).args(["show-ref", "--verify", "--quiet", MAIN]))?.is_some())
 }
 
 fn push_is_set(project: &Project) -> Result<bool, String> {

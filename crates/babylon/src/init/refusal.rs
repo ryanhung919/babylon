@@ -84,8 +84,8 @@ fn other_spelling(name: &str, root: &Path) -> Result<Option<String>, String> {
 
 /// The manifest, of whatever stack, by which the project's folder holds an
 /// established project: one at its root, or anywhere among the files its
-/// repository tracks or has in its last commit. `None` where there is none, and where an unfinished
-/// run left its marker.
+/// repository tracks or has in its last commit, or in that of `main`. `None`
+/// where there is none, and where an unfinished run left its marker.
 pub fn established_by(project: &Project) -> Result<Option<String>, String> {
     if marker::is_there(project) {
         return Ok(None);
@@ -107,6 +107,18 @@ pub fn established_by(project: &Project) -> Result<Option<String>, String> {
     // The owner may be taking it out: it is staged for removal.
     let manifest = project.initializer().manifest;
     Ok(is_committed(project)?.then(|| manifest.to_string()))
+}
+
+/// That the owner has committed `project` while local steps were left. It may
+/// lack files and has passed no check, so it is not pushed, and what the owner
+/// has committed is not changed.
+pub fn committed_by_owner(project: &Project) -> String {
+    format!(
+        "{} was committed before init had finished it, and init neither changes nor pushes such \
+         a project: undo that commit, with its files kept staged, and the same command resumes; \
+         or keep it, and the command with `--local` ends the run and leaves the project as it is",
+        project.folder.display()
+    )
 }
 
 /// That `project` is an established one, by its `manifest`.

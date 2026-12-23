@@ -6,7 +6,8 @@
 //! It records what the run was asked for, and only that is resumed: another
 //! profile or framework would put a second stack in the folder. Once the first
 //! commit is made it records that too: from then on the project is the
-//! owner's to change, and only what follows the commit is left to a run.
+//! owner's to change, and only what follows the commit is left to a run. A
+//! project that the owner has committed before that is not worked on.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -75,7 +76,7 @@ pub const START: Step = Step {
     act: |project| Ok(write(project, repository::is_committed(project)?)?),
 };
 
-/// Records the first commit.
+/// Records the first commit, for the steps after it.
 pub const COMMITTED: Step = Step {
     name: "committed",
     line: |_| "note in that mark that the project is committed".to_string(),
@@ -104,17 +105,30 @@ fn write(project: &Project, committed: bool) -> Result<(), String> {
     files::put(&path(project), text.as_bytes(), 0o644).map(|_| ())
 }
 
-/// Whether an unfinished run has made the first commit, so that nothing
-/// before it is left. One that was stopped before it could record that is
-/// told by the commit itself.
-pub fn is_past_commit(project: &Project) -> Result<bool, String> {
+/// Whose commit the project of an unfinished run is in, if it is in one.
+#[derive(PartialEq)]
+pub enum Commit {
+    None,
+    /// The one the run made, of a project that passed its check.
+    Inits,
+    /// One of the owner's, made while local steps were left.
+    Owners,
+}
+
+/// Tells whose commit it is by the marker, or, where the run was stopped
+/// before it could record its own, by git.
+pub fn commit(project: &Project) -> Result<Commit, String> {
     if !is_there(project) {
-        return Ok(false);
+        return Ok(Commit::None);
     }
     if read(project)?.is_some_and(|started| started.committed) {
-        return Ok(true);
+        return Ok(Commit::Inits);
     }
-    Ok(repository::is_committed(project)? && finish::titled(project, "HEAD")?.is_some())
+    Ok(match repository::committed_on(project)? {
+        None => Commit::None,
+        Some(place) if finish::is_committed_by_init(project, place)? => Commit::Inits,
+        Some(_) => Commit::Owners,
+    })
 }
 
 /// The last step of every run. Nothing may follow it: a run stopped after it

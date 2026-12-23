@@ -8,6 +8,7 @@
 //! check and the first commit, `ignored.rs` what stays out of that
 //! commit, `github.rs` the private repository and the push, `pushed.rs` what
 //! counts as pushed and what is left once the project is committed,
+//! `interfered.rs` what the owner does in Git while a run is unfinished,
 //! `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
 //! `refusals.rs` what no project is created in, `typescript.rs` and
 //! `rust.rs` what only those profiles have, `fastapi.rs` and `nextjs.rs`
@@ -23,6 +24,7 @@ mod fastapi;
 mod finish;
 mod github;
 mod ignored;
+mod interfered;
 mod machine;
 mod nextjs;
 mod overlaps;
@@ -234,7 +236,6 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 hooks\n\
                 run `just check` in it\n\
                 commit everything in it as `chore: scaffold the project`\n\
-                note in that mark that the project is committed\n\
                 remove that mark\n";
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     assert_eq!(out.stdout, format!("{name}{folder}{rest}"));

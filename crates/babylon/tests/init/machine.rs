@@ -241,12 +241,11 @@ impl Machine {
         self.home.write(MARKER, &text);
     }
 
-    /// [`Machine::mark_unfinished`] where the owner has committed by hand what
-    /// the stopped run left, so that the local steps are still to be done.
-    pub fn mark_unfinished_and_committed_by_hand(&self, profile: &str) {
+    /// [`Machine::mark_unfinished`], for a run stopped before its commit: the
+    /// one in `demo` is undone, with its files kept staged.
+    pub fn mark_uncommitted(&self, profile: &str) {
         self.mark_unfinished(profile);
-        let reword = ["commit", "--quiet", "--amend", "--only", "--no-verify"];
-        self.git_says(&[&reword[..], &["--message", "wip"]].concat());
+        self.git_says(&["update-ref", "-d", "HEAD"]);
     }
 
     pub fn demo(&self) -> String {

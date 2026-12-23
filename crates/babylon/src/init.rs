@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use crate::health::{find_program, path_folders};
 use crate::projects::Resolver;
 use initializer::Initializer;
+use marker::Commit;
 use overlay::Layer;
 use pipeline::{Step, Walk};
 
@@ -281,13 +282,18 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
 }
 
 /// The steps of the project's run after [`PREFLIGHT`], in order, without the
-/// local ones once the first commit is made: what the project is since then is
-/// the owner's doing. None are left of a finished project. One that is not
-/// this command's to work on is an error.
+/// local ones once the project is committed: what it is since then is the
+/// owner's doing. Where that commit is the owner's too, the run can only end.
+/// None are left of a finished project. One that is not this command's to work
+/// on is an error.
 fn steps_left(project: &Project) -> Result<Vec<Step>, String> {
     marker::check(project)?;
     pipeline::walk(&[PREFLIGHT], project, Walk::DryRun)?;
-    let [before, after] = if marker::is_past_commit(project)? {
+    let commit = marker::commit(project)?;
+    if commit == Commit::Owners && project.github.wanted {
+        return Err(refusal::committed_by_owner(project));
+    }
+    let [before, after] = if commit != Commit::None {
         [Vec::new(), Vec::new()]
     } else {
         refusal::check_content(project)?;
@@ -312,7 +318,6 @@ fn steps_left(project: &Project) -> Result<Vec<Step>, String> {
         &before,
         &[marker::START],
         &after,
-        &[marker::COMMITTED],
         project.github.steps(),
         &[marker::FINISH],
     ]
@@ -350,7 +355,7 @@ const PREFLIGHT: Step = Step {
         let folders = path_folders();
         // Without git nothing tells, and it is named among the others.
         let has_git = find_program(&folders, "git").is_some();
-        let is_past_commit = has_git && marker::is_past_commit(project)?;
+        let is_past_commit = has_git && marker::commit(project)? != Commit::None;
         let mut needed = vec!["git"];
         if !is_past_commit {
             needed.push("just");

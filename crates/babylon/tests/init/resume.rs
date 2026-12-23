@@ -283,15 +283,13 @@ fn a_folder_that_cannot_be_written_to_names_the_step() {
     let lines = "\"$real\" \"$@\" && chmod 555 .git; exit";
     let out = machine.babylon_with(&machine.intercept("git commit", lines), &args);
     machine.home.set_mode("Projects/demo/.git", 0o755);
-    assert_names_step(&out.stderr, "committed");
-
-    machine
-        .home
-        .write(MARKER, "profile = \"python\"\ncommitted = true\n");
-    machine.home.set_mode("Projects/demo/.git", 0o555);
-    let out = machine.babylon(&args);
-    machine.home.set_mode("Projects/demo/.git", 0o755);
     assert_names_step(&out.stderr, "finish");
+
+    machine.add_github();
+    machine.home.set_mode("Projects/demo/.git", 0o555);
+    let out = machine.babylon(&args[..3]);
+    machine.home.set_mode("Projects/demo/.git", 0o755);
+    assert_names_step(&out.stderr, "committed");
 
     machine.create_demo();
 }
@@ -325,8 +323,7 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
 
     // As a run leaves it that was stopped while it moved the initializer's
     // files out of the scratch folder.
-    machine.mark_unfinished("python");
-    machine.git_says(&["update-ref", "-d", "HEAD"]);
+    machine.mark_uncommitted("python");
     machine
         .home
         .write("Projects/demo/.git/babylon-init/README.md", "");
