@@ -4,6 +4,7 @@
 //! folder is in that base.
 
 use std::fs::{self, File, FileTimes};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, SystemTime};
@@ -273,4 +274,67 @@ fn the_marker_names_the_checkout_in_its_build_folder() {
         machine.home.read("ws/target/babylon-checkout"),
         format!("{}\n", home.join("ws").display())
     );
+}
+
+#[test]
+fn removes_the_old_scratch_folders_of_tests_and_no_other_folder() {
+    let machine = Machine::new(PER_CHECKOUT);
+    let temporary = machine.home.folder("tmp");
+    let folder = |name: &str, days: u64| {
+        let path = machine.home.folder(&format!("tmp/{name}"));
+        fs::write(path.join("file"), "left").expect("file");
+        age(&path, days);
+    };
+    folder("babylon-test-123-0", 4);
+    folder("babylon-unit-9-12", 4);
+    folder("babylon-live-codex-notice-77-0", 4);
+    folder("statusline-names-6-1", 4);
+    let locked = machine.home.folder("tmp/babylon-shared-5-0/locked");
+    fs::write(locked.join("file"), "left").expect("file");
+    age(&temporary.join("babylon-shared-5-0"), 4);
+    for shut in [&locked, &temporary.join("babylon-unit-9-12")] {
+        fs::set_permissions(shut, fs::Permissions::from_mode(0o000)).expect("lock it");
+    }
+    folder("babylon-test-123-1", 2);
+    // Read by lines, its name would be two, the second one a folder of the
+    // checkout the script runs in.
+    folder("notes\nbabylon-test-9-0", 9);
+    let checkouts = machine.home.folder("ws/babylon-test-9-0");
+    folder("babylon-test-notes", 9);
+    folder("babylon-other-123-0", 9);
+    folder("project/babylon-test-5-0", 9);
+    fs::write(temporary.join("babylon-test-7-0"), "a file").expect("file");
+    age(&temporary.join("babylon-test-7-0"), 9);
+    let elsewhere = machine.home.folder("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, temporary.join("babylon-test-8-0")).expect("link");
+
+    let out = machine.prune(&[("TMPDIR", temporary.to_str().unwrap())]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        stdout(&out),
+        format!(
+            "prune-builds: removed 5 old test folders from {}\n",
+            temporary.display()
+        )
+    );
+    assert_eq!(stderr(&out), "");
+    let mut left: Vec<String> = fs::read_dir(&temporary)
+        .expect("read the folder")
+        .map(|entry| entry.expect("entry").file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        [
+            "babylon-other-123-0",
+            "babylon-test-123-1",
+            "babylon-test-7-0",
+            "babylon-test-8-0",
+            "babylon-test-notes",
+            "notes\nbabylon-test-9-0",
+            "project",
+        ]
+    );
+    assert!(machine.home.join("tmp/project/babylon-test-5-0").exists());
+    assert!(checkouts.exists());
 }

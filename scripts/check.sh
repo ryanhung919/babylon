@@ -30,6 +30,24 @@ if [[ "${1:-}" == --passed ]]; then
     exit 1
 fi
 
+# One check at a time over all worktrees: several at once overload the
+# machine, and tests with a time limit fail. `lockf` runs this script again
+# with the lock held, and lets go of it when either of the two ends; what a
+# test leaves running does not hold it. Given a file, `lockf` sleeps while
+# it waits; given a file descriptor, it uses a whole core.
+if [[ -z "${CI:-}" && -z "${BABYLON_CHECK_LOCKED:-}" ]] && command -v lockf > /dev/null; then
+    lock="$(git rev-parse --path-format=absolute --git-common-dir)/babylon-check.lock"
+    # Like the note below, a lock that cannot be made changes no result.
+    if ! { : >> "${lock}"; } 2> /dev/null; then
+        echo "note: no lock could be made, so this check may run beside another" >&2
+    else
+        lockf -k -s -t 0 "${lock}" true ||
+            echo "waiting for the \`just check\` of another checkout to end"
+        BABYLON_CHECK_LOCKED=1 exec lockf -k "${lock}" "$0"
+    fi
+fi
+unset BABYLON_CHECK_LOCKED
+
 just fmt-check lint test
 if [[ -n "${CI:-}" ]]; then
     just e2e

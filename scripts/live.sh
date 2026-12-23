@@ -8,7 +8,25 @@
 # Each provider's cases run on one version: the one upkeep names in the
 # provider's BABYLON_LIVE_<NAME>_VERSION, or, run by hand, the one its
 # program reports. A case fails a session that ran on another.
+#
+# With BABYLON_LIVE_WHERE set it only checks that the suite can run from this
+# checkout, before `just live` makes a release build for it.
 set -euo pipefail
+
+# Some cases ask the health check, which compares the build with the
+# repository's main checkout: from a worktree on another commit they fail
+# whatever the build does, so none starts.
+here="$(git rev-parse HEAD 2> /dev/null || true)"
+main="$(git worktree list --porcelain 2> /dev/null | sed -n '1s/^worktree //p' || true)"
+if [[ -n "${here}" && -n "${main}" ]]; then
+    there="$(git -C "${main}" rev-parse HEAD 2> /dev/null || true)"
+    if [[ "${here}" != "${there}" ]]; then
+        echo "error: this checkout is at ${here:0:7} and the main checkout, ${main}, at ${there:0:7}: check out the commit to test there and run \`just live\` from it" >&2
+        exit 1
+    fi
+fi
+
+[[ -z "${BABYLON_LIVE_WHERE:-}" ]] || exit 0
 
 case "${1:-}" in
     "") wanted=(claude codex) ;;
