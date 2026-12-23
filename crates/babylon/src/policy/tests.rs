@@ -98,6 +98,8 @@ const STARTS: &[&str] = &[
     "cargo new ",
     "npm create ",
     "pnpm create a ",
+    "mkdir a && cd a && uv init ",
+    "mkdir -p ",
     "",
 ];
 
@@ -158,6 +160,8 @@ fn any_line_is_judged_without_a_panic_and_refused_in_one_line() {
         "<<a",
         "\na\n",
         "cd",
+        "mkdir ",
+        "uv init",
         "A=1",
         "[[ ",
         " ]]",

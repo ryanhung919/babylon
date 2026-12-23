@@ -26,6 +26,7 @@ use super::evidence::{self, Declared, Ecosystem, Evidence, Found, PackageManager
 use super::registry::Registry;
 use super::snapshot::{self, Source, Use};
 use super::{Manifests, Project, Projects, Roots, manifest};
+use crate::checkout;
 
 /// Answers "where does this path belong?" for any number of paths, from one
 /// reading of the registry.
@@ -303,11 +304,22 @@ impl Resolver {
     }
 
     /// The greenfield directory that a project started by hand at `resolution`
-    /// would be in, where command policy applies (ADR 0015).
+    /// would be in, where command policy applies (ADR 0015). `None` where the
+    /// directory's own repository has a commit, or may have one: that is
+    /// existing work.
     pub fn started_in(&self, resolution: &Resolution) -> Option<Greenfield> {
         let folder = self.greenfield_of(resolution)?;
+        if !self.polices(resolution) {
+            return None;
+        }
+        // One further up holds the projects root and is not the directory's.
+        let own = self.repository_of(resolution);
+        let own = own.filter(|repository| repository.root.starts_with(&folder));
+        if own.is_some_and(|repository| !checkout::has_no_commit(&repository)) {
+            return None;
+        }
         let name = folder.file_name().filter(|_| folder != self.root);
-        self.polices(resolution).then(|| Greenfield {
+        Some(Greenfield {
             name: name.and_then(|name| name.to_str()).map(str::to_string),
         })
     }
