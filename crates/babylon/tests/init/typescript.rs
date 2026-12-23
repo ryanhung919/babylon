@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::Path;
 
 use crate::machine::{Machine, handed_over};
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 use crate::setup::LOG;
 use crate::support::changes;
 

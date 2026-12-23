@@ -29,7 +29,7 @@ use commands::{Call, Calls, calls, calls_in_new_folders};
 use git_conduct::Removals;
 use rules::{
     Action, After, Argument, Asked, Equivalent, Flag, Folder, Name, OWN_EXTRAS, OWN_VERSION, Rival,
-    Script, Value, rivals, scaffold as starts,
+    Script, Value, project_started_by, rivals,
 };
 pub use scaffold::write_refusal;
 
@@ -69,7 +69,7 @@ pub fn refusal(
     };
     let can_be_refused = |call: Call| {
         git_conduct::is_broken_by(&call)
-            || starts(call.program, call.arguments()).is_some()
+            || project_started_by(call.program, call.arguments()).is_some()
             || is_rival(&call)
     };
     if !calls(line, None).any(can_be_refused) {
@@ -220,7 +220,7 @@ fn by_hand(
     looks: &mut usize,
     mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
 ) -> Option<String> {
-    let started = starts(call.program, call.arguments())?;
+    let started = project_started_by(call.program, call.arguments())?;
     // One that `babylon init` refuses too is no place to send anyone to.
     let greenfield = |path: &Path| {
         *looks = looks.checked_sub(1)?;

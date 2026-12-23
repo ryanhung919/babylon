@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::machine::Machine;
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 use crate::setup::LOG;
 use crate::support::{changes, real_program};
 

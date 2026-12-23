@@ -84,9 +84,7 @@ fn newest_node(project: &Project) -> Result<&str, String> {
 pub const VERSIONS: Step = Step {
     name: "versions",
     line: |_| "find the latest `pnpm` and the latest LTS release of Node".to_string(),
-    done: |project| {
-        Ok(project.folder.join(MANIFEST).is_file() || project.typescript.node.get().is_some())
-    },
+    done: |project| Ok(project.has_manifest() || project.typescript.node.get().is_some()),
     act: |project| {
         if project.name == "node_modules" {
             let reason = "pnpm keeps that name for the packages it installs";

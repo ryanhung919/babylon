@@ -62,9 +62,7 @@ pub const NAME: Step = Step {
             project.name
         )
     },
-    done: |project| {
-        Ok(project.folder.join(MANIFEST).is_file() || project.python.python.get().is_some())
-    },
+    done: |project| Ok(project.has_manifest() || project.python.python.get().is_some()),
     act: |project| {
         let root = project.root()?;
         let (release, python) = match recorded_python(project)? {

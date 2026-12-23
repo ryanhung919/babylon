@@ -37,10 +37,7 @@ pub struct Initializer {
 pub const STEP: Step = Step {
     name: "initializer",
     line: |project| project.initializer().line.to_string(),
-    done: |project| {
-        let manifest = project.initializer().manifest;
-        Ok(project.folder.join(manifest).is_file())
-    },
+    done: |project| Ok(project.has_manifest()),
     act: |project| {
         let initializer = project.initializer();
         let scratch = new_scratch(project)?;

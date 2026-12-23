@@ -65,7 +65,7 @@ pub const TOOLCHAIN: Step = Step {
             project.name
         )
     },
-    done: |project| Ok(project.folder.join(MANIFEST).is_file() || project.rust.rust.get().is_some()),
+    done: |project| Ok(project.has_manifest() || project.rust.rust.get().is_some()),
     act: |project| {
         let rust = rust(project)?;
         run(Command::new("rustup")

@@ -216,6 +216,11 @@ impl Project {
             .map_or_else(|| self.profile.initializer(), Framework::initializer)
     }
 
+    /// Whether the initializer's work is there: its manifest comes last.
+    fn has_manifest(&self) -> bool {
+        self.folder.join(self.initializer().manifest).is_file()
+    }
+
     /// The files it is given besides those every project gets.
     fn layers(&self) -> impl Iterator<Item = &'static Layer> {
         let code = self

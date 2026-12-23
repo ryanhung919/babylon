@@ -370,6 +370,28 @@ impl Machine {
     }
 }
 
+/// All that `out` said.
+pub fn said(out: &Output) -> String {
+    [&out.stdout, &out.stderr]
+        .map(|said| String::from_utf8_lossy(said))
+        .concat()
+}
+
+#[track_caller]
+pub fn succeeds(out: &Output) {
+    assert_eq!(out.status.code(), Some(0), "{}", said(out));
+}
+
+/// Asserts that `out` failed and said `why`.
+#[track_caller]
+pub fn fails(out: &Output, why: &str) {
+    assert!(
+        !out.status.success() && said(out).contains(why),
+        "{}",
+        said(out)
+    );
+}
+
 /// The marker that an unfinished run leaves in `demo`.
 pub const MARKER: &str = "Projects/demo/.git/babylon-unfinished";
 

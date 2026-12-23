@@ -1,7 +1,7 @@
 //! What a FastAPI project has beside a plain Python one.
 
 use crate::machine::Machine;
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 use crate::support::changes;
 
 const INIT: [&str; 5] = ["init", "demo", "--python", "--fastapi", "--local"];

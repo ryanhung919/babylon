@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::Output;
 
-use crate::machine::Machine;
+use crate::machine::{Machine, fails, said, succeeds};
 use crate::support::changes;
 
 /// What `git ls-files` prints for a new project.
@@ -54,27 +54,6 @@ impl Machine {
     pub fn logged_uv(&self) -> String {
         self.uv_stand_in("echo \"$*\" >> \"$HOME/uv-log\"\nexec \"$HOME/tools/uv\" \"$@\"")
     }
-}
-
-pub fn said(out: &Output) -> String {
-    [&out.stdout, &out.stderr]
-        .map(|said| String::from_utf8_lossy(said))
-        .concat()
-}
-
-#[track_caller]
-pub fn succeeds(out: &Output) {
-    assert_eq!(out.status.code(), Some(0), "{}", said(out));
-}
-
-/// Asserts that `out` failed and said `why`.
-#[track_caller]
-pub fn fails(out: &Output, why: &str) {
-    assert!(
-        !out.status.success() && said(out).contains(why),
-        "{}",
-        said(out)
-    );
 }
 
 #[test]

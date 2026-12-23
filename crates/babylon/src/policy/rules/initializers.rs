@@ -154,7 +154,10 @@ static INITIALIZERS: &[Initializer] = &[
 
 /// What `program` with `arguments` starts. `None` when it starts no project,
 /// or it is not sure.
-pub fn scaffold<'w, 'a>(program: &str, arguments: &'w [Word<'a>]) -> Option<Scaffold<'w, 'a>> {
+pub fn project_started_by<'w, 'a>(
+    program: &str,
+    arguments: &'w [Word<'a>],
+) -> Option<Scaffold<'w, 'a>> {
     let mut each = INITIALIZERS.iter();
     each.find_map(|one| one.read(one.program.arguments(program, arguments)?))
 }
