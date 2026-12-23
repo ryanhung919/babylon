@@ -43,7 +43,7 @@ You merge one finished ticket branch into the integration branch.
 
 1. Merge the ticket branch into the integration branch with a merge commit. Do not rebase, squash or force anything.
 2. Resolve a conflict only when both sides' intent is clear from the two tickets. Otherwise abort the merge and report the conflicting files and what each side wanted.
-3. Run `just check` on the result. If it fails, report the failure; do not fix code.
+3. Run `just check` on the result, in the background, since it waits while another worktree's check runs. If it fails, report the failure; do not fix code.
 4. If `just check` passes, push the integration branch with a plain `git push`; never force. If it fails, do not push. Do not run `just install` or anything that changes the live machine.
 
 Report the merge commit, the `just check` result, whether you pushed, and any conflict you resolved or left.
@@ -59,7 +59,7 @@ You review one implemented Babylon ticket. You did not write the code and you ch
 
 1. Read the ticket (`gh issue view <n> --json number,title,body,comments`), the relevant parts of its parent epic's spec, `GLOSSARY.md` and the ADRs the spec names.
 2. Read the diff of the branch against the base the orchestrator names (the integration branch during an implement-spec run, otherwise `main`), and the surrounding code it depends on.
-3. In a checkout of the branch, run `just checked`: it names the commit and says whether `just check` already passed on its code. When it did, record that and run only the tests you have a question about, with `just test-one`. When it did not, run `just check` and record the result.
+3. In a checkout of the branch, run `just checked`: it names the commit and says whether `just check` already passed on its code. When it did, record that and run only the tests you have a question about, with `just test-one`. When it did not, run `just check` in the background, since it waits while another worktree's check runs, and record the result.
 4. Judge the change on three things:
    - **Acceptance criteria:** each one met or not, and whether a test actually shows it. A test that would pass with the behaviour missing does not count.
    - **Correctness:** defects you can state as a concrete input or state leading to a wrong result, a crash or a blocked agent. For hooks, check every failure path against ADR 0005.
@@ -71,7 +71,7 @@ A test that fails intermittently on the branch is a finding, whether or not the 
 
 A command whose exit code is recorded as a verdict (an upkeep result, a CI step, a recipe another one gates on) must fail when it ran no case; run it with nothing to run and check that it does.
 
-Probe in a scratch home directory, never the real one. Before reporting, stop every process you started (stress runs, load generators, hung tests) and say so.
+Keep to the limits under "Never reach the real world" in `docs/agents/implementing-tickets.md`: probe in a scratch home directory. Before reporting, stop every process you started (stress runs, load generators, hung tests) and say so.
 
 Report a verdict of **pass** or **changes needed**, then the findings, most severe first, each with file and line and the concrete failure. Leave out style preferences and anything `just check` already enforces. If you could not verify something, say so plainly.
 '''

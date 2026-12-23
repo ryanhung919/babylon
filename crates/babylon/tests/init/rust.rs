@@ -36,7 +36,10 @@ impl Machine {
     /// project's toolchain file, and the real `cargo-nextest`.
     pub fn with_rust() -> Machine {
         let machine = Machine::new();
-        // Each is `rustup` itself, which goes by the name it is run as.
+        // Each beside `rustup`, by its own name: they are `rustup` itself,
+        // which goes by the name it is run as, or, from Homebrew, a script
+        // each.
+        let rustup = real_program("rustup");
         for name in [
             "cargo",
             "cargo-clippy",
@@ -46,7 +49,7 @@ impl Machine {
             "rustfmt",
         ] {
             let link = format!("tools/{name}");
-            machine.home.symlink(&real_program("rustup"), &link);
+            machine.home.symlink(&rustup.with_file_name(name), &link);
         }
         let nextest = real_program("cargo-nextest");
         machine.home.symlink(&nextest, "tools/cargo-nextest");

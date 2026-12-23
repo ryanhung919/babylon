@@ -18,10 +18,21 @@ fn stand_in(bin: &Path, name: &str, body: &str) {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("make it executable");
 }
 
-/// Runs the script with `args`, a `PATH` of `bin` and the system's
+/// Runs the script in the home, which is no repository, with `args`, a `PATH` of `bin` and the system's
 /// folders, and `env`. The stand-in `cargo` writes its arguments and the
 /// two version variables to `cargo.log` in the home.
 fn live(home: &Home, bin: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output, String) {
+    live_in(home.path(), home, bin, args, env)
+}
+
+/// The same, in the folder `dir`.
+fn live_in(
+    dir: &Path,
+    home: &Home,
+    bin: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (Output, String) {
     let log = home.join("cargo.log");
     let _ = fs::remove_file(&log);
     stand_in(
@@ -35,6 +46,7 @@ fn live(home: &Home, bin: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output
     );
     let out = Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/live.sh"))
         .args(args)
+        .current_dir(dir)
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("HOME", home.path())
@@ -133,4 +145,45 @@ fn a_provider_name_that_is_not_one_is_refused() {
          installed one\n"
     );
     assert_eq!(cargo, "");
+}
+
+/// The health check compares the build with the main checkout, so on
+/// another commit its cases would fail whatever the build does.
+#[test]
+fn a_worktree_on_another_commit_than_the_main_checkout_starts_no_case() {
+    let home = Home::new();
+    let bin = home.folder("bin");
+    stand_in(&bin, "claude", "echo '2.1.353 (Claude Code)'\n");
+    let main = home.git_repo("repo");
+    home.write("repo/code.rs", "one\n");
+    home.commit_all(&main);
+    home.git(
+        &main,
+        ["worktree", "add", "--quiet", "--detach", "../other"],
+    );
+    let other = home.join("other");
+
+    let (out, cargo) = live_in(&other, &home, &bin, &["claude"], &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_ne!(cargo, "", "the same commit is tested from anywhere");
+
+    home.write("other/code.rs", "two\n");
+    home.commit_all(&other);
+    let (out, cargo) = live_in(&other, &home, &bin, &["claude"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        said.contains(&format!("the main checkout, {}, at ", main.display())),
+        "{said}"
+    );
+    assert_eq!(cargo, "");
+    // `just live` asks this before it builds.
+    let (out, _) = live_in(&other, &home, &bin, &[], &[("BABYLON_LIVE_WHERE", "1")]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let (out, cargo) = live_in(&main, &home, &bin, &[], &[("BABYLON_LIVE_WHERE", "1")]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(cargo, "", "it only asks");
+
+    let (out, _) = live_in(&main, &home, &bin, &["claude"], &[]);
+    assert!(out.status.success(), "{out:?}");
 }
