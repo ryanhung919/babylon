@@ -43,4 +43,4 @@ commit-msg:
     # "Merge branch ..."), and no line crediting an AI. `{1}` is the file
     # git passes holding the message.
     - name: message
-      run: scripts/check-commit-msg.sh {1}
+      run: scripts/check-commit-msg.sh --refuse-merge-title {1}

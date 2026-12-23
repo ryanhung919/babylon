@@ -8,6 +8,7 @@
 mod support;
 
 mod check;
+mod commit_msg;
 mod nextest_path;
 mod prune_builds;
 mod stress;
