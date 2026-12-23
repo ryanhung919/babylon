@@ -34,4 +34,6 @@ BABYLON_TEST_FNM="$(command -v fnm || true)"
 BABYLON_TEST_PNPM="$(command -v pnpm || true)"
 export BABYLON_TEST_UV BABYLON_TEST_FNM BABYLON_TEST_PNPM
 
-PATH="${path}" exec cargo nextest run "$@"
+# CI runs on a machine unlike the owner's, and takes minutes to: one run there
+# names every test that fails.
+PATH="${path}" exec cargo nextest run ${CI:+--no-fail-fast} "$@"

@@ -43,6 +43,23 @@ fn the_tests_see_only_the_folders_of_cargo_just_git_and_the_system() {
 }
 
 #[test]
+fn in_ci_every_test_runs_though_one_fails() {
+    let home = Home::new();
+    let bin = home.folder("bin");
+    stand_in(&bin, "cargo", "echo \"$*\"\n");
+    let out = run_script("nextest.sh", home.path(), &bin, home.path())
+        .arg("--workspace")
+        .env("CI", "true")
+        .output()
+        .expect("run scripts/nextest.sh");
+    assert_eq!(
+        stdout(&out),
+        "nextest run --no-fail-fast --workspace\n",
+        "{out:?}"
+    );
+}
+
+#[test]
 fn without_cargo_nothing_runs() {
     let home = Home::new();
     let bin = home.folder("bin");
