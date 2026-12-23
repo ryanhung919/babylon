@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use crate::resolver::{Step, Steps, Word, steps, words};
+use crate::resolver::{Command, Operator, Step, Steps, Word, steps, words};
 
 mod folder;
 
@@ -120,7 +120,18 @@ pub fn calls<'a>(line: &'a str, start: Option<Start<'a>>) -> Calls<'a> {
         steps: steps(line),
         folders: Folders::new(start),
         exported: [false; SETTINGS.len()],
-        has_new_repository: false,
+        is_over: false,
+        makes_folders: false,
+    }
+}
+
+/// The same, with every folder known that `line` itself makes and enters: by
+/// a literal `mkdir`, with or without `-p`, of a folder that is not there. It
+/// ends with the first command after one that could put something in it.
+pub fn calls_in_new_folders<'a>(line: &'a str, start: Start<'a>) -> Calls<'a> {
+    Calls {
+        makes_folders: true,
+        ..calls(line, Some(start))
     }
 }
 
@@ -130,22 +141,29 @@ pub struct Calls<'a> {
     folders: Folders<'a>,
     /// Which of [`SETTINGS`] the line set so far, for all that follow.
     exported: [bool; SETTINGS.len()],
-    has_new_repository: bool,
+    /// Whether nothing after what was read is certain.
+    is_over: bool,
+    /// Whether a folder that the line makes is followed.
+    makes_folders: bool,
 }
 
 impl<'a> Iterator for Calls<'a> {
     type Item = Call<'a>;
 
     fn next(&mut self) -> Option<Call<'a>> {
-        while !self.has_new_repository {
-            match self.steps.next()? {
+        while !self.is_over {
+            let step = self.steps.next()?;
+            if self.makes_folders {
+                self.follow_new_folders(&step);
+            }
+            match step {
                 Step::Operator(operator) => self.folders.operator(operator),
                 Step::Reserved(word) => self.folders.reserved(word),
                 Step::Unknown(_) => return None,
                 Step::Command(command) => {
-                    self.has_new_repository = clones(&command.words);
+                    self.is_over |= clones(&command.words);
                     if let Some(call) = self.call(command.words) {
-                        self.has_new_repository |= self.makes_repository(&call);
+                        self.is_over |= self.makes_repository(&call);
                         return Some(call);
                     }
                 }
@@ -171,6 +189,30 @@ impl<'a> Calls<'a> {
     /// whether or not anything is there. `None` when that is not sure.
     pub fn path(&self, from: &Path, word: &Word<'a>) -> Option<PathBuf> {
         self.folders.path(Some(from), &Named::of(word)?)
+    }
+
+    /// Notes the folders that `step` makes, and that nothing after it is
+    /// certain when it could fill one: only `cd`, `mkdir` and `git init`
+    /// surely put no file in it. What runs beside the rest of the line may
+    /// do so at any time.
+    fn follow_new_folders(&mut self, step: &Step<'a>) {
+        let mut could_fill = self.steps.may_have_written();
+        match step {
+            Step::Operator(Operator::Background) => self.is_over = true,
+            Step::Command(Command { words }) => {
+                could_fill |= words.iter().any(|word| word.expands);
+                match &words[..] {
+                    [first, arguments @ ..] if first.raw == "mkdir" => {
+                        self.folders.mkdir(arguments);
+                    }
+                    [first, ..] if first.raw == "cd" => {}
+                    [first, second, ..] if first.raw == "git" && second.raw == "init" => {}
+                    _ => could_fill = true,
+                }
+            }
+            _ => {}
+        }
+        self.is_over |= could_fill && self.folders.has_new();
     }
 
     /// Whether `call` is a `git init` that may make another repository than

@@ -22,7 +22,7 @@ mod targets;
 mod words;
 
 pub use capability::{Capabilities, Limit, PerAgent, Unit};
-pub use command_scan::{Operator, Step, Steps, Word, announces_script, is_shell, steps};
+pub use command_scan::{Command, Operator, Step, Steps, Word, announces_script, is_shell, steps};
 pub use decision::{Decision, DecisionClass};
 pub use dialect::{
     Budget, Dialect, Exclusion, Group, Held, Imports, NativeHeld, OverBudget, Root, Rules, Take,

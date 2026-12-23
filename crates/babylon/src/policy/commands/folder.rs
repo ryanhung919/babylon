@@ -2,13 +2,14 @@
 //! in, moved by the literal `cd`s before the command.
 //!
 //! It is sure or it is `None`. Not sure is a folder that is not there (the
-//! line may be about to make it, as `git clone` does), a word the shell
-//! expands, and every `cd` whose effect depends on control flow or on which
+//! line may be about to make it, as `git clone` does) unless [`Folders::mkdir`]
+//! followed what makes it, a word the shell expands, and every `cd` whose effect depends on control flow or on which
 //! shell runs the line: in braces, an `if` or a loop, in a pipeline, or in a
 //! list that `&` ends. A subshell gives back the folder it started in.
 
 use std::borrow::Cow;
 use std::fs;
+use std::io::ErrorKind;
 use std::mem;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -81,6 +82,8 @@ pub struct Folders<'a> {
     looks: usize,
     /// Whether the line sets a variable that `cd` goes by.
     is_misled: bool,
+    /// Whether a `mkdir` was followed.
+    has_new: bool,
     frame: Frame,
     /// The frames around it, the outermost first.
     outer: Vec<Frame>,
@@ -124,6 +127,8 @@ enum Kind {
 #[derive(Clone)]
 struct Place {
     folder: Option<Rc<Path>>,
+    /// The folders the line has made on the way here, if any.
+    new: Option<Rc<[PathBuf]>>,
     /// Whether the line is expected to come here: not after a `cd` failed
     /// whose folder is there.
     is_likely: bool,
@@ -141,6 +146,7 @@ impl Place {
     fn unknown() -> Place {
         Place {
             folder: None,
+            new: None,
             is_likely: true,
         }
     }
@@ -152,6 +158,7 @@ impl Place {
             (false, true) => other,
             (is_likely, _) => Place {
                 folder: self.folder.filter(|at| other.folder.as_ref() == Some(at)),
+                new: self.new.filter(|new| other.new.as_ref() == Some(new)),
                 is_likely,
             },
         }
@@ -169,9 +176,10 @@ impl Outcome {
 }
 
 impl Frame {
-    fn new(kind: Kind, folder: Option<Rc<Path>>) -> Frame {
+    fn new(kind: Kind, folder: Option<Rc<Path>>, new: Option<Rc<[PathBuf]>>) -> Frame {
         let place = Place {
             folder,
+            new,
             is_likely: true,
         };
         Frame {
@@ -228,7 +236,8 @@ impl<'a> Folders<'a> {
             start,
             looks: LOOKS,
             is_misled: false,
-            frame: Frame::new(Kind::Line, start.map(|start| start.cwd.into())),
+            has_new: false,
+            frame: Frame::new(Kind::Line, start.map(|start| start.cwd.into()), None),
             outer: Vec::new(),
         }
     }
@@ -252,13 +261,77 @@ impl<'a> Folders<'a> {
         self.frame.moves(Outcome {
             success: Place {
                 folder,
+                new: from.new.clone(),
                 is_likely: from.is_likely,
             },
             failure: Place {
-                folder: from.folder,
                 is_likely: from.is_likely && !is_there,
+                ..from
             },
         });
+    }
+
+    /// Follows a `mkdir` with `arguments`, so that a `cd` into what it makes
+    /// is followed too. One that perhaps fails or makes something else
+    /// changes nothing.
+    pub fn mkdir(&mut self, arguments: &[Word]) {
+        let from = self.frame.pipeline.clone();
+        let Some(new) = self.made(&from, arguments) else {
+            return;
+        };
+        self.has_new = true;
+        self.frame.moves(Outcome {
+            success: Place {
+                new: Some(new.into()),
+                ..from.clone()
+            },
+            failure: Place {
+                is_likely: false,
+                ..from
+            },
+        });
+    }
+
+    /// Whether the line has made a folder so far.
+    pub fn has_new(&self) -> bool {
+        self.has_new
+    }
+
+    /// The folders the line has made after a `mkdir` with `arguments` at
+    /// `from`. `None` when it is not sure that it makes one and succeeds.
+    fn made(&mut self, from: &Place, arguments: &[Word]) -> Option<Vec<PathBuf>> {
+        let (has_parents, arguments) = match arguments {
+            [first, rest @ ..] if first.raw == "-p" => (true, rest),
+            all => (false, all),
+        };
+        let targets = match arguments {
+            [first, rest @ ..] if first.raw == "--" => rest,
+            all if all.iter().any(|word| word.text().starts_with('-')) => return None,
+            all => all,
+        };
+        let mut new = from.new.as_deref().unwrap_or_default().to_vec();
+        let count = new.len();
+        for word in targets {
+            let path = self.path(from.folder.as_deref(), &Named::of(word)?)?;
+            self.looks = self.looks.checked_sub(1)?;
+            let folder = plain(&path)?;
+            let parent = folder.parent()?;
+            match fs::symlink_metadata(&folder) {
+                Ok(there) if has_parents && there.is_dir() => continue,
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                _ => return None,
+            }
+            if holds(&new, &folder) {
+                if !has_parents {
+                    return None;
+                }
+            } else if has_parents || holds(&new, parent) || entry(parent).is_some() {
+                new.push(folder);
+            } else {
+                return None;
+            }
+        }
+        (new.len() > count).then_some(new)
     }
 
     /// Notes a command that may move the shell anywhere.
@@ -305,7 +378,12 @@ impl<'a> Folders<'a> {
     pub fn entered(&mut self, from: Option<&Path>, target: &Named) -> Option<Rc<Path>> {
         let path = self.path(from, target)?;
         self.looks = self.looks.checked_sub(1)?;
-        let there = entry(&path)?;
+        let Some(there) = entry(&path) else {
+            let new = self.frame.pipeline.new.as_ref()?;
+            return plain(&path)
+                .filter(|folder| holds(new, folder))
+                .map(Rc::from);
+        };
         // A shell goes up by the name of the folder it is in and the disk
         // by where that is. Through a symlink these differ.
         let folder = without_parents(&path)?;
@@ -381,7 +459,7 @@ impl<'a> Folders<'a> {
     }
 
     fn open(&mut self, kind: Kind) {
-        let inner = Frame::new(kind, self.current());
+        let inner = Frame::new(kind, self.current(), self.frame.pipeline.new.clone());
         self.outer.push(mem::replace(&mut self.frame, inner));
     }
 
@@ -402,6 +480,21 @@ impl<'a> Folders<'a> {
 fn entry(path: &Path) -> Option<(u64, u64)> {
     let found = fs::metadata(path.join(".")).ok()?;
     Some((found.dev(), found.ino()))
+}
+
+/// Whether `folder` is there once the folders `new` are made: it is one of
+/// them, or above one and made with it or there already.
+fn holds(new: &[PathBuf], folder: &Path) -> bool {
+    new.iter().any(|one| one.starts_with(folder))
+}
+
+/// `path`, where nothing is yet, as [`without_parents`] has it. `None` where
+/// the folder it is to be in is another one by that name than on disk.
+fn plain(path: &Path) -> Option<PathBuf> {
+    let folder = without_parents(path)?;
+    let above = |path: &Path| path.parent().and_then(entry);
+    let is_same = folder == path || above(path).is_some_and(|at| above(&folder) == Some(at));
+    is_same.then_some(folder)
 }
 
 /// `path` with each `..` taking away the name before it.
