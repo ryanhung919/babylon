@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: accepted, amended by ADR 0015
 ---
 # Rust is managed by rustup with a pinned toolchain and one central build directory
 
@@ -24,3 +24,7 @@ Babylon is the first Rust project on this machine, so its setup is the conventio
 - Cargo never runs from a hook or a statusline render. `babylon install` copies release binaries out of the checkout (ADR 0008).
 - The toolchain costs roughly 1 GB. Cargo cleans its own download cache automatically; the build directory is cleaned by hand.
 - A panic aborts the process with a non-zero status, which an enforcement hook treats as a failure and blocks (ADR 0005).
+
+## Amended by ADR 0015
+
+A project that `babylon init` creates pins the latest stable Rust at that time, has its release profile in `.cargo/config.toml` rather than `Cargo.toml`, and runs clippy before each commit that touches its code.
