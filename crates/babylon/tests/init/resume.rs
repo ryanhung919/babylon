@@ -154,9 +154,7 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
 
     // As a run leaves it that was stopped while it moved the initializer's
     // files out of the scratch folder.
-    machine
-        .home
-        .write("Projects/demo/.git/babylon-unfinished", "");
+    machine.mark_unfinished();
     machine
         .home
         .write("Projects/demo/.git/babylon-init/README.md", "");

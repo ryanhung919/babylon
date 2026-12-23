@@ -275,7 +275,9 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
     let resolved = "tool run uv@latest --version\n";
     let newest = format!("tool run uv@{uv}");
     let path = machine.logged_uv();
+    // Each is a run that was stopped and is resumed.
     let run = |expected: &str| {
+        machine.mark_unfinished();
         machine.home.write("uv-log", "");
         let out = machine.babylon_with(&path, &INIT);
         assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");

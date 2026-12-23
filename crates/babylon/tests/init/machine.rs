@@ -168,6 +168,12 @@ impl Machine {
         );
     }
 
+    /// Puts back the marker of an unfinished run, as if the one that made
+    /// `demo` had been stopped.
+    pub fn mark_unfinished(&self) {
+        self.home.write("Projects/demo/.git/babylon-unfinished", "");
+    }
+
     pub fn demo(&self) -> String {
         self.home.join("Projects/demo").display().to_string()
     }

@@ -200,6 +200,7 @@ fn an_identity_from_a_conditional_include_is_used() {
         "{dry_run:?}"
     );
     let left = "create a Git repository in it, on main, with push.autoSetupRemote set\n\
+                mark the project as unfinished, in its .git folder\n\
                 check that Git has a name and email address for the first commit there\n\
                 run `uv init` in it";
     assert!(dry_run.stdout.contains(left), "{dry_run:?}");
