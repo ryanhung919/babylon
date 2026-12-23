@@ -21,19 +21,25 @@ const CHANNEL: &str = "https://static.rust-lang.org/dist/channel-rust-stable.tom
 /// What a run asks for once and its later steps use again.
 #[derive(Default)]
 pub struct Latest {
-    /// The Rust the project is built with, `1.100.1`.
+    /// The Rust the project is built with: `1.100.1`, or the channel the
+    /// owner's toolchain file names, such as `stable`.
     rust: OnceCell<String>,
 }
 
 /// The Rust the owner's toolchain file names, where there is one already,
 /// else the latest stable release.
 fn rust(project: &Project) -> Result<&str, String> {
+    let path = project.folder.join(TOOLCHAIN_FILE);
+    if let Some(text) = files::read(&path)? {
+        let channel = value(&text, &["toolchain", "channel"]).ok_or_else(|| {
+            format!(
+                "{} names no Rust: it has no `channel` under `[toolchain]`",
+                path.display()
+            )
+        })?;
+        return Ok(project.rust.rust.get_or_init(|| channel));
+    }
     ask_once(&project.rust.rust, || {
-        let path = project.folder.join(TOOLCHAIN_FILE);
-        if let Some(text) = files::read(&path)? {
-            return value(&text, &["toolchain", "channel"])
-                .ok_or_else(|| format!("{} names no channel", path.display()));
-        }
         let mut curl = Command::new("curl");
         curl.args(["--proto", "=https", "--tlsv1.2", "-sSfL", CHANNEL]);
         // `1.100.1 (20ddd0171 2026-11-25)`
@@ -81,17 +87,31 @@ pub const TOOLCHAIN: Step = Step {
     },
 };
 
+/// A folder that cannot be created, as `/dev/null` is no folder.
+const NOWHERE: &str = "/dev/null/x";
+
 /// Why `cargo` refuses the project's name, if it does. It checks the name
-/// before it creates the folder, and one under `/dev/null` cannot be created,
-/// so this leaves nothing behind.
+/// before it creates the folder, so [`NOWHERE`] leaves nothing behind, and
+/// `cargo` failing to create that one is how it takes the name. Any other
+/// failure is an error.
 fn refused(project: &Project, rust: &str) -> Result<Option<String>, String> {
     let mut cargo = cargo_init(project, rust);
-    cargo.arg("/dev/null/x").current_dir(project.root()?);
-    let said = read(&mut cargo, "").err().unwrap_or_default();
+    cargo.arg(NOWHERE).current_dir(project.root()?);
+    let Err(failure) = read(&mut cargo, "") else {
+        return Ok(None);
+    };
+    // The first line is the command, which names the folder too.
+    let (_, said) = failure.split_once('\n').unwrap_or_default();
+    // ... `/dev/null/x` ... Not a directory (os error 20)
+    if said.contains(NOWHERE) && said.ends_with("(os error 20)") {
+        return Ok(None);
+    }
     // error: invalid package name `fn`: it is a Rust keyword
     let problem = format!("invalid package name `{}`: ", project.name);
-    let reason = said.split_once(&problem).map(|(_, reason)| reason);
-    Ok(reason.and_then(|reason| reason.lines().next().map(str::to_string)))
+    match said.split_once(&problem) {
+        Some((_, reason)) => Ok(reason.lines().next().map(str::to_string)),
+        None => Err(failure),
+    }
 }
 
 /// `cargo`'s own initializer, run by the project's Rust, which starts a
@@ -135,7 +155,10 @@ pub const LAYER: Layer = Layer {
         let text = text
             .replace("PROJECT_TOOLS", "rustup cargo-nextest")
             .replace("PROJECT_FORMATTED", "*.rs")
-            .replace("PROJECT_CODE", "*.rs");
+            .replace(
+                "PROJECT_CODE",
+                "{*.rs,*Cargo.toml,Cargo.lock,rust-toolchain.toml}",
+            );
         if !text.contains("PROJECT_RUST") {
             return Ok(text);
         }
