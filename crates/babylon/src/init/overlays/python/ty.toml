@@ -1,0 +1,5 @@
+# https://docs.astral.sh/ty/reference/configuration/
+# The Python version is `requires-python` in pyproject.toml.
+
+[terminal]
+error-on-warning = true

@@ -1,7 +1,13 @@
 //! Which names a project may have: one that is valid as a folder, as a
-//! Python, npm and Cargo package, and as a GitHub repository.
+//! Python, npm and Cargo package, and as a GitHub repository. A profile may
+//! refuse more, in a step of its own.
 
 const LONGEST: usize = 64;
+
+/// That `name` cannot be a project's name, for `reason`.
+pub fn refusal(name: &str, reason: &str) -> String {
+    format!("`{name}` cannot be a project's name: {reason}")
+}
 
 /// Says why `name` cannot be a project's name, if it cannot.
 pub fn check(name: &str) -> Result<(), String> {

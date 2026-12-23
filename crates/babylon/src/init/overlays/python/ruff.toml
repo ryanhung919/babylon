@@ -1,0 +1,11 @@
+# https://docs.astral.sh/ruff/settings/
+# The Python version is `requires-python` in pyproject.toml.
+
+# Files excluded here stay excluded when a hook names them.
+force-exclude = true
+
+line-length = 100
+
+[lint]
+# On top of ruff's defaults: all of bugbear, simplify and pyupgrade.
+extend-select = ["B", "SIM", "UP"]
