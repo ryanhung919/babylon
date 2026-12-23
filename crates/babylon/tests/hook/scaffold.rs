@@ -421,6 +421,7 @@ fn a_folder_that_is_perhaps_not_new_and_empty_is_not_followed() {
             "cp -r web shop && mkdir -p shop/api && cd shop/api && uv init",
             "tar xf shop.tar; mkdir -p shop/api; cd shop/api; uv init",
             "$(npx create-next-app shop) mkdir -p shop && cd shop && uv init",
+            "npx create-next-app shop; mkdir shop; cd shop; uv init",
             "npx create-vite shop && cargo new shop/native",
             "npx create-vite shop; uv init shop",
             "npx create-vite shop && mkdir idea && cargo new shop/native",

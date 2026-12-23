@@ -146,7 +146,9 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
 }
 
 /// Random lines that make folders and fill them, each `say` with its own
-/// number.
+/// number. Some fill `n` before they make a folder. `say` is in a pipeline
+/// only beside a command that writes nothing: they run at the same time, so
+/// another could fill its folder while it looks.
 fn lines_that_make_folders(count: usize) -> Vec<String> {
     let commands = [
         "mkdir n",
@@ -163,6 +165,12 @@ fn lines_that_make_folders(count: usize) -> Vec<String> {
         "mkdir ../n",
         "mkdir -p $X/n",
         "mkdir n | true",
+        "true | mkdir n",
+        "cp f n | true",
+        "true | cp f n",
+        "cd n | true",
+        "true | cd n",
+        "cp -R d n",
         "cd n",
         "cd n",
         "cd n",
@@ -188,29 +196,31 @@ fn lines_that_make_folders(count: usize) -> Vec<String> {
         "false",
         "! mkdir n",
     ];
+    let starts = [
+        "mkdir n",
+        "mkdir n",
+        "mkdir n",
+        "mkdir n",
+        "cp -R d n; mkdir n",
+        "cp -R d n && mkdir -p n/m",
+        "cp -R d a/n; mkdir n",
+        "cp f n; mkdir n",
+    ];
     // After a `&` the line waits: what follows would run beside the command
     // that is looked at, and could fill its folder at any moment.
-    let joints = [
-        " && ",
-        " && ",
-        " && ",
-        "; ",
-        "\n",
-        " || ",
-        " | ",
-        " & wait; ",
-    ];
+    let joints = [" && ", " && ", " && ", "; ", "\n", " || ", " & wait; "];
     let mut numbers = Numbers(0x3c6e_f372_fe94_f82b);
     let line = |_| {
-        let mut line = "mkdir n".to_string();
+        let mut line = starts[numbers.below(starts.len())].to_string();
         for n in 0..2 + numbers.below(5) {
             line += joints[numbers.below(joints.len())];
             let command = commands[numbers.below(commands.len())];
-            line += &match numbers.below(6) {
+            line += &match numbers.below(7) {
                 0 => format!("(say {n})"),
                 1 | 2 => format!("say {n}"),
                 3 => format!("({command} && say {n})"),
                 4 => format!("env -C n say {n}"),
+                5 => format!("say {n} | true"),
                 _ => command.to_string(),
             };
         }
@@ -218,6 +228,30 @@ fn lines_that_make_folders(count: usize) -> Vec<String> {
         line
     };
     (0..count).map(line).collect()
+}
+
+/// A folder with what [`lines_that_make_folders`] work on.
+fn place(at: std::path::PathBuf) -> std::path::PathBuf {
+    for folder in ["a/b", "d"] {
+        fs::create_dir_all(at.join(folder)).expect("a folder");
+    }
+    for file in ["f", "d/f"] {
+        fs::write(at.join(file), "").expect("a file");
+    }
+    std::os::unix::fs::symlink("a/b", at.join("link")).expect("a symlink");
+    at
+}
+
+/// The number of each `say` of `line`, run in `place`, that is known to run
+/// in a folder the line makes, with that folder.
+fn says_in_new_folders<'a>(line: &'a str, place: &'a Path) -> Vec<(&'a str, Rc<Path>)> {
+    calls_in_new_folders(line, from(place, place).expect("a start"))
+        .filter(|call| call.program == "say")
+        .filter_map(|call| {
+            let folder = call.folder.clone().filter(|folder| !folder.exists())?;
+            Some((call.arguments()[0].raw, folder))
+        })
+        .collect()
 }
 
 /// Random lines that make folders and fill them, each run by both shells in a
@@ -229,25 +263,16 @@ fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
     // The number of files, counted without another program.
     let script = b"#!/bin/sh\nn=0\nfor f in *; do [ ! -f \"$f\" ] || n=1; done\npwd=$(pwd -P)\necho \"$1 $n $pwd\" >>\"$OUT\"\n";
     crate::testing::executable(&top.join("say"), script);
+    // No line runs in this one, so it says which are worth a place.
+    let untouched = place(top.join("untouched"));
+    let mut lines = lines_that_make_folders(1500);
+    lines.retain(|line| !says_in_new_folders(line, &untouched).is_empty());
     let mut checked = 0;
-    for (at, line) in lines_that_make_folders(400).iter().enumerate() {
+    for (at, line) in lines.iter().enumerate() {
         for shell in ["/bin/bash", "/bin/zsh"] {
-            let place = top.join(format!("{at}{}", &shell[5..]));
-            fs::create_dir_all(place.join("a/b")).expect("a folder");
-            fs::write(place.join("f"), "").expect("a file");
-            std::os::unix::fs::symlink("a/b", place.join("link")).expect("a symlink");
+            let place = place(top.join(format!("{at}{}", &shell[5..])));
             // What is known before the line runs.
-            let start = from(&place, &top).expect("a start");
-            let known: Vec<_> = calls_in_new_folders(line, start)
-                .filter(|call| call.program == "say")
-                .filter_map(|call| {
-                    let folder = call.folder.clone().filter(|folder| !folder.exists())?;
-                    Some((call.arguments()[0].raw, folder))
-                })
-                .collect();
-            if known.is_empty() {
-                continue;
-            }
+            let known = says_in_new_folders(line, &place);
             let out = top.join("out");
             let _ = fs::remove_file(&out);
             Command::new(shell)
@@ -297,6 +322,8 @@ fn a_folder_the_line_makes_is_known_only_where_that_is_asked_for() {
         ("cp -R d n && mkdir -p n/m && cd n/m && p", "?"),
         ("cd . > g; mkdir -p n && cd n && p", "?"),
         ("cp -R d n; mkdir n && cd n && p", "n"),
+        ("cp -R d n; mkdir n; cd n; p", "?"),
+        ("cp -R d n; mkdir n\ncd n && p", "?"),
         ("cd a && mkdir -p n && cd n && p", "a/n"),
     ] {
         fs::write(top.join("f"), "").expect("a file");

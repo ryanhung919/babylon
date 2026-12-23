@@ -286,8 +286,10 @@ impl<'a> Folders<'a> {
                 new: Some(new.into()),
                 ..from.clone()
             },
+            // It fails where something has made the folder, and the line may
+            // go on.
             failure: Place {
-                is_likely: false,
+                is_likely: from.is_likely && is_after_write,
                 ..from
             },
         });
