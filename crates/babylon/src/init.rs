@@ -269,3 +269,28 @@ const FOLDER: Step = Step {
         }
     },
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of two runs that both found no folder, one makes it first. The other
+    /// goes on to the lock, which tells it that it is second.
+    #[test]
+    fn a_folder_that_another_run_has_just_made_is_no_failure() {
+        let made = |folder: &str| {
+            let project = Project {
+                name: "demo".to_string(),
+                folder: Path::new(env!("CARGO_MANIFEST_DIR")).join(folder),
+                profile: Profile::Rust,
+                python: python::Latest::default(),
+                typescript: typescript::Latest::default(),
+                rust: rust::Latest::default(),
+                passed: finish::Passed::default(),
+            };
+            (FOLDER.act)(&project).is_ok()
+        };
+        assert!(made("src"));
+        assert!(!made("Cargo.toml"));
+    }
+}
