@@ -95,6 +95,14 @@ pub struct Membership {
     pub repository: PathBuf,
 }
 
+/// A greenfield directory as the place of a new project.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Greenfield {
+    /// The name of the folder. `None` for the projects root itself, and for a
+    /// name that is not UTF-8.
+    pub name: Option<String>,
+}
+
 impl Resolver {
     /// Reads the registry from the Babylon checkout. `snapshot` says
     /// whether a compatible snapshot may stand in for a live registry that
@@ -287,6 +295,26 @@ impl Resolver {
             return Some(self.root.clone());
         }
         (self.is_open(&child) && !manifest::exists(&child)).then_some(child)
+    }
+
+    /// The greenfield directory that a project started by hand at `resolution`
+    /// would be in, where command policy applies (ADR 0015).
+    pub fn started_in(&self, resolution: &Resolution) -> Option<Greenfield> {
+        let folder = self.greenfield_of(resolution)?;
+        let name = folder.file_name().filter(|_| folder != self.root);
+        self.polices(resolution).then(|| Greenfield {
+            name: name.and_then(|name| name.to_str()).map(str::to_string),
+        })
+    }
+
+    /// Where a write to `resolution` starts a project by hand: it is a
+    /// manifest at the root of a greenfield directory directly under the
+    /// projects root. Gives that directory and the manifest's name.
+    pub fn starts_project(&self, resolution: &Resolution) -> Option<(Greenfield, &'static str)> {
+        let (folder, file) = (resolution.path.parent()?, resolution.path.file_name()?);
+        let manifest = manifest::NAMES.into_iter().find(|name| file == *name)?;
+        let is_child = folder.parent() == Some(self.root.as_path());
+        is_child.then(|| Some((self.started_in(resolution)?, manifest)))?
     }
 
     /// The unversioned folder `path` is in: the direct child of the projects

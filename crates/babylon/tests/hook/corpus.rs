@@ -23,6 +23,9 @@ const OUTSIDE: Where = ("Elsewhere/lib", "pnpm-lock.yaml");
 /// A new folder under the projects root, where the defaults stand in.
 const NEW: Where = ("Projects/scratch", "");
 
+/// The projects root itself.
+const ROOT: Where = ("Projects", "");
+
 /// A verdict: what is named instead of each refused command.
 type Instead = &'static [&'static str];
 const PASSES: Instead = &[];
@@ -146,7 +149,32 @@ const CORPUS: &[(Where, &str, Instead)] = &[
     (NPM, "npm install axios && npm ci", PASSES),
     (PNPM, "pnpm install && cd src && pnpm add axios", PASSES),
     (PNPM, "CI=1 npm install -g axios", PASSES),
-    (NEW, "npm install axios; pip install pandas", &["pnpm add axios", "uv init --bare` and then `uv add pandas"]),
+    (NEW, "npm install axios; pip install pandas", &["pnpm add axios", "~/.local/bin/babylon init scratch --python` and then `uv add pandas"]),
+    // A project started by hand (ADR 0015).
+    (NEW, "uv init", &["~/.local/bin/babylon init scratch --python"]),
+    (NEW, "uv init --bare && uv add pandas", &["~/.local/bin/babylon init scratch --python"]),
+    (NEW, "time env CI=1 uv -q init --python 3.13 .", &["~/.local/bin/babylon init scratch --python"]),
+    (NEW, "pnpm init", &["~/.local/bin/babylon init scratch --typescript"]),
+    (NEW, "pnpm create vite . --template react-ts", &["~/.local/bin/babylon init scratch --typescript"]),
+    (NEW, "pnpm create next-app@latest . --ts --app --import-alias '@/*'", &["~/.local/bin/babylon init scratch --typescript --nextjs"]),
+    (NEW, "npm init -y && npm pkg set type=module", &["~/.local/bin/babylon init scratch --typescript"]),
+    (NEW, "npm create vite@latest . -- --template vue", &["~/.local/bin/babylon init scratch --typescript"]),
+    (NEW, "cargo init --lib 2>&1 | tail -5", &["~/.local/bin/babylon init scratch --rust"]),
+    (NEW, "cargo new . --name scratch", &["~/.local/bin/babylon init scratch --rust"]),
+    (NEW, "git init && cargo init", &["~/.local/bin/babylon init scratch --rust"]),
+    (ROOT, "cargo new idea", &["~/.local/bin/babylon init idea --rust"]),
+    (ROOT, "uv init", &["~/.local/bin/babylon init <name> --python"]),
+    (OUTSIDE, "cd ~/Projects && pnpm create vite idea", &["~/.local/bin/babylon init idea --typescript"]),
+    (NEW, "git init", PASSES),
+    (NEW, "npx create-next-app@latest .", PASSES),
+    (NEW, "npx create-vite . && pnpm install", PASSES),
+    (NEW, "uv init /tmp/x", PASSES),
+    (NEW, "uv init --script job.py", PASSES),
+    (NEW, "mkdir api && cd api && uv init", PASSES),
+    (NEW, "git clone https://example.com/foo . && cargo init", PASSES),
+    (ROOT, "cargo new web/crates/core", PASSES),
+    (PNPM, "cargo new core && uv init api && pnpm init", PASSES),
+    (OUTSIDE, "cargo new core && uv init api && npm init -y", PASSES),
     // Every manager, behind a wrapper, after a `cd` and with flags in front.
     (NPM, "env CI=1 pnpm --silent test", &["npm test --silent"]),
     (NPM, "NODE_ENV=production yarn build", &["npm run build` or `npx --no -- build"]),

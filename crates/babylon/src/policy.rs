@@ -1,7 +1,9 @@
 //! Command policy (ADR 0012): refuses a package-manager command that
 //! contradicts the manager declared where it runs, and names the command to
 //! run instead. A command that breaks one of the owner's rules on Git is
-//! refused with it: `policy/git_conduct.rs`.
+//! refused with it: `policy/git_conduct.rs`. One that starts a project by
+//! hand is refused with the `babylon init` command to run:
+//! `policy/scaffold.rs`.
 //!
 //! Which commands a line runs is read in `policy/commands.rs`, and which of
 //! them are rivals is the table in `policy/rules.rs`; how the arguments of
@@ -9,24 +11,27 @@
 //! legitimate work, so whatever is not certain passes.
 
 use std::borrow::Cow;
+use std::iter;
 use std::mem;
 use std::path::Path;
 use std::rc::Rc;
 
-use crate::projects::{Declared, Ecosystem, Evidence, PackageManager};
+use crate::projects::{Declared, Ecosystem, Evidence, Greenfield, PackageManager};
 use crate::resolver::Word;
 
 mod commands;
 mod git_conduct;
 mod rules;
+mod scaffold;
 
 pub use commands::Start;
-use commands::{Call, calls};
+use commands::{Call, Calls, calls};
 use git_conduct::Removals;
 use rules::{
-    Action, After, Argument, Asked, Equivalent, Flag, Name, OWN_EXTRAS, OWN_VERSION, Rival, Script,
-    Value, rivals,
+    Action, After, Argument, Asked, Equivalent, Flag, Folder, Name, OWN_EXTRAS, OWN_VERSION, Rival,
+    Script, Value, rivals, scaffold as starts,
 };
+pub use scaffold::write_refusal;
 
 /// The most commands one refusal names. A line that holds more is refused
 /// for the others once these are put right.
@@ -46,13 +51,15 @@ const JUDGED: usize = 40;
 /// Why the shell command `line` is refused, in one line, or `None` when it
 /// is not. `is_policed` says whether policy holds in a folder, and `declared`
 /// which manager is declared in one where it does. Each is asked once for
-/// each folder and ecosystem. The disk is looked at only when the line holds
+/// each folder and ecosystem. `greenfield` gives the greenfield directory a
+/// project started at a path would be in, if any. The disk is looked at only when the line holds
 /// a command that some manager or a rule on Git would refuse.
 pub fn refusal(
     line: &str,
     start: Start,
     mut is_policed: impl FnMut(&Path) -> bool,
     mut declared: impl FnMut(&Path, Ecosystem) -> Option<Declared>,
+    mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
 ) -> Option<String> {
     let is_rival = |call: &Call| {
         rivals().any(|rival| {
@@ -60,12 +67,22 @@ pub fn refusal(
             arguments.is_some_and(|words| equivalent(rival, words, Given::default()).is_some())
         })
     };
-    if !calls(line, None).any(|call| git_conduct::is_broken_by(&call) || is_rival(&call)) {
+    let can_be_refused = |call: Call| {
+        git_conduct::is_broken_by(&call)
+            || starts(call.program, call.arguments()).is_some()
+            || is_rival(&call)
+    };
+    if !calls(line, None).any(can_be_refused) {
         return None;
     }
     let mut known: Vec<(Rc<Path>, Ecosystem, Option<Declared>)> = Vec::new();
     let mut refused: Vec<String> = Vec::new();
     let mut removals = Removals::default();
+    let mut looks = JUDGED;
+    let mut greenfield = |path: &Path| {
+        looks = looks.checked_sub(1)?;
+        greenfield(path)
+    };
     let mut calls = calls(line, Some(start));
     while let Some(call) = calls.next() {
         if refused.len() + removals.len() >= NAMED {
@@ -75,6 +92,13 @@ pub fn refusal(
         let Some(folder) = call.folder.as_ref().filter(|_| !call.is_configured()) else {
             continue;
         };
+        if let Some(clause) = by_hand(&call, folder, &calls, &mut greenfield) {
+            if !refused.contains(&clause) {
+                refused.push(clause);
+            }
+            // What a rival would name instead is refused here too.
+            continue;
+        }
         for rival in rivals() {
             let arguments = rival.program.arguments(call.program, call.arguments());
             let Some(arguments) = arguments else {
@@ -117,18 +141,11 @@ pub fn refusal(
                 }
             );
             if !has_manifest && instead.contains("`uv add") {
-                instead = format!("`uv init --bare` and then {instead}");
+                instead = scaffold::then_add(greenfield(folder).as_ref(), &instead);
             }
             // The program's own words, such as `python -m pip`.
             let own = call.arguments().len() - arguments.len();
-            let own = call.arguments()[..own].iter().map(|word| word.raw);
-            let mut command = call.program.to_string();
-            for word in own.chain(Some(&*name).filter(|name| !name.is_empty())) {
-                command.push(' ');
-                command.push_str(word);
-            }
-            let all = line_of(call.program, call.arguments().iter().map(|word| word.raw));
-            let written = if fits(&all) { all } else { command };
+            let written = written(&call, own, &name);
             let clause = format!(
                 "run {instead}, not `{written}` ({} is declared here by {})",
                 there.manager.name(),
@@ -146,6 +163,43 @@ pub fn refusal(
             refused.join("; ")
         )
     })
+}
+
+/// What a refusal says of `call`, run in `folder`, when it starts a project by
+/// hand in a greenfield directory.
+fn by_hand(
+    call: &Call,
+    folder: &Path,
+    calls: &Calls,
+    greenfield: impl FnMut(&Path) -> Option<Greenfield>,
+) -> Option<String> {
+    let started = starts(call.program, call.arguments())?;
+    let here = || Some(folder.to_path_buf());
+    let at = |word| calls.path(folder, word);
+    let place = match started.folder {
+        Folder::Here => scaffold::started(iter::once(here()), greenfield),
+        Folder::Named(word) => scaffold::started(iter::once(at(word)), greenfield),
+        Folder::AnyOf(words) => {
+            let any = iter::once(here()).chain(words.into_iter().map(at));
+            scaffold::started(any, greenfield)
+        }
+    }?;
+    let written = written(call, 0, started.command);
+    Some(scaffold::clause(&place, started.profile, &written))
+}
+
+/// `call` as a refusal shows it: whole, or, where that does not fit, its
+/// program with the first `own` arguments and the `name` of the subcommand.
+fn written(call: &Call, own: usize, name: &str) -> String {
+    let all = line_of(call.program, call.arguments().iter().map(|word| word.raw));
+    if fits(&all) {
+        return all;
+    }
+    let own = call.arguments()[..own].iter().map(|word| word.raw);
+    line_of(
+        call.program,
+        own.chain(Some(name).filter(|name| !name.is_empty())),
+    )
 }
 
 /// Whether `arguments` name a requirements file, which a default does not

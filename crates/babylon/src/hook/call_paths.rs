@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::projects::{Resolution, Resolver};
+use crate::projects::{Greenfield, Resolution, Resolver};
 use crate::provider::Provider;
 use crate::resolver::{self, CallPath, Event, Place, ProjectChain, Tool, ToolClass, VersionId};
 
@@ -60,6 +60,13 @@ impl CallPaths {
         std::iter::once(&self.cwd)
             .chain(&self.named)
             .any(|there| resolver.governs(there) || resolver.in_checkout(there))
+    }
+
+    /// The project that a write to these paths starts by hand, if it does:
+    /// see [`Resolver::starts_project`].
+    pub(super) fn starts_project(&self, resolver: &Resolver) -> Option<(Greenfield, &'static str)> {
+        let mut named = self.named.iter();
+        named.find_map(|there| resolver.starts_project(there))
     }
 
     /// The chains that apply where a call of `tool` at these paths works, in

@@ -146,7 +146,7 @@ const NPM_SWITCHES: &[&str] = &[
     "--color",
 ];
 
-static NPM: Program = Program {
+pub(super) static NPM: Program = Program {
     names: &[&["npm"]],
     exempt: NPM_EXEMPT,
     adding: NPM_ADDING,
@@ -243,7 +243,7 @@ const PNPM_SWITCHES: &[&str] = &[
     "--sequential",
 ];
 
-static PNPM: Program = Program {
+pub(super) static PNPM: Program = Program {
     names: &[&["pnpm"]],
     exempt: PNPM_EXEMPT,
     with_value: PNPM_VALUES,
@@ -393,7 +393,7 @@ static PNPX: Program = Program {
     ..PNPM
 };
 
-static YARN: Program = Program {
+pub(super) static YARN: Program = Program {
     names: &[&["yarn"]],
     exempt: &["-g", "--global", "--cwd", "-h", "--help", "-v", "--version"],
     with_value: &[
@@ -562,7 +562,7 @@ const NPM_REMOVE: &[&str] = &["uninstall", "remove", "rm", "r", "un", "unlink"];
 const NPM_UPDATE: &[&str] = &["update", "up", "upgrade", "u", "udpate"];
 const NPM_RUN: &[&str] = &["run", "run-script", "rum", "urn"];
 /// With no initializer named they write a `package.json`, and pass.
-const NPM_CREATE: &[&str] = &["init", "create", "innit"];
+pub(super) const NPM_CREATE: &[&str] = &["init", "create", "innit"];
 const PNPM_REMOVE: &[&str] = &["remove", "rm", "uninstall", "un", "uni"];
 const PNPM_CI: &[&str] = &["ci", "clean-install", "ic", "install-clean"];
 

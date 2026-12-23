@@ -289,15 +289,21 @@ impl<'a> Folders<'a> {
         self.entered(from, &target)
     }
 
-    /// The folder `target` names from the folder `from`, if it is there.
-    pub fn entered(&mut self, from: Option<&Path>, target: &Named) -> Option<Rc<Path>> {
+    /// The path `target` names from the folder `from`, whether or not
+    /// anything is there.
+    pub fn path(&self, from: Option<&Path>, target: &Named) -> Option<PathBuf> {
         let start = self.start?;
-        let path = match target {
+        Some(match target {
             Named::Home(_) if self.is_misled => return None,
             Named::Home(below) => start.home.join(&**below),
             Named::Path(text) if text.starts_with('/') => PathBuf::from(&**text),
             Named::Path(text) => from?.join(&**text),
-        };
+        })
+    }
+
+    /// The folder `target` names from the folder `from`, if it is there.
+    pub fn entered(&mut self, from: Option<&Path>, target: &Named) -> Option<Rc<Path>> {
+        let path = self.path(from, target)?;
         self.looks = self.looks.checked_sub(1)?;
         let there = entry(&path)?;
         // A shell goes up by the name of the folder it is in and the disk
