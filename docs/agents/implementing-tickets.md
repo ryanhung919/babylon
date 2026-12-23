@@ -8,8 +8,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 2. Read its parent epic, which holds the spec: the sections that bear on the ticket, plus Testing Decisions and Out of Scope.
 3. Read `GLOSSARY.md` and the ADRs the spec names. Use glossary terms in code, tests and messages.
 4. Confirm your worktree is based on the integration branch the orchestrator named, and reset onto it if not. Check the ticket's blockers are merged there. If not, stop and report.
-5. Index your worktree with `codegraph init .` (about a second), then find code by the rules under "Finding code" in `AGENTS.md`: look up a symbol you can name by its exact name before opening its whole file.
-6. Look up current documentation with the `ctx7` CLI for any crate, Cargo feature or Claude Code hook behaviour you rely on. Do not write these from memory.
+5. Look up current documentation with the `ctx7` CLI for any crate, Cargo feature or Claude Code hook behaviour you rely on. Do not write these from memory.
 
 ## While working
 

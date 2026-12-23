@@ -4,6 +4,3 @@
 # under ~/.cargo/build/ (see README).
 /target/
 .claude/worktrees
-
-# The owner's local CodeGraph index, and the one each agent builds in its worktree.
-.codegraph/
