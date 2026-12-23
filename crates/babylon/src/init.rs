@@ -7,6 +7,7 @@
 
 mod initializer;
 mod name;
+mod overlay;
 mod pipeline;
 mod python;
 mod repository;
@@ -16,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use crate::health::{find_program, path_folders};
 use initializer::Initializer;
+use overlay::Layer;
 use pipeline::{Step, Walk};
 
 /// The stack a project is provisioned for.
@@ -45,6 +47,20 @@ impl Profile {
     fn initializer(self) -> Initializer {
         match self {
             Profile::Python => python::INITIALIZER,
+        }
+    }
+
+    /// The files it adds to those every project gets.
+    fn layers(self) -> &'static [Layer] {
+        match self {
+            Profile::Python => &[python::LAYER],
+        }
+    }
+
+    /// The steps only it has, which follow the ones every profile has.
+    fn steps(self) -> &'static [Step] {
+        match self {
+            Profile::Python => &[python::DEPENDENCIES],
         }
     }
 }
@@ -89,7 +105,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
     } else {
         Walk::Act
     };
-    let taken = pipeline::walk(&steps(), &project, walk)?;
+    let taken = pipeline::walk(&steps(profile), &project, walk)?;
     let named = format!("{}\t{}\n", project.name, project.folder.display());
     Ok(match walk {
         _ if taken.is_empty() => format!("nothing to do: {named}"),
@@ -99,8 +115,16 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
 }
 
 /// Every step of a run, in order.
-fn steps() -> Vec<Step> {
-    vec![PREFLIGHT, FOLDER, repository::STEP, initializer::STEP]
+fn steps(profile: Profile) -> Vec<Step> {
+    let mut steps = vec![
+        PREFLIGHT,
+        FOLDER,
+        repository::STEP,
+        initializer::STEP,
+        overlay::STEP,
+    ];
+    steps.extend_from_slice(profile.steps());
+    steps
 }
 
 /// The programs every profile's run needs.

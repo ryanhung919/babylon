@@ -1,0 +1,7 @@
+# https://docs.pytest.org/en/stable/reference/customize.html
+
+[pytest]
+testpaths = ["tests"]
+strict = true
+# What pytest advises for new projects: test files need no unique names.
+addopts = ["--import-mode=importlib"]

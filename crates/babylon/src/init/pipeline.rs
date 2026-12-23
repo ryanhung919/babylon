@@ -7,6 +7,7 @@ use std::process::{Command, Output, Stdio};
 use super::Project;
 
 /// One step. Its three functions are given the project the run creates.
+#[derive(Clone, Copy)]
 pub struct Step {
     /// What a failure calls it.
     pub name: &'static str,

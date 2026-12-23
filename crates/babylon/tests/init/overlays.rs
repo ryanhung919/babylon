@@ -1,0 +1,472 @@
+//! What a new Python project is given beside what `uv init` makes: its files,
+//! `.gitignore` and development tools. Most tests judge the project as a
+//! contributor would, by running its own recipes and hooks.
+
+use std::path::Path;
+use std::process::Output;
+
+use crate::machine::Machine;
+use crate::support::{changes, real_program};
+
+const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];
+
+impl Machine {
+    /// Runs a recipe in the project `demo`.
+    fn just(&self, args: &[&str]) -> Output {
+        self.in_demo("just", args)
+    }
+
+    /// Creates `demo` with the hooks active, everything committed and
+    /// `lefthook` on `PATH`.
+    fn create_demo_with_hooks(&self) {
+        // A copy: the hook file names the program that wrote it, and a test
+        // takes that away.
+        self.home.folder("tools");
+        std::fs::copy(real_program("lefthook"), self.home.join("tools/lefthook"))
+            .expect("copy lefthook");
+        self.create_demo();
+        succeeds(&self.just(&["setup"]));
+        succeeds(&self.in_demo("lefthook", &["install"]));
+        self.home.write(
+            ".gitconfig",
+            "[user]\n\tname = Test\n\temail = test@example.com\n",
+        );
+        self.stage();
+        succeeds(&self.commit("chore: scaffold"));
+    }
+
+    fn stage(&self) {
+        succeeds(&self.in_demo("git", &["add", "--all"]));
+    }
+
+    fn commit(&self, message: &str) -> Output {
+        self.in_demo("git", &["commit", "--message", message])
+    }
+
+    /// Which of `paths` git ignores in `demo`.
+    fn ignored<'a>(&self, paths: &[&'a str]) -> Vec<&'a str> {
+        let ignored = |path: &&&str| {
+            let out = self.in_demo("git", &["check-ignore", "--quiet", path]);
+            match out.status.code() {
+                Some(0) => true,
+                Some(1) => false,
+                _ => panic!("{}", said(&out)),
+            }
+        };
+        paths.iter().filter(ignored).copied().collect()
+    }
+
+    /// `uv` with every command line it is given written to `~/uv-log`, on
+    /// the `PATH` returned.
+    fn logged_uv(&self) -> String {
+        self.uv_stand_in("echo \"$*\" >> \"$HOME/uv-log\"\nexec \"$HOME/tools/uv\" \"$@\"\n")
+    }
+}
+
+fn said(out: &Output) -> String {
+    [&out.stdout, &out.stderr]
+        .map(|said| String::from_utf8_lossy(said))
+        .concat()
+}
+
+#[track_caller]
+fn succeeds(out: &Output) {
+    assert_eq!(out.status.code(), Some(0), "{}", said(out));
+}
+
+/// Asserts that `out` failed and said `why`.
+#[track_caller]
+fn fails(out: &Output, why: &str) {
+    assert!(
+        !out.status.success() && said(out).contains(why),
+        "{}",
+        said(out)
+    );
+}
+
+#[test]
+fn a_project_is_given_these_files() {
+    let machine = Machine::new();
+
+    machine.create_demo();
+
+    assert_eq!(
+        machine.git_says(&["ls-files", "--others"]),
+        ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
+         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
+         scripts/check-commit-msg.sh\nsrc/demo/__init__.py\ntests/test_main.py\nty.toml\nuv.lock"
+    );
+    assert_eq!(
+        machine.home.read("Projects/demo/.worktreeinclude"),
+        "# Project skills and Claude's relative links to them.\n.agents/skills/\n\
+         .claude/skills/\n.claude/agents/\n.claude/commands/\n.claude/rules/\n"
+    );
+    assert_eq!(machine.home.read("Projects/demo/CLAUDE.md"), "@AGENTS.md\n");
+    for file in ["AGENTS.md", "README.md"] {
+        let text = machine.home.read(&format!("Projects/demo/{file}"));
+        assert!(text.starts_with("# demo\n"), "{text}");
+    }
+    let readme = machine.home.read("Projects/demo/README.md");
+    assert!(
+        readme.contains("The one prerequisite is [`just`]"),
+        "{readme}"
+    );
+    for recipe in ["setup", "dev", "check", "fmt", "lint", "test", "build"] {
+        assert!(readme.contains(&format!("| `just {recipe}` |")), "{recipe}");
+    }
+}
+
+#[test]
+fn a_project_names_babylon_nowhere() {
+    let machine = Machine::new();
+    machine.create_demo();
+
+    let files = machine.git_says(&["ls-files", "--others"]);
+    for file in files.lines().chain([".git/config"]) {
+        let text = machine.home.read(&format!("Projects/demo/{file}"));
+        assert!(!text.to_lowercase().contains("babylon"), "{file}: {text}");
+        assert!(!text.contains("PROJECT_"), "{file}: {text}");
+    }
+}
+
+#[test]
+fn a_file_the_owner_has_is_never_overwritten() {
+    let machine = Machine::new();
+    let files = [
+        ".github/workflows/ci.yml",
+        ".worktreeinclude",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "README.md",
+        "justfile",
+        "lefthook.yml",
+        "pytest.toml",
+        "ruff.toml",
+        "scripts/check-commit-msg.sh",
+        "tests/test_main.py",
+        "ty.toml",
+    ];
+    for file in files {
+        machine.home.write(&format!("Projects/demo/{file}"), "mine");
+    }
+
+    machine.create_demo();
+
+    for file in files {
+        assert_eq!(machine.home.read(&format!("Projects/demo/{file}")), "mine");
+    }
+}
+
+/// What an interrupted run leaves is some of the files.
+#[test]
+fn a_missing_file_is_added_again_and_no_other_is_changed() {
+    let machine = Machine::new();
+    machine.create_demo();
+    let before = machine.files();
+    let missing = ["justfile", "tests/test_main.py"].map(|file| format!("Projects/demo/{file}"));
+    let texts = missing.clone().map(|file| machine.home.read(&file));
+    for file in &missing {
+        std::fs::remove_file(machine.home.join(file)).expect("remove it");
+    }
+
+    machine.create_demo();
+
+    assert_eq!(missing.clone().map(|file| machine.home.read(&file)), texts);
+    assert_eq!(
+        changes(&before, &machine.files()),
+        missing.map(|file| format!("rewritten {file}"))
+    );
+}
+
+#[test]
+fn an_existing_gitignore_gains_the_lines_it_lacks() {
+    let all_but_env = "\n# Agent configuration is shared, except what belongs to one person or \
+                       checkout.\n!.agents/\n!.claude/\n!.codex/\n.claude/settings.local.json\n\
+                       .claude/worktrees/\n\n# macOS\n.DS_Store\n\n# Python\n__pycache__/\n\
+                       .venv/\n.pytest_cache/\n.ruff_cache/\n/dist/\n";
+    let env = "# Secrets stay out; the example of them, which holds none, stays in.\n.env\n\
+               .env.*\n!.env.example\n";
+    for (existing, expected) in [
+        ("", format!("{env}{all_but_env}")),
+        ("mine\n", format!("mine\n\n{env}{all_but_env}")),
+        // No line break at the end, and a line that is there already.
+        (
+            "mine/\n.env",
+            format!(
+                "mine/\n.env\n\n# Secrets stay out; the example of them, which holds none, stays \
+                 in.\n.env.*\n!.env.example\n{all_but_env}"
+            ),
+        ),
+        // Git lets the last match decide, so what the file un-ignores has to
+        // stay behind the lines added.
+        (
+            ".env*\n!.env.example\nmine\n",
+            format!(
+                ".env*\n# Secrets stay out; the example of them, which holds none, stays \
+                 in.\n.env\n.env.*\n!.env.example\nmine\n{all_but_env}"
+            ),
+        ),
+        // Nothing of the first list is missing, so its comment is not added.
+        (
+            ".env\r\n.env.*\r\n!.env.example\r\n",
+            format!(".env\r\n.env.*\r\n!.env.example\r\n{all_but_env}"),
+        ),
+    ] {
+        let machine = Machine::new();
+        machine.home.write("Projects/demo/.gitignore", existing);
+
+        machine.create_demo();
+
+        let found = machine.home.read("Projects/demo/.gitignore");
+        assert_eq!(found, expected, "from {existing:?}");
+        assert_eq!(
+            machine.ignored(&[".env", ".env.local", ".env.example"]),
+            [".env", ".env.local"],
+            "from {existing:?}"
+        );
+    }
+}
+
+#[test]
+fn secrets_and_build_results_are_ignored_and_agent_configuration_is_not() {
+    let machine = Machine::new();
+    // The machine ignores what a project shares.
+    machine
+        .home
+        .write(".config/git/ignore", ".agents/\n.claude/\n.codex/\n");
+    machine.create_demo();
+
+    let ignored = [
+        ".env",
+        ".env.local",
+        "src/.env",
+        ".claude/settings.local.json",
+        ".claude/worktrees/one/README.md",
+        ".DS_Store",
+        "src/demo/__pycache__/x.pyc",
+        ".venv/bin/python",
+        ".pytest_cache/x",
+        ".ruff_cache/x",
+        "dist/demo.whl",
+    ];
+    let kept = [
+        ".env.example",
+        "src/.env.example",
+        ".agents/skills/one/SKILL.md",
+        ".claude/settings.json",
+        ".claude/skills/one/SKILL.md",
+        ".codex/config.toml",
+        "src/demo/dist/x.py",
+        "uv.lock",
+    ];
+    assert_eq!(machine.ignored(&[&ignored[..], &kept].concat()), ignored);
+}
+
+#[test]
+fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() {
+    let machine = Machine::new();
+    let path = machine.logged_uv();
+    let run = |expected: &str| {
+        machine.home.write("uv-log", "");
+        let out = machine.babylon_with(&path, &INIT);
+        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+        assert_eq!(machine.home.read("uv-log"), expected);
+    };
+
+    run(
+        "init --app --package --vcs none --no-workspace --no-readme --python 3.14 --name demo\n\
+         add --dev --no-sync ruff ty==1.5.0 pytest\n",
+    );
+    let manifest = machine.home.read("Projects/demo/pyproject.toml");
+    assert!(manifest.contains("\"ty==1.5.0\""), "{manifest}");
+    assert!(
+        manifest.contains("requires-python = \">=3.14\"\n"),
+        "{manifest}"
+    );
+    assert_eq!(machine.home.read("Projects/demo/.python-version"), "3.14\n");
+
+    run("");
+
+    std::fs::remove_file(machine.home.join("Projects/demo/uv.lock")).expect("remove the lockfile");
+    run("lock\n");
+
+    succeeds(&machine.in_demo("uv", &["remove", "--dev", "--no-sync", "ty", "ruff"]));
+    machine.home.write("uv-log", "");
+    run("add --dev --no-sync ruff ty==1.5.0\n");
+
+    // The owner's own version stays.
+    succeeds(&machine.in_demo("uv", &["add", "--dev", "--no-sync", "ty==1.4.0"]));
+    run("");
+}
+
+/// Creates the project `name` and runs every recipe in it. Its program must
+/// print `greeting`.
+#[track_caller]
+fn passes_its_own_check(name: &str, greeting: &str) {
+    let machine = Machine::new();
+    let out = machine.babylon(&["init", name, "--python", "--local"]);
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    let folder = machine.home.join("Projects").join(name);
+    let just = |recipe: &str| machine.in_project(&folder, "just", &[recipe]);
+    succeeds(&just("setup"));
+    machine.home.commit_all(&folder);
+
+    let check = just("check");
+
+    succeeds(&check);
+    assert!(said(&check).contains("1 passed"), "{}", said(&check));
+    succeeds(&just("fmt"));
+    succeeds(&just("build"));
+    let dev = just("dev");
+    succeeds(&dev);
+    assert!(said(&dev).contains(greeting), "{}", said(&dev));
+    assert_eq!(machine.home.git(&folder, ["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_new_project_passes_its_own_check_and_runs() {
+    passes_its_own_check("demo", "Hello from demo!");
+}
+
+/// `uv` calls the script `my-app-2` and the module `my_app_2`.
+#[test]
+fn a_project_whose_name_uv_changes_passes_its_own_check_and_runs() {
+    passes_its_own_check("my-app__2", "Hello from my-app-2!");
+}
+
+/// Its name makes the longest lines of code.
+#[test]
+fn a_project_with_the_longest_name_passes_its_own_check_and_runs() {
+    passes_its_own_check(&"a".repeat(64), "Hello from aaaa");
+}
+
+#[test]
+fn check_finds_each_kind_of_problem_and_changes_no_file() {
+    let machine = Machine::new();
+    machine.create_demo();
+    succeeds(&machine.just(&["setup"]));
+    let code = "Projects/demo/src/demo/__init__.py";
+    let good = machine.home.read(code);
+    let raise = "\n\ndef f() -> None:\n    try:\n        main()\n    except OSError:\n        \
+                 raise ValueError(\"x\")\n";
+    for (text, why) in [
+        (
+            format!("{good}\n\nx = 'one'\n"),
+            "File would be reformatted",
+        ),
+        (format!("import os\n\n\n{good}"), "F401"),
+        // One of the rules the project adds to ruff's defaults.
+        (format!("{good}{raise}"), "B904"),
+        (
+            format!("{good}\n\nx: int = \"one\"\n"),
+            "invalid-assignment",
+        ),
+        (good.replace("Hello", "Bye"), "1 failed"),
+    ] {
+        machine.home.write(code, &text);
+
+        fails(&machine.just(&["check"]), why);
+
+        assert_eq!(machine.home.read(code), text);
+    }
+    machine.home.write(code, &good);
+
+    // A dependency written into the manifest by hand is not in the lockfile.
+    let manifest = machine.home.read("Projects/demo/pyproject.toml");
+    machine.home.write(
+        "Projects/demo/pyproject.toml",
+        &manifest.replace("dependencies = []", "dependencies = [\"idna\"]"),
+    );
+    let lockfile = machine.home.read("Projects/demo/uv.lock");
+    fails(&machine.just(&["check"]), "uv.lock");
+    assert_eq!(machine.home.read("Projects/demo/uv.lock"), lockfile);
+}
+
+#[test]
+fn a_commit_checks_the_staged_files_only() {
+    let machine = Machine::new();
+    machine.create_demo_with_hooks();
+    let home = &machine.home;
+
+    // Not staged, so not this commit's problem.
+    home.write("Projects/demo/src/demo/other.py", "import os\nx = 'one'\n");
+    home.write("Projects/demo/tests/with space.py", "x = 1\n");
+    succeeds(&machine.in_demo("git", &["add", "tests/with space.py"]));
+    succeeds(&machine.commit("feat: add a constant"));
+
+    home.write("Projects/demo/tests/with space.py", "x = 'one'\n");
+    succeeds(&machine.in_demo("git", &["add", "tests/with space.py"]));
+    fails(
+        &machine.commit("feat: change it"),
+        "File would be reformatted",
+    );
+
+    home.write("Projects/demo/tests/with space.py", "import os\n");
+    succeeds(&machine.in_demo("git", &["add", "tests/with space.py"]));
+    fails(&machine.commit("feat: change it"), "F401");
+    assert_eq!(
+        machine.git_says(&["log", "--format=%s"]),
+        "feat: add a constant\nchore: scaffold"
+    );
+}
+
+#[test]
+fn a_commit_message_is_checked() {
+    let machine = Machine::new();
+    machine.create_demo_with_hooks();
+    machine.home.write("Projects/demo/notes.txt", "notes\n");
+    machine.stage();
+
+    fails(
+        &machine.commit("Added notes"),
+        "is not a Conventional Commit",
+    );
+    fails(
+        &machine.commit("docs: add notes\n\nCo-Authored-By: Claude Code <noreply@anthropic.com>"),
+        "credits an AI",
+    );
+    succeeds(&machine.commit("docs: add notes\n\nCo-Authored-By: Ada <ada@example.com>"));
+}
+
+#[test]
+fn a_commit_works_without_lefthook() {
+    let machine = Machine::new();
+    machine.create_demo_with_hooks();
+    std::fs::remove_file(machine.home.join("tools/lefthook")).expect("remove lefthook");
+    machine
+        .home
+        .write("Projects/demo/src/demo/bad.py", "x = 'one'\n");
+    machine.stage();
+
+    let out = machine.commit("Not checked");
+
+    succeeds(&out);
+    assert!(
+        said(&out).contains("Can't find lefthook in PATH"),
+        "{}",
+        said(&out)
+    );
+}
+
+#[test]
+fn ci_runs_what_a_contributor_runs_and_nothing_else() {
+    let machine = Machine::new();
+    machine.create_demo();
+
+    let workflows = Path::new(&machine.demo()).join(".github/workflows");
+    assert_eq!(std::fs::read_dir(workflows).expect("read it").count(), 1);
+    let workflow = machine.home.read("Projects/demo/.github/workflows/ci.yml");
+    let values = |key: &str| -> Vec<String> {
+        workflow
+            .lines()
+            .filter_map(|line| line.trim_start_matches([' ', '-']).strip_prefix(key))
+            .map(|value| value.trim().to_string())
+            .collect()
+    };
+    assert_eq!(values("run:"), ["just setup", "just check"]);
+    assert_eq!(values("runs-on:"), ["ubuntu-latest"]);
+    assert_eq!(
+        values("uses:"),
+        ["actions/checkout@v7", "extractions/setup-just@v4"]
+    );
+}
