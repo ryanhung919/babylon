@@ -97,36 +97,52 @@ pub fn established_by(project: &Project) -> Result<Option<String>, String> {
 
 /// That the owner has committed `project` on `place` while local steps were
 /// left. It may lack files and has passed no check, so it is not pushed, and
-/// what the owner has committed is not changed.
+/// what the owner has committed is not changed. The command that undoes it is
+/// named only where `main` is checked out: elsewhere none keeps both the files
+/// and what `main` has.
 pub fn committed_by_owner(project: &Project, place: &str) -> Result<String, String> {
+    let checked_out = ask(git(project).args(["symbolic-ref", "--quiet", "HEAD"]))?;
+    let (on, way_on) = match checked_out.as_deref() {
+        Some(MAIN) => {
+            let undoing = undoing(project)?;
+            (
+                String::new(),
+                format!(
+                    "undo that with {undoing}, which keeps its files staged, and the same \
+                     command resumes"
+                ),
+            )
+        }
+        branch => {
+            let branch = if place == MAIN { Some(MAIN) } else { branch };
+            let on = branch.map_or("no branch".to_string(), |branch| {
+                format!("`{}`", branch.strip_prefix("refs/heads/").unwrap_or(branch))
+            });
+            (
+                format!(" on {on}"),
+                "the same command resumes once `main` is checked out without that commit"
+                    .to_string(),
+            )
+        }
+    };
     Ok(format!(
-        "{} was committed before init had finished it, and init neither changes nor pushes such \
-         a project: undo that with {}, which keeps its files staged, and the same command \
-         resumes; or keep it, and the command with `--local` ends the run and leaves the project \
-         as it is",
+        "{} was committed{on} before init had finished it, and init neither changes nor pushes \
+         such a project: {way_on}; or keep it, and the command with `--local` ends the run and \
+         leaves the project as it is",
         project.folder.display(),
-        undoing(project, place)?
     ))
 }
 
-/// The commands that take from `place` its commits since the last one without
-/// a manifest, and leave the files as they are.
-fn undoing(project: &Project, place: &str) -> Result<String, String> {
-    let branch = ask(git(project).args(["symbolic-ref", "--quiet", "HEAD"]))?;
-    let switch = match branch {
-        _ if place == MAIN && branch.as_deref() != Some(MAIN) => "`git switch main` and then ",
-        // `main` lacks the project, and without a branch `update-ref` would
-        // remove `HEAD` itself, and with it the repository.
-        None => return Ok(format!("`git symbolic-ref HEAD {MAIN}`")),
-        Some(_) => "",
-    };
-    let commits = rev_list(project, &["--first-parent", place, "--"])?;
+/// The command that takes from `main`, which is checked out, its commits since
+/// the last one without a manifest, and leaves the files as they are.
+fn undoing(project: &Project) -> Result<String, String> {
+    let commits = rev_list(project, &["--first-parent", MAIN, "--"])?;
     for (count, commit) in commits.lines().enumerate() {
         if manifest_in(project, commit)?.is_none() {
-            return Ok(format!("{switch}`git reset --soft HEAD~{count}`"));
+            return Ok(format!("`git reset --soft HEAD~{count}`"));
         }
     }
-    Ok(format!("{switch}`git update-ref -d HEAD`"))
+    Ok("`git update-ref -d HEAD`".to_string())
 }
 
 /// That `project` is an established one, by its `manifest`.

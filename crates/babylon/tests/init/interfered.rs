@@ -49,8 +49,26 @@ impl Machine {
     /// GitHub not asked.
     #[track_caller]
     fn assert_owners_commit_refused(&self, undo: &str) {
+        self.assert_refused_with(&self.committed_by_owner(undo));
+    }
+
+    /// The same where `main` is not checked out and the commit is on
+    /// `branch`: no command is named.
+    #[track_caller]
+    fn assert_commit_off_main_refused(&self, branch: &str) {
+        self.assert_refused_with(&format!(
+            "{} was committed on {branch} before init had finished it, and init neither changes \
+             nor pushes such a project: the same command resumes once `main` is checked out \
+             without that commit; or keep it, and the command with `--local` ends the run and \
+             leaves the project as it is",
+            self.demo()
+        ));
+    }
+
+    #[track_caller]
+    fn assert_refused_with(&self, reason: &str) {
         let before = self.files();
-        let refused = format!("babylon: {}\n", self.committed_by_owner(undo));
+        let refused = format!("babylon: {reason}\n");
         for dry_run in [&[][..], &["--dry-run"]] {
             let out = self.babylon(&[&ARGS, dry_run].concat());
             self.assert_refused(&before, &out, &refused);
@@ -114,7 +132,6 @@ const ENDED: &str = "ended the run, with the project as it was committed and not
 
 const UNDO_THE_FIRST: &str = "`git update-ref -d HEAD`";
 const UNDO_THE_LAST: &str = "`git reset --soft HEAD~1`";
-const ON_MAIN: &str = "`git switch main` and then ";
 
 /// The two cases it was found by: a run stopped at `uv add --dev`, and one
 /// whose check failed. The title does not make the commit `init`'s.
@@ -130,11 +147,11 @@ fn a_commit_by_hand_before_the_run_was_done_is_refused_until_it_is_undone() {
         machine.assert_owners_commit_refused(UNDO_THE_FIRST);
         // With no branch `main` at all.
         machine.owner(&["branch", "-m", "mine"]);
-        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
+        machine.assert_commit_off_main_refused("`mine`");
         // Another commit on top is no other case.
         machine.home.write("Projects/demo/more.txt", title);
         machine.owner_commits("more");
-        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
+        machine.assert_commit_off_main_refused("`mine`");
 
         let marker = machine.home.read(MARKER);
         machine.assert_local_only_ends_the_run(ENDED);
@@ -145,6 +162,8 @@ fn a_commit_by_hand_before_the_run_was_done_is_refused_until_it_is_undone() {
         assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
 
         machine.home.write(MARKER, &marker);
+        machine.owner(&["branch", "-m", "main"]);
+        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
         machine.owner_types(UNDO_THE_FIRST);
     }
     machine.assert_finishes(TITLE);
@@ -160,9 +179,9 @@ fn a_commit_by_hand_counts_on_main_and_on_what_is_checked_out() {
     machine.owner_commits("wip");
     machine.assert_owners_commit_refused(UNDO_THE_LAST);
     machine.owner(&["switch", "--quiet", "docs"]);
-    machine.assert_owners_commit_refused(&format!("{ON_MAIN}{UNDO_THE_LAST}"));
+    machine.assert_commit_off_main_refused("`main`");
     machine.owner(&["switch", "--quiet", "--detach", "main"]);
-    machine.assert_owners_commit_refused(&format!("{ON_MAIN}{UNDO_THE_LAST}"));
+    machine.assert_commit_off_main_refused("`main`");
     machine.owner(&["switch", "--quiet", "docs"]);
     machine.assert_local_only_ends_the_run(ENDED);
     // Without the marker `main` counts too: no second project beside it.
@@ -200,37 +219,18 @@ fn a_commit_that_main_has_no_more_does_not_count() {
 }
 
 /// What the refusal names undoes all that the owner committed since, and
-/// nothing older, wherever they are: the run resumes with every file.
+/// nothing older: the run resumes with every file.
 #[test]
 fn the_command_the_refusal_names_undoes_the_commit() {
-    let last_two = "`git reset --soft HEAD~2`";
-    let to_main = "`git symbolic-ref HEAD refs/heads/main`";
-    let on_main = |undo| format!("{ON_MAIN}{undo}");
-    const DETACH: &[&str] = &["switch", "--quiet", "--detach"];
-    const DOCS: &[&str] = &["switch", "--quiet", "--create", "docs", "HEAD~2"];
-    const MINE: &[&str] = &["symbolic-ref", "HEAD", "refs/heads/mine"];
-    const NO_MAIN: &[&str] = &["branch", "--quiet", "-D", "main"];
-    // What the owner does in Git before the two commits, and after them.
-    let cases: [(bool, Commands, Commands, String); 6] = [
-        (true, &[], &[], last_two.to_string()),
-        (true, &[], &[DOCS], on_main(last_two)),
-        (false, &[], &[DETACH], on_main(UNDO_THE_FIRST)),
-        // On no branch, `update-ref` would leave no repository.
-        (false, &[], &[DETACH, NO_MAIN], to_main.to_string()),
-        (true, &[DETACH], &[], to_main.to_string()),
-        (false, &[MINE], &[], UNDO_THE_FIRST.to_string()),
-    ];
-    for (notes, before, after, undo) in cases {
+    for (notes, undo) in [(true, "`git reset --soft HEAD~2`"), (false, UNDO_THE_FIRST)] {
         let machine = Machine::before_the_run(notes);
         machine.stopped_by("just check", "exit 9");
-        before.iter().for_each(|command| machine.owner(command));
         machine.owner_commits("wip");
         machine.home.write("Projects/demo/more.txt", "more\n");
         machine.owner_commits("more");
-        after.iter().for_each(|command| machine.owner(command));
 
-        machine.assert_owners_commit_refused(&undo);
-        machine.owner_types(&undo);
+        machine.assert_owners_commit_refused(undo);
+        machine.owner_types(undo);
 
         let staged = machine.git_says(&["ls-files"]);
         for file in ["pyproject.toml", "ty.toml", "more.txt"] {
@@ -238,6 +238,54 @@ fn the_command_the_refusal_names_undoes_the_commit() {
         }
         let titles = [TITLE, "\na commit"];
         machine.assert_finishes(&titles[..1 + usize::from(notes)].concat());
+    }
+}
+
+/// Off `main` no one command is right: one that moves `HEAD` alone would take
+/// from `main` what it has gained since, or leave the run on another branch.
+#[test]
+fn where_main_is_not_checked_out_the_refusal_names_no_command() {
+    const DETACH: &[&str] = &["switch", "--quiet", "--detach"];
+    const MINE: &[&str] = &["switch", "--quiet", "--create", "mine"];
+    const TO_MAIN: &[&str] = &["switch", "--quiet", "main"];
+    const NO_MAIN: &[&str] = &["branch", "--quiet", "-D", "main"];
+    // `main` gains a file that the commit, one behind it, does not have.
+    const BEHIND: Commands = &[
+        &["mv", "notes.txt", "later.txt"],
+        &[
+            "commit",
+            "--quiet",
+            "-m",
+            "later",
+            "--only",
+            "notes.txt",
+            "later.txt",
+        ],
+        &["switch", "--quiet", "--detach", "HEAD~1"],
+    ];
+    // What the owner does in Git before the commit and after it, where that
+    // is then, and what is on `main` once the run is done, if `main` lacks it.
+    let cases: [(bool, Commands, Commands, &str, Option<&str>); 6] = [
+        (true, BEHIND, &[], "no branch", Some("later\na commit")),
+        (true, &[MINE], &[], "`mine`", Some("a commit")),
+        (true, &[DETACH], &[], "no branch", Some("a commit")),
+        (true, &[], &[MINE], "`main`", None),
+        (false, &[], &[DETACH], "`main`", None),
+        (false, &[], &[DETACH, NO_MAIN], "no branch", None),
+    ];
+    for (notes, before, after, branch, on_main) in cases {
+        let machine = Machine::before_the_run(notes);
+        machine.stopped_by("just check", "exit 9");
+        before.iter().for_each(|command| machine.owner(command));
+        machine.owner_commits("wip");
+        after.iter().for_each(|command| machine.owner(command));
+
+        machine.assert_commit_off_main_refused(branch);
+
+        if let Some(titles) = on_main {
+            machine.owner(TO_MAIN);
+            machine.assert_finishes(&format!("{TITLE}\n{titles}"));
+        }
     }
 }
 

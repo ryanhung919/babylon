@@ -9,7 +9,7 @@ use crate::projects::Project;
 use crate::resolver::{Limit, Unit};
 
 /// The line that gives the command that creates a project. It starts the
-/// index, so it is never what the size limit leaves out.
+/// index, so the size limit leaves it out only where a notice takes the room.
 const CREATE: &str = "To create a project, run `~/.local/bin/babylon init <name> \
                       --python|--typescript|--rust [--fastapi|--nextjs] [--local] [--dry-run]`: \
                       it sets up the whole repository as the owner wants it.";
