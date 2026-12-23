@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use super::layout::Layout;
 use super::status::project_folders;
-use super::upkeep_job;
 use super::{
     BABYLON, BINARIES, Options, PREVIOUS, RELEASE_RECORD, STABLE_SYMLINKS, STATUSLINE, VERSION,
     check_settings_location,
 };
+use super::{skill, upkeep_job};
 use crate::checkout::{self, InstallationId};
 use crate::files::{self, Lock};
 use crate::nonce::nonce;
@@ -187,7 +187,7 @@ pub fn install(home: &Path, options: Options) -> Result<String, String> {
 /// leaves an installation that works or the way back to one: the checks
 /// that change nothing, the candidate written into its release folder, its
 /// self-test, the way back, the activation, the upkeep job file, the
-/// pruning and the warnings. Last, with the lock released and only when
+/// skill, the pruning and the warnings. Last, with the lock released and only when
 /// `options.launchd` says so, launchd is told about the job.
 fn install_build(home: &Path, build: &Build, options: Options) -> Result<String, String> {
     let layout = Layout::new(home);
@@ -208,9 +208,10 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
     let kept_previous = keep_way_back(&layout, release)?;
     let activated = activate_candidate(home, &layout, build, &checked, candidate.written, options)?;
     // The hooks are registered and what they run is in place: from here on
-    // nothing fails the install. A job file that cannot be written is a
-    // warning.
+    // nothing fails the install. A job file or a skill that cannot be
+    // written is a warning.
     let job = upkeep_job::write(home, &build.checkout);
+    let skill = skill::write(home, &layout);
     // Last, the releases nothing names and nothing named when this run
     // began: older ones, and whatever an install killed part-way left.
     // Every install that succeeds does this, also one that found nothing
@@ -218,7 +219,12 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
     let pruned = layout.prune_and_warn(&named_before);
 
     warn_about_registrations(home, &build.checkout, &activated.providers);
-    let changed = candidate.changed || kept_previous || activated.changed || pruned || job.changed;
+    let changed = candidate.changed
+        || kept_previous
+        || activated.changed
+        || pruned
+        || job.changed
+        || skill.changed;
     let result = if changed {
         format!("installed babylon {VERSION} as release {release}\n")
     } else {
@@ -259,15 +265,14 @@ fn install_build(home: &Path, build: &Build, options: Options) -> Result<String,
         .iter()
         .filter_map(|(_, registered)| registered.as_ref()?.approval.as_deref())
         .collect();
-    Ok(
-        result
-            + &first
-            + &job.report()
-            + &loaded
-            + &others
-            + &approvals
-            + &layout.recovery(release),
-    )
+    Ok(result
+        + &first
+        + &job.report()
+        + &loaded
+        + &others
+        + &skill.report
+        + &approvals
+        + &layout.recovery(release))
 }
 
 /// What the checks before an install found, for the steps after them.

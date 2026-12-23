@@ -268,6 +268,15 @@ impl Provider {
         }
     }
 
+    /// The provider's own folder of user-level skills. `None` for one that
+    /// reads the folder agents share, `~/.agents/skills`.
+    pub fn skill_folder(self, home: &Path) -> Option<PathBuf> {
+        match self {
+            Provider::Claude => Some(claude::skill_folder(home)),
+            Provider::Codex => None,
+        }
+    }
+
     /// What a message to the owner calls the user-level files Babylon
     /// registers in, after the provider's title: "Claude Code's settings".
     pub fn configuration_title(self) -> String {

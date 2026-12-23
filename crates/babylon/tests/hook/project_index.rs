@@ -1,6 +1,7 @@
 //! The project index a session start carries, on each provider: every
 //! project's ID, path and one-line description, wherever the session
-//! starts, beside the health notice and within the provider's limit.
+//! starts, beside the health notice and within the provider's limit. Before
+//! them stands the command that creates a project.
 
 use std::fs;
 
@@ -9,9 +10,9 @@ use serde_json::{Value, json};
 use super::DEADLINE;
 use super::agent::providers;
 use super::support::mode::Mode;
-use super::support::{Home, Outcome};
+use super::support::{CREATE_LINE, Home, Outcome};
 
-const HEADER: &str = "Babylon's project index: the projects on this machine, one per line, as ID, \
+const HEADER: &str = "\nBabylon's project index: the projects on this machine, one per line, as ID, \
                       path and description.\n";
 
 /// Listed, overridden and ignored entries.
@@ -66,7 +67,7 @@ fn home() -> Home {
 fn index(home: &Home) -> String {
     let h = home.path().display();
     format!(
-        "{HEADER}\
+        "{CREATE_LINE}{HEADER}\
          babylon\t{h}/Projects/babylon\tFrom Cargo\n\
          dragunov\t{h}/Projects/dragunov\n\
          nodal\t{h}/SMU/x-men\tThe registry's own words\n\
@@ -124,6 +125,29 @@ fn every_session_start_gives_the_project_index_wherever_it_starts() {
     }
 }
 
+/// With no project to list there is no index, and the command that creates
+/// the first one is still there.
+#[test]
+fn with_no_project_the_command_that_creates_one_stands_alone() {
+    let home = Home::new();
+    let checkout = home.git_repo("Tools/babylon");
+    home.registry(
+        &checkout,
+        "projects_root = \"~/Projects\"\nignore = [\"babylon\"]\n",
+    );
+    home.healthy_install(&checkout);
+    home.folder("Projects/started");
+    for provider in providers() {
+        for cwd in ["Projects", "Projects/started", ""] {
+            assert_eq!(
+                context(&home, provider, cwd, "startup"),
+                CREATE_LINE,
+                "{provider} in {cwd:?}"
+            );
+        }
+    }
+}
+
 /// A registry that broke since the last hook: the snapshot still names the
 /// projects, and the health notice stands before them.
 #[test]
@@ -153,8 +177,9 @@ fn a_project_that_cannot_be_read_costs_only_its_own_line() {
     let _unreadable = Mode::set(&unreadable, 0o000, 0o755);
     fs::rename(home.join("SMU/x-men"), home.join("SMU/moved")).expect("move it away");
     let h = home.path().display();
-    let expected =
-        format!("{HEADER}babylon\t{h}/Projects/babylon\nomnis\t{h}/Projects/Base\tFrom npm");
+    let expected = format!(
+        "{CREATE_LINE}{HEADER}babylon\t{h}/Projects/babylon\nomnis\t{h}/Projects/Base\tFrom npm"
+    );
     for provider in providers() {
         let got = context(&home, provider, "Elsewhere/unrelated", "startup");
         assert_eq!(got, expected, "{provider}");
@@ -212,7 +237,7 @@ fn past_the_limit_the_health_notice_is_whole_and_the_index_counts_what_it_left_o
         );
     }
     let healthy = context(&home, "claude", "Projects/dragunov", "startup");
-    assert!(healthy.starts_with(HEADER), "{healthy}");
+    assert!(healthy.starts_with(CREATE_LINE), "{healthy}");
     fs::remove_file(home.join(".local/bin/statusline")).expect("break something");
 
     for provider in providers() {
@@ -228,7 +253,8 @@ fn past_the_limit_the_health_notice_is_whole_and_the_index_counts_what_it_left_o
         assert!(health.ends_with("says what is wrong and what fixes it."));
 
         let lines: Vec<&str> = rest
-            .strip_prefix(HEADER)
+            .strip_prefix(CREATE_LINE)
+            .and_then(|rest| rest.strip_prefix(HEADER))
             .expect("the index")
             .lines()
             .collect();

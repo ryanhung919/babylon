@@ -11,7 +11,46 @@ use super::{
     BACKUP, DEADLINE, FIRST_STATUSLINE, Machine, NO_PREVIOUS, OWNER, OWNER_INSTALLED, RECORD,
     SETTINGS, SNAPSHOT, assert_no_leftovers, assert_no_scratch, contents, ok, target,
 };
-use crate::support::{Entry, changes, nonce_of, statusline_stand_in as stand_in, without_nonce};
+use crate::support::{
+    Entry, Home, changes, nonce_of, statusline_stand_in as stand_in, without_nonce,
+};
+
+/// What a first install changes in a home with the owner-shaped settings,
+/// its release in `folder`. Written by hand.
+fn changed_by_install(home: &Home, folder: &str) -> Vec<String> {
+    vec![
+        "created .agents".to_string(),
+        "created .agents/skills".to_string(),
+        "created .agents/skills/project-bootstrap".to_string(),
+        format!("changed {SETTINGS}"),
+        "created .claude/skills".to_string(),
+        "created .claude/skills/project-bootstrap".to_string(),
+        "created .local".to_string(),
+        "created .local/bin".to_string(),
+        "created .local/bin/babylon".to_string(),
+        "created .local/bin/statusline".to_string(),
+        "created .local/share".to_string(),
+        "created .local/share/babylon".to_string(),
+        "created .local/share/babylon/releases".to_string(),
+        format!("created {folder}"),
+        format!("created {folder}/babylon"),
+        format!("created {folder}/install.toml"),
+        format!("created {folder}/statusline"),
+        "created .local/share/babylon/skills".to_string(),
+        "created .local/share/babylon/skills/project-bootstrap".to_string(),
+        "created .local/share/babylon/skills/project-bootstrap/SKILL.md".to_string(),
+        "created .local/state".to_string(),
+        "created .local/state/babylon".to_string(),
+        format!("created {BACKUP}"),
+        format!("created {RECORD}"),
+        format!("created {SNAPSHOT}"),
+        // Upkeep's folder, for the job's output: launchd does not make it.
+        "created .local/state/babylon/upkeep".to_string(),
+        "created Library".to_string(),
+        "created Library/LaunchAgents".to_string(),
+        format!("created {}", job_file(home)),
+    ]
+}
 
 #[test]
 fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the_hooks() {
@@ -39,33 +78,7 @@ fn install_puts_the_build_in_a_release_activates_it_records_it_and_registers_the
 
     let after = home.files();
     let folder = format!(".local/share/babylon/releases/{release}");
-    assert_eq!(
-        changes(&before, &after),
-        [
-            format!("changed {SETTINGS}"),
-            "created .local".to_string(),
-            "created .local/bin".to_string(),
-            "created .local/bin/babylon".to_string(),
-            "created .local/bin/statusline".to_string(),
-            "created .local/share".to_string(),
-            "created .local/share/babylon".to_string(),
-            "created .local/share/babylon/releases".to_string(),
-            format!("created {folder}"),
-            format!("created {folder}/babylon"),
-            format!("created {folder}/install.toml"),
-            format!("created {folder}/statusline"),
-            "created .local/state".to_string(),
-            "created .local/state/babylon".to_string(),
-            format!("created {BACKUP}"),
-            format!("created {RECORD}"),
-            format!("created {SNAPSHOT}"),
-            // Upkeep's folder, for the job's output: launchd does not make it.
-            "created .local/state/babylon/upkeep".to_string(),
-            "created Library".to_string(),
-            "created Library/LaunchAgents".to_string(),
-            format!("created {}", job_file(home)),
-        ]
-    );
+    assert_eq!(changes(&before, &after), changed_by_install(home, &folder));
     // The release holds the build's two binaries, executable.
     let built = fs::read(&machine.babylon).expect("read the build");
     match after.get(Path::new(&format!("{folder}/babylon"))) {
@@ -169,7 +182,11 @@ fn uninstall_leaves_the_settings_as_they_were_and_removes_what_install_added() {
     assert_eq!(
         changes(&before, &after),
         [
+            // The skill folders stay: other skills live there too.
+            "created .agents".to_string(),
+            "created .agents/skills".to_string(),
             format!("rewritten {SETTINGS}"),
+            "created .claude/skills".to_string(),
             "created .local".to_string(),
             "created .local/bin".to_string(),
             "created .local/share".to_string(),
