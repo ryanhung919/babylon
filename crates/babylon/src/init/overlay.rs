@@ -207,18 +207,28 @@ fn ignore_file(project: &Project) -> Result<Option<(Option<String>, String)>, St
     Ok((text != before).then_some((existing, text)))
 }
 
-/// Adds to the owner's `.gitignore` the lines it lacks of the one the
-/// initializer wrote in the folder `written`. Where the owner has none, that
+/// Takes up the `.gitignore` the initializer wrote in the folder `written`:
+/// the owner's gains the lines it lacks, and where the owner has none, that
 /// one becomes the project's with the initializer's other files.
+///
+/// The layers' lines go in with them. Afterwards a file that only the
+/// initializer's lines ignore would pass for one the owner ignores, and
+/// [`exposes`] would leave out the line that un-ignores it.
 pub fn add_ignored(project: &Project, written: &Path) -> Result<(), String> {
-    let Some(lines) = ignore_text(&written.join(IGNORE))? else {
+    let written = written.join(IGNORE);
+    let Some(lines) = ignore_text(&written)? else {
         return Ok(());
     };
+    let layers = layers(project).map(|layer| layer.ignored);
     let path = ignore_path(project)?;
     let Some(existing) = ignore_text(&path)? else {
+        let lines = without_exposing(project, "", &lines)?.join("\n") + "\n";
+        let wanted = with_lines(project, &lines, layers)?;
+        files::put(&written, wanted.as_bytes(), 0o644)?;
         return Ok(());
     };
-    let wanted = with_lines(project, &existing, [lines.as_str()])?;
+    let texts = std::iter::once(lines.as_str()).chain(layers);
+    let wanted = with_lines(project, &existing, texts)?;
     if wanted != existing && !files::replace(&path, existing.as_bytes(), wanted.as_bytes())? {
         return Err(format!("{} was changed meanwhile", path.display()));
     }
@@ -241,16 +251,28 @@ fn with_lines<'a>(
 ) -> Result<String, String> {
     let mut text = existing.to_string();
     for list in texts.into_iter().flat_map(|lines| lines.split("\n\n")) {
-        let mut lines = Vec::new();
-        for line in list.lines().map(str::trim_end) {
-            let is_new = line.starts_with('!') && !has(&text, line);
-            if !line.is_empty() && (!is_new || !exposes(project, line)?) {
-                lines.push(line);
-            }
-        }
+        let mut lines = without_exposing(project, &text, list)?;
+        lines.retain(|line| !line.is_empty());
         add_lines(&mut text, existing, &lines);
     }
     Ok(text)
+}
+
+/// The lines of `list` without those that `text` lacks and that would
+/// un-ignore a file of the owner's.
+fn without_exposing<'a>(
+    project: &Project,
+    text: &str,
+    list: &'a str,
+) -> Result<Vec<&'a str>, String> {
+    let mut lines = Vec::new();
+    for line in list.lines().map(str::trim_end) {
+        let is_new = line.starts_with('!') && !has(text, line);
+        if !is_new || !exposes(project, line)? {
+            lines.push(line);
+        }
+    }
+    Ok(lines)
 }
 
 /// Whether the pattern `line`, which starts with `!`, would un-ignore a file

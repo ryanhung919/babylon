@@ -5,6 +5,7 @@ use crate::machine::{MARKER, Machine};
 use crate::support::changes;
 
 /// A command that a step runs.
+#[derive(Clone, Copy)]
 struct Command {
     /// Its command line, or a part no other one has.
     line: &'static str,
@@ -63,9 +64,11 @@ fn a_python_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [stopped, whole] = [Machine::new(), Machine::new()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        "--python",
-        command("init --app", "initializer"),
-        &[command("add --dev", "dependencies")],
+        &["--python"],
+        &every_stop(
+            command("init --app", "initializer"),
+            &[command("add --dev", "dependencies")],
+        ),
     );
 }
 
@@ -75,12 +78,14 @@ fn a_typescript_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [(stopped, _), (whole, _)] = [Machine::with_node(), Machine::with_node()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        "--typescript",
-        command("init --bare", "initializer"),
-        &[
-            command("pkg set", "manifest"),
-            command("add -D", "dependencies"),
-        ],
+        &["--typescript"],
+        &every_stop(
+            command("init --bare", "initializer"),
+            &[
+                command("pkg set", "manifest"),
+                command("add -D", "dependencies"),
+            ],
+        ),
     );
 }
 
@@ -90,24 +95,63 @@ fn a_rust_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [stopped, whole] = [Machine::with_rust(), Machine::with_rust()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        "--rust",
+        &["--rust"],
         // Not the one that asks `cargo` about the name.
-        command("--name demo;", "initializer"),
-        &[command("generate-lockfile", "dependencies")],
+        &every_stop(
+            command("--name demo;", "initializer"),
+            &[command("generate-lockfile", "dependencies")],
+        ),
     );
+}
+
+/// A test of its own for the same reason, as each framework's is.
+#[test]
+fn a_fastapi_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
+    let [stopped, whole] = [Machine::new(), Machine::new()];
+    resumes_after_every_stop(
+        [&stopped, &whole],
+        &["--python", "--fastapi"],
+        &every_stop(
+            command("init --app", "initializer"),
+            &[
+                command("add --no-sync", "framework"),
+                command("add --dev", "dependencies"),
+            ],
+        ),
+    );
+}
+
+/// Stopped only where it is another run than plain TypeScript's: in its
+/// initializer, and while it is given what that and the overlay hold. All of
+/// its commands take too long on a busy machine.
+#[test]
+fn a_nextjs_run_stopped_at_a_step_of_its_own_ends_as_an_uninterrupted_one() {
+    let [(stopped, _), (whole, _)] = [Machine::with_node(), Machine::with_node()];
+    let initializer = [
+        command("fnm install", "initializer"),
+        command("create-next-app@latest", "initializer"),
+        command("pkg set name=", "initializer"),
+        command("pkg delete", "initializer"),
+    ];
+    resumes_after_every_stop(
+        [&stopped, &whole],
+        &["--typescript", "--nextjs"],
+        &[&initializer[..], &GIVE_AND_OVERLAY].concat(),
+    );
+}
+
+/// Every command of a run, given those of its initializer and those that
+/// follow the overlay.
+fn every_stop(initializer: Command, own: &[Command]) -> Vec<Command> {
+    [&BEFORE, &[initializer][..], &GIVE_AND_OVERLAY, own, &AFTER].concat()
 }
 
 /// Stops one run after another on the first machine, each further on than
 /// the last: at each command by its failure and, where that is another case,
 /// by a kill once it has done its work. The second machine's run is whole.
 #[track_caller]
-fn resumes_after_every_stop(
-    machines: [&Machine; 2],
-    profile: &str,
-    initializer: Command,
-    own: &[Command],
-) {
-    let args = ["init", "demo", profile, "--local"];
+fn resumes_after_every_stop(machines: [&Machine; 2], flags: &[&str], stops: &[Command]) {
+    let args = [&["init", "demo", "--local"], flags].concat();
     let [stopped, whole] = machines;
     for machine in machines {
         machine.home.write("Projects/demo/README.md", "mine\n");
@@ -116,17 +160,16 @@ fn resumes_after_every_stop(
         // did not stage is missing from the commit.
         machine.home.write(
             ".config/git/ignore",
-            "pyproject.toml\npackage.json\nCargo.*\nsrc/\njustfile\nscripts/\n*.lock\n*-lock.yaml\n",
+            "pyproject.toml\npackage.json\nCargo.*\nsrc/\napp/\njustfile\nscripts/\n*.lock\n*-lock.yaml\n",
         );
         machine.add_lefthook();
     }
 
-    let commands = BEFORE.iter().chain([&initializer]).chain(&GIVE_AND_OVERLAY);
     for Command {
         line,
         step,
         then_changes,
-    } in commands.chain(own).chain(&AFTER)
+    } in stops
     {
         let path = stopped.intercept(line, "echo 'no room' >&2; exit 9");
         let out = stopped.babylon_with(&path, &args);
@@ -302,6 +345,43 @@ fn an_unfinished_run_is_resumed_with_its_own_profile_only() {
     machine.assert_refused(&before, &out, &format!("babylon: {reason}\n"));
 }
 
+/// A framework is a part of what the run was started for, and so is none.
+#[test]
+fn an_unfinished_run_is_resumed_with_its_own_framework_only() {
+    let init = |flags: &str| -> Vec<String> {
+        let words = format!("init demo --local {flags}");
+        words.split(' ').map(str::to_string).collect()
+    };
+    let machine = Machine::new();
+    let refuses = |started: &str, asked: &str| {
+        let before = machine.files();
+        for dry_run in ["", " --dry-run"] {
+            let args = init(&format!("{asked}{dry_run}"));
+            let out = machine.babylon(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            let reason = other_profile(&machine, started, asked);
+            machine.assert_refused(&before, &out, &format!("babylon: {reason}\n"));
+        }
+    };
+
+    let path = machine.intercept("init --app", "exit 9");
+    let args = ["init", "demo", "--fastapi", "--python", "--local"];
+    let out = machine.babylon_with(&path, &args);
+    assert_names_step(&out.stderr, "initializer");
+    assert_eq!(
+        machine.home.read(MARKER),
+        "# `babylon init` has not finished this project: run the same command again.\n\
+         profile = \"python\"\nframework = \"fastapi\"\n"
+    );
+    refuses("--python --fastapi", "--python");
+    refuses("--python --fastapi", "--typescript --nextjs");
+
+    machine.mark_unfinished("python");
+    refuses("--python", "--python --fastapi");
+    machine.mark_unfinished("typescript\"\nframework = \"nextjs");
+    refuses("--typescript --nextjs", "--typescript");
+    refuses("--typescript --nextjs", "--python --fastapi");
+}
+
 /// No profile can be told from it, so none is put in the folder.
 #[test]
 fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
@@ -316,6 +396,8 @@ fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
         b"framework = \"fastapi\"\n",
         // Of a later Babylon: this one cannot finish what it asked for.
         b"profile = \"python\"\nframework = \"cobweb\"\n",
+        b"profile = \"python\"\nframework = \"nextjs\"\n",
+        b"profile = \"rust\"\nframework = \"fastapi\"\n",
         b"\xff\xfe",
     ] {
         machine.home.write(MARKER, "");
@@ -331,7 +413,8 @@ fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
                     "babylon: {} was left by an unfinished run, and init cannot tell from it \
                      which one: write in it the profile that run was started with, as the line \
                      `profile = \"python\"` or `profile = \"typescript\"` or `profile = \"rust\"`, \
-                     and nothing else\n",
+                     under it the framework, if it was started with one, as the line \
+                     `framework = \"fastapi\"` or `framework = \"nextjs\"`, and nothing else\n",
                     marker.display()
                 ),
             );

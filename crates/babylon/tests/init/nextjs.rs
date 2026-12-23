@@ -119,6 +119,38 @@ fn a_nextjs_project_in_a_folder_that_holds_files_is_clean_after_its_check() {
     machine.starts_clean_among_the_owners_files(&init, &[".next/x", "next-env.d.ts", "out/x"]);
 }
 
+/// At paths `create-next-app` writes: one that the project's own ignore file
+/// lists and one that the machine's does.
+#[test]
+fn a_private_file_at_a_path_of_create_next_app_stays_out_of_the_commit() {
+    let (machine, _) = Machine::with_node();
+    let page = "export default function Home() {\n  return <h1>Private</h1>;\n}\n";
+    let private = [("app/page.tsx", page), ("public/vercel.svg", "private\n")];
+    for (file, text) in private {
+        machine.home.write(&format!("Projects/demo/{file}"), text);
+    }
+    machine
+        .home
+        .write("Projects/demo/.gitignore", "/app/page.tsx\n");
+    machine.home.write(".config/git/ignore", "vercel.svg\n");
+
+    let out = machine.babylon(&["init", "demo", "--typescript", "--nextjs", "--local"]);
+
+    machine.assert_created(&out, "demo");
+    let expected: Vec<&str> = FILES
+        .lines()
+        .filter(|file| private.iter().all(|(path, _)| path != file))
+        .collect();
+    assert_eq!(
+        machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
+        expected.join("\n")
+    );
+    assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
+    for (file, text) in private {
+        assert_eq!(machine.home.read(&format!("Projects/demo/{file}")), text);
+    }
+}
+
 #[test]
 fn a_nextjs_dry_run_names_its_own_steps_and_files() {
     let (machine, _) = Machine::with_node();

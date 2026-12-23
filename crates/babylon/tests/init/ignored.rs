@@ -99,6 +99,43 @@ fn a_file_the_owner_ignores_is_not_un_ignored() {
     }
 }
 
+/// The initializer's own ignore file would ignore the first, which the owner
+/// does not, and un-ignore the second, which the machine ignores.
+#[test]
+fn the_initializers_ignore_file_decides_over_no_file_of_the_owner() {
+    for own in [None, Some("mine\n")] {
+        let machine = Machine::new();
+        machine.home.write("Projects/demo/.env.example", "KEY=\n");
+        machine
+            .home
+            .write("Projects/demo/certs/ca.pem", "private\n");
+        machine.home.write(".config/git/ignore", "ca.pem\n");
+        if let Some(own) = own {
+            machine.home.write("Projects/demo/.gitignore", own);
+        }
+        machine.home.write(
+            "generated",
+            "# See the manual.\n\n# secrets\n.env*\n*.pem\n!certs/ca.pem\n!certs/root.pem\n",
+        );
+        let path = machine.fake_uv("cp \"$HOME/generated\" .gitignore; echo > pyproject.toml");
+
+        let out = machine.babylon_with(&path, &INIT);
+
+        let stopped = "babylon: init stopped at the step `dependencies`: ";
+        assert!(out.stderr.starts_with(stopped), "{out:?}");
+        machine.stage();
+        let staged = machine.git_says(&["ls-files", ".env.example", "certs"]);
+        assert_eq!(staged, ".env.example", "{own:?}");
+        let ignored = machine.home.read("Projects/demo/.gitignore");
+        let before = own.map_or("# See the manual.\n", |own| own);
+        let lines = "\n# secrets\n.env*\n*.pem\n!certs/root.pem\n";
+        assert!(
+            ignored.starts_with(&format!("{before}{lines}")),
+            "{ignored}"
+        );
+    }
+}
+
 /// `.git/info/exclude` is the third place Git takes such lines from.
 #[test]
 fn what_the_project_is_given_is_committed_whatever_its_repository_excludes() {
