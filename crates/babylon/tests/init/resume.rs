@@ -55,8 +55,22 @@ const AFTER: [Command; 4] = [
     command("just setup", "setup"),
     command("just check", "check"),
     command("git add --all", "commit"),
-    // The marker is removed.
-    command_then_changes("git commit", "commit"),
+    command("git commit", "commit"),
+];
+
+/// What a run without `--local` does before all others and after them. It is
+/// the same for every profile, so one is stopped there: with them, a run of
+/// each takes too long on a busy machine.
+const LOGIN: Command = command("gh api user", "login");
+const ON_GITHUB: [Command; 5] = [
+    command("gh repo create", "remote"),
+    // First `gh` runs it, with the repository made on GitHub. The next run
+    // finds that one and sets the remote itself.
+    command_then_changes("remote add origin", "remote"),
+    command("gh repo view", "remote"),
+    command("git ls-remote origin", "push"),
+    // The step after it changes nothing before the marker is removed.
+    command_then_changes("git push", "push"),
 ];
 
 #[test]
@@ -65,10 +79,15 @@ fn a_python_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     resumes_after_every_stop(
         [&stopped, &whole],
         &["--python"],
-        &every_stop(
-            command("init --app", "initializer"),
-            &[command("add --dev", "dependencies")],
-        ),
+        &[
+            &[LOGIN][..],
+            &every_stop(
+                command("init --app", "initializer"),
+                &[command("add --dev", "dependencies")],
+            ),
+            &ON_GITHUB,
+        ]
+        .concat(),
     );
 }
 
@@ -78,7 +97,7 @@ fn a_typescript_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [(stopped, _), (whole, _)] = [Machine::with_node(), Machine::with_node()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        &["--typescript"],
+        &["--typescript", "--local"],
         &every_stop(
             command("init --bare", "initializer"),
             &[
@@ -95,7 +114,7 @@ fn a_rust_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [stopped, whole] = [Machine::with_rust(), Machine::with_rust()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        &["--rust"],
+        &["--rust", "--local"],
         // Not the one that asks `cargo` about the name.
         &every_stop(
             command("--name demo;", "initializer"),
@@ -110,7 +129,7 @@ fn a_fastapi_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     let [stopped, whole] = [Machine::new(), Machine::new()];
     resumes_after_every_stop(
         [&stopped, &whole],
-        &["--python", "--fastapi"],
+        &["--python", "--fastapi", "--local"],
         &every_stop(
             command("init --app", "initializer"),
             &[
@@ -135,12 +154,12 @@ fn a_nextjs_run_stopped_at_a_step_of_its_own_ends_as_an_uninterrupted_one() {
     ];
     resumes_after_every_stop(
         [&stopped, &whole],
-        &["--typescript", "--nextjs"],
+        &["--typescript", "--nextjs", "--local"],
         &[&initializer[..], &GIVE_AND_OVERLAY].concat(),
     );
 }
 
-/// Every command of a run, given those of its initializer and those that
+/// Every command of a run with `--local`, given those of its initializer and those that
 /// follow the overlay.
 fn every_stop(initializer: Command, own: &[Command]) -> Vec<Command> {
     [&BEFORE, &[initializer][..], &GIVE_AND_OVERLAY, own, &AFTER].concat()
@@ -151,9 +170,13 @@ fn every_stop(initializer: Command, own: &[Command]) -> Vec<Command> {
 /// by a kill once it has done its work. The second machine's run is whole.
 #[track_caller]
 fn resumes_after_every_stop(machines: [&Machine; 2], flags: &[&str], stops: &[Command]) {
-    let args = [&["init", "demo", "--local"], flags].concat();
+    let args = [&["init", "demo"], flags].concat();
+    let on_github = !flags.contains(&"--local");
     let [stopped, whole] = machines;
     for machine in machines {
+        if on_github {
+            machine.add_github();
+        }
         machine.home.write("Projects/demo/README.md", "mine\n");
         machine.home.write("Projects/demo/.gitignore", "mine\n");
         // Files of every step that writes some, so that one a stopped run
@@ -173,7 +196,11 @@ fn resumes_after_every_stop(machines: [&Machine; 2], flags: &[&str], stops: &[Co
     {
         let path = stopped.intercept(line, "echo 'no room' >&2; exit 9");
         let out = stopped.babylon_with(&path, &args);
-        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (Some(1), ""),
+            "at `{line}`: {out:?}"
+        );
         assert_names_step(&out.stderr, step);
         assert!(out.stderr.contains("no room"), "{out:?}");
 
@@ -189,6 +216,14 @@ fn resumes_after_every_stop(machines: [&Machine; 2], flags: &[&str], stops: &[Co
         machine.assert_created(&out, "demo");
     }
     assert_eq!(state(stopped), state(whole));
+    if on_github {
+        let branches = ["log", "--all", "--format=%D %s"];
+        assert_eq!(stopped.on_github(&branches), whole.on_github(&branches));
+        assert_eq!(
+            stopped.on_github(&["rev-parse", "main"]),
+            stopped.git_says(&["rev-parse", "main"])
+        );
+    }
     assert_eq!(stopped.home.read("Projects/demo/README.md"), "mine\n");
     assert_eq!(
         stopped.git_says(&["log", "--format=%s"]),
@@ -250,6 +285,12 @@ fn a_folder_that_cannot_be_written_to_names_the_step() {
     machine.home.set_mode("Projects/demo/.git", 0o755);
     assert_names_step(&out.stderr, "finish");
 
+    machine.add_github();
+    machine.home.set_mode("Projects/demo/.git", 0o555);
+    let out = machine.babylon(&args[..3]);
+    machine.home.set_mode("Projects/demo/.git", 0o755);
+    assert_names_step(&out.stderr, "committed");
+
     machine.create_demo();
 }
 
@@ -282,7 +323,7 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
 
     // As a run leaves it that was stopped while it moved the initializer's
     // files out of the scratch folder.
-    machine.mark_unfinished("python");
+    machine.mark_uncommitted("python");
     machine
         .home
         .write("Projects/demo/.git/babylon-init/README.md", "");
@@ -294,12 +335,12 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
 
     let out = machine.babylon(&args);
 
-    // The project is committed, so its setup did not run again.
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    machine.assert_created(&out, "demo");
     assert_eq!(missing.clone().map(|file| machine.home.read(&file)), texts);
     let mut touched = changes(&whole, &machine.files());
-    // They are staged too, as the commit has them.
-    touched.retain(|change| !change.contains(" Projects/demo/.git/"));
+    // They are staged too, as the commit has them, and the check ran again.
+    touched
+        .retain(|change| !change.contains(" Projects/demo/.git/") && !change.contains("_cache/"));
     assert_eq!(touched, missing.map(|file| format!("rewritten {file}")));
     assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
 }

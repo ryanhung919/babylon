@@ -46,10 +46,28 @@ pub fn exists(project: &Project) -> Result<bool, String> {
     Ok(git_folder(project).is_dir() && succeeds(git(project).args(["rev-parse", "--git-dir"]))?)
 }
 
-/// Whether the project's manifest is committed on the branch checked out,
-/// which says that the first commit was made.
+/// The branch a project is made on and pushed from.
+pub const MAIN: &str = "refs/heads/main";
+
+/// Where the project's manifest is committed, which says that the first commit
+/// was made, by whomever: on `main`, which is what is pushed, or else on what
+/// is checked out. The owner may have switched from one to the other.
+pub fn committed_on(project: &Project) -> Result<Option<&'static str>, String> {
+    for place in [MAIN, "HEAD"] {
+        if has_manifest(project, place)? {
+            return Ok(Some(place));
+        }
+    }
+    Ok(None)
+}
+
 pub fn is_committed(project: &Project) -> Result<bool, String> {
-    let manifest = format!("HEAD:{}", project.profile.initializer().manifest);
+    Ok(committed_on(project)?.is_some())
+}
+
+/// Whether `commit` is one the repository has, with the project's manifest.
+pub fn has_manifest(project: &Project, commit: &str) -> Result<bool, String> {
+    let manifest = format!("{commit}:{}", project.initializer().manifest);
     Ok(exists(project)? && succeeds(git(project).args(["cat-file", "-e", &manifest]))?)
 }
 
@@ -108,10 +126,9 @@ fn outside() -> Command {
 /// Whether the repository has the branch `main` or, before the first commit,
 /// will have it. Another branch may be checked out later on.
 fn on_main(project: &Project) -> Result<bool, String> {
-    let main = "refs/heads/main";
     let head = ask(git(project).args(["symbolic-ref", "--quiet", "HEAD"]))?;
-    Ok(head.as_deref() == Some(main)
-        || ask(git(project).args(["show-ref", "--verify", "--quiet", main]))?.is_some())
+    Ok(head.as_deref() == Some(MAIN)
+        || ask(git(project).args(["show-ref", "--verify", "--quiet", MAIN]))?.is_some())
 }
 
 fn push_is_set(project: &Project) -> Result<bool, String> {
@@ -129,6 +146,25 @@ fn git_folder(project: &Project) -> PathBuf {
 pub fn git(project: &Project) -> Command {
     let mut command = Command::new("git");
     in_its_own_repository(command.current_dir(&project.folder)).env("GIT_DIR", git_folder(project));
+    command
+}
+
+/// The commit that `name` leads to, where the repository has it.
+pub fn commit_at(project: &Project, name: &str) -> Result<Option<String>, String> {
+    let commit = format!("{name}^{{commit}}");
+    ask(git(project).args(["rev-parse", "--verify", "--quiet", &commit]))
+}
+
+/// [`git`] for a command that talks to a remote: what would be a question, for
+/// a login, a passphrase or an unknown host, is an error. `ssh` is told by
+/// variables, as a command of its own would replace the one the owner has
+/// set: it asks the program `false`, which has no answer.
+pub fn git_online(project: &Project) -> Command {
+    let mut command = git(project);
+    command
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "force")
+        .env("SSH_ASKPASS", "false");
     command
 }
 

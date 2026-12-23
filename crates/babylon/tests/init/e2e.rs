@@ -7,10 +7,11 @@ use std::process::Output;
 use crate::machine::Machine;
 use crate::overlays::{fails, said, succeeds};
 
-/// The recipe's `PATH`, behind stand-ins for the installers: a tool that is
-/// missing on the machine fails the test and installs nothing.
+/// The recipe's `PATH`, behind stand-ins for the installers, so that a tool
+/// that is missing on the machine fails the test and installs nothing, and
+/// for `gh`, which no run with `--local` starts.
 fn path(machine: &Machine) -> String {
-    for program in ["curl", "brew", "sudo"] {
+    for program in ["curl", "brew", "sudo", "gh"] {
         machine.stand_in(
             &format!("no-installer/{program}"),
             &format!("echo \"{program} $*\" >> \"$HOME/installers\"; exit 9"),
@@ -101,9 +102,7 @@ fn is_complete_checked_and_committed(machine: &Machine, path: &str, flags: &[&st
     };
 
     let out = machine
-        .prepared(path, &[&["init", "demo", "--local"], flags].concat())
-        // GitHub itself, not the test's stand-in for it.
-        .env("GIT_CONFIG_COUNT", "0")
+        .prepared_with_github(path, &[&["init", "demo", "--local"], flags].concat())
         .run();
 
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
