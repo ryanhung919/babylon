@@ -1,5 +1,5 @@
 //! The recipes' shell scripts under `scripts/` that hold logic, run by
-//! macOS's `/bin/bash` against stand-in programs (`cargo`, `gh`) on a `PATH`
+//! macOS's `/bin/bash` against stand-in programs (`cargo`, `gh`, `just`) on a `PATH`
 //! of a scratch folder and the system's, in a temporary home. No real
 //! build folder, issue or test run is touched.
 
@@ -7,6 +7,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod check;
 mod nextest_path;
 mod prune_builds;
 mod stress;

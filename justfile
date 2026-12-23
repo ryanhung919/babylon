@@ -16,7 +16,12 @@ setup:
     scripts/setup.sh
 
 # Run everything CI runs: format check, lint and tests, after removing the build folders of removed workspaces
-check: prune-builds fmt-check lint test
+check: prune-builds
+    scripts/check.sh
+
+# Say whether `just check` already passed on exactly this code, in any worktree; fails when it has not
+checked:
+    scripts/check.sh --passed
 
 # Remove the build folders under ~/.cargo/build of workspaces that are gone, and of unmarked ones unused for 3 days
 prune-builds:
