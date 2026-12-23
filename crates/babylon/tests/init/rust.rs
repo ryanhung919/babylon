@@ -1,6 +1,8 @@
 //! What only the Rust profile has: its toolchain, lockfile, recipes and
 //! `just setup`. What it shares with Python is tested there.
 
+use std::path::PathBuf;
+
 use crate::machine::Machine;
 use crate::overlays::{fails, said, succeeds};
 use crate::setup::LOG;
@@ -20,6 +22,13 @@ fn installed() -> String {
     // `1.100.1-aarch64-apple-darwin`
     let toolchain = std::env::var("RUSTUP_TOOLCHAIN").expect("a test is run by rustup's cargo");
     toolchain.split('-').next().expect("a version").to_string()
+}
+
+/// The folder of that Rust.
+fn installed_folder() -> PathBuf {
+    let home = std::env::var_os("RUSTUP_HOME").expect("a test is run by rustup's cargo");
+    let toolchain = std::env::var_os("RUSTUP_TOOLCHAIN").expect("a test is run by rustup's cargo");
+    PathBuf::from(home).join("toolchains").join(toolchain)
 }
 
 impl Machine {
@@ -183,6 +192,31 @@ fn a_rust_commit_checks_the_format_of_the_staged_files_and_the_lint() {
     let machine = Machine::with_rust();
     machine.add_lefthook();
     machine.create("--rust");
+    // The lockfile is behind the manifest, which the lint finds whenever it
+    // runs: it runs for a commit of any one file of Cargo's.
+    let manifest = machine.home.read("Projects/demo/Cargo.toml");
+    let newer = manifest.replace("0.1.0", "0.2.0");
+    assert_ne!(manifest, newer);
+    machine.home.write("Projects/demo/Cargo.toml", &newer);
+    for file in ["part/Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+        let path = format!("Projects/demo/{file}");
+        let text = match machine.home.join(&path).exists() {
+            true => machine.home.read(&path),
+            false => String::new(),
+        };
+        machine.home.write(&path, &format!("{text}# a comment\n"));
+    }
+    for file in [
+        "Cargo.toml",
+        "part/Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+    ] {
+        succeeds(&machine.in_demo("git", &["add", file]));
+        fails(&machine.commit("build: change Cargo's files"), "--locked");
+        succeeds(&machine.in_demo("git", &["restore", "--staged", "."]));
+    }
+    succeeds(&machine.in_demo("git", &["restore", "--staged", "--worktree", "."]));
     // Not staged, and no part of the program.
     machine
         .home
@@ -210,19 +244,35 @@ fn a_rust_commit_checks_the_format_of_the_staged_files_and_the_lint() {
 }
 
 /// The owner's toolchain file was there before the project, so the latest
-/// release is not asked for.
+/// release is not asked for. It names a channel, not a version. That
+/// channel is the installed Rust under another name, in a `rustup` home of
+/// the test's own.
 #[test]
 fn a_rust_project_is_made_with_the_toolchain_the_owner_recorded() {
     let machine = Machine::with_rust();
     let file = "Projects/my-app_2/rust-toolchain.toml";
-    let mine = format!("toolchain.channel = \"{}\"\n", installed());
-    machine.home.write(file, &mine);
+    let mine = "toolchain.channel = \"nightly\"\n";
+    machine.home.write(file, mine);
     machine.stand_in("tools/curl", "exit 9");
+    let toolchain = installed_folder();
+    let name = toolchain.file_name().expect("a name").to_string_lossy();
+    let nightly = name.replace(&installed(), "nightly");
+    machine
+        .home
+        .symlink(&toolchain, &format!("rustup/toolchains/{nightly}"));
 
-    let out = machine.babylon(&["init", "my-app_2", "--rust", "--local"]);
+    let out = machine
+        .prepared(&machine.path(), &["init", "my-app_2", "--rust", "--local"])
+        .env("RUSTUP_HOME", machine.home.join("rustup"))
+        .run();
 
     machine.assert_created(&out, "my-app_2");
     assert_eq!(machine.home.read(file), mine);
+    assert_eq!(
+        machine.home.read("log"),
+        "rustup toolchain install nightly --no-self-update --profile minimal \
+         --component clippy --component rustfmt\n"
+    );
 }
 
 #[test]
@@ -265,6 +315,71 @@ fn a_rust_run_that_cannot_work_stops_before_anything_is_created() {
          https://static.rust-lang.org/dist/channel-rust-stable.toml` failed (exit status: 6)\n\
          no network\n\
          Once that is fixed, run the same command again: it resumes at this step.\n",
+    );
+}
+
+/// Whatever else `cargo` fails with says nothing about the name.
+#[test]
+fn a_rust_run_stops_before_anything_is_created_where_cargo_cannot_check_the_name() {
+    let machine = Machine::with_rust();
+    let stops_with = |said: &str| {
+        let out = machine.babylon(&INIT);
+        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
+        let step = "babylon: init stopped at the step `toolchain`: ";
+        assert!(out.stderr.starts_with(step), "{out:?}");
+        assert!(out.stderr.contains(said), "{out:?}");
+        assert!(!machine.home.join("Projects/demo").exists());
+    };
+
+    machine
+        .home
+        .write("Projects/.cargo/config.toml", "not TOML\n");
+    stops_with("could not parse TOML configuration");
+    // The owner's settings lead through a file, which is how the folder that
+    // `cargo` is asked to create fails too.
+    machine.home.write(
+        "Projects/.cargo/config.toml",
+        "include = [\"config.toml/x.toml\"]\n",
+    );
+    stops_with("(os error 20)");
+    std::fs::remove_dir_all(machine.home.join("Projects/.cargo")).expect("remove the settings");
+
+    // Each time the link goes first: a stand-in written through it would
+    // replace the machine's own `rustup`.
+    let remove_cargo =
+        || std::fs::remove_file(machine.home.join("tools/cargo")).expect("remove `cargo`");
+    remove_cargo();
+    let unknown = "unexpected argument '/dev/null/x' found";
+    machine.stand_in("tools/cargo", &format!("echo \"{unknown}\" >&2; exit 1"));
+    stops_with(unknown);
+
+    // A `cargo` that is not `rustup`'s knows no `+1.100.1`.
+    remove_cargo();
+    let cargo = installed_folder().join("bin/cargo");
+    machine.home.symlink(&cargo, "tools/cargo");
+    stops_with(&format!("no such command: `+{}`", installed()));
+}
+
+#[test]
+fn a_toolchain_file_that_names_no_channel_is_refused_and_kept() {
+    let machine = Machine::with_rust();
+    let file = "Projects/demo/rust-toolchain.toml";
+    machine
+        .home
+        .write(file, "[toolchain]\ncomponents = [\"clippy\"]\n");
+    let before = machine.files();
+
+    let out = machine.babylon(&INIT);
+
+    machine.assert_refused(
+        &before,
+        &out,
+        &format!(
+            "babylon: init stopped at the step `toolchain`: {} names no Rust: it has no \
+             `channel` under `[toolchain]`\n\
+             Once that is fixed, run the same command again: it resumes at this step.\n",
+            machine.home.join(file).display()
+        ),
     );
 }
 
