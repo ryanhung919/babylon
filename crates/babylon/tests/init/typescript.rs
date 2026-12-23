@@ -269,15 +269,14 @@ fn a_typescript_setup_installs_only_what_is_missing() {
     machine.stand_in("tools/sudo", log);
     let setup = || {
         machine.home.write("log", "");
-        let out = std::process::Command::new(machine.home.join("tools/just"))
-            .args(["--justfile", "justfile", "setup"])
-            .current_dir(machine.demo())
-            .env_clear()
-            .env("PATH", machine.path())
-            .env("HOME", machine.home.path())
-            .env("CI", "1")
-            .output()
-            .expect("run just");
+        let demo = machine.demo();
+        let out = machine.run_in(
+            Path::new(&demo),
+            &machine.path(),
+            &[("CI", "1")],
+            "just",
+            &["setup"],
+        );
         succeeds(&out);
         (said(&out), machine.home.read("log"))
     };
