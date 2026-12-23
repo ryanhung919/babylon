@@ -33,8 +33,10 @@ pub const SCRIPTS: [(&str, &str); 5] = [
 /// it refuses names that `pnpm` takes, such as `http`, and it declares the
 /// types of a Node of its own choice, which are left to a later step.
 ///
-/// Every option that is not given gets its default. With `--yes` it would
-/// get what the owner chose in another project.
+/// Every option that is not given gets its default. With `--yes`, or where it
+/// takes itself to be in CI, it would get what the owner chose in another
+/// project. A dozen variables make it think so, such as `BUILD_ID` and those
+/// of each CI service, and `CI=false` tells it otherwise whatever they say.
 pub const INITIALIZER: Initializer = Initializer {
     line: "run the latest `create-next-app` in it, without its linter and its Git setup, on that \
            Node, which `fnm` installs where it is missing",
@@ -45,6 +47,7 @@ pub const INITIALIZER: Initializer = Initializer {
         install.args(["install", node]);
         let mut create = Command::new("fnm");
         create
+            .env("CI", "false")
             .args(["exec", &format!("--using={node}"), "--", "pnpm"])
             .args(["with", newest_pnpm(project)?, "--ignore-workspace"])
             .args(["dlx", "create-next-app@latest", ".", "--typescript"])

@@ -14,7 +14,8 @@ pub const FILES: &str = ".github/workflows/ci.yml\n.gitignore\n.node-version\n.o
     vitest.config.mts\nvitest.setup.ts";
 
 /// `create-next-app` refuses the name `http`, and what the owner chose for
-/// another project has no say.
+/// another project has no say, not even in CI, as `create-next-app` tells it
+/// by `CI` or the variables of a service.
 #[test]
 fn a_nextjs_project_is_the_official_one_and_passes_its_own_check() {
     let (machine, node) = Machine::with_node();
@@ -26,10 +27,18 @@ fn a_nextjs_project_is_the_official_one_and_passes_its_own_check() {
     }
     let init = ["init", "http", "--nextjs", "--typescript", "--local"];
 
-    let out = machine.babylon(&init);
+    let out = machine
+        .prepared(&machine.path(), &init)
+        .env("CI", "true")
+        .env("BUILD_ID", "1")
+        .env("GITHUB_ACTIONS", "true")
+        .run();
 
-    machine.assert_created(&out, "http");
     let folder = machine.home.join("Projects/http");
+    let created = format!("created http\t{}\n", folder.display());
+    // In CI `just setup` says nothing of the Git hooks.
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    assert_eq!(out.stdout, created);
     let read = |file: &str| machine.home.read(&format!("Projects/http/{file}"));
     let write = |file: &str, text: &str| machine.home.write(&format!("Projects/http/{file}"), text);
     let just = |recipe: &str| machine.in_project(&folder, "just", &[recipe]);
@@ -51,6 +60,7 @@ fn a_nextjs_project_is_the_official_one_and_passes_its_own_check() {
     let types = package["devDependencies"]["@types/node"].as_str();
     assert!(types.is_some_and(|types| types.starts_with(&format!("^{major}."))));
     assert!(read("README.md").contains("create-next-app"));
+    assert!(!read("justfile").contains("dist/"));
     assert!(read("CONTRIBUTING.md").starts_with("# Contributing\n\n## Setup\n"));
     let agents = read("AGENTS.md");
     assert!(agents.contains("`CONTRIBUTING.md` says"), "{agents}");
@@ -100,6 +110,13 @@ fn a_nextjs_project_is_the_official_one_and_passes_its_own_check() {
     let nothing = format!("nothing to do: http\t{}\n", folder.display());
     assert_eq!((again.code, again.stdout), (Some(0), nothing));
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
+}
+
+#[test]
+fn a_nextjs_project_in_a_folder_that_holds_files_is_clean_after_its_check() {
+    let (machine, _) = Machine::with_node();
+    let init = ["init", "demo", "--typescript", "--nextjs", "--local"];
+    machine.starts_clean_among_the_owners_files(&init, &[".next/x", "next-env.d.ts", "out/x"]);
 }
 
 #[test]

@@ -73,27 +73,45 @@ fn a_fastapi_file_the_owner_has_is_kept_under_the_modules_name() {
     );
 }
 
-/// A plain project may have the name of a package that only FastAPI brings.
+/// A plain project may have the name of a package that only FastAPI brings,
+/// and of a module in one.
 #[test]
 fn a_name_that_fastapi_needs_is_refused_only_with_it() {
     let machine = Machine::new();
     machine.newest();
     let before = machine.files();
-    for name in ["fastapi", "starlette", "uvicorn"] {
+    let package = "FastAPI or the development tools need the package of that name";
+    let module = |package| format!("the package {package} brings a module of that name");
+    for (name, reason) in [
+        ("fastapi", package.to_string()),
+        ("starlette", package.to_string()),
+        ("uvicorn", package.to_string()),
+        ("yaml", module("PyYAML")),
+        ("dns", module("dnspython")),
+        ("dotenv", module("python-dotenv")),
+        ("multipart", module("python-multipart")),
+        (
+            "json",
+            "Python has a module of that name in its standard library".to_string(),
+        ),
+    ] {
         let out = machine.babylon(&["init", name, "--python", "--fastapi", "--local"]);
         machine.assert_refused(
             &before,
             &out,
-            &format!(
-                "babylon: `{name}` cannot be a project's name: FastAPI or the development tools \
-                 need the package of that name\n"
-            ),
+            &format!("babylon: `{name}` cannot be a project's name: {reason}\n"),
         );
     }
-    machine.assert_created(
-        &machine.babylon(&["init", "starlette", "--python", "--local"]),
-        "starlette",
-    );
+    for name in ["starlette", "yaml"] {
+        let out = machine.babylon(&["init", name, "--python", "--local"]);
+        machine.assert_created(&out, name);
+    }
+}
+
+#[test]
+fn a_fastapi_project_in_a_folder_that_holds_files_is_clean_after_its_check() {
+    let machine = Machine::new();
+    machine.starts_clean_among_the_owners_files(&INIT, &[".venv/x", "src/demo/__pycache__/x"]);
 }
 
 #[test]

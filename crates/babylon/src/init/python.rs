@@ -102,23 +102,14 @@ pub fn uv_in(project: &Project, folder: &Path) -> Result<Command, String> {
     Ok(uv)
 }
 
-/// What uses the project's name already, as a reason to refuse it: `python`,
-/// or the packages `uv` finds for the development tools on any system.
+/// What uses the project's name already, as a reason to refuse it: a package
+/// `uv` finds for the framework and the development tools on any system, or a
+/// module that `python` finds with those packages installed.
 fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>, String> {
     let on_it = ["--managed-python", "--python", python];
     let script = script(&project.name);
     if let Some(reason) = in_the_way(&script) {
         return Ok(Some(reason.to_string()));
-    }
-    let reason = read(
-        uv_in(project, root)?
-            .args(["run", "--no-project"])
-            .args(on_it)
-            .args(["python", "-I", "-", &module(&script)]),
-        TAKEN,
-    )?;
-    if !reason.trim().is_empty() {
-        return Ok(Some(reason.trim().to_string()));
     }
     let mut wanted = TOOLS.to_vec();
     let mut needing = "the development tools need";
@@ -138,11 +129,24 @@ fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>,
     let needed = packages
         .lines()
         .any(|line| line.split("==").next() == Some(&script));
-    Ok(needed.then(|| format!("{needing} the package of that name")))
+    if needed {
+        return Ok(Some(format!("{needing} the package of that name")));
+    }
+    // In an environment of its own, which is in `uv`'s cache.
+    let reason = read(
+        uv_in(project, root)?
+            .args(["run", "--no-project"])
+            .args(on_it)
+            .args(wanted.iter().flat_map(|package| ["--with", package]))
+            .args(["python", "-I", "-", &module(&script)]),
+        TAKEN,
+    )?;
+    let reason = reason.trim();
+    Ok((!reason.is_empty()).then(|| reason.to_string()))
 }
 
 /// What a project whose program is `script` would collide with that neither
-/// Python nor `uv`'s resolution tells of.
+/// `uv`'s resolution nor Python tells of.
 fn in_the_way(script: &str) -> Option<&'static str> {
     let is_python = script
         .strip_prefix("python")
@@ -150,20 +154,22 @@ fn in_the_way(script: &str) -> Option<&'static str> {
     match script {
         _ if is_python => Some("uv keeps that name for Python's own program"),
         "tests" => Some("the project's tests are in a folder of that name"),
-        "py" => Some("pytest brings a module of that name"),
         _ => None,
     }
 }
 
 /// Asks Python what it uses the module name given for. Prints nothing for
-/// one that is free.
+/// one that is free. The standard library's names are those of any system.
 const TAKEN: &str = "\
-import keyword, sys
+import importlib.metadata, importlib.util, keyword, sys
 name = sys.argv[1]
 if keyword.iskeyword(name):
     print('it is a keyword of Python')
 elif name in sys.stdlib_module_names:
     print('Python has a module of that name in its standard library')
+elif importlib.util.find_spec(name):
+    packages = importlib.metadata.packages_distributions().get(name, [name])
+    print(f'the package {packages[0]} brings a module of that name')
 ";
 
 /// The version in the project's `.python-version`, which an interrupted run

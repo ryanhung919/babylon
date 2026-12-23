@@ -7,6 +7,9 @@
 //!
 //! They are staged from the scratch folder too. No other step knows which
 //! files they are, and one the machine ignores would not be committed.
+//!
+//! A file the owner has is kept in place of the initializer's. Only
+//! `.gitignore` gains the lines it lacks, before anything is staged.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -14,9 +17,9 @@ use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::Command;
 
-use super::Project;
 use super::pipeline::{Step, run};
 use super::repository::git;
+use super::{Project, overlay};
 
 /// What a profile says about its stack's initializer.
 pub struct Initializer {
@@ -45,6 +48,7 @@ pub const STEP: Step = Step {
         for mut command in (initializer.commands)(project)? {
             run(command.current_dir(&scratch))?;
         }
+        overlay::add_ignored(project, &scratch)?;
         // Without the machine's ignore file, but with the initializer's own
         // `.gitignore`. What the owner has staged is kept.
         run(git(project)

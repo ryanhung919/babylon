@@ -7,11 +7,13 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::pipeline::Step;
 use super::{Project, actions};
 use crate::files;
+
+const IGNORE: &str = ".gitignore";
 
 /// Files and `.gitignore` lines that belong together. Their texts are real
 /// files under `overlays/<layer>/`.
@@ -183,7 +185,7 @@ fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
 /// The project's `.gitignore`. One that is a symlink is an error: Git does
 /// not follow it, so whatever it led to, nothing would be ignored.
 fn ignore_path(project: &Project) -> Result<PathBuf, String> {
-    let path = project.folder.join(".gitignore");
+    let path = project.folder.join(IGNORE);
     if path.is_symlink() {
         return Err(format!(
             "{} is a symlink, which Git does not follow, so it would ignore nothing",
@@ -196,43 +198,80 @@ fn ignore_path(project: &Project) -> Result<PathBuf, String> {
 /// What `.gitignore` holds, if there is one, and what it should hold. `None`
 /// when it lacks no line.
 fn ignore_file(project: &Project) -> Result<Option<(Option<String>, String)>, String> {
+    let existing = ignore_text(&ignore_path(project)?)?;
+    let before = existing.as_deref().unwrap_or_default();
+    let text = with_lines(before, layers(project).map(|layer| layer.ignored));
+    Ok((text != before).then_some((existing, text)))
+}
+
+/// Adds to the owner's `.gitignore` the lines it lacks of the one the
+/// initializer wrote in the folder `written`. Where the owner has none, that
+/// one becomes the project's with the initializer's other files.
+pub fn add_ignored(project: &Project, written: &Path) -> Result<(), String> {
+    let Some(lines) = ignore_text(&written.join(IGNORE))? else {
+        return Ok(());
+    };
     let path = ignore_path(project)?;
-    let existing = files::read(&path)?
+    let Some(existing) = ignore_text(&path)? else {
+        return Ok(());
+    };
+    let wanted = with_lines(&existing, [lines.as_str()]);
+    if wanted != existing && !files::replace(&path, existing.as_bytes(), wanted.as_bytes())? {
+        return Err(format!("{} was changed meanwhile", path.display()));
+    }
+    Ok(())
+}
+
+fn ignore_text(path: &Path) -> Result<Option<String>, String> {
+    files::read(path)?
         .map(String::from_utf8)
         .transpose()
-        .map_err(|_| format!("{} is not UTF-8 text", path.display()))?;
-    let mut text = existing.clone().unwrap_or_default();
-    for layer in layers(project) {
-        for list in layer.ignored.split("\n\n") {
-            add_lines(&mut text, list);
-        }
+        .map_err(|_| format!("{} is not UTF-8 text", path.display()))
+}
+
+/// The `.gitignore` text `existing` with the lines it lacks of each of
+/// `texts`, in which a blank line stands between two lists.
+fn with_lines<'a>(existing: &str, texts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut text = existing.to_string();
+    for list in texts.into_iter().flat_map(|lines| lines.split("\n\n")) {
+        add_lines(&mut text, existing, list);
     }
-    Ok((text != existing.as_deref().unwrap_or_default()).then_some((existing, text)))
+    text
 }
 
 /// Adds to the `.gitignore` text `text` the lines of `list` it lacks, at the
 /// end, and nothing when it lacks no pattern.
 ///
 /// The last pattern that matches a path decides, and one that starts with
-/// `!` un-ignores. So a pattern that `list` has before such a line goes
-/// before it in `text` too, where `text` has that line already.
-fn add_lines(text: &mut String, list: &str) {
-    let list: Vec<&str> = list.lines().collect();
+/// `!` un-ignores. So a pattern goes before such a line that `text` has
+/// already, where `list` has that line after it, or where it would ignore
+/// again what `existing`, the text before any addition, un-ignores.
+fn add_lines(text: &mut String, existing: &str, list: &str) {
+    let list = list.lines().map(str::trim_end);
+    let list: Vec<&str> = list.filter(|line| !line.is_empty()).collect();
+    let has = |text: &str, wanted: &str| find_line(text, |line| line == wanted).is_some();
     if list
         .iter()
-        .all(|line| line.starts_with('#') || find_line(text, line).is_some())
+        .all(|line| line.starts_with('#') || has(text, line))
     {
         return;
     }
     let mut at_end = false;
     for (index, line) in list.iter().enumerate() {
-        if find_line(text, line).is_some() {
+        if has(text, line) {
             continue;
         }
-        let un_ignored = list[index..]
-            .iter()
-            .filter(|later| !line.starts_with('!') && later.starts_with('!'))
-            .find_map(|later| find_line(text, later));
+        let later = &list[index..];
+        // A comment stays with the pattern under it.
+        let pattern = later.iter().find(|line| !line.starts_with('#'));
+        let pattern = pattern.filter(|pattern| !pattern.starts_with('!'));
+        let un_ignored = pattern.and_then(|pattern| {
+            find_line(text, |line| {
+                line.strip_prefix('!').is_some_and(|path| {
+                    later.contains(&line) || (has(existing, line) && matches(pattern, path))
+                })
+            })
+        });
         if let Some(position) = un_ignored {
             text.insert_str(position, &format!("{line}\n"));
             continue;
@@ -250,12 +289,29 @@ fn add_lines(text: &mut String, list: &str) {
     }
 }
 
+/// Whether the ignore pattern `pattern` may match `path`, which may be a
+/// pattern itself. Of several `*`, only what is around them is compared.
+fn matches(pattern: &str, path: &str) -> bool {
+    let path = path.trim_matches('/');
+    let anchored = pattern.trim_end_matches('/').contains('/');
+    let pattern = pattern.trim_matches('/');
+    // Without a slash before its end, it matches a name in any folder.
+    let name = match path.rsplit_once('/') {
+        Some((_, name)) if !anchored => name,
+        _ => path,
+    };
+    match (pattern.split_once('*'), pattern.rsplit_once('*')) {
+        (Some((start, _)), Some((_, end))) => name.starts_with(start) && name.ends_with(end),
+        _ => name == pattern,
+    }
+}
+
 /// Where the first line of `text` that is `wanted` starts. Git ignores
 /// blanks at the end of a line, and a carriage return.
-fn find_line(text: &str, wanted: &str) -> Option<usize> {
+fn find_line(text: &str, wanted: impl Fn(&str) -> bool) -> Option<usize> {
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        if line.trim_end() == wanted {
+        if wanted(line.trim_end()) {
             return Some(start);
         }
         start += line.len();
