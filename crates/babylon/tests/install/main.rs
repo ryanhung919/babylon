@@ -30,6 +30,7 @@ mod refusals;
 mod rollback;
 mod self_test;
 mod settings;
+mod skill;
 mod statusline;
 
 use std::collections::BTreeMap;

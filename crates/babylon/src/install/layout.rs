@@ -6,6 +6,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use babylon_shared::real_path;
+
 use super::{
     BABYLON, BINARIES, PREVIOUS, RECOVER_BY_ROLLBACK, RECOVER_BY_UNINSTALL, STABLE_SYMLINKS,
     STATUSLINE,
@@ -21,6 +23,9 @@ pub fn statusline_symlink(home: &Path) -> PathBuf {
     Layout::new(home).bin.join(STATUSLINE)
 }
 
+/// The skill install puts in place, and the name of its folder and links.
+pub(super) const SKILL: &str = "project-bootstrap";
+
 /// Where everything installed lives, under one home directory.
 pub(super) struct Layout {
     /// `~/.local/bin`, the stable symlinks' folder.
@@ -29,6 +34,9 @@ pub(super) struct Layout {
     pub(super) share: PathBuf,
     /// `~/.local/share/babylon/releases`.
     pub(super) releases: PathBuf,
+    /// `~/.local/share/babylon/skills/project-bootstrap`, which every link
+    /// to the skill leads to.
+    pub(super) skill: PathBuf,
     /// `~/.local/state/babylon`, which is also the folder locked.
     pub(super) state: PathBuf,
     /// The scratch folder of the self-test. It exists only while an install
@@ -43,6 +51,7 @@ impl Layout {
         Layout {
             bin: home.join(".local/bin"),
             releases: share.join("releases"),
+            skill: share.join("skills").join(SKILL),
             share,
             self_test: state.join("self-test"),
             state,
@@ -92,6 +101,28 @@ impl Layout {
             Link::Ours { .. } => Standing::Ours,
             Link::Foreign => Standing::Foreign,
         })
+    }
+
+    /// What stands at `link`, a place for a link to the skill. It is
+    /// Babylon's when it points at the skill's folder, however the path in
+    /// it is written: relative, or through another symlink. One that points
+    /// at a link to that folder, or below it, is not.
+    pub(super) fn skill_link(&self, link: &Path) -> Result<Standing, String> {
+        // The path to the last part with its symlinks resolved, and the
+        // last part as it is written: where the link points, not where
+        // that leads.
+        let place = |path: &Path| match (path.parent(), path.file_name()) {
+            (Some(folder), Some(name)) => real_path(folder).join(name),
+            _ => path.to_path_buf(),
+        };
+        let read = fs::read_link(link)
+            .map(|target| place(&link.parent().unwrap_or(Path::new("/")).join(target)));
+        match Link::of(read, &place(&self.skill)) {
+            Ok(Link::Nothing) => Ok(Standing::Nothing),
+            Ok(Link::Ours { below }) if below.as_os_str().is_empty() => Ok(Standing::Ours),
+            Ok(Link::Ours { .. } | Link::Foreign) => Ok(Standing::Foreign),
+            Err(error) => Err(format!("cannot read it: {error}")),
+        }
     }
 
     /// Refuses when something that is not Babylon's stands where the stable

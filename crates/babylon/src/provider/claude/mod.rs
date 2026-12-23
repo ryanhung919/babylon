@@ -11,7 +11,7 @@
 //! ([`protocol`]). The payloads it was checked against are recorded in
 //! `tests/fixtures/claude-code/`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -40,6 +40,12 @@ pub use fixtures::RECORDED;
 /// The provider's name: on the command line, and as the namespace of its
 /// agents.
 pub const NAMESPACE: &str = "claude";
+
+/// The folder Claude Code reads the owner's own skills from. It follows a
+/// symlink there to a folder elsewhere.
+pub fn skill_folder(home: &Path) -> PathBuf {
+    home.join(".claude/skills")
+}
 
 /// The arguments after `babylon` that Claude's managed hook entries run:
 /// the provider is named, as every provider is (ADR 0021).
