@@ -1,5 +1,6 @@
-# Git hooks, run by lefthook. They check the staged files only: type checks
-# and tests stay in `just check`. Without lefthook, a commit goes through.
+# Git hooks, run by lefthook. The format and the lint are each checked where a
+# staged file matches the job's `glob`: the rest stays in `just check`. Without
+# lefthook, a commit goes through.
 pre-commit:
   jobs:
     - name: format

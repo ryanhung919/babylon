@@ -46,8 +46,8 @@ When `rustup` is installed for the first time, its installer also adds one line,
 | `just prune-builds` | Removes the build folders under `~/.cargo/build/` of workspaces that are gone (a removed worktree or scratch clone), and those of this project's builds unused for three days that name no workspace. It never removes the current workspace's, nor another project's, and prints one line with the count and the space freed. `just check` and `just install` run it first. |
 | `just fmt` | Reformats all Rust code in place. |
 | `just lint` | Runs `clippy`, Rust's official linter, over every crate and its tests. |
-| `just test` | Runs every test with `cargo-nextest`, with only the folders of `cargo`, `just` and `git` and the system's on `PATH`, so a test that needs a program of the machine's, such as `claude`, fails here as it would in CI. The tests of `babylon init` run the real `uv`, `fnm`, `pnpm` and `lefthook` and need the network, since a new project gets the latest versions; what `uv`, `fnm` and `pnpm` download, Python and Node included, is kept in the build folder. `just test-one` and `just stress` do the same. |
-| `just e2e` | Runs the end-to-end tests of `babylon init`: each creates a project in a temporary home directory with the machine's own `uv`, `fnm`, `pnpm`, `just`, `git` and `lefthook`, and judges its files, its check, its first commit and its hooks. It needs the network, and fails when it ran no test. `just check` runs it in CI (`CI` set) and otherwise prints a line saying it was left out. |
+| `just test` | Runs every test with `cargo-nextest`, with only the folders of `cargo`, `just` and `git` and the system's on `PATH`, so a test that needs a program of the machine's, such as `claude`, fails here as it would in CI. The tests of `babylon init` run the real `uv`, `fnm`, `pnpm` and `lefthook` and need the network, since a new project gets the latest versions; what `uv`, `fnm` and `pnpm` download, Python and Node included, is kept in the build folder. A Rust project is tested with the toolchain that builds Babylon, so none is downloaded. `just test-one` and `just stress` do the same. |
+| `just e2e` | Runs the end-to-end tests of `babylon init`: each creates a project in a temporary home directory with the machine's own `uv`, `fnm`, `pnpm`, `cargo`, `just`, `git` and `lefthook`, and judges its files, its check, its first commit and its hooks. It needs the network, and fails when it ran no test. `just check` runs it in CI (`CI` set) and otherwise prints a line saying it was left out. |
 | `just ticket-size <issue>` | Reads the issue's acceptance criteria with `gh` and fails, saying to split the ticket, when there are more than 12 or they name more than two commands (`babylon <command>`, `just <recipe>`, not counting `just check`): more than one implementer took such a ticket. The orchestrator runs it before giving a ticket to an implementer. |
 | `just build` | Builds optimised release binaries into `target/release/`. |
 | `just bench` | Measures the no-op hook against the committed baseline and fails on a regression (see [Reading the benchmark output](#reading-the-benchmark-output)). |
@@ -61,7 +61,7 @@ Run `just` on its own to list the recipes.
 ## Creating a project
 
 ```sh
-~/.local/bin/babylon init <name> --python|--typescript --local
+~/.local/bin/babylon init <name> --python|--typescript|--rust --local
 ```
 
 creates the project `<name>` directly under the projects root and ends with a first commit that passed its own check ([ADR 0015](docs/adr/0015-scaffold-by-initializer-and-additive-overlays.md)). The flag after the name is the *profile*, the stack the project is set up for; `--local` creates it on this machine only, and is required while `init` cannot create the GitHub repository. `--dry-run` prints the steps left and changes nothing. It asks no question.

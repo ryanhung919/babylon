@@ -77,7 +77,8 @@ impl Machine {
             .env("PATH", path);
         download_folders()
             .into_iter()
-            .fold(run, |run, (key, folder)| run.env(key, folder))
+            .chain(rustup())
+            .fold(run, |run, (key, value)| run.env(key, value))
             .env("GIT_CONFIG_COUNT", "1")
             .env(
                 "GIT_CONFIG_KEY_0",
@@ -115,6 +116,7 @@ impl Machine {
             .env("HOME", self.home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .envs(download_folders())
+            .envs(rustup())
             .envs(env.iter().copied())
             .output()
             .unwrap_or_else(|error| panic!("run {program}: {error}"))
@@ -334,5 +336,15 @@ fn download_folders() -> [(&'static str, PathBuf); 7] {
         ("PNPM_HOME", folder.join("pnpm")),
         ("PNPM_CONFIG_STORE_DIR", folder.join("pnpm-store")),
         ("PNPM_CONFIG_CACHE_DIR", folder.join("pnpm-cache")),
+    ]
+}
+
+/// The toolchains `rustup` has on this machine, one of which builds Babylon.
+/// It may install none there: a test that lacks one fails.
+fn rustup() -> [(&'static str, PathBuf); 2] {
+    let home = std::env::var_os("RUSTUP_HOME").expect("a test is run by rustup's cargo");
+    [
+        ("RUSTUP_HOME", PathBuf::from(home)),
+        ("RUSTUP_AUTO_INSTALL", PathBuf::from("0")),
     ]
 }

@@ -19,6 +19,11 @@ pub struct Layer {
     pub files: &'static [File],
     /// Lists of `.gitignore` lines, with a blank line between two lists.
     pub ignored: &'static str,
+    /// What it puts in the base layer's `justfile` before the recipes, the
+    /// recipes, and what it puts in `scripts/setup.sh`.
+    pub settings: &'static str,
+    pub recipes: &'static str,
+    pub install: &'static str,
     /// Puts what is the project's own in the text of a file, its own or the
     /// base layer's, in place of the words in capitals that stand for it.
     pub fill: fn(&Project, &str) -> Result<String, String>,
@@ -72,6 +77,9 @@ const BASE: Layer = Layer {
         },
     ],
     ignored: include_str!("overlays/base/gitignore"),
+    settings: "",
+    recipes: "",
+    install: "",
     fill: |project, text| Ok(text.replace("PROJECT_NAME", &project.name)),
 };
 
@@ -121,6 +129,10 @@ fn filled(project: &Project, file: &File) -> Result<String, String> {
     profile
         .chain([&BASE])
         .try_fold(file.text.to_string(), |text, layer| {
+            let text = text
+                .replace("PROJECT_SETTINGS\n", layer.settings)
+                .replace("PROJECT_RECIPES\n", layer.recipes)
+                .replace("PROJECT_INSTALL\n", layer.install);
             (layer.fill)(project, &text)
         })
 }

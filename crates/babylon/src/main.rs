@@ -43,7 +43,7 @@ commands:
   why <path> [--json]                        say which project and worktree a path belongs to,
       [--provider <claude|codex>             which package managers it declares and, for a
        --session ID [--agent ID]]            session, which chain versions its agent holds
-  init <name> --python|--typescript          create a project under the projects root with its
+  init <name> --python|--typescript|--rust   create a project under the projects root with its
       [--local] [--dry-run]                  stack's own initializer; --local, for now
                                              required, leaves GitHub out; with --dry-run,
                                              only print the steps left

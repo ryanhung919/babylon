@@ -1,0 +1,7 @@
+# Release builds: small programs that start fast. What is set here wins over
+# a `[profile.release]` in Cargo.toml.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
