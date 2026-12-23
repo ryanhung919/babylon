@@ -15,6 +15,8 @@ if ! RUSTUP_AUTO_INSTALL=0 cargo fmt --version >/dev/null 2>&1 ||
     ! RUSTUP_AUTO_INSTALL=0 cargo clippy --version >/dev/null 2>&1; then
     say "installing the Rust that rust-toolchain.toml names"
     rustup toolchain install --no-self-update
+    # A file of the owner's may name a channel alone.
+    rustup component add clippy rustfmt
 fi
 
 cargo fetch --locked

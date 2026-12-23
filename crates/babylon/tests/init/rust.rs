@@ -390,10 +390,11 @@ fn a_rust_setup_installs_only_what_is_missing() {
     machine.create("--rust");
     machine.stand_in(
         "made/rustup",
-        &format!("{LOG}\n[ \"$1\" != toolchain ] || touch \"$HOME/rust\""),
+        &format!("{LOG}\n[ \"$1\" != component ] || touch \"$HOME/rust\""),
     );
-    // Without clippy until `rustup` has installed the toolchain, and it would
-    // install that itself if it were not told not to.
+    // Without clippy until `rustup` has added it, which the toolchain alone does
+    // not where its file names no components. It would install that itself if it
+    // were not told not to.
     machine.stand_in(
         "made/cargo",
         &format!(
@@ -427,6 +428,7 @@ fn a_rust_setup_installs_only_what_is_missing() {
          curl -LsSf https://get.nexte.st/install.sh\n\
          cargo fmt --version\ncargo clippy --version\n\
          rustup toolchain install --no-self-update\n\
+         rustup component add clippy rustfmt\n\
          cargo fetch --locked\n"
     );
     let (told, second) = machine.setup_in_ci();
