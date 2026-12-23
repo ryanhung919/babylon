@@ -3,11 +3,11 @@
 //!
 //! The work is the list of steps in [`steps`], walked by [`pipeline`]. A
 //! profile adds what only it needs from a file of its own, so a new one is
-//! a [`Profile`] and that file. Nothing here is used by a hook.
+//! a [`Profile`] and that file. Only [`name`] is used by a hook.
 
 mod actions;
 mod initializer;
-mod name;
+pub mod name;
 mod overlay;
 mod pipeline;
 mod python;
