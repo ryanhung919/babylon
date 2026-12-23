@@ -12,9 +12,11 @@
 //! payload from a project directory, so the hook takes the real in-scope
 //! path: it trusts the identity, compares the live registry with the
 //! snapshot, finds the project's instructions and that the agent has them,
-//! writes nothing and decides "allow, no output". There is one
+//! writes nothing and decides "allow, no output". There is one such
 //! case per provider: `babylon hook claude` with Claude Code's payload, and
-//! `babylon hook codex` with Codex's.
+//! `babylon hook codex` with Codex's. A second one per provider has the same
+//! payload with a line that starts a project in a folder it makes, run in the
+//! projects root: the one line that command policy reads twice, and refuses.
 //!
 //! Three things are measured, because load on the machine moves them very
 //! differently:
@@ -43,7 +45,7 @@
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::time::Instant;
 
 // Shared with `benches/statusline.rs`, which uses the parts for the statusline.
@@ -54,7 +56,7 @@ use perf_gate::deadline::{RUN_DEADLINE, output_within, status_within};
 use perf_gate::harness::{
     self, Mode, P95_TARGET_MS, P99_TARGET_MS, REMEASURE_WAIT_SECONDS, WORK_RUNS, Work, write,
 };
-use perf_gate::{Baseline, HookBaseline, Measured, Usage, WorkBaseline};
+use perf_gate::{Baseline, HookBaseline, Measured, Usage, Verdict, WorkBaseline};
 
 /// Runs of the hook and of the empty program, each, taken alternately.
 const TIMED_PAIRS: usize = 300;
@@ -77,6 +79,11 @@ const CODEX_PAYLOAD: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/codex/0.179.0/pre-tool-use-bash.json"
 );
+/// The command in both payloads, and the line a redirected case has instead,
+/// with what the refusal of that names.
+const RECORDED: &str = "\"command\":\"echo hi\"";
+const REDIRECTED: &str = "\"command\":\"mkdir idea && cd idea && uv init\"";
+const NAMED: &str = "babylon init idea --python";
 const REGISTRY: &str = "projects_root = \"~/Projects\"\nignore = []\n";
 
 /// The release the fixture's binary is installed as: a version, a hyphen and
@@ -96,21 +103,31 @@ fn main() -> ExitCode {
     harness::main("hook", "babylon", run)
 }
 
-/// Which provider a hook run answers, as the provider runs it.
+/// Which provider a hook run answers, as the provider runs it, and what.
 #[derive(Clone, Copy)]
 enum Case {
     /// `babylon hook claude`, the command Claude Code's hook entries run.
     Claude,
     /// `babylon hook codex`, the command Codex's hook entries run.
     Codex,
+    /// The same two, refusing [`REDIRECTED`].
+    ClaudeRedirect,
+    CodexRedirect,
 }
 
 impl Case {
+    const ALL: [Case; 4] = [
+        Case::Claude,
+        Case::Codex,
+        Case::ClaudeRedirect,
+        Case::CodexRedirect,
+    ];
+
     /// The arguments the provider's hook entry passes.
     fn args(self) -> &'static [&'static str] {
         match self {
-            Case::Claude => &["hook", "claude"],
-            Case::Codex => &["hook", "codex"],
+            Case::Claude | Case::ClaudeRedirect => &["hook", "claude"],
+            Case::Codex | Case::CodexRedirect => &["hook", "codex"],
         }
     }
 
@@ -118,7 +135,26 @@ impl Case {
         match self {
             Case::Claude => "Claude Code hook",
             Case::Codex => "Codex hook",
+            Case::ClaudeRedirect => "Claude Code hook, redirecting",
+            Case::CodexRedirect => "Codex hook, redirecting",
         }
+    }
+
+    fn is_redirect(self) -> bool {
+        matches!(self, Case::ClaudeRedirect | Case::CodexRedirect)
+    }
+
+    /// Whether `output`, with what `/usr/bin/time` adds to it, is the answer
+    /// that is measured: silence, or the refusal that names `babylon init`.
+    fn is_answered_by(self, output: &Output) -> bool {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first = stderr.lines().next().unwrap_or_default();
+        let (code, is_first) = if self.is_redirect() {
+            (2, first.contains(NAMED))
+        } else {
+            (0, first.trim_end().ends_with(" sys"))
+        };
+        output.status.code() == Some(code) && output.stdout.is_empty() && is_first
     }
 }
 
@@ -139,6 +175,8 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     // Work done.
     let hook_work = measure_work(&fixture, &hook, Case::Claude)?;
     let codex_work = measure_work(&fixture, &hook, Case::Codex)?;
+    let claude_redirect = measure_work(&fixture, &hook, Case::ClaudeRedirect)?;
+    let codex_redirect = measure_work(&fixture, &hook, Case::CodexRedirect)?;
     let empty_work = measure_work(&fixture, &empty, Case::Claude)?;
 
     // Time. Not needed for the install gate (work done only).
@@ -154,6 +192,7 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
     };
 
     report_work(&hook_work, &codex_work, &empty_work);
+    report_redirects(&claude_redirect, &codex_redirect);
     if let Some(timing) = &timing {
         report_time(timing);
     }
@@ -167,6 +206,8 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                     time_ratio: measured.time_ratio,
                 },
                 codex: gated(codex_work.usage()),
+                claude_redirect: gated(claude_redirect.usage()),
+                codex_redirect: gated(codex_redirect.usage()),
             };
             harness::record(BASELINE, &recorded.render())?;
             Ok(true)
@@ -197,31 +238,22 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
                     })
                 },
             )?;
-            let codex_verdict =
-                perf_gate::judge_work_with_remeasure(&baseline.codex, &codex_work.usage(), || {
-                    remeasured(Case::Codex);
-                    Ok(measure_work(&fixture, &hook, Case::Codex)?.usage())
-                })?;
-            println!(
-                "\nPerformance gate against the committed baseline (a regression beyond 10% fails)"
-            );
-            let mut passed = true;
-            for (case, verdict) in [
-                (Case::Claude, &claude_verdict),
-                (Case::Codex, &codex_verdict),
-            ] {
-                let attempt = if verdict.remeasured {
-                    ", on the second attempt"
-                } else {
-                    ""
+            let judge = |case: Case, baseline: &WorkBaseline, work: &Work| {
+                let again = || {
+                    remeasured(case);
+                    Ok(measure_work(&fixture, &hook, case)?.usage())
                 };
-                println!("  {}{attempt}", case.label());
-                for outcome in &verdict.outcomes {
-                    let label = if outcome.passed { "pass" } else { "FAIL" };
-                    println!("    {label}  {:<13} {}", outcome.name, outcome.detail);
-                    passed &= outcome.passed;
-                }
-            }
+                perf_gate::judge_work_with_remeasure(baseline, &work.usage(), again)
+                    .map(|verdict| (case, verdict))
+            };
+            let (claude, codex) = (&baseline.claude_redirect, &baseline.codex_redirect);
+            let verdicts = [
+                (Case::Claude, claude_verdict),
+                judge(Case::Codex, &baseline.codex, &codex_work)?,
+                judge(Case::ClaudeRedirect, claude, &claude_redirect)?,
+                judge(Case::CodexRedirect, codex, &codex_redirect)?,
+            ];
+            let passed = report_verdicts(&verdicts);
             harness::report_result(passed, false);
             Ok(passed)
         }
@@ -237,10 +269,6 @@ fn run(mode: &Mode, binary: &Path) -> Result<bool, String> {
 /// is written by the first hook run ([`Fixture::check_snapshot`]).
 struct Fixture {
     home: PathBuf,
-    /// Each provider's recorded payload with the home and project folder
-    /// filled in.
-    claude_payload: PathBuf,
-    codex_payload: PathBuf,
 }
 
 impl Fixture {
@@ -258,11 +286,7 @@ impl Fixture {
         // (/var -> /private/var); use the real path, as Babylon does.
         let home = home.canonicalize().map_err(|error| error.to_string())?;
         // From here the guard's `Drop` removes the folder, whatever fails.
-        let fixture = Fixture {
-            claude_payload: home.join("claude-payload.json"),
-            codex_payload: home.join("codex-payload.json"),
-            home,
-        };
+        let fixture = Fixture { home };
         fixture.populate(binary)?;
         Ok(fixture)
     }
@@ -318,27 +342,31 @@ impl Fixture {
                 checkout.display()
             ),
         )?;
-        for case in [Case::Claude, Case::Codex] {
-            let (recorded, filled) = match case {
-                Case::Claude => (CLAUDE_PAYLOAD, &self.claude_payload),
-                Case::Codex => (CODEX_PAYLOAD, &self.codex_payload),
+        for case in Case::ALL {
+            let recorded = match case {
+                Case::Claude | Case::ClaudeRedirect => CLAUDE_PAYLOAD,
+                Case::Codex | Case::CodexRedirect => CODEX_PAYLOAD,
             };
-            let text = fs::read_to_string(recorded)
+            let mut text = fs::read_to_string(recorded)
                 .map_err(|error| format!("cannot read the recorded payload {recorded}: {error}"))?;
+            let mut cwd = project.as_path();
+            if case.is_redirect() {
+                // [`Case::is_answered_by`] tells whether it was there.
+                text = text.replace(RECORDED, REDIRECTED);
+                cwd = project.parent().ok_or("the project has no parent folder")?;
+            }
             let payload = text
-                .replace("{CWD}", &project.display().to_string())
+                .replace("{CWD}", &cwd.display().to_string())
                 .replace("{HOME}", &self.home.display().to_string());
-            write(filled, &payload)?;
+            write(&self.payload(case), &payload)?;
         }
         Ok(())
     }
 
-    /// The payload `case`'s provider gives the hook.
-    fn payload(&self, case: Case) -> &Path {
-        match case {
-            Case::Claude => &self.claude_payload,
-            Case::Codex => &self.codex_payload,
-        }
+    /// The file with the payload `case`'s provider gives the hook: the
+    /// recorded one with the home and the folder filled in.
+    fn payload(&self, case: Case) -> PathBuf {
+        self.home.join(format!("{}.json", case.label()))
     }
 
     /// Fails unless `binary` says the payload's working directory is in the
@@ -401,8 +429,8 @@ impl Fixture {
             };
             let boundary = self.home.join("boundary.json");
             let event = match case {
-                Case::Claude => "PostToolBatch",
-                Case::Codex => "PreModelRequest",
+                Case::Claude | Case::ClaudeRedirect => "PostToolBatch",
+                Case::Codex | Case::CodexRedirect => "PreModelRequest",
             };
             let session = "00000000-0000-0000-0000-000000000000";
             write(
@@ -412,10 +440,10 @@ impl Fixture {
                      \"hook_event_name\":\"{event}\",\"kind\":\"sampling\"}}"
                 ),
             )?;
-            run(self.payload(case), true)?;
+            run(&self.payload(case), true)?;
             run(&boundary, false)?;
-            run(self.payload(case), false)?;
-            run(self.payload(case), false)?;
+            run(&self.payload(case), false)?;
+            run(&self.payload(case), false)?;
         }
         Ok(())
     }
@@ -556,15 +584,11 @@ fn measure_work(fixture: &Fixture, program: &Path, case: Case) -> Result<Work, S
             .stdin(Stdio::from(payload));
         let output = output_within(&mut command, RUN_DEADLINE)?;
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // A no-op hook exits 0 and prints nothing. Anything else means the
-        // run did not take the path being measured.
-        let timing_starts_first = stderr
-            .lines()
-            .next()
-            .is_some_and(|line| line.trim_end().ends_with(" sys"));
-        if !output.status.success() || !output.stdout.is_empty() || !timing_starts_first {
+        // Anything else means the run did not take the path being measured.
+        // The empty program takes a no-op hook's payload and says as much.
+        if !case.is_answered_by(&output) {
             return Err(format!(
-                "{} {} was not a silent success (exit {:?}), so it is not the no-op path:\nstdout: {}\nstderr: {stderr}",
+                "{} {} did not answer as expected (exit {:?}), so it is not the path to measure:\nstdout: {}\nstderr: {stderr}",
                 program.display(),
                 case.args().join(" "),
                 output.status.code(),
@@ -611,6 +635,38 @@ fn report_work(hook: &Work, codex: &Work, empty: &Work) {
             perf_gate::MEMORY_CAP
         );
     }
+}
+
+fn report_redirects(claude: &Work, codex: &Work) {
+    for (case, work) in [(Case::ClaudeRedirect, claude), (Case::CodexRedirect, codex)] {
+        println!(
+            "  {}: instructions {} (median {}), peak memory {} bytes",
+            case.label(),
+            work.instructions,
+            work.median_instructions,
+            work.peak_memory
+        );
+    }
+}
+
+/// Prints each case's checks, and says whether all of them passed.
+fn report_verdicts(verdicts: &[(Case, Verdict)]) -> bool {
+    println!("\nPerformance gate against the committed baseline (a regression beyond 10% fails)");
+    let mut passed = true;
+    for (case, verdict) in verdicts {
+        let attempt = if verdict.remeasured {
+            ", on the second attempt"
+        } else {
+            ""
+        };
+        println!("  {}{attempt}", case.label());
+        for outcome in &verdict.outcomes {
+            let label = if outcome.passed { "pass" } else { "FAIL" };
+            println!("    {label}  {:<13} {}", outcome.name, outcome.detail);
+            passed &= outcome.passed;
+        }
+    }
+    passed
 }
 
 // Time.
