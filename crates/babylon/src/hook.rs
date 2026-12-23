@@ -291,10 +291,10 @@ impl Received {
         }
     }
 
-    /// `decision` on the event, with the project index after its notice when
-    /// the event is a session start that can carry one. The two together
-    /// stay within the provider's limit, and the notice is never what gives
-    /// way.
+    /// `decision` on the event, with the command that creates a project and
+    /// the project index after its notice when the event is a session start
+    /// that can carry one. Together they stay within the provider's limit,
+    /// and the notice is never what gives way.
     fn with_index(&self, decision: Decision, resolver: &Resolver) -> Decision {
         let due =
             matches!(self.event.kind, EventKind::SessionStarted { .. }) && self.can_carry_notice();

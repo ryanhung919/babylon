@@ -857,9 +857,15 @@ pub struct Outcome {
     pub stderr: String,
 }
 
+/// The line every session start gives before the project index: the command
+/// that creates a project. Written by hand.
+pub const CREATE_LINE: &str = "To create a project, run `~/.local/bin/babylon init <name> \
+    --python|--typescript|--rust [--fastapi|--nextjs] [--local] [--dry-run]`: it sets up the whole \
+    repository as the owner wants it.";
+
 impl Outcome {
-    /// A session start as it would be without the project index, which
-    /// every one carries (`tests/hook/project_index.rs`): what Babylon says
+    /// A session start as it would be without the project index and the
+    /// line before it, which every one carries (`tests/hook/project_index.rs`): what Babylon says
     /// of itself, or nothing. Any other outcome is unchanged.
     pub fn without_index(mut self) -> Outcome {
         let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&self.stdout) else {
@@ -868,7 +874,7 @@ impl Outcome {
         let context = &mut json["hookSpecificOutput"]["additionalContext"];
         let Some((before, _)) = context
             .as_str()
-            .and_then(|text| text.split_once("Babylon's project index: "))
+            .and_then(|text| text.split_once(CREATE_LINE))
         else {
             return self;
         };

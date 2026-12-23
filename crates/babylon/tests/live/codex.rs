@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 
 use super::{
     ASK_FOR_NOTICE, MAKE_HELLO, MARKER, NOTICE_SESSIONS, Scratch, json_lines, make_refusal,
-    never_quoted, one_line, quoted_within, release_binary, support::fixture,
+    never_quoted, one_line, quoted_within, release_binary,
+    support::{CREATE_LINE, fixture},
 };
 
 #[path = "codex/session.rs"]
@@ -143,7 +144,8 @@ fn a_failing_session_start_hook_does_not_stop_the_codex_session() {
 /// through.
 #[test]
 #[ignore = "live suite: starts a Codex session and costs tokens; run `just live codex`"]
-fn a_codex_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
+fn a_codex_session_in_an_unrelated_directory_is_unaffected_and_is_only_told_how_to_create_a_project()
+ {
     let case = Case::new("unrelated");
     let hooks = case.installed_hooks();
     // Each entry notes that it ran and then is the managed command, input
@@ -179,14 +181,12 @@ fn a_codex_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() 
         session.reply()
     );
     assert_eq!(session.blocked(), Vec::<String>::new());
-    assert_eq!(
-        session.hook_context(),
-        Vec::<String>::new(),
-        "babylon hook gave the model context in an unrelated directory"
-    );
+    // The home has no project, so there is no project index: only the
+    // command that creates one.
+    assert_eq!(session.hook_context(), [CREATE_LINE]);
     session.assert_finished();
     case.pass(&format!(
-        "no hook context, nothing blocked, the tool call ran; the model said: {}",
+        "only the command that creates a project as context, nothing blocked, the tool call ran; the model said: {}",
         one_line(&session.reply())
     ));
 }
