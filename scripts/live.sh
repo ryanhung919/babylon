@@ -9,8 +9,8 @@
 # provider's BABYLON_LIVE_<NAME>_VERSION, or, run by hand, the one its
 # program reports. A case fails a session that ran on another.
 #
-# `live.sh --where` only checks that the suite can run from this checkout,
-# before `just live` makes a release build for it.
+# With BABYLON_LIVE_WHERE set it only checks that the suite can run from this
+# checkout, before `just live` makes a release build for it.
 set -euo pipefail
 
 # Some cases ask the health check, which compares the build with the
@@ -26,7 +26,7 @@ if [[ -n "${here}" && -n "${main}" ]]; then
     fi
 fi
 
-[[ "${1:-}" != --where ]] || exit 0
+[[ -z "${BABYLON_LIVE_WHERE:-}" ]] || exit 0
 
 case "${1:-}" in
     "") wanted=(claude codex) ;;

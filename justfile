@@ -169,7 +169,7 @@ live provider="": live-where build
 
 [private]
 live-where:
-    scripts/live.sh --where
+    BABYLON_LIVE_WHERE=1 scripts/live.sh
 
 # Build a release, run check and the performance gate's work-done part, then activate the release and load the upkeep job
 install: prune-builds build check bench-work

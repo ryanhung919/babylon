@@ -71,17 +71,18 @@ fi
 # progress, and of a failed live case that has yet to be read.
 leftovers=0
 if [[ -n "${TMPDIR:-}" ]]; then
-    while IFS= read -r folder; do
+    while IFS= read -r -d '' folder; do
         [[ "${folder##*/}" =~ ^(babylon-(test|unit|shared|live-[a-z-]+)|statusline-(names|confinement|codex))-[0-9]+-[0-9]+$ ]] || continue
         # Some tests take a folder's permissions away, and a killed one
         # never gives them back.
+        chmod u+rwx "${folder}"
         find "${folder}" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2> /dev/null
         if rm -rf "${folder}"; then
             leftovers=$((leftovers + 1))
         else
             warn "could not remove ${folder}"
         fi
-    done < <(find "${TMPDIR%/}/" -mindepth 1 -maxdepth 1 -type d -mmin "+$((PRUNE_AFTER_DAYS * 1440))" 2> /dev/null)
+    done < <(find "${TMPDIR%/}/" -mindepth 1 -maxdepth 1 -type d -mmin "+$((PRUNE_AFTER_DAYS * 1440))" -print0 2> /dev/null)
 fi
 if ((leftovers > 0)); then
     echo "prune-builds: removed ${leftovers} old test $( ((leftovers == 1)) && echo folder || echo folders) from ${TMPDIR}"

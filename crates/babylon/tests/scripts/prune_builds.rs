@@ -292,8 +292,14 @@ fn removes_the_old_scratch_folders_of_tests_and_no_other_folder() {
     let locked = machine.home.folder("tmp/babylon-shared-5-0/locked");
     fs::write(locked.join("file"), "left").expect("file");
     age(&temporary.join("babylon-shared-5-0"), 4);
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock it");
+    for shut in [&locked, &temporary.join("babylon-unit-9-12")] {
+        fs::set_permissions(shut, fs::Permissions::from_mode(0o000)).expect("lock it");
+    }
     folder("babylon-test-123-1", 2);
+    // Read by lines, its name would be two, the second one a folder of the
+    // checkout the script runs in.
+    folder("notes\nbabylon-test-9-0", 9);
+    let checkouts = machine.home.folder("ws/babylon-test-9-0");
     folder("babylon-test-notes", 9);
     folder("babylon-other-123-0", 9);
     folder("project/babylon-test-5-0", 9);
@@ -325,8 +331,10 @@ fn removes_the_old_scratch_folders_of_tests_and_no_other_folder() {
             "babylon-test-7-0",
             "babylon-test-8-0",
             "babylon-test-notes",
+            "notes\nbabylon-test-9-0",
             "project",
         ]
     );
     assert!(machine.home.join("tmp/project/babylon-test-5-0").exists());
+    assert!(checkouts.exists());
 }
