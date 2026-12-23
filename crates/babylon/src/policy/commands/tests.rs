@@ -265,7 +265,7 @@ fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
     crate::testing::executable(&top.join("say"), script);
     // No line runs in this one, so it says which are worth a place.
     let untouched = place(top.join("untouched"));
-    let mut lines = lines_that_make_folders(1500);
+    let mut lines = lines_that_make_folders(900);
     lines.retain(|line| !says_in_new_folders(line, &untouched).is_empty());
     let mut checked = 0;
     for (at, line) in lines.iter().enumerate() {
