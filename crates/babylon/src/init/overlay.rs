@@ -117,19 +117,17 @@ fn missing_files(project: &Project) -> Result<Vec<(&'static Layer, &'static File
     Ok(missing)
 }
 
-/// The project's `.gitignore`, or the file it leads to when it is a symlink.
-/// One that leads nowhere is an error: whose file that was is not known.
+/// The project's `.gitignore`. One that is a symlink is an error: Git does
+/// not follow it, so whatever it led to, nothing would be ignored.
 fn ignore_path(project: &Project) -> Result<PathBuf, String> {
     let path = project.folder.join(".gitignore");
-    let file = files::follow_symlinks(&path)?;
-    if path.is_symlink() && !file.exists() {
+    if path.is_symlink() {
         return Err(format!(
-            "{} is a symlink to {}, which is not there",
-            path.display(),
-            file.display()
+            "{} is a symlink, which Git does not follow, so it would ignore nothing",
+            path.display()
         ));
     }
-    Ok(file)
+    Ok(path)
 }
 
 /// What `.gitignore` holds, if there is one, and what it should hold. `None`

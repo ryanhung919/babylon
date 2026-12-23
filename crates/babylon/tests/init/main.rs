@@ -309,7 +309,7 @@ fn a_python_version_already_in_the_folder_is_the_one_used() {
     let machine = Machine::new();
     machine
         .home
-        .write("Projects/demo/.python-version", "# ours\n3.9.1\n");
+        .write("Projects/demo/.python-version", "# ours\n3.12.1\n");
     let path = machine.fake_uv("exit 3");
 
     let out = machine.babylon_with(&path, &["init", "demo", "--python", "--local"]);
@@ -317,8 +317,8 @@ fn a_python_version_already_in_the_folder_is_the_one_used() {
     assert_eq!(out.code, Some(1), "{out:?}");
     let log = machine.home.read("uv-log");
     assert!(!log.contains(" python list "), "{log}");
-    assert!(log.contains(" python install --no-bin 3.9.1\n"), "{log}");
-    assert!(log.ends_with(" --python 3.9.1 --name demo\n"), "{log}");
+    assert!(log.contains(" python install --no-bin 3.12.1\n"), "{log}");
+    assert!(log.ends_with(" --python 3.12.1 --name demo\n"), "{log}");
 }
 
 #[test]

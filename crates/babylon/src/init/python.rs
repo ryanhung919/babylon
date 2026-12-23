@@ -108,6 +108,9 @@ fn uv_in(project: &Project, folder: &Path) -> Result<Command, String> {
 fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>, String> {
     let on_it = ["--managed-python", "--python", python];
     let script = script(&project.name);
+    if let Some(reason) = in_the_way(&script) {
+        return Ok(Some(reason.to_string()));
+    }
     let reason = read(
         uv_in(project, root)?
             .args(["run", "--no-project"])
@@ -131,6 +134,20 @@ fn taken(project: &Project, root: &Path, python: &str) -> Result<Option<String>,
         .lines()
         .any(|line| line.split("==").next() == Some(&script));
     Ok(needed.then(|| "the development tools need the package of that name".to_string()))
+}
+
+/// What a project whose program is `script` would collide with that neither
+/// Python nor `uv`'s resolution tells of.
+fn in_the_way(script: &str) -> Option<&'static str> {
+    let is_python = script
+        .strip_prefix("python")
+        .is_some_and(|rest| rest == "w" || rest.chars().all(|c| c.is_ascii_digit()));
+    match script {
+        _ if is_python => Some("uv keeps that name for Python's own program"),
+        "tests" => Some("the project's tests are in a folder of that name"),
+        "py" => Some("pytest brings a module of that name"),
+        _ => None,
+    }
 }
 
 /// Asks Python what it uses the module name given for. Prints nothing for

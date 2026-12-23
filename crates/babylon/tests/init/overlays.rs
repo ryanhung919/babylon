@@ -227,49 +227,33 @@ fn an_existing_gitignore_gains_the_lines_it_lacks() {
     }
 }
 
+/// Git does not follow a `.gitignore` that is a symlink, so with one a
+/// project's secrets would be staged, whatever it leads to.
 #[test]
-fn a_gitignore_that_is_a_symlink_stays_one_and_the_file_it_leads_to_gains_the_lines() {
-    let machine = Machine::new();
-    let shared = machine.home.write("Projects/demo/config/ignored", "mine\n");
-    machine
-        .home
-        .symlink(Path::new("config/ignored"), "Projects/demo/.gitignore");
+fn a_gitignore_that_is_a_symlink_is_an_error_that_names_it() {
+    for target in ["config/ignored", "gone"] {
+        let machine = Machine::new();
+        let shared = machine.home.write("Projects/demo/config/ignored", "mine\n");
+        let link = machine
+            .home
+            .symlink(Path::new(target), "Projects/demo/.gitignore");
 
-    machine.create_demo();
+        let out = machine.babylon(&INIT);
 
-    let link = machine.home.join("Projects/demo/.gitignore");
-    assert_eq!(
-        std::fs::read_link(link).expect("still a symlink"),
-        Path::new("config/ignored")
-    );
-    let text = std::fs::read_to_string(shared).expect("read it");
-    assert!(text.starts_with("mine\n\n# Secrets"), "{text}");
-}
-
-#[test]
-fn a_gitignore_that_leads_nowhere_is_an_error_that_names_it() {
-    let machine = Machine::new();
-    let link = machine
-        .home
-        .symlink(Path::new("gone"), "Projects/demo/.gitignore");
-
-    let out = machine.babylon(&INIT);
-
-    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""));
-    assert_eq!(
-        out.stderr,
-        format!(
-            "babylon: init stopped at the step `overlay`: {} is a symlink to {}/gone, which is \
-             not there\n\
-             Once that is fixed, run the same command again: it resumes at this step.\n",
-            link.display(),
-            machine.demo()
-        )
-    );
-    assert_eq!(
-        std::fs::read_link(link).expect("still a symlink"),
-        Path::new("gone")
-    );
+        assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{target}");
+        assert_eq!(
+            out.stderr,
+            format!(
+                "babylon: init stopped at the step `overlay`: {} is a symlink, which Git does \
+                 not follow, so it would ignore nothing\n\
+                 Once that is fixed, run the same command again: it resumes at this step.\n",
+                link.display()
+            )
+        );
+        let kept = std::fs::read_link(link).expect("still a symlink");
+        assert_eq!(kept, Path::new(target));
+        assert_eq!(std::fs::read_to_string(shared).expect("read it"), "mine\n");
+    }
 }
 
 #[test]
@@ -597,6 +581,7 @@ fn a_name_python_or_a_development_tool_uses_is_refused_with_the_reason() {
     let before = machine.files();
     let library = "Python has a module of that name in its standard library";
     let tools = "the development tools need the package of that name";
+    let program = "uv keeps that name for Python's own program";
     for (name, reason) in [
         ("class", "it is a keyword of Python"),
         ("json", library),
@@ -609,6 +594,10 @@ fn a_name_python_or_a_development_tool_uses_is_refused_with_the_reason() {
         // A package that pytest brings, and one only on Windows.
         ("pluggy", tools),
         ("colorama", tools),
+        ("tests", "the project's tests are in a folder of that name"),
+        ("python", program),
+        ("python3", program),
+        ("py", "pytest brings a module of that name"),
     ] {
         let out = machine.babylon(&["init", name, "--python", "--local"]);
         machine.assert_refused(
