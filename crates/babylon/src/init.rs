@@ -8,16 +8,19 @@
 mod actions;
 mod finish;
 mod initializer;
+mod marker;
 pub mod name;
 mod overlay;
 mod pipeline;
 mod python;
+mod refusal;
 mod repository;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::health::{find_program, path_folders};
+use crate::projects::Resolver;
 use initializer::Initializer;
 use overlay::Layer;
 use pipeline::{Step, Walk};
@@ -100,11 +103,13 @@ struct Project {
     passed: finish::Passed,
 }
 
-/// Creates the project `options` describe under `projects_root`, or says
+/// Creates the project `options` describe under the projects root, or says
 /// what is left to do. Returns what to print.
-pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
+pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
     let Options { name, profile, .. } = options;
     name::check(&name).map_err(|reason| name::refusal(&name, &reason))?;
+    let folder = resolver.projects_root().join(&name);
+    refusal::check(&name, &folder, resolver)?;
     if !options.local {
         return Err(
             "init cannot create the GitHub repository yet: give --local to create the \
@@ -113,7 +118,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         );
     }
     let project = Project {
-        folder: projects_root.join(&name),
+        folder,
         name,
         profile,
         python: python::Latest::default(),
@@ -124,7 +129,18 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
     } else {
         Walk::Act
     };
-    let taken = pipeline::walk(&steps(profile), &project, walk)?;
+    pipeline::walk(&[PREFLIGHT], &project, walk)?;
+    let steps = steps(profile);
+    let manifest = refusal::established_by(&project)
+        .map_err(|problem| pipeline::stopped(&PREFLIGHT, &problem))?;
+    if let Some(manifest) = manifest {
+        // One that lacks nothing is a finished run's: there is nothing to do.
+        let left = pipeline::walk(&steps, &project, Walk::DryRun);
+        if !left.is_ok_and(|left| left.is_empty()) {
+            return Err(refusal::established(&project, &manifest));
+        }
+    }
+    let taken = pipeline::walk(&steps, &project, walk)?;
     let named = format!("{}\t{}\n", project.name, project.folder.display());
     Ok(match walk {
         _ if taken.is_empty() => format!("nothing to do: {named}"),
@@ -133,15 +149,16 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
     })
 }
 
-/// Every step of a run, in order.
+/// Every step of a run after [`PREFLIGHT`], in order.
 fn steps(profile: Profile) -> Vec<Step> {
     [
-        &[PREFLIGHT],
         profile.first_steps(),
-        &[FOLDER, repository::STEP, repository::IDENTITY],
+        &[FOLDER, repository::STEP, marker::START],
+        &[repository::IDENTITY],
         &[initializer::STEP, overlay::STEP],
         profile.steps(),
         &[finish::SETUP, finish::CHECK, finish::COMMIT],
+        &[marker::FINISH],
     ]
     .concat()
 }

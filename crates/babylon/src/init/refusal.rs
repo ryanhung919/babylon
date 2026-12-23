@@ -1,0 +1,86 @@
+//! Where no project may be created: under a name or in a folder that is
+//! something else already. Each is asked before anything is created, by a
+//! dry run too.
+
+use std::fs;
+use std::path::Path;
+
+use babylon_shared::{real_path, worktree_at};
+
+use super::pipeline::read;
+use super::repository::{exists, git};
+use super::{Project, marker, name};
+use crate::projects::{MANIFESTS, Resolver, manifest_at_root};
+
+/// Refuses the project `name` in `folder`, by what the registry and the disk
+/// say of the two.
+pub fn check(name: &str, folder: &Path, resolver: &Resolver) -> Result<(), String> {
+    if let Some(reason) = resolver.name_taken(name) {
+        return Err(name::refusal(name, &reason));
+    }
+    if let Some(spelled) = other_spelling(name, resolver.projects_root())? {
+        return Err(name::refusal(
+            name,
+            &format!("the folder there is spelled `{spelled}`"),
+        ));
+    }
+    // A folder that is a symlink is where that leads.
+    let real = real_path(folder);
+    let around = real.ancestors().skip(1).find_map(worktree_at);
+    around.map_or(Ok(()), |repository| {
+        Err(format!(
+            "{} is inside the repository {}, and init creates no repository in another one",
+            folder.display(),
+            repository.root.display()
+        ))
+    })
+}
+
+/// The name on disk of the folder `name` in `root`, where it is there under
+/// another one: some disks ignore case.
+fn other_spelling(name: &str, root: &Path) -> Result<Option<String>, String> {
+    if fs::symlink_metadata(root.join(name)).is_err() {
+        return Ok(None);
+    }
+    let names: Vec<_> = fs::read_dir(root)
+        .and_then(|entries| entries.map(|entry| Ok(entry?.file_name())).collect())
+        .map_err(|error| format!("cannot read {}: {error}", root.display()))?;
+    if names.iter().any(|found| found == name) {
+        return Ok(None);
+    }
+    Ok(names
+        .into_iter()
+        .find(|found| found.eq_ignore_ascii_case(name))
+        .map(|found| found.to_string_lossy().into_owned()))
+}
+
+/// The manifest, of whatever stack, by which the project's folder holds an
+/// established project: one at its root, or anywhere among the files its
+/// repository tracks. `None` where there is none, and where an unfinished
+/// run left its marker.
+pub fn established_by(project: &Project) -> Result<Option<String>, String> {
+    if marker::is_there(project) {
+        return Ok(None);
+    }
+    if let Some(manifest) = manifest_at_root(&project.folder) {
+        return Ok(Some(manifest.to_string()));
+    }
+    if !exists(project)? {
+        return Ok(None);
+    }
+    let anywhere = MANIFESTS.map(|name| format!(":(glob)**/{name}"));
+    let tracked = read(
+        git(project).args(["ls-files", "-z", "--"]).args(anywhere),
+        "",
+    )?;
+    let first = tracked.split('\0').find(|path| !path.is_empty());
+    Ok(first.map(str::to_string))
+}
+
+/// That `project` is an established one, by its `manifest`.
+pub fn established(project: &Project, manifest: &str) -> String {
+    format!(
+        "{} holds an established project, by its {manifest}, and init changes nothing in one",
+        project.folder.display()
+    )
+}

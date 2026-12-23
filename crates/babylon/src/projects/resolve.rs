@@ -143,6 +143,29 @@ impl Resolver {
         &self.registry.projects_root
     }
 
+    /// Why the registry leaves the name `name`, or the folder of that name,
+    /// to no new project directly under the projects root, if it does not: it
+    /// ignores the folder, or gives one of the two to another project.
+    pub fn name_taken(&self, name: &str) -> Option<String> {
+        if self.registry.ignore.iter().any(|ignored| ignored == name) {
+            return Some("the registry ignores the folder of that name".to_string());
+        }
+        let place = real_path(&self.root.join(name));
+        self.listed
+            .iter()
+            .find_map(|listed| match (listed.id == name, listed.place == place) {
+                (true, false) => Some(format!(
+                    "the registry gives it to the project at {}",
+                    listed.place.display()
+                )),
+                (false, true) => Some(format!(
+                    "the registry lists the folder of that name as the project `{}`",
+                    listed.id
+                )),
+                _ => None,
+            })
+    }
+
     /// Every project, sorted by ID, with its description: what
     /// `babylon ls` lists, from the registry this resolver already read.
     pub fn projects(&self) -> Vec<Project> {

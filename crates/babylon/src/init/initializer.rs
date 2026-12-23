@@ -11,7 +11,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, ErrorKind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::Project;
@@ -37,9 +37,8 @@ pub const STEP: Step = Step {
     },
     act: |project| {
         let initializer = project.profile.initializer();
-        // Inside `.git`, so that git never sees it and a move is a rename.
-        let scratch = project.folder.join(".git/babylon-init");
-        clear(&scratch)?;
+        let scratch = scratch(project);
+        clear_scratch(project)?;
         fs::create_dir(&scratch)
             .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
         run((initializer.command)(project)?.current_dir(&scratch))?;
@@ -51,16 +50,23 @@ pub const STEP: Step = Step {
             .args(["-c", "core.excludesFile=/dev/null"])
             .args(["add", "--ignore-removal", "."]))?;
         move_files(&scratch, &project.folder, initializer.manifest)?;
-        clear(&scratch)?;
+        clear_scratch(project)?;
         Ok(())
     },
 };
 
-/// Removes `folder` with everything in it, if it is there.
-fn clear(folder: &Path) -> Result<(), String> {
-    match fs::remove_dir_all(folder) {
+/// The scratch folder, inside `.git`, so that git never sees it and a move
+/// is a rename.
+fn scratch(project: &Project) -> PathBuf {
+    project.folder.join(".git/babylon-init")
+}
+
+/// Removes the scratch folder with everything in it, if it is there.
+pub fn clear_scratch(project: &Project) -> Result<(), String> {
+    let scratch = scratch(project);
+    match fs::remove_dir_all(&scratch) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(format!("cannot remove {}: {error}", folder.display()))
+            Err(format!("cannot remove {}: {error}", scratch.display()))
         }
         _ => Ok(()),
     }

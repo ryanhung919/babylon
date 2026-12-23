@@ -5,7 +5,8 @@
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
-//! check and the first commit, `e2e.rs` the end-to-end runs of `just e2e`,
+//! check and the first commit, `resume.rs` the runs that were stopped,
+//! `refusals.rs` what no project is created in, `e2e.rs` the end-to-end runs of `just e2e`,
 //! and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
@@ -16,6 +17,8 @@ mod e2e;
 mod finish;
 mod machine;
 mod overlays;
+mod refusals;
+mod resume;
 mod setup;
 
 use machine::{IDENTITY, Machine};
@@ -206,6 +209,7 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 where it is missing, or of the development tools\n";
     let folder = format!("create the folder {}\n", machine.demo());
     let rest = "create a Git repository in it, on main, with push.autoSetupRemote set\n\
+                mark the project as unfinished, in its .git folder\n\
                 run `uv init` in it, for a package with a source directory on that Python\n\
                 add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
                 scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
@@ -215,7 +219,8 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 run `just setup` in it, for the tools it lacks, its dependencies and the Git \
                 hooks\n\
                 run `just check` in it\n\
-                commit everything in it as `chore: scaffold the project`\n";
+                commit everything in it as `chore: scaffold the project`\n\
+                remove that mark\n";
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     assert_eq!(out.stdout, format!("{name}{folder}{rest}"));
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());

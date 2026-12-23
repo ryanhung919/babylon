@@ -185,6 +185,27 @@ impl Machine {
         format!("{}:{}:/usr/bin:/bin", stand_in.display(), tools.display())
     }
 
+    /// Runs the shell script `lines` in place of each command line that has
+    /// `command` in it, whichever tool's, on the `PATH` returned. In it
+    /// `"$real" "$@"` is that command itself, and `$PPID` is who runs it.
+    pub fn intercept(&self, command: &str, lines: &str) -> String {
+        let tools = std::fs::read_dir(self.home.join("tools")).expect("read the tools");
+        let tools = tools.map(|entry| entry.expect("read an entry").path());
+        for real in tools.chain([real_program("git")]) {
+            let program = real.file_name().and_then(|name| name.to_str());
+            let program = program.expect("a UTF-8 name");
+            self.stand_in(
+                &format!("intercept/{program}"),
+                &format!(
+                    "real='{}'\ncase \"{program} $*\" in\n*'{command}'*)\n{lines}\n;;\nesac\n\
+                     exec \"$real\" \"$@\"",
+                    real.display()
+                ),
+            );
+        }
+        format!("{}:{}", self.home.join("intercept").display(), self.path())
+    }
+
     /// A stand-in for `uv` that fetches nothing: its newest version is
     /// 9.8.7, which knows the Pythons of [`PYTHONS`] and has nothing against
     /// any name. It runs `init` for the initializer, with its arguments in

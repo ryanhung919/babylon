@@ -50,16 +50,21 @@ pub fn walk(steps: &[Step], project: &Project, walk: Walk) -> Result<Vec<String>
     for step in steps {
         if take(step, project, walk).map_err(|problem| match problem {
             Problem::Refused(reason) => reason,
-            Problem::Failed(problem) => format!(
-                "init stopped at the step `{}`: {problem}\n\
-                 Once that is fixed, run the same command again: it resumes at this step.",
-                step.name
-            ),
+            Problem::Failed(problem) => stopped(step, &problem),
         })? {
             taken.push((step.line)(project));
         }
     }
     Ok(taken)
+}
+
+/// That `step` failed by `problem`, and what to do.
+pub fn stopped(step: &Step, problem: &str) -> String {
+    format!(
+        "init stopped at the step `{}`: {problem}\n\
+         Once that is fixed, run the same command again: it resumes at this step.",
+        step.name
+    )
 }
 
 /// Takes `step` unless its result is there. Says whether it was taken, or

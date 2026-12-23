@@ -271,9 +271,15 @@ fn an_identity_and_signing_set_in_the_projects_repository_are_used() {
     ] {
         machine.home.git(&demo, ["config", key, value]);
     }
+    let settings = machine.git_says(&["config", "--local", "--list"]);
 
     machine.create_demo();
 
+    assert_eq!(
+        machine.git_says(&["config", "--local", "--list"]),
+        format!("{settings}\npush.autosetupremote=true")
+    );
+    assert_eq!(machine.home.read(".gitconfig"), "");
     let commit = machine.git_says(&["cat-file", "commit", "HEAD"]);
     assert!(
         commit.contains("\nauthor Own <own@example.com> "),
