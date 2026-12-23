@@ -9,8 +9,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use super::pipeline::Step;
-use super::{Project, actions};
+use super::pipeline::{Step, read};
+use super::repository::{exists, git};
+use super::{Project, actions, initializer};
 use crate::files;
 
 const IGNORE: &str = ".gitignore";
@@ -106,8 +107,9 @@ const BASE: Layer = Layer {
 pub const STEP: Step = Step {
     name: "overlay",
     line: |project| {
-        let mut paths = paths(project).unwrap_or_default();
-        paths.retain(|path| path != ".gitignore");
+        let paths: Vec<String> = files(project)
+            .filter_map(|file| filled(project, file.path).ok())
+            .collect();
         format!(
             "add the files it lacks of {}, and the lines .gitignore lacks",
             paths.join(", ")
@@ -115,21 +117,31 @@ pub const STEP: Step = Step {
     },
     done: |project| Ok(missing_files(project)?.is_empty() && ignore_file(project)?.is_none()),
     act: |project| {
+        let scratch = initializer::new_scratch(project)?;
+        let mut given = Vec::new();
         for file in missing_files(project)? {
-            let path = project.folder.join(filled(project, file.path)?);
+            let filled_path = filled(project, file.path)?;
+            let path = scratch.join(&filled_path);
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)
                     .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
             }
             let text = actions::at_newest(project, filled(project, file.text)?)?;
             files::put(&path, text.as_bytes(), 0o644)?;
+            given.push(filled_path);
         }
-        if let Some((existing, wanted)) = ignore_file(project)? {
-            let path = ignore_path(project)?;
-            match existing {
-                Some(existing) => files::replace(&path, existing.as_bytes(), wanted.as_bytes())?,
-                None => files::put(&path, wanted.as_bytes(), 0o644)?,
-            };
+        let ignore = ignore_file(project)?;
+        if let Some((None, wanted)) = &ignore {
+            files::put(&scratch.join(IGNORE), wanted.as_bytes(), 0o644)?;
+            given.push(IGNORE.to_string());
+        }
+        initializer::give(project, &given, IGNORE)?;
+        if let Some((Some(existing), wanted)) = ignore {
+            files::replace(
+                &ignore_path(project)?,
+                existing.as_bytes(),
+                wanted.as_bytes(),
+            )?;
         }
         Ok(())
     },
@@ -156,15 +168,6 @@ fn filled(project: &Project, text: &str) -> Result<String, String> {
                 .replace("PROJECT_INSTALL\n", layer.install);
             (layer.fill)(project, &text)
         })
-}
-
-/// Every path in the project that a layer gives something to.
-pub fn paths(project: &Project) -> Result<Vec<String>, String> {
-    files(project)
-        .map(|file| file.path)
-        .chain([".gitignore"])
-        .map(|path| filled(project, path))
-        .collect()
 }
 
 /// The files of every layer that the project has nothing in place of.
@@ -200,7 +203,7 @@ fn ignore_path(project: &Project) -> Result<PathBuf, String> {
 fn ignore_file(project: &Project) -> Result<Option<(Option<String>, String)>, String> {
     let existing = ignore_text(&ignore_path(project)?)?;
     let before = existing.as_deref().unwrap_or_default();
-    let text = with_lines(before, layers(project).map(|layer| layer.ignored));
+    let text = with_lines(project, before, layers(project).map(|layer| layer.ignored))?;
     Ok((text != before).then_some((existing, text)))
 }
 
@@ -215,7 +218,7 @@ pub fn add_ignored(project: &Project, written: &Path) -> Result<(), String> {
     let Some(existing) = ignore_text(&path)? else {
         return Ok(());
     };
-    let wanted = with_lines(&existing, [lines.as_str()]);
+    let wanted = with_lines(project, &existing, [lines.as_str()])?;
     if wanted != existing && !files::replace(&path, existing.as_bytes(), wanted.as_bytes())? {
         return Err(format!("{} was changed meanwhile", path.display()));
     }
@@ -231,12 +234,36 @@ fn ignore_text(path: &Path) -> Result<Option<String>, String> {
 
 /// The `.gitignore` text `existing` with the lines it lacks of each of
 /// `texts`, in which a blank line stands between two lists.
-fn with_lines<'a>(existing: &str, texts: impl IntoIterator<Item = &'a str>) -> String {
+fn with_lines<'a>(
+    project: &Project,
+    existing: &str,
+    texts: impl IntoIterator<Item = &'a str>,
+) -> Result<String, String> {
     let mut text = existing.to_string();
     for list in texts.into_iter().flat_map(|lines| lines.split("\n\n")) {
-        add_lines(&mut text, existing, list);
+        let mut lines = Vec::new();
+        for line in list.lines().map(str::trim_end) {
+            let is_new = line.starts_with('!') && !has(&text, line);
+            if !line.is_empty() && (!is_new || !exposes(project, line)?) {
+                lines.push(line);
+            }
+        }
+        add_lines(&mut text, existing, &lines);
     }
-    text
+    Ok(text)
+}
+
+/// Whether the pattern `line`, which starts with `!`, would un-ignore a file
+/// that is in the project. The commit would take that one in, and the owner,
+/// or the machine, ignores it.
+fn exposes(project: &Project, line: &str) -> Result<bool, String> {
+    if !exists(project)? {
+        return Ok(false);
+    }
+    let list = ["ls-files", "--others", "--exclude-standard", "-z"];
+    let now = read(git(project).args(list), "")?;
+    let with_it = read(git(project).args(list).args(["--exclude", line]), "")?;
+    Ok(now != with_it)
 }
 
 /// Adds to the `.gitignore` text `text` the lines of `list` it lacks, at the
@@ -246,10 +273,7 @@ fn with_lines<'a>(existing: &str, texts: impl IntoIterator<Item = &'a str>) -> S
 /// `!` un-ignores. So a pattern goes before such a line that `text` has
 /// already, where `list` has that line after it, or where it would ignore
 /// again what `existing`, the text before any addition, un-ignores.
-fn add_lines(text: &mut String, existing: &str, list: &str) {
-    let list = list.lines().map(str::trim_end);
-    let list: Vec<&str> = list.filter(|line| !line.is_empty()).collect();
-    let has = |text: &str, wanted: &str| find_line(text, |line| line == wanted).is_some();
+fn add_lines(text: &mut String, existing: &str, list: &[&str]) {
     if list
         .iter()
         .all(|line| line.starts_with('#') || has(text, line))
@@ -304,6 +328,10 @@ fn matches(pattern: &str, path: &str) -> bool {
         (Some((start, _)), Some((_, end))) => name.starts_with(start) && name.ends_with(end),
         _ => name == pattern,
     }
+}
+
+fn has(text: &str, wanted: &str) -> bool {
+    find_line(text, |line| line == wanted).is_some()
 }
 
 /// Where the first line of `text` that is `wanted` starts. Git ignores

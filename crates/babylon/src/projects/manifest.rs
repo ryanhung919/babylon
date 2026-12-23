@@ -25,10 +25,15 @@ pub fn description(repo: &Path) -> Option<String> {
 /// The files that are a manifest.
 pub const NAMES: [&str; 3] = ["Cargo.toml", "package.json", "pyproject.toml"];
 
-/// Whether `folder` has a manifest at its root, whatever is in it. Only
-/// looks the files up; reads none of them.
+/// The first manifest at the root of `folder`, whatever is in it. Only looks
+/// the files up; reads none of them.
+pub fn at_root(folder: &Path) -> Option<&'static str> {
+    NAMES.into_iter().find(|name| folder.join(name).exists())
+}
+
+/// Whether `folder` has a manifest at its root.
 pub fn exists(folder: &Path) -> bool {
-    NAMES.iter().any(|name| folder.join(name).exists())
+    at_root(folder).is_some()
 }
 
 fn cargo(repo: &Path) -> Option<String> {

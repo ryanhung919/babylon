@@ -10,11 +10,13 @@ mod actions;
 mod fastapi;
 mod finish;
 mod initializer;
+mod marker;
 pub mod name;
 mod nextjs;
 mod overlay;
 mod pipeline;
 mod python;
+mod refusal;
 mod repository;
 mod rust;
 mod typescript;
@@ -23,6 +25,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::health::{find_program, path_folders};
+use crate::projects::Resolver;
 use initializer::Initializer;
 use overlay::Layer;
 use pipeline::{Step, Walk};
@@ -214,9 +217,9 @@ impl Project {
     }
 }
 
-/// Creates the project `options` describe under `projects_root`, or says
+/// Creates the project `options` describe under the projects root, or says
 /// what is left to do. Returns what to print.
-pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
+pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
     let Options {
         name,
         profile,
@@ -224,6 +227,8 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         ..
     } = options;
     name::check(&name).map_err(|reason| name::refusal(&name, &reason))?;
+    let folder = resolver.projects_root().join(&name);
+    refusal::check(&name, &folder, resolver)?;
     if !options.local {
         return Err(
             "init cannot create the GitHub repository yet: give --local to create the \
@@ -232,7 +237,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         );
     }
     let project = Project {
-        folder: projects_root.join(&name),
+        folder,
         name,
         profile,
         framework,
@@ -241,30 +246,72 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         rust: rust::Latest::default(),
         passed: finish::Passed::default(),
     };
-    let walk = if options.dry_run {
-        Walk::DryRun
-    } else {
-        Walk::Act
-    };
-    let taken = pipeline::walk(&steps(profile, framework), &project, walk)?;
     let named = format!("{}\t{}\n", project.name, project.folder.display());
-    Ok(match walk {
-        _ if taken.is_empty() => format!("nothing to do: {named}"),
-        Walk::DryRun => taken.iter().map(|step| format!("{step}\n")).collect(),
-        Walk::Act => format!("created {named}"),
-    })
+    let nothing = format!("nothing to do: {named}");
+    if options.dry_run {
+        if is_finished(&project)? {
+            return Ok(nothing);
+        }
+        let left = pipeline::walk(&steps(&project), &project, Walk::DryRun)?;
+        return Ok(left.iter().map(|step| format!("{step}\n")).collect());
+    }
+    // One run at a time, from before it looks at the project to its end.
+    let early = project.folder.is_dir().then(|| marker::lock(&project));
+    let early = early.transpose()?;
+    if is_finished(&project)? {
+        return Ok(nothing);
+    }
+    pipeline::walk(profile.first_steps(), &project, Walk::Act)?;
+    pipeline::walk(&[FOLDER], &project, Walk::Act)?;
+    let _lock = match early {
+        Some(lock) => lock,
+        None => {
+            let lock = marker::lock(&project)?;
+            // Another run may have come and gone while there was no folder
+            // to lock.
+            if is_finished(&project)? {
+                return Ok(nothing);
+            }
+            lock
+        }
+    };
+    pipeline::walk(&steps(&project), &project, Walk::Act)?;
+    Ok(format!("created {named}"))
 }
 
-/// Every step of a run, in order.
-fn steps(profile: Profile, framework: Option<Framework>) -> Vec<Step> {
+/// Whether the project is a finished run's, which lacks nothing. One that is
+/// not this command's to work on is an error.
+fn is_finished(project: &Project) -> Result<bool, String> {
+    marker::check(project)?;
+    refusal::check_content(project)?;
+    pipeline::walk(&[PREFLIGHT], project, Walk::DryRun)?;
+    let manifest = refusal::established_by(project)
+        .map_err(|problem| pipeline::stopped(&PREFLIGHT, &problem))?;
+    let Some(manifest) = manifest else {
+        return Ok(false);
+    };
+    let left = pipeline::walk(&steps(project), project, Walk::DryRun);
+    if left.is_ok_and(|left| left.is_empty()) {
+        return Ok(true);
+    }
+    Err(refusal::established(project, &manifest))
+}
+
+/// Every step of a run after [`PREFLIGHT`], in order.
+fn steps(project: &Project) -> Vec<Step> {
+    let Project {
+        profile, framework, ..
+    } = project;
     [
-        &[PREFLIGHT],
         profile.first_steps(),
-        &[FOLDER, repository::STEP, repository::IDENTITY],
+        &[FOLDER, repository::STEP, marker::START],
+        &[repository::IDENTITY, initializer::LEFTOVERS],
         &[initializer::STEP, overlay::STEP],
+        &[finish::LOCKFILE],
         framework.map(Framework::steps).unwrap_or_default(),
         profile.steps(),
         &[finish::SETUP, finish::CHECK, finish::COMMIT],
+        &[marker::FINISH],
     ]
     .concat()
 }
@@ -302,8 +349,39 @@ const FOLDER: Step = Step {
     line: |project| format!("create the folder {}", project.folder.display()),
     done: |project| Ok(project.folder.is_dir()),
     act: |project| {
-        fs::create_dir(&project.folder)
-            .map_err(|error| format!("cannot create {}: {error}", project.folder.display()))?;
-        Ok(())
+        match fs::create_dir(&project.folder) {
+            // Another run was first, and the lock says which one goes on.
+            Err(_) if project.folder.is_dir() => Ok(()),
+            Err(error) => {
+                Err(format!("cannot create {}: {error}", project.folder.display()).into())
+            }
+            Ok(()) => Ok(()),
+        }
     },
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Of two runs that both found no folder, one makes it first. The other
+    /// goes on to the lock, which tells it that it is second.
+    #[test]
+    fn a_folder_that_another_run_has_just_made_is_no_failure() {
+        let made = |folder: &str| {
+            let project = Project {
+                name: "demo".to_string(),
+                folder: Path::new(env!("CARGO_MANIFEST_DIR")).join(folder),
+                profile: Profile::Rust,
+                framework: None,
+                python: python::Latest::default(),
+                typescript: typescript::Latest::default(),
+                rust: rust::Latest::default(),
+                passed: finish::Passed::default(),
+            };
+            (FOLDER.act)(&project).is_ok()
+        };
+        assert!(made("src"));
+        assert!(!made("Cargo.toml"));
+    }
+}

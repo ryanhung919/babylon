@@ -143,6 +143,29 @@ impl Resolver {
         &self.registry.projects_root
     }
 
+    /// Why the registry leaves the name `name`, or the folder of that name,
+    /// to no new project directly under the projects root, if it does not: it
+    /// ignores the folder, or gives one of the two to another project.
+    pub fn name_taken(&self, name: &str) -> Option<String> {
+        if self.registry.ignore.iter().any(|ignored| ignored == name) {
+            return Some("the registry ignores the folder of that name".to_string());
+        }
+        let place = real_path(&self.root.join(name));
+        self.listed
+            .iter()
+            .find_map(|listed| match (listed.id == name, listed.place == place) {
+                (true, false) => Some(format!(
+                    "the registry gives it to the project at {}",
+                    listed.place.display()
+                )),
+                (false, true) => Some(format!(
+                    "the registry lists the folder of that name as the project `{}`",
+                    listed.id
+                )),
+                _ => None,
+            })
+    }
+
     /// Every project, sorted by ID, with its description: what
     /// `babylon ls` lists, from the registry this resolver already read.
     pub fn projects(&self) -> Vec<Project> {
@@ -305,8 +328,8 @@ impl Resolver {
 
     /// The greenfield directory that a project started by hand at `resolution`
     /// would be in, where command policy applies (ADR 0015). `None` where the
-    /// directory's own repository has a commit, or may have one: that is
-    /// existing work.
+    /// directory's own repository has a commit or an index, or may have one:
+    /// that is existing work. `git init` alone makes neither.
     pub fn started_in(&self, resolution: &Resolution) -> Option<Greenfield> {
         let folder = self.greenfield_of(resolution)?;
         if !self.polices(resolution) {
@@ -315,7 +338,10 @@ impl Resolver {
         // One further up holds the projects root and is not the directory's.
         let own = self.repository_of(resolution);
         let own = own.filter(|repository| repository.root.starts_with(&folder));
-        if own.is_some_and(|repository| !checkout::has_no_commit(&repository)) {
+        let is_new = |repository: &Worktree| {
+            !checkout::has_index(repository) && checkout::has_no_commit(repository)
+        };
+        if own.is_some_and(|repository| !is_new(&repository)) {
             return None;
         }
         let name = folder.file_name().filter(|_| folder != self.root);

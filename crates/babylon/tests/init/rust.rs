@@ -34,7 +34,7 @@ fn installed_folder() -> PathBuf {
 impl Machine {
     /// With the real `cargo` and what it runs, which `rustup` picks by the
     /// project's toolchain file, and the real `cargo-nextest`.
-    fn with_rust() -> Machine {
+    pub fn with_rust() -> Machine {
         let machine = Machine::new();
         // Each is `rustup` itself, which goes by the name it is run as.
         for name in [
@@ -295,14 +295,29 @@ fn a_rust_run_that_cannot_work_stops_before_anything_is_created() {
 
     let out = machine.babylon(&[&INIT[..], &["--dry-run"]].concat());
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-    for line in [
-        "check that `cargo` takes the name `demo`, that of the latest stable Rust, which `rustup` \
-         installs where it is missing\n",
-        "run `cargo init` in it, for a program on the latest edition of that Rust\n",
-        "run `cargo generate-lockfile` in it\n",
-    ] {
-        assert!(out.stdout.contains(line), "{}", out.stdout);
-    }
+    assert_eq!(
+        out.stdout,
+        format!(
+            "check that `cargo` takes the name `demo`, that of the latest stable Rust, which \
+             `rustup` installs where it is missing\n\
+             create the folder {}\n\
+             create a Git repository in it, on main, with push.autoSetupRemote set\n\
+             mark the project as unfinished, in its .git folder\n\
+             run `cargo init` in it, for a program on the latest edition of that Rust\n\
+             add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
+             scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
+             scripts/setup.sh, lefthook.yml, rust-toolchain.toml, .cargo/config.toml, \
+             tests/main.rs, and the lines .gitignore lacks\n\
+             stage Cargo.lock for the first commit, also where this machine ignores it\n\
+             run `cargo generate-lockfile` in it\n\
+             run `just setup` in it, for the tools it lacks, its dependencies and the Git \
+             hooks\n\
+             run `just check` in it\n\
+             commit everything in it as `chore: scaffold the project`\n\
+             remove that mark\n",
+            machine.demo()
+        )
+    );
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
 
     machine.stand_in("tools/curl", "echo 'no network' >&2; exit 6");

@@ -5,8 +5,11 @@
 # `period` is marked SLOW; after `terminate-after` periods (five minutes)
 # nextest stops it and the run fails, naming the test.
 #
-# The slowest tests wait out a 10-second lock or deadline on purpose and
-# take about 11 seconds, so five minutes leaves room for a loaded machine.
+# The slowest tests are the three of tests/init/resume.rs that stop a run of
+# `babylon init` at every step, about 20 runs each: 43 to 89 seconds, measured on a
+# machine that other work kept busy. Another profile there is another test,
+# not a longer one. Next come those that wait out a 10-second lock
+# or deadline on purpose. Five minutes leaves room for a loaded machine.
 # The opt-in live suite (`just live`) sets its own longer limit below.
 slow-timeout = { period = "60s", terminate-after = 5, grace-period = "10s" }
 
