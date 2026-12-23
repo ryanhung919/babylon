@@ -1,45 +1,39 @@
 #!/usr/bin/env bash
 # `just check`: the format check, lint and tests, then a note that they passed
-# on this exact code. `check.sh --passed`, `just checked`, says whether they
-# did, so a reviewer of a commit its author checked does not run them again.
+# on this commit's code. `check.sh --passed`, `just checked`, says whether
+# they did, so a reviewer does not run again what the author just ran.
 #
-# "This exact code" is the Git tree of every file in the working tree that
-# Git does not ignore, committed or not. The notes are empty files named by
-# tree in the repository's Git folder, which all its worktrees share.
+# Only a checkout with nothing uncommitted has a note: some of the checks
+# read tracked files alone. The notes are empty files named by the commit's
+# tree, in the repository's Git folder, which all its worktrees share.
 set -euo pipefail
 
-notes="$(git rev-parse --path-format=absolute --git-common-dir)/babylon-checked"
-
-# Hashed through a copy of the index, so what is staged stays as it is. The
-# copy keeps the index's time (`-p`): Git compares a file's content only when
-# it is not older than the index, and else misses an edit of the same size
-# made in the same second.
+# The tree of the commit checked out, or nothing when a file differs from it.
 tree() {
-    local index
-    index="$(mktemp)"
-    cp -p "$(git rev-parse --path-format=absolute --git-path index)" "${index}"
-    GIT_INDEX_FILE="${index}" git add --all -- "$(git rev-parse --show-toplevel)"
-    GIT_INDEX_FILE="${index}" git write-tree
-    rm -f "${index}"
+    local changed
+    changed="$(git status --porcelain)" && [[ -z "${changed}" ]] && git rev-parse 'HEAD^{tree}'
 }
 
-now="$(tree)"
+notes="$(git rev-parse --path-format=absolute --git-common-dir)/babylon-checked"
+now="$(tree || true)"
+
 if [[ "${1:-}" == --passed ]]; then
-    if [[ -f "${notes}/${now}" ]]; then
-        echo "\`just check\` passed on exactly this code, at $(date -r "${notes}/${now}" '+%Y-%m-%d %H:%M')"
+    uncommitted=""
+    [[ -n "${now}" ]] || uncommitted=", with uncommitted changes"
+    at="$(git log -1 --format='%h %s')"
+    if [[ -n "${now}" && -f "${notes}/${now}" ]]; then
+        echo "\`just check\` passed on the code of ${at}"
         exit 0
     fi
-    echo "\`just check\` has not passed on exactly this code: run it" >&2
+    echo "\`just check\` has not passed on this code (${at}${uncommitted}): run it" >&2
     exit 1
 fi
 
 just fmt-check lint test
 
-# Code that changed meanwhile was checked in part only.
-if [[ "$(tree)" != "${now}" ]]; then
-    echo "note: the code changed while it was checked, so this pass is not recorded"
-    exit 0
+# Not for code that changed meanwhile, which was checked in part only. The
+# checks passed, so a note that cannot be written changes no result.
+if [[ -n "${now}" && "$(tree || true)" == "${now}" ]]; then
+    { mkdir -p "${notes}" && find "${notes}" -type f -mtime +14 -delete && touch "${notes}/${now}"; } ||
+        echo "note: this pass could not be recorded for \`just checked\`" >&2
 fi
-mkdir -p "${notes}"
-find "${notes}" -type f -mtime +14 -delete
-touch "${notes}/${now}"

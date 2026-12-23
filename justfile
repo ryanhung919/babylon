@@ -19,7 +19,7 @@ setup:
 check: prune-builds
     scripts/check.sh
 
-# Say whether `just check` already passed on exactly this code, in any worktree; fails when it has not
+# Say whether `just check` already passed on the code of the commit checked out, in any worktree; fails when it has not
 checked:
     scripts/check.sh --passed
 

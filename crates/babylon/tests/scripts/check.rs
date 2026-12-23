@@ -8,15 +8,24 @@ use std::process::Output;
 use super::support::Home;
 use super::{run_script, stand_in, stderr, stdout};
 
-/// A repository holding one file, in a home with a stand-in `just` that
+/// A repository with one commit, in a home with a stand-in `just` that
 /// runs the shell `body`.
 fn repository(body: &str) -> (Home, PathBuf) {
     let home = Home::new();
     let repo = home.git_repo("repo");
     home.write("repo/code.rs", "one\n");
-    git(&repo, &["add", "code.rs"]);
+    commit(&repo);
     checks(&home, body);
     (home, repo)
+}
+
+fn commit(repo: &Path) {
+    git(repo, &["add", "--all"]);
+    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    git(
+        repo,
+        &[&who[..], &["commit", "--quiet", "-m", "one"]].concat(),
+    );
 }
 
 fn checks(home: &Home, body: &str) {
@@ -24,14 +33,13 @@ fn checks(home: &Home, body: &str) {
     stand_in(&home.folder("bin"), "just", &format!("{asked}{body}\n"));
 }
 
-fn git(repo: &Path, args: &[&str]) -> String {
+fn git(repo: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(args)
         .current_dir(repo)
         .output()
         .expect("run git");
     assert!(out.status.success(), "{out:?}");
-    stdout(&out)
 }
 
 fn check(home: &Home, repo: &Path, args: &[&str]) -> Output {
@@ -44,58 +52,69 @@ fn check(home: &Home, repo: &Path, args: &[&str]) -> Output {
 fn passed(home: &Home, repo: &Path) -> bool {
     let out = check(home, repo, &["--passed"]);
     match out.status.code() {
-        Some(0) => assert!(stdout(&out).contains("passed on exactly this code")),
-        Some(1) => assert!(stderr(&out).contains("has not passed on exactly this code")),
+        Some(0) => assert!(stdout(&out).contains("passed on the code of")),
+        Some(1) => assert!(stderr(&out).contains("has not passed on this code")),
         _ => panic!("{out:?}"),
     }
     out.status.success()
 }
 
 #[test]
-fn a_pass_holds_for_exactly_the_code_that_was_checked() {
+fn a_pass_holds_for_the_code_of_the_commit_checked_in_any_worktree() {
     let (home, repo) = repository("exit 0");
     assert!(!passed(&home, &repo));
-
-    let staged = git(&repo, &["status", "--porcelain"]);
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(0));
     assert!(passed(&home, &repo));
-    assert_eq!(git(&repo, &["status", "--porcelain"]), staged);
+    git(
+        &repo,
+        &["worktree", "add", "--quiet", "--detach", "../other"],
+    );
+    assert!(passed(&home, &home.join("other")));
 
-    // An edit, and a new file Git does not know yet, are other code.
+    // An edit, a file Git does not know yet, and a commit of other code.
     fs::write(repo.join("code.rs"), "two\n").expect("edit");
     assert!(!passed(&home, &repo));
     fs::write(repo.join("code.rs"), "one\n").expect("undo");
     assert!(passed(&home, &repo));
     fs::write(repo.join("new.rs"), "new\n").expect("add a file");
     assert!(!passed(&home, &repo));
+    commit(&repo);
+    assert!(!passed(&home, &repo));
 }
 
+/// Checks that read tracked files alone never saw the new file.
 #[test]
-fn a_pass_holds_in_another_worktree_at_the_same_commit() {
+fn a_pass_with_a_file_uncommitted_does_not_hold_once_it_is_committed() {
     let (home, repo) = repository("exit 0");
-    let who = ["-c", "user.name=t", "-c", "user.email=t@t"];
-    git(
-        &repo,
-        &[&who[..], &["commit", "--quiet", "-m", "one"]].concat(),
-    );
+    fs::write(repo.join("new.rs"), "new\n").expect("add a file");
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(0));
-
-    git(
-        &repo,
-        &["worktree", "add", "--quiet", "--detach", "../other"],
-    );
-    assert!(passed(&home, &home.join("other")));
+    commit(&repo);
+    assert!(!passed(&home, &repo));
 }
 
 #[test]
-fn a_failed_check_and_code_edited_during_one_are_not_recorded() {
+fn a_failed_check_and_code_committed_during_one_are_not_recorded() {
     let (home, repo) = repository("exit 3");
     assert_eq!(check(&home, &repo, &[]).status.code(), Some(3));
     assert!(!passed(&home, &repo));
 
-    checks(&home, "echo two > code.rs");
+    checks(
+        &home,
+        "echo two > code.rs; git -c user.name=t -c user.email=t@t commit --quiet -am two",
+    );
+    assert_eq!(check(&home, &repo, &[]).status.code(), Some(0));
+    assert!(!passed(&home, &repo));
+    git(&repo, &["checkout", "--quiet", "HEAD~1"]);
+    assert!(!passed(&home, &repo));
+}
+
+#[test]
+fn a_pass_that_cannot_be_recorded_is_still_a_pass() {
+    let (home, repo) = repository("exit 0");
+    // A file where the folder of notes would go.
+    home.write("repo/.git/babylon-checked", "");
     let out = check(&home, &repo, &[]);
-    assert_eq!(out.status.code(), Some(0));
-    assert!(stdout(&out).contains("changed while it was checked"));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(stderr(&out).contains("could not be recorded"), "{out:?}");
     assert!(!passed(&home, &repo));
 }
