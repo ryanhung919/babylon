@@ -145,6 +145,199 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
     assert!(checked > 200, "only {checked} commands were checked");
 }
 
+/// Random lines that make folders and fill them, each `say` with its own
+/// number. Some fill `n` before they make a folder. `say` is in a pipeline
+/// only beside a command that writes nothing: they run at the same time, so
+/// another could fill its folder while it looks.
+fn lines_that_make_folders(count: usize) -> Vec<String> {
+    let commands = [
+        "mkdir n",
+        "mkdir n",
+        "mkdir -p n/m",
+        "mkdir n/m",
+        "mkdir a n",
+        "mkdir -p a n",
+        "mkdir -- n a/n",
+        "mkdir -m 700 n",
+        "mkdir -p a/n link/n",
+        "mkdir link/../n",
+        "mkdir gone/../n",
+        "mkdir ../n",
+        "mkdir -p $X/n",
+        "mkdir n | true",
+        "true | mkdir n",
+        "cp f n | true",
+        "true | cp f n",
+        "cd n | true",
+        "true | cd n",
+        "cp -R d n",
+        "cd n",
+        "cd n",
+        "cd n",
+        "cd n/m",
+        "cd m",
+        "cd a/n",
+        "cd link/n",
+        "cd ../n",
+        "cd n/..",
+        "cd ..",
+        "cd a",
+        "git init",
+        "cp f n",
+        "cp f n",
+        "cp f n",
+        "cp ../f .",
+        "cp ../f .",
+        "cp ../f .",
+        "cd . > g",
+        "> g",
+        "> n/g",
+        "true 2>/dev/null",
+        "false",
+        "! mkdir n",
+    ];
+    let starts = [
+        "mkdir n",
+        "mkdir n",
+        "mkdir n",
+        "mkdir n",
+        "ls; mkdir n",
+        "cat f && mkdir n",
+        "cp -R d n; mkdir n",
+        "cp -R d n && mkdir -p n/m",
+    ];
+    // After a `&` the line waits: what follows would run beside the command
+    // that is looked at, and could fill its folder at any moment.
+    let joints = [" && ", " && ", " && ", "; ", "\n", " || ", " & wait; "];
+    let mut numbers = Numbers(0x3c6e_f372_fe94_f82b);
+    let line = |_| {
+        let mut line = starts[numbers.below(starts.len())].to_string();
+        for n in 0..2 + numbers.below(5) {
+            line += joints[numbers.below(joints.len())];
+            let command = commands[numbers.below(commands.len())];
+            line += &match numbers.below(7) {
+                0 => format!("(say {n})"),
+                1 | 2 => format!("say {n}"),
+                3 => format!("({command} && say {n})"),
+                4 => format!("env -C n say {n}"),
+                5 => format!("say {n} | true"),
+                _ => command.to_string(),
+            };
+        }
+        line += " && say 9";
+        line
+    };
+    (0..count).map(line).collect()
+}
+
+/// A folder with what [`lines_that_make_folders`] work on.
+fn place(at: std::path::PathBuf) -> std::path::PathBuf {
+    for folder in ["a/b", "d"] {
+        fs::create_dir_all(at.join(folder)).expect("a folder");
+    }
+    for file in ["f", "d/f"] {
+        fs::write(at.join(file), "").expect("a file");
+    }
+    std::os::unix::fs::symlink("a/b", at.join("link")).expect("a symlink");
+    at
+}
+
+/// The number of each `say` of `line`, run in `place`, that is known to run
+/// in a folder the line makes, with that folder.
+fn says_in_new_folders<'a>(line: &'a str, place: &'a Path) -> Vec<(&'a str, Rc<Path>)> {
+    calls_in_new_folders(line, from(place, place).expect("a start"))
+        .take_while(|call| !call.is_after_write)
+        .filter(|call| call.program == "say")
+        .filter_map(|call| {
+            let folder = call.folder.clone().filter(|folder| !folder.exists())?;
+            Some((call.arguments()[0].raw, folder))
+        })
+        .collect()
+}
+
+/// Random lines that make folders and fill them, each run by both shells in a
+/// place of its own. Where the line is said to have made the folder a command
+/// runs in, both ran it there and nothing had put a file in it.
+#[test]
+fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
+    let (_temp, top) = folders();
+    // The number of files, counted without another program.
+    let script = b"#!/bin/sh\nn=0\nfor f in *; do [ ! -f \"$f\" ] || n=1; done\npwd=$(pwd -P)\necho \"$1 $n $pwd\" >>\"$OUT\"\n";
+    crate::testing::executable(&top.join("say"), script);
+    // No line runs in this one, so it says which are worth a place.
+    let untouched = place(top.join("untouched"));
+    let mut lines = lines_that_make_folders(900);
+    lines.retain(|line| !says_in_new_folders(line, &untouched).is_empty());
+    let mut checked = 0;
+    for (at, line) in lines.iter().enumerate() {
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            let place = place(top.join(format!("{at}{}", &shell[5..])));
+            // What is known before the line runs.
+            let known = says_in_new_folders(line, &place);
+            let out = top.join("out");
+            let _ = fs::remove_file(&out);
+            Command::new(shell)
+                .args(["-c", &format!("{line}\nwait")])
+                .current_dir(&place)
+                .env_clear()
+                .env("PATH", format!("{}:/usr/bin:/bin", top.display()))
+                .env("OUT", &out)
+                .output()
+                .expect("the shell runs");
+            let said = fs::read_to_string(&out).unwrap_or_default();
+            for (number, folder) in known {
+                let mut each = said.lines().filter_map(|line| line.split_once(' '));
+                if let Some((_, found)) = each.find(|(n, _)| *n == number) {
+                    let expected = format!("0 {}", folder.display());
+                    assert_eq!(found, expected, "{shell}, {number}: {line:?}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 80, "only {checked} commands were checked");
+}
+
+/// Each line with the folder its `p` runs in, from the top; `?` when it is
+/// not known, which it never is without following what the line makes.
+#[test]
+fn a_folder_the_line_makes_is_known_only_where_that_is_asked_for() {
+    let (_temp, top) = folders();
+    let home = top.join("home");
+    let start = from(&top, &home).expect("a start");
+    for (line, expected) in [
+        ("mkdir n && cd n && p", "n"),
+        ("mkdir -p n/m; cd n/m/..; p", "?"),
+        ("mkdir ~/n && cd ~/n && p", "home/n"),
+        ("mkdir link/n && cd link/n && p", "link/n"),
+        ("mkdir link/../n && cd link/../n && p", "?"),
+        ("mkdir a/../n && cd a/../n && p", "n"),
+        ("mkdir n && cd n/. && p", "n"),
+        ("mkdir n; cd n; p", "n"),
+        ("true && mkdir n; cd n; p", "?"),
+        ("mkdir n || mkdir m; cd m; p", "?"),
+        ("mkdir say/n; cd say/n; p", "?"),
+        ("mkdir -p f/n && cd f/n && p", "?"),
+        ("mkdir '' && cd n && p", "?"),
+        ("cd a && mkdir -p n && cd n && p", "a/n"),
+    ] {
+        fs::write(top.join("f"), "").expect("a file");
+        let folder = |mut each: Calls| {
+            let call = each.find(|call| call.program == "p").expect("a p");
+            call.folder.map_or("?".to_string(), |folder| {
+                let below = folder.strip_prefix(&top).expect("below the top");
+                below.to_str().expect("UTF-8").to_string()
+            })
+        };
+        assert_eq!(
+            folder(calls_in_new_folders(line, start)),
+            expected,
+            "{line}"
+        );
+        assert_eq!(folder(calls(line, Some(start))), "?", "{line}");
+    }
+}
+
 /// Each line with its programs, the folder of each from the top (`?` when it
 /// is not known) and the variables it sets, written by hand.
 #[test]
@@ -244,12 +437,21 @@ fn a_very_long_line_is_read_in_proportion_to_its_length() {
         "git ",
         "eval cd;",
         "cd a & ",
+        "mkdir n;",
+        "mkdir n;cd n;",
+        "mkdir -p n/n;cd n && ",
+        "(mkdir n && ",
+        "mkdir ",
+        "git init;",
+        "> a;",
         "((",
         "../",
     ] {
-        for start in ["", "cd "] {
+        for start in ["", "cd ", "mkdir -p "] {
             let line = format!("{start}{}", piece.repeat(100_000 / piece.len()));
             assert!(calls(&line, from(&top, &top)).count() <= line.len());
+            let start = from(&top, &top).expect("a start");
+            assert!(calls_in_new_folders(&line, start).count() <= line.len());
         }
     }
 }

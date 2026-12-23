@@ -64,12 +64,7 @@ fn every_initializer_is_refused_in_a_greenfield_directory_and_nowhere_else() {
             "Projects/dragunov-archive",
             "Elsewhere/unrelated",
         ] {
-            for (command, _) in INITIALIZERS {
-                let out = run(agent, "a", cwd, command);
-                assert!(!out.stderr.contains("babylon init"), "{command} in {cwd}");
-            }
-            let own = ["uv init", "pnpm init", "npm init -y", "cargo new api"];
-            assert_verdicts(agent, cwd, &own.map(|command| (command, None)));
+            assert_not_redirected(agent, cwd);
         }
     });
 }
@@ -187,6 +182,304 @@ fn the_refusal_says_why_and_names_no_command_that_is_refused_there() {
                 }
             }
         }
+    });
+}
+
+/// Asserts that no initializer is refused in `cwd`.
+#[track_caller]
+fn assert_not_redirected(agent: &Session, cwd: &str) {
+    for (command, _) in INITIALIZERS {
+        let out = run(agent, "a", cwd, command);
+        assert!(!out.stderr.contains("babylon init"), "{command} in {cwd}");
+    }
+    let own = ["uv init", "pnpm init", "npm init -y", "cargo new api"];
+    assert_verdicts(agent, cwd, &own.map(|command| (command, None)));
+}
+
+/// Existing work is left alone, with no manifest at its root either, however
+/// git keeps the commit. The defaults hold there all the same.
+#[test]
+fn a_repository_with_a_commit_is_not_redirected() {
+    each(|home, agent| {
+        home.project("Projects/shop", &["api/pyproject.toml"]);
+        let shop = home.join("Projects/shop");
+        assert_verdicts(
+            agent,
+            "Projects/shop",
+            &[("uv init", Some("~/.local/bin/babylon init shop --python"))],
+        );
+        home.commit_all(&shop);
+        let passes = || {
+            for cwd in ["Projects/shop", "Projects/shop/api"] {
+                assert_not_redirected(agent, cwd);
+            }
+            assert_verdicts(agent, "Projects", &[("cargo new shop/core", None)]);
+            silent(&write(agent, "Projects/shop/package.json"));
+        };
+        passes();
+
+        let main = home.join("Projects/shop/.git/refs/heads/main");
+        assert!(main.is_file());
+        home.git(&shop, ["pack-refs", "--all"]);
+        assert!(!main.exists());
+        passes();
+        home.worktree(&shop, "Projects/shop-tree");
+        home.git(&shop, ["worktree", "add", "-q", "-b", "b", "trees/b"]);
+        home.git(&shop, ["pack-refs", "--all"]);
+        assert_not_redirected(agent, "Projects/shop-tree");
+        assert_not_redirected(agent, "Projects/shop/trees/b");
+        // A branch with no commit yet, of a repository with some.
+        home.git(&shop, ["checkout", "-q", "--orphan", "new"]);
+        passes();
+        home.git(&shop, ["checkout", "-q", "--detach", "main"]);
+        passes();
+
+        assert_verdicts(
+            agent,
+            "Projects/shop",
+            &[
+                ("npm install axios", Some("pnpm add axios")),
+                (
+                    "pip install pandas",
+                    Some("uv init --bare` and then `uv add pandas"),
+                ),
+                ("uv init --bare && uv add pandas", None),
+                ("make test", Some("just test")),
+            ],
+        );
+    });
+}
+
+#[test]
+fn a_repository_with_no_commit_is_redirected_and_one_that_cannot_be_read_is_not() {
+    each(|home, agent| {
+        let fresh = home.git_repo("Projects/fresh");
+        let instead = "~/.local/bin/babylon init fresh --python";
+        let refused = |cwd: &str| assert_verdicts(agent, cwd, &[("uv init", Some(instead))]);
+        refused("Projects/fresh");
+        home.write("Projects/fresh/README.md", "");
+        home.git(&fresh, ["add", "--all"]);
+        home.git(&fresh, ["pack-refs", "--all"]);
+        refused("Projects/fresh");
+        // A repository around the projects root is not the folder's own.
+        home.git_repo("Projects");
+        home.write("Projects/.gitignore", "*");
+        home.git(
+            &home.join("Projects"),
+            ["add", "--force", "--", ".gitignore"],
+        );
+        home.commit_all(&home.join("Projects"));
+        home.folder(IDEA);
+        assert_verdicts(agent, IDEA, &[("uv init", Some(PYTHON))]);
+        assert_verdicts(agent, "Projects", &[("uv init", None)]);
+
+        // Perhaps there is a commit. A pipe would hold a reader for ever.
+        for (at, damage) in ["HEAD", "packed-refs", "refs"].into_iter().enumerate() {
+            let name = format!("Projects/damaged{at}");
+            let git = home.git_repo(&name).join(".git");
+            let part = git.join(damage);
+            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_dir_all(&part);
+            home.fifo(&format!("{name}/.git/{damage}"));
+            assert_not_redirected(agent, &name);
+            silent(&write(agent, &format!("{name}/Cargo.toml")));
+        }
+        for (at, head) in ["", "\0", "refs/heads/main"].into_iter().enumerate() {
+            let name = format!("Projects/odd{at}");
+            home.git_repo(&name);
+            home.write(&format!("{name}/.git/HEAD"), head);
+            assert_not_redirected(agent, &name);
+        }
+        // As git leaves these files where it keeps the refs in tables.
+        let tables = home.git_repo("Projects/tables").join(".git/refs/heads");
+        std::fs::remove_dir(&tables).expect("no branches");
+        home.write("Projects/tables/.git/refs/heads", "tables");
+        home.write("Projects/tables/.git/HEAD", "ref: refs/heads/.invalid\n");
+        assert_not_redirected(agent, "Projects/tables");
+    });
+}
+
+/// `mkdir idea && cd idea && uv init` is how a project is usually started.
+#[test]
+fn a_folder_the_line_makes_is_followed() {
+    each(|home, agent| {
+        let unnamed = "~/.local/bin/babylon init <name> --python";
+        assert_verdicts(
+            agent,
+            "Projects",
+            &[
+                ("mkdir idea && cd idea && uv init", Some(PYTHON)),
+                (
+                    "mkdir -p idea/api && cd idea && pnpm init",
+                    Some(TYPESCRIPT),
+                ),
+                ("mkdir -p idea/api; cd idea/api; cargo init", Some(RUST)),
+                ("mkdir idea\ncd idea\nuv init", Some(PYTHON)),
+                ("mkdir a idea && cd ./idea/ && uv init", Some(PYTHON)),
+                (
+                    "mkdir -- idea && cd idea && git init -q && uv init",
+                    Some(PYTHON),
+                ),
+                ("(mkdir idea && cd idea && uv init) && ls", Some(PYTHON)),
+                ("mkdir idea 2>/dev/null && cd idea && uv init", Some(PYTHON)),
+                (
+                    "mkdir idea && cd idea && mkdir -p src/{a,b} && uv init",
+                    Some(PYTHON),
+                ),
+                (
+                    "mkdir idea && cd idea && mkdir src && cd src && uv init",
+                    Some(PYTHON),
+                ),
+                (
+                    "mkdir idea && mkdir idea/api && cd idea/api && uv init",
+                    Some(PYTHON),
+                ),
+                ("mkdir idea && env -C idea uv init", Some(PYTHON)),
+                (
+                    "mkdir idea && cd idea && uv init . && uv add a",
+                    Some(PYTHON),
+                ),
+                (
+                    "cd ~/Projects && mkdir -p idea/api && cargo new idea/b",
+                    Some(RUST),
+                ),
+                ("uv init idea > a.log", Some(PYTHON)),
+                (
+                    "cd ~/Projects && mkdir idea; cd idea; uv init",
+                    Some(PYTHON),
+                ),
+                ("mkdir 'My App' && cd 'My App' && uv init", Some(unnamed)),
+            ],
+        );
+        assert_verdicts(
+            agent,
+            "Elsewhere/unrelated",
+            &[
+                (
+                    "mkdir -p ~/Projects/idea && cd ~/Projects/idea && uv init",
+                    Some(PYTHON),
+                ),
+                ("mkdir idea && cd idea && uv init", None),
+            ],
+        );
+        home.folder(&format!("{IDEA}/src"));
+        assert_verdicts(
+            agent,
+            "Projects/idea/src",
+            &[("mkdir ../new && cd ../new && uv init", Some(PYTHON))],
+        );
+    });
+}
+
+/// It may hold something by then, or the line may be elsewhere.
+#[test]
+fn a_folder_that_is_perhaps_not_new_and_empty_is_not_followed() {
+    each(|home, agent| {
+        home.project("Projects/web", &["package.json"]);
+        home.folder("Projects/dragunov-archive");
+        let passing = [
+            "mkdir idea && cp -r web/. idea && cd idea && uv init",
+            "mkdir idea && cd idea && tar xf ../a.tar && uv init",
+            "mkdir idea && cd idea && npx degit a/b . && pnpm init",
+            "mkdir idea && cat > idea/pyproject.toml <<E && cd idea && uv init\na\nE",
+            "mkdir idea && cd idea && > package.json && pnpm init",
+            "mkdir idea && cd idea > idea/package.json && pnpm init",
+            "mkdir idea && cd idea && git init \"$(cp -r ../web/. .)\" && pnpm init",
+            "mkdir idea && cd idea && git clone https://example.com/foo . && uv init",
+            "tar xf a.tar & mkdir idea && cd idea && uv init",
+            "mkdir idea & cd idea && uv init",
+            "mkdir idea | cd idea; cd idea && uv init",
+            "mkdir idea/api; cd idea/api; uv init",
+            "mkdir -m 700 idea && cd idea && uv init",
+            "mkdir \"$X\" && cd \"$X\" && uv init",
+            "mkdir -p idea/{a,b} && cd idea && uv init",
+            "mkdir idea web && cd idea && uv init",
+            "mkdir -p web && cd web && uv init",
+            "mkdir -p web/api && cd web/api && uv init",
+            "mkdir dragunov-archive/a && cd dragunov-archive/a && uv init",
+            "mkdir idea && cd other && uv init",
+            "mkdir idea && cd idea && cd ../web && uv init",
+            "if true; then mkdir idea; fi; cd idea && uv init",
+            "test -d idea || mkdir idea; cd idea && uv init",
+            "f() { mkdir idea; }; f; cd idea && uv init",
+            "mkdir idea && pushd idea && uv init",
+            "CDPATH=/tmp; mkdir idea && cd idea && uv init",
+            // For the redirect alone.
+            "mkdir idea && cd idea && npm install axios",
+            "mkdir idea && cd idea && git config user.name Jo",
+            "mkdir idea && cd idea && npx create-vite .",
+        ];
+        assert_verdicts(agent, "Projects", &passing.map(|command| (command, None)));
+        assert!(!home.join(IDEA).exists());
+    });
+}
+
+/// Whatever could write before an initializer may have started the project
+/// already, in any folder, on disk or not.
+#[test]
+fn an_initializer_after_something_that_could_write_is_not_redirected() {
+    each(|home, agent| {
+        home.project("Projects/web", &["package.json"]);
+        let anywhere = [
+            "npx create-next-app idea && mkdir -p idea/api && cd idea/api && uv init",
+            "~/.local/bin/babylon init idea --typescript && mkdir -p idea/api && cd idea/api && uv init",
+            "cp -r web idea && mkdir -p idea/api && cd idea/api && uv init",
+            "tar xf idea.tar; mkdir -p idea/api; cd idea/api; uv init",
+            "$(npx create-next-app idea) mkdir -p idea && cd idea && uv init",
+            "npx create-next-app idea; mkdir idea; cd idea; uv init",
+            "npx create-next-app idea; mkdir idea && cd idea && uv init",
+            "npx create-vite idea && cargo new idea/native",
+            "npx create-vite idea; uv init idea",
+            "npx create-vite idea && mkdir other && cargo new idea/native",
+            "cp -r web idea && pnpm create vite --template vue idea/app",
+            "cp -r web idea && npm create vite --template vue idea/app",
+            "tar xf idea.tar & uv init idea",
+            "(npx create-vite idea) && uv init idea",
+            // What only reads, with a redirection or a substitution.
+            "echo a > a.log; mkdir idea && cd idea && uv init",
+            "echo a > idea/package.json; uv init idea",
+            "cat <<E > idea/package.json\n{}\nE\nuv init idea",
+            "ls \"$(npx create-vite idea)\"; uv init idea",
+            "echo `npx create-vite idea`; uv init idea",
+            "cat <(npx create-vite idea); uv init idea",
+            "export A=$(npx create-vite idea) && uv init idea",
+            "\"$(npx create-vite idea)\" --version; uv init idea",
+            "npx create-vite --version idea; uv init idea",
+        ];
+        let inside = [
+            "npx create-next-app . && uv init",
+            "npx create-next-app . && mkdir api && cd api && uv init",
+            "npx create-next-app .; mkdir -p api; cd api; uv init",
+            // Its rival's equivalent would be refused here.
+            "npx create-next-app . && npm init -y",
+            "> package.json; npm init -y",
+        ];
+        assert_verdicts(agent, "Projects", &anywhere.map(|line| (line, None)));
+        home.folder(IDEA);
+        assert_verdicts(agent, "Projects", &anywhere.map(|line| (line, None)));
+        assert_verdicts(agent, IDEA, &inside.map(|line| (line, None)));
+    });
+}
+
+/// A harmless start does not switch the redirect off.
+#[test]
+fn an_initializer_after_what_only_reads_is_redirected() {
+    each(|home, agent| {
+        let lines = [
+            "ls && uv init idea",
+            "uv --version && uv init idea",
+            "git --version; uv init idea",
+            "set -e; mkdir -p idea; cd idea; uv init",
+            "pwd; echo a; printf a; true; which uv; cat a.md; uv init idea",
+            "export CI=\"${CI:-1}\" && uv init idea",
+            "echo '$(cp a b)' && uv init idea",
+            "ls -la 2>/dev/null; which uv 2>&1; mkdir idea && cd idea && uv init",
+            "ls & uv init idea",
+        ];
+        let lines = lines.map(|line| (line, Some(PYTHON)));
+        assert_verdicts(agent, "Projects", &lines);
+        home.folder(IDEA);
+        assert_verdicts(agent, "Projects", &lines);
     });
 }
 

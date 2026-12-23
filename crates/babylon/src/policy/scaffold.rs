@@ -3,10 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::init::name;
 use crate::projects::Greenfield;
-
-/// The longest name `babylon init` takes.
-const LONGEST: usize = 64;
 
 /// What `babylon init` is told to provision.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,22 +36,16 @@ impl Profile {
 }
 
 /// The name that `folder` gives the project started in it, if it is one that
-/// `babylon init` takes: lowercase ASCII letters, digits, `-` and `_`, from a
-/// letter to a letter or digit.
+/// `babylon init` takes.
 fn name(folder: &Greenfield) -> Option<&str> {
     let name = folder.name.as_deref()?;
-    let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_');
-    let is_taken = name.len() <= LONGEST
-        && name.chars().all(is_plain)
-        && name.starts_with(|c: char| c.is_ascii_lowercase())
-        && !name.ends_with(['-', '_']);
-    is_taken.then_some(name)
+    name::check(name).is_ok().then_some(name)
 }
 
 /// The command that starts a project in `folder`, with `<name>` where that
 /// gives no name.
-fn init(folder: Option<&Greenfield>, profile: Profile) -> String {
-    let name = folder.and_then(name).unwrap_or("<name>");
+fn init(folder: &Greenfield, profile: Profile) -> String {
+    let name = name(folder).unwrap_or("<name>");
     format!("`~/.local/bin/babylon init {name} {}`", profile.flags())
 }
 
@@ -62,14 +54,18 @@ fn init(folder: Option<&Greenfield>, profile: Profile) -> String {
 pub fn clause(folder: &Greenfield, profile: Profile, written: &str) -> String {
     format!(
         "run {}, not `{written}` (a new project directly under the projects root starts with it)",
-        init(Some(folder), profile)
+        init(folder, profile)
     )
 }
 
 /// `add`, a command in backticks that adds to a `pyproject.toml`, after the
-/// one that makes the project in `folder`.
+/// one that makes it: the one that starts the project in `folder`, or, where
+/// none is to be started, `uv init`, which runs there.
 pub fn then_add(folder: Option<&Greenfield>, add: &str) -> String {
-    let there = match folder.and_then(name) {
+    let Some(folder) = folder else {
+        return format!("`uv init --bare` and then {add}");
+    };
+    let there = match name(folder) {
         Some(_) => "",
         None => ", in its folder,",
     };
@@ -82,7 +78,7 @@ pub fn write_refusal(folder: &Greenfield, manifest: &str) -> String {
     format!(
         "Babylon refused this change and nothing was written: run {}, not a `{manifest}` written \
          by hand (a new project directly under the projects root starts with it).",
-        init(Some(folder), Profile::of_manifest(manifest))
+        init(folder, Profile::of_manifest(manifest))
     )
 }
 
