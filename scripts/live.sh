@@ -8,16 +8,10 @@
 # Each provider's cases run on one version: the one upkeep names in the
 # provider's BABYLON_LIVE_<NAME>_VERSION, or, run by hand, the one its
 # program reports. A case fails a session that ran on another.
+#
+# `live.sh --where` only checks that the suite can run from this checkout,
+# before `just live` makes a release build for it.
 set -euo pipefail
-
-case "${1:-}" in
-    "") wanted=(claude codex) ;;
-    claude | codex) wanted=("$1") ;;
-    *)
-        echo "error: no provider is named \`$1\`; name claude or codex, or none for every installed one" >&2
-        exit 2
-        ;;
-esac
 
 # Some cases ask the health check, which compares the build with the
 # repository's main checkout: from a worktree on another commit they fail
@@ -31,6 +25,17 @@ if [[ -n "${here}" && -n "${main}" ]]; then
         exit 1
     fi
 fi
+
+[[ "${1:-}" != --where ]] || exit 0
+
+case "${1:-}" in
+    "") wanted=(claude codex) ;;
+    claude | codex) wanted=("$1") ;;
+    *)
+        echo "error: no provider is named \`$1\`; name claude or codex, or none for every installed one" >&2
+        exit 2
+        ;;
+esac
 
 filters=()
 for provider in "${wanted[@]}"; do

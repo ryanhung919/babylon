@@ -164,8 +164,12 @@ bench-work: build
     cargo bench -p babylon --locked --bench statusline -- work --binary "{{ justfile_directory() }}/target/release/statusline"
 
 # Run the live suite: headless sessions of every installed provider, or of the one named (`just live codex`), that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
-live provider="": build
+live provider="": live-where build
     scripts/live.sh {{ quote(provider) }}
+
+[private]
+live-where:
+    scripts/live.sh --where
 
 # Build a release, run check and the performance gate's work-done part, then activate the release and load the upkeep job
 install: prune-builds build check bench-work

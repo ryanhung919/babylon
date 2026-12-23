@@ -177,6 +177,12 @@ fn a_worktree_on_another_commit_than_the_main_checkout_starts_no_case() {
         "{said}"
     );
     assert_eq!(cargo, "");
+    // `just live` asks this before it builds.
+    let (out, _) = live_in(&other, &home, &bin, &["--where"], &[]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let (out, cargo) = live_in(&main, &home, &bin, &["--where"], &[]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(cargo, "", "it only asks");
 
     let (out, _) = live_in(&main, &home, &bin, &["claude"], &[]);
     assert!(out.status.success(), "{out:?}");

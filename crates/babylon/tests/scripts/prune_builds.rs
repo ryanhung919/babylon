@@ -4,6 +4,7 @@
 //! folder is in that base.
 
 use std::fs::{self, File, FileTimes};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
 use std::time::{Duration, SystemTime};
@@ -286,6 +287,12 @@ fn removes_the_old_scratch_folders_of_tests_and_no_other_folder() {
     };
     folder("babylon-test-123-0", 4);
     folder("babylon-unit-9-12", 4);
+    folder("babylon-live-codex-notice-77-0", 4);
+    folder("statusline-names-6-1", 4);
+    let locked = machine.home.folder("tmp/babylon-shared-5-0/locked");
+    fs::write(locked.join("file"), "left").expect("file");
+    age(&temporary.join("babylon-shared-5-0"), 4);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("lock it");
     folder("babylon-test-123-1", 2);
     folder("babylon-test-notes", 9);
     folder("babylon-other-123-0", 9);
@@ -300,7 +307,7 @@ fn removes_the_old_scratch_folders_of_tests_and_no_other_folder() {
     assert_eq!(
         stdout(&out),
         format!(
-            "prune-builds: removed 2 old test folders from {}\n",
+            "prune-builds: removed 5 old test folders from {}\n",
             temporary.display()
         )
     );

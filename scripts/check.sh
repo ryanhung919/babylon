@@ -35,10 +35,13 @@ fi
 # (`9>&-` below), so nothing a test leaves running can hold it. It goes
 # with the shell, however that ends.
 if [[ -z "${CI:-}" ]] && command -v lockf > /dev/null; then
-    exec 9> "$(git rev-parse --path-format=absolute --git-common-dir)/babylon-check.lock"
-    if ! lockf -s -t 0 9; then
+    # Like the note below, a lock that cannot be made changes no result.
+    if ! { exec 9> "$(git rev-parse --path-format=absolute --git-common-dir)/babylon-check.lock"; } 2> /dev/null; then
+        echo "note: no lock could be made, so this check may run beside another" >&2
+    elif ! lockf -s -t 0 9; then
         echo "waiting for the \`just check\` of another checkout to end"
         lockf -s 9 || echo "note: could not wait for the other check, so both run" >&2
+        now="$(tree || true)"
     fi
 fi
 

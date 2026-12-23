@@ -28,7 +28,7 @@ These bind tests and probes by hand, a reviewer's too. A task names only its exc
 
 - **Home:** a temporary home directory. Never the real `~/.claude`, `~/.local` or `~/.codex`.
 - **GitHub:** a stand-in `gh`, and a local bare repository where a push has to work. The real `gh` runs only for `--version`, `--help` and reading issues.
-- **Installers and initializers:** stand-ins for `uv`, `pnpm`, `cargo` and the like. Only `just e2e` runs the real ones.
+- **Tools:** the `init` tests' `Machine` runs the real `uv`, `fnm`, `pnpm` and `cargo` in that home, with their downloads in the build folder. What would install a tool on the machine (`curl`, `brew`, `sudo`) is a stand-in.
 - **The live machine:** never `just install`, `babylon install` or any command that changes it, even where the ticket lists it. The orchestrator runs activation, one ticket at a time.
 
 ## A ticket that changes the owner's work

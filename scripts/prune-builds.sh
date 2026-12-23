@@ -66,19 +66,22 @@ if [[ "${1:-}" == "--mark" ]]; then
     exit 0
 fi
 
-# The scratch folders of tests that were killed or failed: named by the
-# tests' `fresh::folder`, and unused for as long. The age keeps a run in
-# progress, and a failed live case its owner has yet to read.
+# The scratch folders of tests that were killed or failed, by the names the
+# tests give them, unused for as long. The age keeps those of a run in
+# progress, and of a failed live case that has yet to be read.
 leftovers=0
 if [[ -n "${TMPDIR:-}" ]]; then
     while IFS= read -r folder; do
-        [[ "${folder##*/}" =~ ^babylon-(test|unit)-[0-9]+-[0-9]+$ ]] || continue
+        [[ "${folder##*/}" =~ ^(babylon-(test|unit|shared|live-[a-z-]+)|statusline-(names|confinement|codex))-[0-9]+-[0-9]+$ ]] || continue
+        # Some tests take a folder's permissions away, and a killed one
+        # never gives them back.
+        find "${folder}" -type d ! -perm -u+rwx -exec chmod u+rwx {} \; 2> /dev/null
         if rm -rf "${folder}"; then
             leftovers=$((leftovers + 1))
         else
             warn "could not remove ${folder}"
         fi
-    done < <(find "${TMPDIR%/}/" -mindepth 1 -maxdepth 1 -type d -name 'babylon-*' -mmin "+$((PRUNE_AFTER_DAYS * 1440))" 2> /dev/null)
+    done < <(find "${TMPDIR%/}/" -mindepth 1 -maxdepth 1 -type d -mmin "+$((PRUNE_AFTER_DAYS * 1440))" 2> /dev/null)
 fi
 if ((leftovers > 0)); then
     echo "prune-builds: removed ${leftovers} old test $( ((leftovers == 1)) && echo folder || echo folders) from ${TMPDIR}"
