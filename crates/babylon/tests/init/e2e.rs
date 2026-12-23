@@ -1,9 +1,10 @@
 //! The end-to-end runs of `just e2e`: a project made with the machine's own
 //! tools and GitHub, and judged as a contributor would.
 
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::Output;
 
-use crate::machine::{Machine, uv_folders};
+use crate::machine::Machine;
 use crate::overlays::{fails, said, succeeds};
 
 /// The recipe's `PATH`, behind stand-ins for the installers: a tool that is
@@ -26,16 +27,7 @@ fn a_python_project_is_complete_checked_and_committed() {
     let machine = Machine::new();
     let path = path(&machine);
     let run = |program: &str, args: &[&str]| -> Output {
-        Command::new(program)
-            .args(args)
-            .current_dir(machine.demo())
-            .env_clear()
-            .env("PATH", &path)
-            .env("HOME", machine.home.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs(uv_folders())
-            .output()
-            .unwrap_or_else(|error| panic!("run {program}: {error}"))
+        machine.run_in(Path::new(&machine.demo()), &path, &[], program, args)
     };
 
     let out = machine

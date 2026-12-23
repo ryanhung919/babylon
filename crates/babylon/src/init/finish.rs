@@ -4,9 +4,9 @@
 use std::cell::Cell;
 use std::process::Command;
 
-use super::Project;
-use super::pipeline::{Step, run};
+use super::pipeline::{Step, read, run};
 use super::repository::{git, in_its_own_repository, is_committed};
+use super::{Project, overlay};
 
 /// The title of the first commit. The project's own hook checks it.
 const TITLE: &str = "chore: scaffold the project";
@@ -19,7 +19,12 @@ pub struct Passed {
     check: Cell<bool>,
 }
 
-/// It installs only what is missing, so an interrupted one is run again.
+/// How a line starts by which a project's `scripts/setup.sh` says what it
+/// went on without.
+const WARNING: &str = "setup: warning: ";
+
+/// It installs only what is missing, so an interrupted one is run again. Of
+/// what a successful one said, the owner is told the warnings.
 pub const SETUP: Step = Step {
     name: "setup",
     line: |_| {
@@ -28,7 +33,10 @@ pub const SETUP: Step = Step {
     },
     done: |project| Ok(project.passed.setup.get() || is_committed(project)?),
     act: |project| {
-        run(&mut just(project, "setup"))?;
+        let said = read(&mut just(project, "setup"), "")?;
+        for line in said.lines().filter(|line| line.starts_with(WARNING)) {
+            eprintln!("{line}");
+        }
         project.passed.setup.set(true);
         Ok(())
     },
@@ -48,12 +56,19 @@ pub const CHECK: Step = Step {
 /// Commits as the owner would: with the identity, the signing and the hooks
 /// git finds for the project. What comes after this commit is the owner's
 /// work, so nothing is committed once it is there.
+///
+/// It takes in every file the project was given, one the machine's ignore
+/// file lists too. The initializer's are staged by the step that ran it.
 pub const COMMIT: Step = Step {
     name: "commit",
     line: |_| format!("commit everything in it as `{TITLE}`"),
     done: is_committed,
     act: |project| {
         run(git(project).args(["add", "--all"]))?;
+        run(git(project)
+            .args(["add", "--force", "--"])
+            .args(overlay::paths(project))
+            .arg(project.profile.lockfile()))?;
         run(git(project).args(["commit", "--quiet", "--message", TITLE]))?;
         Ok(())
     },

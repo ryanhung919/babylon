@@ -6,6 +6,8 @@ cd "$(dirname "$0")/.."
 exec </dev/null
 
 say() { printf 'setup: %s\n' "$*"; }
+# What the setup went on without. A program that runs it can tell by the mark.
+warn() { say "warning: $*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 tools=(uv)
@@ -39,13 +41,13 @@ if ! have lefthook && have brew; then
     HOMEBREW_NO_ASK=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install lefthook || true
 fi
 if ! have lefthook; then
-    say "lefthook is not installed, so no Git hook checks a commit here."
-    say "Install it as https://lefthook.dev/install/ says, then run 'just setup' again."
+    warn "lefthook is not installed, so no Git hook checks a commit here."
+    warn "Install it as https://lefthook.dev/install/ says, then run 'just setup' again."
     exit 0
 fi
 for hook in pre-commit commit-msg; do
     if ! grep -qs lefthook "$(git rev-parse --git-path "hooks/$hook")"; then
-        lefthook install || say "the Git hooks are not active, so none checks a commit here."
+        lefthook install || warn "the Git hooks are not active, so none checks a commit here."
         break
     fi
 done

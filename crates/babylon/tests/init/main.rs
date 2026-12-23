@@ -176,7 +176,7 @@ fn a_repository_named_in_the_environment_is_not_touched() {
         .env("GIT_WORK_TREE", &other)
         .run();
 
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    machine.assert_created(&out, "demo");
     assert_eq!(machine.home.read("other/.git/config"), before);
     assert_eq!(
         machine.git_says(&["config", "push.autoSetupRemote"]),
@@ -456,7 +456,7 @@ fn a_name_may_use_every_allowed_character_up_to_the_limit() {
     let longest = "a".repeat(64);
     for name in ["a", "my-app_2", &longest] {
         let out = machine.babylon(&["init", name, "--python", "--local"]);
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{name}");
+        machine.assert_created(&out, name);
         let module = name.replace('-', "_");
         assert!(
             machine
