@@ -1,0 +1,10 @@
+{
+  // What `just build` compiles: the source files alone, into dist/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist"
+  },
+  "include": ["src"]
+}

@@ -1,24 +1,6 @@
-# The project's recipes. Run `just` with no arguments to list them.
-#
-# `uv run --locked` fails where `uv.lock` is out of date, and never changes it.
-
-# Where `just setup` puts uv. A new terminal has it on PATH, this one may not.
-export PATH := env("PATH") + ":" + env("HOME") / ".local/bin"
-
-[private]
-default:
-    @just --list
-
-# Install the tools that are missing and the dependencies, and activate the Git hooks
-setup:
-    bash scripts/setup.sh
-
 # Run the project
 dev:
     uv run PROJECT_SCRIPT
-
-# Run everything CI runs, changing no file
-check: fmt-check lint test
 
 # Sort the imports and format the code
 fmt:

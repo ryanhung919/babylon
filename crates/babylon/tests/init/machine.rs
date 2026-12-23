@@ -25,7 +25,7 @@ impl Machine {
         home.registry(&checkout, "projects_root = \"~/Projects\"\n");
         home.folder("Projects");
         home.symlink(&real_program("just"), "tools/just");
-        home.symlink(&real_uv(), "tools/uv");
+        home.symlink(&handed_over("uv"), "tools/uv");
         home.write(".gitconfig", IDENTITY);
         for (action, tags) in ACTIONS {
             let commit = "1".repeat(40);
@@ -75,7 +75,7 @@ impl Machine {
             .babylon(args)
             .dev_override(&self.checkout)
             .env("PATH", path);
-        uv_folders()
+        download_folders()
             .into_iter()
             .fold(run, |run, (key, folder)| run.env(key, folder))
             .env("GIT_CONFIG_COUNT", "1")
@@ -114,7 +114,7 @@ impl Machine {
             .env("PATH", path)
             .env("HOME", self.home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs(uv_folders())
+            .envs(download_folders())
             .envs(env.iter().copied())
             .output()
             .unwrap_or_else(|error| panic!("run {program}: {error}"))
@@ -143,7 +143,12 @@ impl Machine {
 
     /// Creates the project `demo` and asserts that it worked.
     pub fn create_demo(&self) {
-        let out = self.babylon(&["init", "demo", "--python", "--local"]);
+        self.create("--python");
+    }
+
+    /// Creates `demo` for the profile given and asserts that it worked.
+    pub fn create(&self, profile: &str) {
+        let out = self.babylon(&["init", "demo", profile, "--local"]);
         self.assert_created(&out, "demo");
     }
 
@@ -306,24 +311,28 @@ const PYTHONS: &str = r#"[
 {"version": "7.3.0", "implementation": "pypy", "variant": "default", "path": null}
 ]"#;
 
-/// The machine's own `uv`: the one `scripts/nextest.sh` hands over, which
-/// leaves it off `PATH`, else the one on `PATH`.
-fn real_uv() -> PathBuf {
-    std::env::var_os("BABYLON_TEST_UV")
+/// The machine's own `program`: the one `scripts/nextest.sh` hands over,
+/// which may leave it off `PATH`, else the one on `PATH`.
+pub fn handed_over(program: &str) -> PathBuf {
+    std::env::var_os(format!("BABYLON_TEST_{}", program.to_uppercase()))
         .filter(|path| !path.is_empty())
-        .map_or_else(|| real_program("uv"), PathBuf::from)
+        .map_or_else(|| real_program(program), PathBuf::from)
 }
 
-/// Where `uv` keeps its downloads, with the variables that say so: one place
-/// for all tests of this checkout, in its build folder. In each test's own
-/// home every project would download the Python interpreter and the
+/// Where `uv`, `fnm` and `pnpm` keep their downloads, with the variables that
+/// say so: one place for all tests of this checkout, in its build folder. In
+/// each test's own home every project would download its interpreter and the
 /// development tools again.
-fn uv_folders() -> [(&'static str, PathBuf); 3] {
+fn download_folders() -> [(&'static str, PathBuf); 7] {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     [
         ("UV_CACHE_DIR", folder.join("uv-cache")),
         ("UV_PYTHON_INSTALL_DIR", folder.join("uv-python")),
         // Only a lock file: nothing here is installed as a tool.
         ("UV_TOOL_DIR", folder.join("uv-tools")),
+        ("FNM_DIR", folder.join("fnm")),
+        ("PNPM_HOME", folder.join("pnpm")),
+        ("PNPM_CONFIG_STORE_DIR", folder.join("pnpm-store")),
+        ("PNPM_CONFIG_CACHE_DIR", folder.join("pnpm-cache")),
     ]
 }

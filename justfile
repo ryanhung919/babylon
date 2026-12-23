@@ -129,7 +129,7 @@ test: mark-build
 
 # Run the end-to-end tests of `babylon init`, which need the network, in a temporary home with the real tools; fails when it ran none
 e2e: mark-build
-    BABYLON_TEST_PROGRAMS="uv lefthook" scripts/nextest.sh -p babylon --locked --test init --run-ignored only --no-tests fail -E 'test(/^e2e::/)'
+    BABYLON_TEST_PROGRAMS="uv fnm pnpm lefthook" scripts/nextest.sh -p babylon --locked --test init --run-ignored only --no-tests fail -E 'test(/^e2e::/)'
 
 # Run the tests whose names contain FILTER, e.g. `just test-one wide_characters`
 test-one filter: mark-build
