@@ -61,10 +61,10 @@ Run `just` on its own to list the recipes.
 ## Creating a project
 
 ```sh
-~/.local/bin/babylon init <name> --python|--typescript|--rust --local
+~/.local/bin/babylon init <name> --python|--typescript|--rust [--fastapi] --local
 ```
 
-creates the project `<name>` directly under the projects root and ends with a first commit that passed its own check ([ADR 0015](docs/adr/0015-scaffold-by-initializer-and-additive-overlays.md)). The flag after the name is the *profile*, the stack the project is set up for; `--local` creates it on this machine only, and is required while `init` cannot create the GitHub repository. `--dry-run` prints the steps left and changes nothing. It asks no question.
+creates the project `<name>` directly under the projects root and ends with a first commit that passed its own check ([ADR 0015](docs/adr/0015-scaffold-by-initializer-and-additive-overlays.md)). The flag after the name is the *profile*, the stack the project is set up for; `--fastapi`, only with `--python`, starts it on FastAPI, with a minimal application that `just dev` serves; `--local` creates it on this machine only, and is required while `init` cannot create the GitHub repository. `--dry-run` prints the steps left and changes nothing. It asks no question.
 
 In order, it finds the programs it needs and your Git name and email address, checks the name, creates the folder and a repository on `main`, runs the stack's official initializer, adds the project's files and development tools at their latest versions, and then runs the new project's own `just setup` and `just check` and commits everything as `chore: scaffold the project`, under your Git identity and signing settings and through the project's hooks. The commit holds every file the project was given, also one your machine's own ignore file lists. Where your Git configuration has an `includeIf`, a missing name or email address is found once the repository exists, before the initializer runs. When `just setup` could not activate the hooks, `init` says so on standard error and goes on. A failed step is named with what its program said, and the same command resumes there. A failed check leaves no commit. After the first commit nothing more is committed.
 

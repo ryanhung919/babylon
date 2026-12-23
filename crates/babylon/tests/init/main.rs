@@ -6,14 +6,15 @@
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
 //! check and the first commit, `typescript.rs` and `rust.rs` what only those
-//! profiles have, `e2e.rs` the end-to-end runs of `just e2e`, and
-//! `machine.rs` what they all run on.
+//! profiles have, `fastapi.rs` what a framework adds, `e2e.rs` the end-to-end
+//! runs of `just e2e`, and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
 mod support;
 
 mod e2e;
+mod fastapi;
 mod finish;
 mod machine;
 mod overlays;
@@ -485,6 +486,22 @@ fn a_wrong_command_line_is_a_usage_error() {
         (
             &["init", "demo", "--python", "--python"],
             "init takes one profile, and --python is a second one",
+        ),
+        (
+            &["init", "demo", "--fastapi", "--typescript", "--local"],
+            "--fastapi goes with --python, not with --typescript",
+        ),
+        (
+            &["init", "demo", "--rust", "--fastapi", "--local"],
+            "--fastapi goes with --python, not with --rust",
+        ),
+        (
+            &["init", "demo", "--fastapi", "--local"],
+            "init needs a profile: --python or --typescript or --rust",
+        ),
+        (
+            &["init", "demo", "--python", "--fastapi", "--fastapi"],
+            "init takes one framework, and --fastapi is a second one",
         ),
         (
             &["init", "demo", "--python", "--public"],

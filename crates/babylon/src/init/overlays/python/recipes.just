@@ -1,6 +1,6 @@
 # Run the project
 dev:
-    uv run PROJECT_SCRIPT
+    PROJECT_DEV
 
 # Sort the imports and format the code
 fmt:

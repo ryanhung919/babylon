@@ -1,9 +1,9 @@
 //! The step that gives the project its files beside the initializer's.
 //!
 //! A layer is a list of files and of `.gitignore` lines; a project gets the
-//! base layer and its profile's. A file is added whole where the project has
-//! none of that name and never changed after. `.gitignore`, which many
-//! initializers write, alone gains the lines it lacks.
+//! base layer, its profile's and its framework's. A file is added whole where
+//! the project has none of that name and never changed after. `.gitignore`,
+//! which many initializers write, alone gains the lines it lacks.
 
 use std::fs;
 use std::io::ErrorKind;
@@ -29,8 +29,20 @@ pub struct Layer {
     pub fill: fn(&Project, &str) -> Result<String, String>,
 }
 
+impl Layer {
+    /// One that gives nothing, for a layer to name only what it has.
+    pub const EMPTY: Layer = Layer {
+        files: &[],
+        ignored: "",
+        settings: "",
+        recipes: "",
+        install: "",
+        fill: |_, text| Ok(text.to_string()),
+    };
+}
+
 pub struct File {
-    /// Where it goes in the project.
+    /// Where it goes in the project. Its layer fills it as it does the text.
     pub path: &'static str,
     pub text: &'static str,
 }
@@ -77,16 +89,15 @@ const BASE: Layer = Layer {
         },
     ],
     ignored: include_str!("overlays/base/gitignore"),
-    settings: "",
-    recipes: "",
-    install: "",
     fill: |project, text| Ok(text.replace("PROJECT_NAME", &project.name)),
+    ..Layer::EMPTY
 };
 
 pub const STEP: Step = Step {
     name: "overlay",
     line: |project| {
-        let paths: Vec<&str> = files(project).map(|file| file.path).collect();
+        let mut paths = paths(project).unwrap_or_default();
+        paths.retain(|path| path != ".gitignore");
         format!(
             "add the files it lacks of {}, and the lines .gitignore lacks",
             paths.join(", ")
@@ -95,12 +106,12 @@ pub const STEP: Step = Step {
     done: |project| Ok(missing_files(project)?.is_empty() && ignore_file(project)?.is_none()),
     act: |project| {
         for file in missing_files(project)? {
-            let path = project.folder.join(file.path);
+            let path = project.folder.join(filled(project, file.path)?);
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)
                     .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
             }
-            let text = actions::at_newest(project, filled(project, file)?)?;
+            let text = actions::at_newest(project, filled(project, file.text)?)?;
             files::put(&path, text.as_bytes(), 0o644)?;
         }
         if let Some((existing, wanted)) = ignore_file(project)? {
@@ -115,20 +126,20 @@ pub const STEP: Step = Step {
 };
 
 fn layers(project: &Project) -> impl Iterator<Item = &'static Layer> {
-    std::iter::once(&BASE).chain(project.profile.layers())
+    std::iter::once(&BASE).chain(project.layers())
 }
 
 fn files(project: &Project) -> impl Iterator<Item = &'static File> {
     layers(project).flat_map(|layer| layer.files)
 }
 
-/// The text of `file` for the project. The profile's layers come first: what
-/// they put in a file of the base layer may name the project.
-fn filled(project: &Project, file: &File) -> Result<String, String> {
-    let profile = project.profile.layers().iter();
-    profile
+/// `text`, a file's own or its path, for the project. The base layer comes
+/// last: what the others put in one of its files may name the project.
+fn filled(project: &Project, text: &str) -> Result<String, String> {
+    project
+        .layers()
         .chain([&BASE])
-        .try_fold(file.text.to_string(), |text, layer| {
+        .try_fold(text.to_string(), |text, layer| {
             let text = text
                 .replace("PROJECT_SETTINGS\n", layer.settings)
                 .replace("PROJECT_RECIPES\n", layer.recipes)
@@ -138,15 +149,19 @@ fn filled(project: &Project, file: &File) -> Result<String, String> {
 }
 
 /// Every path in the project that a layer gives something to.
-pub fn paths(project: &Project) -> impl Iterator<Item = &'static str> {
-    files(project).map(|file| file.path).chain([".gitignore"])
+pub fn paths(project: &Project) -> Result<Vec<String>, String> {
+    files(project)
+        .map(|file| file.path)
+        .chain([".gitignore"])
+        .map(|path| filled(project, path))
+        .collect()
 }
 
 /// The files of every layer that the project has nothing in place of.
 fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
     let mut missing = Vec::new();
     for file in files(project) {
-        let path = project.folder.join(file.path);
+        let path = project.folder.join(filled(project, file.path)?);
         // Of the entry itself: a symlink is kept, wherever it leads.
         match fs::symlink_metadata(&path) {
             Ok(_) => {}

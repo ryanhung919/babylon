@@ -3,9 +3,11 @@
 //!
 //! The work is the list of steps in [`steps`], walked by [`pipeline`]. A
 //! profile adds what only it needs from a file of its own, so a new one is
-//! a [`Profile`] and that file. Only [`name`] is used by a hook.
+//! a [`Profile`] and that file, and so is a [`Framework`] on its profile.
+//! Only [`name`] is used by a hook.
 
 mod actions;
+mod fastapi;
 mod finish;
 mod initializer;
 pub mod name;
@@ -80,6 +82,15 @@ impl Profile {
         }
     }
 
+    /// The files it adds only where the project starts on no framework.
+    fn plain_layers(self) -> &'static [Layer] {
+        match self {
+            Profile::Python => &[python::PLAIN],
+            Profile::TypeScript => &[typescript::PLAIN],
+            Profile::Rust => &[],
+        }
+    }
+
     /// The steps only it has that come before anything is created.
     fn first_steps(self) -> &'static [Step] {
         match self {
@@ -99,10 +110,58 @@ impl Profile {
     }
 }
 
+/// A framework a project can start on: one more layer on its profile, with
+/// its own packages.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Framework {
+    FastApi,
+}
+
+impl Framework {
+    pub const ALL: [Framework; 1] = [Framework::FastApi];
+
+    /// The flag that asks for it on the command line.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Framework::FastApi => "--fastapi",
+        }
+    }
+
+    /// The one profile it goes with.
+    pub fn profile(self) -> Profile {
+        match self {
+            Framework::FastApi => Profile::Python,
+        }
+    }
+
+    /// The initializer that makes its project.
+    fn initializer(self) -> Initializer {
+        match self {
+            Framework::FastApi => fastapi::INITIALIZER,
+        }
+    }
+
+    /// The files it adds to its profile's, in place of a plain project's.
+    fn layers(self) -> &'static [Layer] {
+        match self {
+            Framework::FastApi => &[fastapi::LAYER],
+        }
+    }
+
+    /// The steps only it has, which come before its profile's.
+    fn steps(self) -> &'static [Step] {
+        match self {
+            Framework::FastApi => &[fastapi::DEPENDENCY],
+        }
+    }
+}
+
 /// What the command line asks for.
 pub struct Options {
     pub name: String,
     pub profile: Profile,
+    /// One of the profile's, if any.
+    pub framework: Option<Framework>,
     /// Stop before any GitHub step.
     pub local: bool,
     /// Print the steps left and take none.
@@ -114,6 +173,7 @@ struct Project {
     name: String,
     folder: PathBuf,
     profile: Profile,
+    framework: Option<Framework>,
     python: python::Latest,
     typescript: typescript::Latest,
     rust: rust::Latest,
@@ -132,12 +192,30 @@ impl Project {
         }
         Ok(root)
     }
+
+    fn initializer(&self) -> Initializer {
+        self.framework
+            .map_or_else(|| self.profile.initializer(), Framework::initializer)
+    }
+
+    /// The files it is given besides those every project gets.
+    fn layers(&self) -> impl Iterator<Item = &'static Layer> {
+        let code = self
+            .framework
+            .map_or_else(|| self.profile.plain_layers(), Framework::layers);
+        self.profile.layers().iter().chain(code)
+    }
 }
 
 /// Creates the project `options` describe under `projects_root`, or says
 /// what is left to do. Returns what to print.
 pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
-    let Options { name, profile, .. } = options;
+    let Options {
+        name,
+        profile,
+        framework,
+        ..
+    } = options;
     name::check(&name).map_err(|reason| name::refusal(&name, &reason))?;
     if !options.local {
         return Err(
@@ -150,6 +228,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         folder: projects_root.join(&name),
         name,
         profile,
+        framework,
         python: python::Latest::default(),
         typescript: typescript::Latest::default(),
         rust: rust::Latest::default(),
@@ -160,7 +239,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
     } else {
         Walk::Act
     };
-    let taken = pipeline::walk(&steps(profile), &project, walk)?;
+    let taken = pipeline::walk(&steps(profile, framework), &project, walk)?;
     let named = format!("{}\t{}\n", project.name, project.folder.display());
     Ok(match walk {
         _ if taken.is_empty() => format!("nothing to do: {named}"),
@@ -170,12 +249,13 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
 }
 
 /// Every step of a run, in order.
-fn steps(profile: Profile) -> Vec<Step> {
+fn steps(profile: Profile, framework: Option<Framework>) -> Vec<Step> {
     [
         &[PREFLIGHT],
         profile.first_steps(),
         &[FOLDER, repository::STEP, repository::IDENTITY],
         &[initializer::STEP, overlay::STEP],
+        framework.map(Framework::steps).unwrap_or_default(),
         profile.steps(),
         &[finish::SETUP, finish::CHECK, finish::COMMIT],
     ]

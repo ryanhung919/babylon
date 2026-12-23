@@ -30,13 +30,13 @@ pub struct Initializer {
 
 pub const STEP: Step = Step {
     name: "initializer",
-    line: |project| project.profile.initializer().line.to_string(),
+    line: |project| project.initializer().line.to_string(),
     done: |project| {
-        let manifest = project.profile.initializer().manifest;
+        let manifest = project.initializer().manifest;
         Ok(project.folder.join(manifest).is_file())
     },
     act: |project| {
-        let initializer = project.profile.initializer();
+        let initializer = project.initializer();
         // Inside `.git`, so that git never sees it and a move is a rename.
         let scratch = project.folder.join(".git/babylon-init");
         clear(&scratch)?;

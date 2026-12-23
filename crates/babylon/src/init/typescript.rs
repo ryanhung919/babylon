@@ -96,11 +96,30 @@ pub const INITIALIZER: Initializer = Initializer {
 };
 
 pub const LAYER: Layer = Layer {
+    files: &[File {
+        path: ".node-version",
+        text: "PROJECT_NODE\n",
+    }],
+    ignored: include_str!("overlays/typescript/gitignore"),
+    settings: include_str!("overlays/typescript/settings.just"),
+    recipes: include_str!("overlays/typescript/recipes.just"),
+    install: include_str!("overlays/typescript/install.sh"),
+    fill: |project, text| {
+        let text = text
+            .replace("PROJECT_TOOLS", "fnm pnpm")
+            // `oxfmt` leaves out the files it has no format for.
+            .replace("PROJECT_FORMATTED", "*")
+            .replace("PROJECT_CODE", "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}");
+        if !text.contains("PROJECT_NODE") {
+            return Ok(text);
+        }
+        Ok(text.replace("PROJECT_NODE", newest_node(project)?))
+    },
+};
+
+/// The code of a project without a framework, and the settings that fit it.
+pub const PLAIN: Layer = Layer {
     files: &[
-        File {
-            path: ".node-version",
-            text: "PROJECT_NODE\n",
-        },
         File {
             path: ".oxlintrc.json",
             text: include_str!("overlays/typescript/.oxlintrc.json"),
@@ -134,21 +153,7 @@ pub const LAYER: Layer = Layer {
             text: include_str!("overlays/typescript/tests/greeting.test.ts"),
         },
     ],
-    ignored: include_str!("overlays/typescript/gitignore"),
-    settings: include_str!("overlays/typescript/settings.just"),
-    recipes: include_str!("overlays/typescript/recipes.just"),
-    install: include_str!("overlays/typescript/install.sh"),
-    fill: |project, text| {
-        let text = text
-            .replace("PROJECT_TOOLS", "fnm pnpm")
-            // `oxfmt` leaves out the files it has no format for.
-            .replace("PROJECT_FORMATTED", "*")
-            .replace("PROJECT_CODE", "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}");
-        if !text.contains("PROJECT_NODE") {
-            return Ok(text);
-        }
-        Ok(text.replace("PROJECT_NODE", newest_node(project)?))
-    },
+    ..Layer::EMPTY
 };
 
 /// Sets what `pnpm init` leaves out and the manifest lacks.

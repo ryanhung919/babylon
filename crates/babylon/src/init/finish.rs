@@ -67,7 +67,7 @@ pub const COMMIT: Step = Step {
         run(git(project).args(["add", "--all"]))?;
         run(git(project)
             .args(["add", "--force", "--"])
-            .args(overlay::paths(project))
+            .args(overlay::paths(project)?)
             .arg(project.profile.lockfile()))?;
         run(git(project).args(["commit", "--quiet", "--message", TITLE]))?;
         Ok(())
