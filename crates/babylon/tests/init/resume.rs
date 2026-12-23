@@ -35,7 +35,8 @@ const fn command_then_changes(line: &'static str, step: &'static str) -> Command
 const STAGE: &str = "git --literal-pathspecs add --force";
 
 /// What every profile's run does, before and after the profile's own steps.
-const BEFORE: [Command; 2] = [
+const BEFORE: [Command; 3] = [
+    command("gh api user", "login"),
     command("git init --quiet", "repository"),
     // The marker is written.
     command_then_changes("git config --local push.autoSetupRemote", "repository"),
@@ -50,12 +51,20 @@ const GIVE_AND_OVERLAY: [Command; 5] = [
     command_then_changes(STAGE, "overlay"),
     command("update-index --add", "lockfile"),
 ];
-const AFTER: [Command; 4] = [
+const AFTER: [Command; 10] = [
     command("just setup", "setup"),
     command("just check", "check"),
     command("git add --all", "commit"),
+    command("git commit", "commit"),
+    command("gh repo create", "remote"),
+    // First `gh` runs it, with the repository made on GitHub. The next run
+    // finds that one and sets the remote itself.
+    command_then_changes("git remote add", "remote"),
+    command("gh repo view", "push"),
+    command_then_changes("git push", "push"),
+    command("gh repo view", "verify"),
     // The marker is removed.
-    command_then_changes("git commit", "commit"),
+    command_then_changes("git ls-remote origin", "verify"),
 ];
 
 #[test]
@@ -107,9 +116,10 @@ fn resumes_after_every_stop(
     initializer: Command,
     own: &[Command],
 ) {
-    let args = ["init", "demo", profile, "--local"];
+    let args = ["init", "demo", profile];
     let [stopped, whole] = machines;
     for machine in machines {
+        machine.add_github();
         machine.home.write("Projects/demo/README.md", "mine\n");
         machine.home.write("Projects/demo/.gitignore", "mine\n");
         // Files of every step that writes some, so that one a stopped run
@@ -146,6 +156,10 @@ fn resumes_after_every_stop(
         machine.assert_created(&out, "demo");
     }
     assert_eq!(state(stopped), state(whole));
+    assert_eq!(
+        stopped.on_github(&["rev-parse", "main"]),
+        stopped.git_says(&["rev-parse", "main"])
+    );
     assert_eq!(stopped.home.read("Projects/demo/README.md"), "mine\n");
     assert_eq!(
         stopped.git_says(&["log", "--format=%s"]),
@@ -154,9 +168,9 @@ fn resumes_after_every_stop(
 }
 
 /// Every committed file with its checksum, what is not committed, the
-/// repository's settings, and the names at the top of the project and of its
-/// `.git` folder.
-fn state(machine: &Machine) -> [String; 5] {
+/// repository's settings, the names at the top of the project and of its
+/// `.git` folder, and the branches on GitHub with their commits' titles.
+fn state(machine: &Machine) -> [String; 6] {
     let entries = |folder: &str| {
         let folder = machine.home.join(folder).display().to_string();
         let out = machine.in_demo("ls", &["-A", &folder]);
@@ -168,6 +182,7 @@ fn state(machine: &Machine) -> [String; 5] {
         machine.git_says(&["config", "--local", "--list"]),
         entries("Projects/demo"),
         entries("Projects/demo/.git"),
+        machine.on_github(&["log", "--all", "--format=%D %s"]),
     ]
 }
 

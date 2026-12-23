@@ -7,6 +7,7 @@
 
 mod actions;
 mod finish;
+mod github;
 mod initializer;
 mod marker;
 pub mod name;
@@ -121,6 +122,7 @@ struct Project {
     typescript: typescript::Latest,
     rust: rust::Latest,
     passed: finish::Passed,
+    github: github::GitHub,
 }
 
 impl Project {
@@ -144,13 +146,6 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
     name::check(&name).map_err(|reason| name::refusal(&name, &reason))?;
     let folder = resolver.projects_root().join(&name);
     refusal::check(&name, &folder, resolver)?;
-    if !options.local {
-        return Err(
-            "init cannot create the GitHub repository yet: give --local to create the \
-                    project on this machine only"
-                .to_string(),
-        );
-    }
     let project = Project {
         folder,
         name,
@@ -159,6 +154,7 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         typescript: typescript::Latest::default(),
         rust: rust::Latest::default(),
         passed: finish::Passed::default(),
+        github: github::GitHub::new(!options.local),
     };
     let named = format!("{}\t{}\n", project.name, project.folder.display());
     let nothing = format!("nothing to do: {named}");
@@ -166,7 +162,7 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         if is_finished(&project)? {
             return Ok(nothing);
         }
-        let left = pipeline::walk(&steps(profile), &project, Walk::DryRun)?;
+        let left = pipeline::walk(&steps(&project), &project, Walk::DryRun)?;
         return Ok(left.iter().map(|step| format!("{step}\n")).collect());
     }
     // One run at a time, from before it looks at the project to its end.
@@ -175,6 +171,7 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
     if is_finished(&project)? {
         return Ok(nothing);
     }
+    pipeline::walk(project.github.first_steps(), &project, Walk::Act)?;
     pipeline::walk(profile.first_steps(), &project, Walk::Act)?;
     pipeline::walk(&[FOLDER], &project, Walk::Act)?;
     let _lock = match early {
@@ -189,12 +186,13 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
             lock
         }
     };
-    pipeline::walk(&steps(profile), &project, Walk::Act)?;
+    pipeline::walk(&steps(&project), &project, Walk::Act)?;
     Ok(format!("created {named}"))
 }
 
-/// Whether the project is a finished run's, which lacks nothing. One that is
-/// not this command's to work on is an error.
+/// Whether the project is a finished run's, which lacks nothing. One that
+/// lacks only the steps on GitHub was finished without them, and is gone on
+/// with. Any other that is not this command's to work on is an error.
 fn is_finished(project: &Project) -> Result<bool, String> {
     marker::check(project)?;
     refusal::check_content(project)?;
@@ -204,26 +202,43 @@ fn is_finished(project: &Project) -> Result<bool, String> {
     let Some(manifest) = manifest else {
         return Ok(false);
     };
-    let left = pipeline::walk(&steps(project.profile), project, Walk::DryRun);
-    if left.is_ok_and(|left| left.is_empty()) {
-        return Ok(true);
+    let here = local_steps(project.profile).concat();
+    let left = pipeline::walk(&here, project, Walk::DryRun);
+    if !left.is_ok_and(|left| left.is_empty()) {
+        return Err(refusal::established(project, &manifest));
     }
-    Err(refusal::established(project, &manifest))
+    let left = pipeline::walk(project.github.steps(), project, Walk::DryRun)?;
+    Ok(left.is_empty())
 }
 
 /// Every step of a run after [`PREFLIGHT`], in order.
-fn steps(profile: Profile) -> Vec<Step> {
+fn steps(project: &Project) -> Vec<Step> {
+    let [before, after] = local_steps(project.profile);
     [
-        profile.first_steps(),
-        &[FOLDER, repository::STEP, marker::START],
-        &[repository::IDENTITY, initializer::LEFTOVERS],
-        &[initializer::STEP, overlay::STEP],
-        &[finish::LOCKFILE],
-        profile.steps(),
-        &[finish::SETUP, finish::CHECK, finish::COMMIT],
+        project.github.first_steps(),
+        &before,
+        &[marker::START],
+        &after,
+        project.github.steps(),
         &[marker::FINISH],
     ]
     .concat()
+}
+
+/// The steps that make the project on this machine: those before the marker
+/// is written, and those after.
+fn local_steps(profile: Profile) -> [Vec<Step>; 2] {
+    [
+        [profile.first_steps(), &[FOLDER, repository::STEP]].concat(),
+        [
+            &[repository::IDENTITY, initializer::LEFTOVERS][..],
+            &[initializer::STEP, overlay::STEP],
+            &[finish::LOCKFILE],
+            profile.steps(),
+            &[finish::SETUP, finish::CHECK, finish::COMMIT],
+        ]
+        .concat(),
+    ]
 }
 
 /// The programs every profile's run needs.
@@ -240,6 +255,7 @@ const PREFLIGHT: Step = Step {
         let missing: Vec<&str> = TOOLS
             .iter()
             .chain(project.profile.tools())
+            .chain(project.github.tools())
             .copied()
             .filter(|tool| find_program(&folders, tool).is_none())
             .collect();
@@ -287,6 +303,7 @@ mod tests {
                 typescript: typescript::Latest::default(),
                 rust: rust::Latest::default(),
                 passed: finish::Passed::default(),
+                github: github::GitHub::default(),
             };
             (FOLDER.act)(&project).is_ok()
         };

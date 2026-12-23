@@ -49,7 +49,12 @@ pub fn exists(project: &Project) -> Result<bool, String> {
 /// Whether the project's manifest is committed on the branch checked out,
 /// which says that the first commit was made.
 pub fn is_committed(project: &Project) -> Result<bool, String> {
-    let manifest = format!("HEAD:{}", project.profile.initializer().manifest);
+    has_manifest(project, "HEAD")
+}
+
+/// Whether `commit` is one the repository has, with the project's manifest.
+pub fn has_manifest(project: &Project, commit: &str) -> Result<bool, String> {
+    let manifest = format!("{commit}:{}", project.profile.initializer().manifest);
     Ok(exists(project)? && succeeds(git(project).args(["cat-file", "-e", &manifest]))?)
 }
 
@@ -129,6 +134,14 @@ fn git_folder(project: &Project) -> PathBuf {
 pub fn git(project: &Project) -> Command {
     let mut command = Command::new("git");
     in_its_own_repository(command.current_dir(&project.folder)).env("GIT_DIR", git_folder(project));
+    command
+}
+
+/// [`git`] for a command that talks to a remote: where a login is asked for,
+/// that is an error and not a question.
+pub fn git_online(project: &Project) -> Command {
+    let mut command = git(project);
+    command.env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 

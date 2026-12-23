@@ -6,7 +6,7 @@
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
 //! check and the first commit, `ignored.rs` what stays out of that
-//! commit, `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
+//! commit, `github.rs` the private repository and the push, `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
 //! `refusals.rs` what no project is created in, `typescript.rs` and
 //! `rust.rs` what only those profiles have, `e2e.rs` the end-to-end runs of
 //! `just e2e`, and `machine.rs` what they all run on.
@@ -17,6 +17,7 @@ mod support;
 
 mod e2e;
 mod finish;
+mod github;
 mod ignored;
 mod machine;
 mod overlaps;
@@ -414,24 +415,6 @@ fn a_new_project_is_listed_at_once_with_the_registry_unchanged() {
         format!("demo\t{}\tAdd your description here\n", machine.demo())
     );
     assert_eq!(machine.home.read("babylon/config/projects.toml"), registry);
-}
-
-#[test]
-fn a_run_without_local_is_refused() {
-    let machine = Machine::new();
-    let before = machine.files();
-    for args in [
-        &["init", "demo", "--python"][..],
-        &["init", "demo", "--python", "--dry-run"],
-    ] {
-        let out = machine.babylon(args);
-        machine.assert_refused(
-            &before,
-            &out,
-            "babylon: init cannot create the GitHub repository yet: give --local to create the \
-             project on this machine only\n",
-        );
-    }
 }
 
 #[test]

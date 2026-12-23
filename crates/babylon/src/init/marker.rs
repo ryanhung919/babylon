@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::pipeline::Step;
 use super::repository::is_committed;
-use super::{Profile, Project};
+use super::{Profile, Project, github};
 use crate::files::{self, Lock};
 
 /// The marker as written, in TOML. A key it does not know is an error: a
@@ -36,11 +36,14 @@ fn line(profile: Profile) -> String {
     format!("profile = \"{}\"", word(profile))
 }
 
-/// The first step once there is a `.git` folder.
+/// The first step once there is a `.git` folder. A project that was finished
+/// without GitHub is marked again for the steps there.
 pub const START: Step = Step {
     name: "start",
     line: |_| "mark the project as unfinished, in its .git folder".to_string(),
-    done: |project| Ok(is_there(project) || is_committed(project)?),
+    done: |project| {
+        Ok(is_there(project) || is_committed(project)? && github::needs_no_marker(project)?)
+    },
     act: |project| {
         let text = format!(
             "# `babylon init` has not finished this project: run the same command again.\n{}\n",
@@ -56,7 +59,9 @@ pub const START: Step = Step {
 pub const FINISH: Step = Step {
     name: "finish",
     line: |_| "remove that mark".to_string(),
-    done: |project| Ok(!is_there(project) && is_committed(project)?),
+    done: |project| {
+        Ok(!is_there(project) && is_committed(project)? && github::needs_no_marker(project)?)
+    },
     act: |project| {
         let path = path(project);
         match fs::remove_file(&path) {

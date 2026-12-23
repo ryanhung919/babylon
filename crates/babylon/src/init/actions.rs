@@ -3,7 +3,7 @@
 
 use super::Project;
 use super::pipeline::read;
-use super::repository::git;
+use super::repository::git_online;
 
 /// Stands for the version in an overlay's text: `uses: owner/name@NEWEST`.
 const NEWEST: &str = "@NEWEST";
@@ -25,10 +25,7 @@ pub fn at_newest(project: &Project, mut text: String) -> Result<String, String> 
 fn newest_major(project: &Project, action: &str) -> Result<u32, String> {
     let url = format!("https://github.com/{action}");
     let tags = read(
-        git(project)
-            // An error, not a question, where a login is asked for.
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .args(["ls-remote", "--tags", "--refs", &url]),
+        git_online(project).args(["ls-remote", "--tags", "--refs", &url]),
         "",
     )?;
     tags.lines()

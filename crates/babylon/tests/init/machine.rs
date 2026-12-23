@@ -17,8 +17,9 @@ impl Machine {
     /// With `just` and `uv` in `~/tools`, a Git identity, and in `~/github`
     /// what git is given for GitHub: two repositories with tags of this
     /// test's own. `lefthook` is on no `PATH` until
-    /// [`Machine::add_lefthook`], and a `curl` that fails is, so that no test
-    /// downloads an installer.
+    /// [`Machine::add_lefthook`]. A `curl` and a `gh` that fail are, so that
+    /// no test downloads an installer or finds the machine's own `gh`, whose
+    /// login is not in the home. A run of `gh` leaves a line in `~/gh-log`.
     pub fn new() -> Machine {
         let home = Home::new();
         let checkout = home.git_repo("babylon");
@@ -38,6 +39,10 @@ impl Machine {
         }
         let machine = Machine { home, checkout };
         machine.stand_in("tools/curl", "echo 'a test ran curl' >&2; exit 9");
+        machine.stand_in(
+            "tools/gh",
+            "echo \"$*\" >> \"$HOME/gh-log\"; echo 'a test ran gh' >&2; exit 9",
+        );
         machine
     }
 
@@ -70,6 +75,7 @@ impl Machine {
 
     /// A run of `babylon`, not started yet.
     pub fn prepared(&self, path: &str, args: &[&str]) -> Run {
+        let github = format!("url.{}/.insteadOf", self.home.join("github").display());
         let run = self
             .home
             .babylon(args)
@@ -79,12 +85,13 @@ impl Machine {
             .into_iter()
             .chain(rustup())
             .fold(run, |run, (key, value)| run.env(key, value))
-            .env("GIT_CONFIG_COUNT", "1")
-            .env(
-                "GIT_CONFIG_KEY_0",
-                format!("url.{}/.insteadOf", self.home.join("github").display()),
-            )
+            // Whatever a test pushes, it stays on this machine.
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .env("GIT_CONFIG_COUNT", "2")
+            .env("GIT_CONFIG_KEY_0", &github)
             .env("GIT_CONFIG_VALUE_0", "https://github.com/")
+            .env("GIT_CONFIG_KEY_1", &github)
+            .env("GIT_CONFIG_VALUE_1", "git@github.com:")
     }
 
     /// Runs `program` in the project `demo`, as [`Machine::in_project`] does.
