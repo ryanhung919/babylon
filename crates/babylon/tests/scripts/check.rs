@@ -131,6 +131,12 @@ fn the_end_to_end_tests_run_in_ci_and_are_said_to_be_left_out_elsewhere() {
 
     // They fail the second time, and with them the check.
     assert_eq!(in_ci().status.code(), Some(1));
+
+    // Where others fail they run all the same, and the check fails.
+    fs::remove_dir(home.join("e2e")).expect("forget the runs");
+    stand_in_just(&home, "exit 3");
+    assert_eq!(in_ci().status.code(), Some(3));
+    assert!(home.join("e2e").exists());
 }
 
 /// The shell body of stand-in checks that write `~/started`, then go on

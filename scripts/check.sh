@@ -48,10 +48,15 @@ if [[ -z "${CI:-}" && -z "${BABYLON_CHECK_LOCKED:-}" ]] && command -v lockf > /d
 fi
 unset BABYLON_CHECK_LOCKED
 
-just fmt-check lint test
 if [[ -n "${CI:-}" ]]; then
+    # A run there takes minutes to: it goes on to the end-to-end tests when
+    # others fail, and then fails with those.
+    failed=0
+    just fmt-check lint test || failed=$?
     just e2e
+    ((failed == 0)) || exit "${failed}"
 else
+    just fmt-check lint test
     echo "left out: the end-to-end tests of \`babylon init\`, which \`just e2e\` runs and CI always does"
 fi
 

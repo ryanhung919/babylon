@@ -165,7 +165,7 @@ bench-work: build
 
 # Run the live suite: headless sessions of every installed provider, or of the one named (`just live codex`), that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
 live provider="": live-where build
-    scripts/live.sh {{ quote(provider) }}
+    BABYLON_LIVE_WHERE= scripts/live.sh {{ quote(provider) }}
 
 [private]
 live-where:
