@@ -15,6 +15,7 @@ mod pipeline;
 mod python;
 mod refusal;
 mod repository;
+mod typescript;
 
 use std::fs;
 use std::path::PathBuf;
@@ -29,15 +30,17 @@ use pipeline::{Step, Walk};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Profile {
     Python,
+    TypeScript,
 }
 
 impl Profile {
-    pub const ALL: [Profile; 1] = [Profile::Python];
+    pub const ALL: [Profile; 2] = [Profile::Python, Profile::TypeScript];
 
     /// The flag that asks for it on the command line.
     pub fn flag(self) -> &'static str {
         match self {
             Profile::Python => "--python",
+            Profile::TypeScript => "--typescript",
         }
     }
 
@@ -45,6 +48,7 @@ impl Profile {
     fn tools(self) -> &'static [&'static str] {
         match self {
             Profile::Python => &["uv"],
+            Profile::TypeScript => &["fnm", "pnpm"],
         }
     }
 
@@ -52,6 +56,7 @@ impl Profile {
     fn initializer(self) -> Initializer {
         match self {
             Profile::Python => python::INITIALIZER,
+            Profile::TypeScript => typescript::INITIALIZER,
         }
     }
 
@@ -59,6 +64,7 @@ impl Profile {
     fn lockfile(self) -> &'static str {
         match self {
             Profile::Python => python::LOCKFILE,
+            Profile::TypeScript => typescript::LOCKFILE,
         }
     }
 
@@ -66,6 +72,7 @@ impl Profile {
     fn layers(self) -> &'static [Layer] {
         match self {
             Profile::Python => &[python::LAYER],
+            Profile::TypeScript => &[typescript::LAYER],
         }
     }
 
@@ -73,6 +80,7 @@ impl Profile {
     fn first_steps(self) -> &'static [Step] {
         match self {
             Profile::Python => &[python::NAME],
+            Profile::TypeScript => &[typescript::VERSIONS],
         }
     }
 
@@ -80,6 +88,7 @@ impl Profile {
     fn steps(self) -> &'static [Step] {
         match self {
             Profile::Python => &[python::DEPENDENCIES],
+            Profile::TypeScript => &[typescript::MANIFEST_FIELDS, typescript::DEPENDENCIES],
         }
     }
 }
@@ -100,6 +109,7 @@ struct Project {
     folder: PathBuf,
     profile: Profile,
     python: python::Latest,
+    typescript: typescript::Latest,
     passed: finish::Passed,
 }
 
@@ -122,6 +132,7 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         name,
         profile,
         python: python::Latest::default(),
+        typescript: typescript::Latest::default(),
         passed: finish::Passed::default(),
     };
     let walk = if options.dry_run {

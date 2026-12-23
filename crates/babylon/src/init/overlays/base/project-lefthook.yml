@@ -3,10 +3,10 @@
 pre-commit:
   jobs:
     - name: format
-      glob: "*.{py,pyi,ipynb}"
+      glob: "PROJECT_FORMATTED"
       run: just fmt-staged {staged_files}
     - name: lint
-      glob: "*.{py,pyi,ipynb}"
+      glob: "PROJECT_CODE"
       run: just lint-staged {staged_files}
 
 commit-msg:

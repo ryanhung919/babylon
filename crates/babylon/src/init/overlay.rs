@@ -19,9 +19,9 @@ pub struct Layer {
     pub files: &'static [File],
     /// Lists of `.gitignore` lines, with a blank line between two lists.
     pub ignored: &'static str,
-    /// Puts the project's names in a file's text, in place of the words in
-    /// capitals that stand for them.
-    pub fill: fn(&Project, &str) -> String,
+    /// Puts what is the project's own in the text of a file, its own or the
+    /// base layer's, in place of the words in capitals that stand for it.
+    pub fill: fn(&Project, &str) -> Result<String, String>,
 }
 
 pub struct File {
@@ -58,15 +58,27 @@ const BASE: Layer = Layer {
             path: "CLAUDE.md",
             text: include_str!("overlays/base/project-claude.md"),
         },
+        File {
+            path: "justfile",
+            text: include_str!("overlays/base/project-justfile"),
+        },
+        File {
+            path: "scripts/setup.sh",
+            text: include_str!("overlays/base/project-setup.sh"),
+        },
+        File {
+            path: "lefthook.yml",
+            text: include_str!("overlays/base/project-lefthook.yml"),
+        },
     ],
     ignored: include_str!("overlays/base/gitignore"),
-    fill: |project, text| text.replace("PROJECT_NAME", &project.name),
+    fill: |project, text| Ok(text.replace("PROJECT_NAME", &project.name)),
 };
 
 pub const STEP: Step = Step {
     name: "overlay",
     line: |project| {
-        let paths: Vec<&str> = files(project).map(|(_, file)| file.path).collect();
+        let paths: Vec<&str> = files(project).map(|file| file.path).collect();
         format!(
             "add the files it lacks of {}, and the lines .gitignore lacks",
             paths.join(", ")
@@ -74,13 +86,13 @@ pub const STEP: Step = Step {
     },
     done: |project| Ok(missing_files(project)?.is_empty() && ignore_file(project)?.is_none()),
     act: |project| {
-        for (layer, file) in missing_files(project)? {
+        for file in missing_files(project)? {
             let path = project.folder.join(file.path);
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)
                     .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
             }
-            let text = actions::at_newest(project, (layer.fill)(project, file.text))?;
+            let text = actions::at_newest(project, filled(project, file)?)?;
             files::put(&path, text.as_bytes(), 0o644)?;
         }
         if let Some((existing, wanted)) = ignore_file(project)? {
@@ -98,26 +110,35 @@ fn layers(project: &Project) -> impl Iterator<Item = &'static Layer> {
     std::iter::once(&BASE).chain(project.profile.layers())
 }
 
-fn files(project: &Project) -> impl Iterator<Item = (&'static Layer, &'static File)> {
-    layers(project).flat_map(|layer| layer.files.iter().map(move |file| (layer, file)))
+fn files(project: &Project) -> impl Iterator<Item = &'static File> {
+    layers(project).flat_map(|layer| layer.files)
+}
+
+/// The text of `file` for the project. The profile's layers come first: what
+/// they put in a file of the base layer may name the project.
+fn filled(project: &Project, file: &File) -> Result<String, String> {
+    let profile = project.profile.layers().iter();
+    profile
+        .chain([&BASE])
+        .try_fold(file.text.to_string(), |text, layer| {
+            (layer.fill)(project, &text)
+        })
 }
 
 /// Every path in the project that a layer gives something to.
 pub fn paths(project: &Project) -> impl Iterator<Item = &'static str> {
-    files(project)
-        .map(|(_, file)| file.path)
-        .chain([".gitignore"])
+    files(project).map(|file| file.path).chain([".gitignore"])
 }
 
 /// The files of every layer that the project has nothing in place of.
-fn missing_files(project: &Project) -> Result<Vec<(&'static Layer, &'static File)>, String> {
+fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
     let mut missing = Vec::new();
-    for (layer, file) in files(project) {
+    for file in files(project) {
         let path = project.folder.join(file.path);
         // Of the entry itself: a symlink is kept, wherever it leads.
         match fs::symlink_metadata(&path) {
             Ok(_) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => missing.push((layer, file)),
+            Err(error) if error.kind() == ErrorKind::NotFound => missing.push(file),
             Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
         }
     }

@@ -8,7 +8,7 @@
 # one gives itself a stand-in. `just live` does not come here: its sessions
 # need the real programs. `uv` often lives beside `claude` in ~/.local/bin, so
 # its path is handed over in BABYLON_TEST_UV, for the tests that run the real
-# one. `just e2e` names the programs whose folders it needs as well in
+# one, and so are those of `fnm` and `pnpm`, in variables of the same form. `just e2e` names the programs whose folders it needs as well in
 # BABYLON_TEST_PROGRAMS.
 set -euo pipefail
 
@@ -30,6 +30,8 @@ done
 for folder in /usr/bin /bin /usr/sbin /sbin; do add "${folder}"; done
 
 BABYLON_TEST_UV="$(command -v uv || true)"
-export BABYLON_TEST_UV
+BABYLON_TEST_FNM="$(command -v fnm || true)"
+BABYLON_TEST_PNPM="$(command -v pnpm || true)"
+export BABYLON_TEST_UV BABYLON_TEST_FNM BABYLON_TEST_PNPM
 
 PATH="${path}" exec cargo nextest run "$@"
