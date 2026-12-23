@@ -269,6 +269,12 @@ fn assert_consistent(machine: &Machine) {
     } else {
         assert_eq!(settings, OWNER, "the settings are neither state");
     }
+    // The skill's text goes in before the links and comes out after them.
+    for link in [".agents", ".claude"].map(|agent| format!("{agent}/skills/project-bootstrap")) {
+        if fs::symlink_metadata(home.join(&link)).is_ok() {
+            assert!(home.join(&link).join("SKILL.md").is_file(), "{link}");
+        }
+    }
     // The upkeep job file is written after the stable symlinks and removed
     // before them, each in one step: it is whole whenever it is there, and
     // never names a program that is gone.

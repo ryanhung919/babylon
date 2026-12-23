@@ -235,9 +235,8 @@ fn claude_code_expands_a_leading_tilde_in_a_hook_command() {
 
 #[test]
 #[ignore = "live suite: starts a Claude Code session and costs tokens; run `just live`"]
-fn a_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
+fn a_session_in_an_unrelated_directory_is_unaffected_and_is_only_told_how_to_create_a_project() {
     let case = Case::new("unrelated");
-    // This home has no project, so there is no project index to give.
     let settings = case.scratch_install_settings();
     let prompt = format!("{TOUCH}\nThen answer this. {ASK_FOR_NOTICE}");
     let session = case.run(&settings, &prompt);
@@ -249,7 +248,19 @@ fn a_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
             "babylon hook never ran for {event}; did Claude Code load the settings?"
         );
         for response in responses {
-            assert_silent(response, event);
+            // This home has no project, so there is no project index: only
+            // the command that creates one.
+            if event == "SessionStart" {
+                let stdout = response["stdout"].as_str().unwrap_or_default();
+                let output: Value = serde_json::from_str(stdout.trim()).unwrap_or_default();
+                assert_eq!(
+                    output["hookSpecificOutput"]["additionalContext"],
+                    json!(support::CREATE_LINE),
+                    "{response}"
+                );
+            } else {
+                assert_silent(response, event);
+            }
         }
     }
     let call = session.bash_result();
@@ -260,7 +271,7 @@ fn a_session_in_an_unrelated_directory_is_unaffected_and_gets_no_output() {
     );
     session.assert_finished();
     case.pass(&format!(
-        "both hooks exited 0 and wrote nothing; the tool call ran; the model said: {}",
+        "session start gave only the command that creates a project; the tool call ran; the model said: {}",
         one_line(&session.reply())
     ));
 }
@@ -299,8 +310,9 @@ fn a_healthy_install_gives_a_session_in_a_project_the_project_index_and_no_healt
 /// `project`.
 fn project_index(project: &Path) -> String {
     format!(
-        "Babylon's project index: the projects on this machine, one per line, as ID, path and \
+        "{}\nBabylon's project index: the projects on this machine, one per line, as ID, path and \
          description.\ndemo\t{}",
+        support::CREATE_LINE,
         project.display()
     )
 }

@@ -138,6 +138,11 @@ impl Resolver {
         })
     }
 
+    /// The folder new projects are created in, as the registry spells it.
+    pub fn projects_root(&self) -> &Path {
+        &self.registry.projects_root
+    }
+
     /// Every project, sorted by ID, with its description: what
     /// `babylon ls` lists, from the registry this resolver already read.
     pub fn projects(&self) -> Vec<Project> {
