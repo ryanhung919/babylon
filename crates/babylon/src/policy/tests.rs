@@ -31,6 +31,7 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
             let evidence = Evidence::ProjectDefault("a".to_string());
             Some(Declared { manager, evidence })
         },
+        |_| None,
     );
     (refused, times)
 }
@@ -54,6 +55,7 @@ fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
                 evidence: Evidence::File(PathBuf::from(path)),
             })
         },
+        |_| Some(Greenfield { name: None }),
     )
 }
 
@@ -92,6 +94,10 @@ const STARTS: &[&str] = &[
     "uv add ",
     "uv run ",
     "make ",
+    "uv init ",
+    "cargo new ",
+    "npm create ",
+    "pnpm create a ",
     "",
 ];
 
@@ -299,6 +305,7 @@ fn only_so_many_folders_are_judged() {
             times += 1;
             None
         },
+        |_| None,
     );
     assert_eq!((refused, times), (None, 40));
 }

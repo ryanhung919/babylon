@@ -26,6 +26,7 @@ mod policy;
 mod policy_rules;
 mod project_defaults;
 mod project_index;
+mod scaffold;
 mod targets;
 
 use std::fs;

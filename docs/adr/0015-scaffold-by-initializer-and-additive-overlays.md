@@ -19,7 +19,7 @@ status: accepted
 - **An agent learns of `init` three ways.** The project index carries the one command that creates a project, so it is in context in every session. The `project-bootstrap` skill supplies the workflow for choosing a profile. The redirect below is the backstop.
 - **Profile tools.** Python: `uv`, `ruff`, `ty` and `pytest`. `ty` is pinned to an exact version while it is pre-1.0; this replaces the brief's `mypy`. TypeScript: `pnpm`, `oxlint`, `oxfmt`, `tsc`, `vitest` and a `.node-version` for `fnm`. Rust: as ADR 0014.
 - **Location.** A new project is created directly under the projects root, which makes it a project with no registry change (ADR 0018).
-- **Hand scaffolding is redirected.** In a greenfield directory, an initializer command or a hand-written manifest is refused with the `babylon init` command to run. A hook never provisions anything itself.
+- **Hand scaffolding is redirected.** In a greenfield directory, the projects root included, an initializer command (`uv init`, `cargo new`, `cargo init`, `pnpm init`, `pnpm create`, `npm init`, `npm create`, `yarn create`) is refused with the `babylon init` command to run, and so is a write that creates a manifest at the root of a direct child of the projects root, by a provider's write tool. The initializer or the manifest gives the profile, and the folder the name where `babylon init` takes it. `git init` alone and `npx`, whatever it runs (ADR 0012), are not redirected, and neither is any other write. A hook never provisions anything itself.
 
 ## Consequences
 
