@@ -231,6 +231,7 @@ fn a_resumed_typescript_run_keeps_what_is_recorded() {
         .write("Projects/demo/.node-version", &format!("{node}\n"));
     let manifest = "{\n  \"name\": \"mine\",\n  \"type\": \"module\",\n  \"scripts\": { \"dev\": \"node mine.ts\" }\n}\n";
     machine.home.write("Projects/demo/package.json", manifest);
+    machine.mark_unfinished("typescript");
 
     let out = machine.babylon(&INIT);
 
@@ -271,15 +272,31 @@ fn a_typescript_run_that_cannot_work_stops_before_anything_is_created() {
 
     let out = machine.babylon(&[&INIT[..], &["--dry-run"]].concat());
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
-    for line in [
-        "find the latest `pnpm` and the latest LTS release of Node\n",
-        "run `pnpm init` in it, which declares that `pnpm`\n",
-        "run `pnpm pkg set` in it, for its name and the scripts it lacks\n",
-        "run `pnpm add -D` in it, for the latest oxlint, oxfmt, typescript and vitest, and the \
-         types of its Node\n",
-    ] {
-        assert!(out.stdout.contains(line), "{}", out.stdout);
-    }
+    assert_eq!(
+        out.stdout,
+        format!(
+            "find the latest `pnpm` and the latest LTS release of Node\n\
+             create the folder {}\n\
+             create a Git repository in it, on main, with push.autoSetupRemote set\n\
+             mark the project as unfinished, in its .git folder\n\
+             run `pnpm init` in it, which declares that `pnpm`\n\
+             add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
+             scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
+             scripts/setup.sh, lefthook.yml, .node-version, .oxlintrc.json, .oxfmtrc.json, \
+             tsconfig.json, tsconfig.build.json, vitest.config.ts, src/main.ts, \
+             src/greeting.ts, tests/greeting.test.ts, and the lines .gitignore lacks\n\
+             stage pnpm-lock.yaml for the first commit, also where this machine ignores it\n\
+             run `pnpm pkg set` in it, for its name and the scripts it lacks\n\
+             run `pnpm add -D` in it, for the latest oxlint, oxfmt, typescript and vitest, and \
+             the types of its Node\n\
+             run `just setup` in it, for the tools it lacks, its dependencies and the Git \
+             hooks\n\
+             run `just check` in it\n\
+             commit everything in it as `chore: scaffold the project`\n\
+             remove that mark\n",
+            machine.demo()
+        )
+    );
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
 }
 

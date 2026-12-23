@@ -413,7 +413,7 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
 fn init(options: init::Options) -> Result<(), String> {
     let home = home()?;
     let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
-    print(&init::init(options, resolver.projects_root())?)
+    print(&init::init(options, &resolver)?)
 }
 
 fn add(path: &Path, id: Option<&str>, description: Option<&str>) -> Result<(), String> {

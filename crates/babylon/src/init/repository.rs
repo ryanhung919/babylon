@@ -42,7 +42,7 @@ fn created(project: &Project) -> Result<bool, String> {
 }
 
 /// Whether the project's folder is the main checkout of a repository.
-fn exists(project: &Project) -> Result<bool, String> {
+pub fn exists(project: &Project) -> Result<bool, String> {
     Ok(git_folder(project).is_dir() && succeeds(git(project).args(["rev-parse", "--git-dir"]))?)
 }
 

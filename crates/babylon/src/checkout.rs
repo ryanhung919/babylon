@@ -503,6 +503,13 @@ pub fn has_no_commit(worktree: &Worktree) -> bool {
     true
 }
 
+/// Whether the worktree has an index, which git writes with the first file
+/// that is staged, or may have one: only a lookup that finds nothing says no.
+pub fn has_index(worktree: &Worktree) -> bool {
+    let index = fs::symlink_metadata(worktree.git_dir.join("index"));
+    !index.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 /// Whether `text` is a full commit name: 40 hexadecimal digits, or 64 in a
 /// repository that uses SHA-256.
 fn is_commit(text: &str) -> bool {

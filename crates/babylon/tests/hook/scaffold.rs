@@ -258,7 +258,7 @@ fn a_repository_with_no_commit_is_redirected_and_one_that_cannot_be_read_is_not(
         let refused = |cwd: &str| assert_verdicts(agent, cwd, &[("uv init", Some(instead))]);
         refused("Projects/fresh");
         home.write("Projects/fresh/README.md", "");
-        home.git(&fresh, ["add", "--all"]);
+        home.git(&fresh, ["status"]);
         home.git(&fresh, ["pack-refs", "--all"]);
         refused("Projects/fresh");
         // A repository around the projects root is not the folder's own.
@@ -296,6 +296,44 @@ fn a_repository_with_no_commit_is_redirected_and_one_that_cannot_be_read_is_not(
         home.write("Projects/tables/.git/refs/heads", "tables");
         home.write("Projects/tables/.git/HEAD", "ref: refs/heads/.invalid\n");
         assert_not_redirected(agent, "Projects/tables");
+    });
+}
+
+/// `babylon init` refuses one that has a manifest staged, so the redirect
+/// must not name it there. A plain `git init` leaves no index.
+#[test]
+fn a_repository_with_something_staged_is_not_redirected() {
+    each(|home, agent| {
+        let shop = home.folder("Projects/shop");
+        home.git(&shop, ["init"]);
+        home.furnish("Projects/shop", &["api/pyproject.toml"]);
+        let instead = "~/.local/bin/babylon init shop --python";
+        for cwd in ["Projects/shop", "Projects/shop/api"] {
+            assert_verdicts(agent, cwd, &[("uv init", Some(instead))]);
+        }
+        let manifest = "Projects/shop/pyproject.toml";
+        assert!(write(agent, manifest).stderr.contains(instead));
+
+        home.git(&shop, ["add", "--all"]);
+
+        let passes = || {
+            for cwd in ["Projects/shop", "Projects/shop/api"] {
+                assert_not_redirected(agent, cwd);
+            }
+            silent(&write(agent, manifest));
+        };
+        passes();
+        // The hook only looks whether it is there.
+        for text in ["", "\0"] {
+            home.write("Projects/shop/.git/index", text);
+            passes();
+        }
+        let index = shop.join(".git/index");
+        std::fs::remove_file(&index).expect("remove it");
+        home.fifo("Projects/shop/.git/index");
+        passes();
+        std::fs::remove_file(&index).expect("remove it");
+        assert_verdicts(agent, "Projects/shop", &[("uv init", Some(instead))]);
     });
 }
 

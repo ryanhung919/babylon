@@ -5,9 +5,11 @@
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
-//! check and the first commit, `typescript.rs` and `rust.rs` what only those
-//! profiles have, `e2e.rs` the end-to-end runs of `just e2e`, and
-//! `machine.rs` what they all run on.
+//! check and the first commit, `ignored.rs` what stays out of that
+//! commit, `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
+//! `refusals.rs` what no project is created in, `typescript.rs` and
+//! `rust.rs` what only those profiles have, `e2e.rs` the end-to-end runs of
+//! `just e2e`, and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
@@ -15,8 +17,12 @@ mod support;
 
 mod e2e;
 mod finish;
+mod ignored;
 mod machine;
+mod overlaps;
 mod overlays;
+mod refusals;
+mod resume;
 mod rust;
 mod setup;
 mod typescript;
@@ -209,16 +215,19 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 where it is missing, or of the development tools\n";
     let folder = format!("create the folder {}\n", machine.demo());
     let rest = "create a Git repository in it, on main, with push.autoSetupRemote set\n\
+                mark the project as unfinished, in its .git folder\n\
                 run `uv init` in it, for a package with a source directory on that Python\n\
                 add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
                 scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
                 scripts/setup.sh, lefthook.yml, ruff.toml, ty.toml, pytest.toml, \
                 tests/test_main.py, and the lines .gitignore lacks\n\
+                stage uv.lock for the first commit, also where this machine ignores it\n\
                 run `uv add --dev` in it, for the latest ruff, ty and pytest\n\
                 run `just setup` in it, for the tools it lacks, its dependencies and the Git \
                 hooks\n\
                 run `just check` in it\n\
-                commit everything in it as `chore: scaffold the project`\n";
+                commit everything in it as `chore: scaffold the project`\n\
+                remove that mark\n";
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     assert_eq!(out.stdout, format!("{name}{folder}{rest}"));
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());

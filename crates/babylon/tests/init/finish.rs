@@ -200,6 +200,7 @@ fn an_identity_from_a_conditional_include_is_used() {
         "{dry_run:?}"
     );
     let left = "create a Git repository in it, on main, with push.autoSetupRemote set\n\
+                mark the project as unfinished, in its .git folder\n\
                 check that Git has a name and email address for the first commit there\n\
                 run `uv init` in it";
     assert!(dry_run.stdout.contains(left), "{dry_run:?}");
@@ -271,9 +272,15 @@ fn an_identity_and_signing_set_in_the_projects_repository_are_used() {
     ] {
         machine.home.git(&demo, ["config", key, value]);
     }
+    let settings = machine.git_says(&["config", "--local", "--list"]);
 
     machine.create_demo();
 
+    assert_eq!(
+        machine.git_says(&["config", "--local", "--list"]),
+        format!("{settings}\npush.autosetupremote=true")
+    );
+    assert_eq!(machine.home.read(".gitconfig"), "");
     let commit = machine.git_says(&["cat-file", "commit", "HEAD"]);
     assert!(
         commit.contains("\nauthor Own <own@example.com> "),
@@ -322,6 +329,16 @@ fn a_file_the_machine_ignores_is_committed_when_the_project_was_given_it() {
         ".config/git/ignore",
         "*.log\n*.lock\n*.toml\n.*\nsrc/\nscripts/\ntests/\njustfile\n*.md\nlefthook.yml\n",
     );
+    // A run that is stopped with some of the files in place loses none.
+    machine.home.folder("Projects/demo/tests");
+    machine.home.set_mode("Projects/demo/tests", 0o555);
+    let out = machine.babylon(&INIT);
+    machine.home.set_mode("Projects/demo/tests", 0o755);
+    assert!(
+        out.stderr
+            .starts_with("babylon: init stopped at the step `overlay`: cannot move "),
+        "{out:?}"
+    );
 
     machine.create_demo();
 
@@ -354,8 +371,8 @@ fn a_file_the_initializer_itself_ignores_stays_out() {
         "{out:?}"
     );
     assert_eq!(
-        machine.git_says(&["ls-files"]),
-        ".gitignore\ngiven\npyproject.toml"
+        machine.git_says(&["ls-files", "given", "local", "pyproject.toml"]),
+        "given\npyproject.toml"
     );
     assert!(machine.home.join("Projects/demo/local").is_file());
 }
@@ -370,6 +387,8 @@ fn a_run_on_a_finished_project_checks_and_commits_nothing() {
         .write("Projects/demo/src/demo/work.py", UNUSED_IMPORT);
     // No commit is made, so no identity is needed either.
     machine.home.write(".gitconfig", "");
+    // Nor is one made around a repository.
+    machine.home.git_repo("Projects/demo/vendor");
     let before = machine.files();
 
     let out = machine.babylon(&INIT);

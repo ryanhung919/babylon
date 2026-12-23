@@ -137,40 +137,22 @@ fn a_file_the_owner_has_is_never_overwritten() {
     for file in files {
         machine.home.write(&format!("Projects/demo/{file}"), "mine");
     }
-    let recipes = "setup:\ncheck:\n";
-    machine.home.write("Projects/demo/justfile", recipes);
+    machine
+        .home
+        .write("Projects/demo/justfile", "setup:\ncheck:\n");
+    // Files no step knows of, one of them the owner's alone.
+    machine.home.write("Projects/demo/docs/notes.txt", "mine");
+    machine.home.write("Projects/demo/src/demo/key", "mine");
+    machine.home.set_mode("Projects/demo/src/demo/key", 0o600);
+    let before = machine.files();
 
     let out = machine.babylon(&INIT);
 
     // The owner's own `just setup` has nothing to warn of.
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
-    for file in files {
-        assert_eq!(machine.home.read(&format!("Projects/demo/{file}")), "mine");
-    }
-    assert_eq!(machine.home.read("Projects/demo/justfile"), recipes);
-}
-
-/// What an interrupted run leaves is some of the files.
-#[test]
-fn a_missing_file_is_added_again_and_no_other_is_changed() {
-    let machine = Machine::new();
-    machine.create_demo();
-    let before = machine.files();
-    let missing = ["justfile", "tests/test_main.py"].map(|file| format!("Projects/demo/{file}"));
-    let texts = missing.clone().map(|file| machine.home.read(&file));
-    for file in &missing {
-        std::fs::remove_file(machine.home.join(file)).expect("remove it");
-    }
-
-    let out = machine.babylon(&INIT);
-
-    // The project is committed, so its setup did not run again.
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
-    assert_eq!(missing.clone().map(|file| machine.home.read(&file)), texts);
-    assert_eq!(
-        changes(&before, &machine.files()),
-        missing.map(|file| format!("rewritten {file}"))
-    );
+    let mut touched = changes(&before, &machine.files());
+    touched.retain(|change| !change.starts_with("created "));
+    assert_eq!(touched, Vec::<String>::new());
 }
 
 #[test]
@@ -294,7 +276,9 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
     let resolved = "tool run uv@latest --version\n";
     let newest = format!("tool run uv@{uv}");
     let path = machine.logged_uv();
+    // Each is a run that was stopped and is resumed.
     let run = |expected: &str| {
+        machine.mark_unfinished("python");
         machine.home.write("uv-log", "");
         let out = machine.babylon_with(&path, &INIT);
         assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
@@ -355,7 +339,10 @@ fn passes_its_own_check(name: &str, greeting: &str) {
     let out = machine.babylon(&["init", name, "--python", "--local"]);
     machine.assert_created(&out, name);
     let folder = machine.home.join("Projects").join(name);
+    // What is left of Babylon goes: a project works without it.
+    std::fs::remove_dir_all(&machine.checkout).expect("remove Babylon");
     let just = |recipe: &str| machine.in_project(&folder, "just", &[recipe]);
+    succeeds(&just("setup"));
     let check = just("check");
 
     succeeds(&check);

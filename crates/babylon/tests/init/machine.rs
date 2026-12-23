@@ -175,6 +175,16 @@ impl Machine {
         );
     }
 
+    /// Puts back the marker of an unfinished run for `profile`, as if the
+    /// one that made `demo` had been stopped.
+    pub fn mark_unfinished(&self, profile: &str) {
+        let text = format!(
+            "# `babylon init` has not finished this project: run the same command again.\n\
+             profile = \"{profile}\"\n"
+        );
+        self.home.write(MARKER, &text);
+    }
+
     pub fn demo(&self) -> String {
         self.home.join("Projects/demo").display().to_string()
     }
@@ -190,6 +200,28 @@ impl Machine {
         self.stand_in("stand-in/uv", lines);
         let [stand_in, tools] = ["stand-in", "tools"].map(|folder| self.home.join(folder));
         format!("{}:{}:/usr/bin:/bin", stand_in.display(), tools.display())
+    }
+
+    /// Runs the shell script `lines` in place of each command line that has
+    /// `command` in it, whichever tool's, on the `PATH` returned; a `;` ends
+    /// the line, for a command that is the start of another one. In `lines`
+    /// `"$real" "$@"` is that command itself, and `$PPID` is who runs it.
+    pub fn intercept(&self, command: &str, lines: &str) -> String {
+        let tools = std::fs::read_dir(self.home.join("tools")).expect("read the tools");
+        let tools = tools.map(|entry| entry.expect("read an entry").path());
+        for real in tools.chain([real_program("git")]) {
+            let program = real.file_name().and_then(|name| name.to_str());
+            let program = program.expect("a UTF-8 name");
+            self.stand_in(
+                &format!("intercept/{program}"),
+                &format!(
+                    "real='{}'\ncase \"{program} $*;\" in\n*'{command}'*)\n{lines}\n;;\nesac\n\
+                     exec \"$real\" \"$@\"",
+                    real.display()
+                ),
+            );
+        }
+        format!("{}:{}", self.home.join("intercept").display(), self.path())
     }
 
     /// A stand-in for `uv` that fetches nothing: its newest version is
@@ -274,6 +306,9 @@ impl Machine {
         assert_eq!(changes(before, &self.files()), Vec::<String>::new());
     }
 }
+
+/// The marker that an unfinished run leaves in `demo`.
+pub const MARKER: &str = "Projects/demo/.git/babylon-unfinished";
 
 /// What a project's `just setup` says where `lefthook` is not installed.
 pub const NO_LEFTHOOK: &str = "\
