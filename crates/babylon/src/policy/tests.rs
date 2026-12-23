@@ -55,7 +55,7 @@ fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
                 evidence: Evidence::File(PathBuf::from(path)),
             })
         },
-        |_| Some(Greenfield { name: None }),
+        |_| Some(Greenfield { folder: None }),
     )
 }
 

@@ -7,10 +7,12 @@ use std::path::Path;
 
 use babylon_shared::{real_path, worktree_at};
 
-use super::pipeline::read;
-use super::repository::{exists, git, is_committed};
+use super::pipeline::ask;
+use super::repository::{
+    MAIN, committed_on, exists, git, is_committed, manifest_in, rev_list, tracked_manifest,
+};
 use super::{Project, marker, name};
-use crate::projects::{MANIFESTS, Resolver, manifest_at_root};
+use crate::projects::{Resolver, manifest_at_root, repository_below};
 
 /// Refuses the project `name` in `folder`, by what the registry and the disk
 /// say of the two.
@@ -44,17 +46,7 @@ pub fn check_content(project: &Project) -> Result<(), String> {
     if !folder.is_dir() {
         return Ok(());
     }
-    let cannot_read = |error| format!("cannot read {}: {error}", folder.display());
-    let mut held = Vec::new();
-    for entry in fs::read_dir(folder).map_err(cannot_read)? {
-        let entry = entry.map_err(cannot_read)?;
-        // Of the entry itself: Git keeps a symlink as a link.
-        let is_folder = entry.file_type().map_err(cannot_read)?.is_dir();
-        if is_folder && worktree_at(&entry.path()).is_some() {
-            held.push(entry.path());
-        }
-    }
-    match held.iter().min() {
+    match repository_below(folder)? {
         Some(repository) if !is_committed(project)? => Err(format!(
             "{} holds the repository {}, and init starts no project around another one",
             folder.display(),
@@ -96,29 +88,45 @@ pub fn established_by(project: &Project) -> Result<Option<String>, String> {
     if !exists(project)? {
         return Ok(None);
     }
-    let anywhere = MANIFESTS.map(|name| format!(":(glob)**/{name}"));
-    let tracked = read(
-        git(project).args(["ls-files", "-z", "--"]).args(anywhere),
-        "",
-    )?;
-    if let Some(first) = tracked.split('\0').find(|path| !path.is_empty()) {
-        return Ok(Some(first.to_string()));
+    if let Some(tracked) = tracked_manifest(project)? {
+        return Ok(Some(tracked));
     }
     // The owner may be taking it out: it is staged for removal.
-    let manifest = project.initializer().manifest;
-    Ok(is_committed(project)?.then(|| manifest.to_string()))
+    Ok(committed_on(project)?.map(|(_, manifest)| manifest))
 }
 
-/// That the owner has committed `project` while local steps were left. It may
-/// lack files and has passed no check, so it is not pushed, and what the owner
-/// has committed is not changed.
-pub fn committed_by_owner(project: &Project) -> String {
-    format!(
+/// That the owner has committed `project` on `place` while local steps were
+/// left. It may lack files and has passed no check, so it is not pushed, and
+/// what the owner has committed is not changed.
+pub fn committed_by_owner(project: &Project, place: &str) -> Result<String, String> {
+    Ok(format!(
         "{} was committed before init had finished it, and init neither changes nor pushes such \
-         a project: undo that commit, with its files kept staged, and the same command resumes; \
-         or keep it, and the command with `--local` ends the run and leaves the project as it is",
-        project.folder.display()
-    )
+         a project: undo that with {}, which keeps its files staged, and the same command \
+         resumes; or keep it, and the command with `--local` ends the run and leaves the project \
+         as it is",
+        project.folder.display(),
+        undoing(project, place)?
+    ))
+}
+
+/// The commands that take from `place` its commits since the last one without
+/// a manifest, and leave the files as they are.
+fn undoing(project: &Project, place: &str) -> Result<String, String> {
+    let branch = ask(git(project).args(["symbolic-ref", "--quiet", "HEAD"]))?;
+    let switch = match branch {
+        _ if place == MAIN && branch.as_deref() != Some(MAIN) => "`git switch main` and then ",
+        // `main` lacks the project, and without a branch `update-ref` would
+        // remove `HEAD` itself, and with it the repository.
+        None => return Ok(format!("`git symbolic-ref HEAD {MAIN}`")),
+        Some(_) => "",
+    };
+    let commits = rev_list(project, &["--first-parent", place, "--"])?;
+    for (count, commit) in commits.lines().enumerate() {
+        if manifest_in(project, commit)?.is_none() {
+            return Ok(format!("{switch}`git reset --soft HEAD~{count}`"));
+        }
+    }
+    Ok(format!("{switch}`git update-ref -d HEAD`"))
 }
 
 /// That `project` is an established one, by its `manifest`.

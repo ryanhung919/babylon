@@ -7,7 +7,7 @@ use std::process::Command;
 use super::marker::{self, Commit};
 use super::pipeline::{Step, read, run};
 use super::repository::{
-    commit_at, exists, git, has_manifest, in_its_own_repository, is_committed,
+    commit_at, exists, git, has_manifest, in_its_own_repository, is_committed, rev_list,
 };
 use super::{Project, refusal};
 
@@ -118,7 +118,7 @@ fn is_past_commit(project: &Project) -> Result<bool, String> {
         // Without a marker it is a finished project's.
         Commit::None => is_committed(project),
         Commit::Inits => Ok(true),
-        Commit::Owners => Err(refusal::committed_by_owner(project)),
+        Commit::Owners(place) => Err(refusal::committed_by_owner(project, place)?),
     }
 }
 
@@ -167,12 +167,6 @@ fn adding(project: &Project, branch: &str) -> Result<Option<String>, String> {
         }
     }
     Ok(added)
-}
-
-/// Asks git for commits, the last one first. Not by `git log`: the owner's
-/// settings for that change what it leaves out and how it prints the rest.
-fn rev_list(project: &Project, args: &[&str]) -> Result<String, String> {
-    read(git(project).arg("rev-list").args(args), "")
 }
 
 /// The project's recipe `recipe`, as a contributor runs it.

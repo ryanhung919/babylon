@@ -137,11 +137,7 @@ pub const STEP: Step = Step {
         }
         initializer::give(project, &given, IGNORE)?;
         if let Some((Some(existing), wanted)) = ignore {
-            files::replace(
-                &ignore_path(project)?,
-                existing.as_bytes(),
-                wanted.as_bytes(),
-            )?;
+            replace_ignore(&ignore_path(project)?, &existing, &wanted)?;
         }
         Ok(())
     },
@@ -229,10 +225,20 @@ pub fn add_ignored(project: &Project, written: &Path) -> Result<(), String> {
     };
     let texts = std::iter::once(lines.as_str()).chain(layers);
     let wanted = with_lines(project, &existing, texts)?;
-    if wanted != existing && !files::replace(&path, existing.as_bytes(), wanted.as_bytes())? {
-        return Err(format!("{} was changed meanwhile", path.display()));
+    if wanted != existing {
+        replace_ignore(&path, &existing, &wanted)?;
     }
     Ok(())
+}
+
+/// Writes `wanted` in the `.gitignore` at `path`, unless it no longer holds
+/// `existing`, by which that was worked out.
+fn replace_ignore(path: &Path, existing: &str, wanted: &str) -> Result<(), String> {
+    if files::replace(path, existing.as_bytes(), wanted.as_bytes())? {
+        Ok(())
+    } else {
+        Err(format!("{} was changed meanwhile", path.display()))
+    }
 }
 
 fn ignore_text(path: &Path) -> Result<Option<String>, String> {

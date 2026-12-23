@@ -299,6 +299,56 @@ fn a_repository_with_no_commit_is_redirected_and_one_that_cannot_be_read_is_not(
     });
 }
 
+/// `babylon init` makes no repository around another one, so the redirect must
+/// not name it there. What it takes for one is in `tests/init/refusals.rs`.
+#[test]
+fn a_folder_that_holds_a_repository_is_not_redirected() {
+    each(|home, agent| {
+        home.git_repo("Projects/demo/api");
+        home.folder("Projects/demo/src");
+        let demo = home.join("Projects/demo");
+        let passes = || {
+            assert_not_redirected(agent, "Projects/demo");
+            assert_not_redirected(agent, "Projects/demo/src");
+            let lines = [
+                "uv init demo",
+                "cd demo && cargo init",
+                "mkdir -p demo/new && cd demo/new && uv init",
+                // Perhaps `demo` is the folder.
+                "pnpm create vite --template demo",
+            ];
+            assert_verdicts(agent, "Projects", &lines.map(|line| (line, None)));
+            for manifest in ["pyproject.toml", "package.json", "Cargo.toml"] {
+                silent(&write(agent, &format!("Projects/demo/{manifest}")));
+            }
+        };
+        passes();
+        home.git(&demo, ["init"]);
+        passes();
+        // `init` stops at a folder it cannot list, too.
+        home.set_mode("Projects/demo", 0o311);
+        passes();
+        home.set_mode("Projects/demo", 0o755);
+
+        // The projects root holds repositories, and a new folder in it none.
+        assert_verdicts(
+            agent,
+            "Projects",
+            &[
+                ("uv init", Some("~/.local/bin/babylon init <name> --python")),
+                ("uv init idea", Some(PYTHON)),
+            ],
+        );
+        // Further down, a link and a file are none directly below it.
+        home.git_repo("Projects/idea/libs/api");
+        home.symlink(&demo.join("api"), "Projects/idea/api");
+        home.write("Projects/idea/web/.git", "not a repository");
+        home.write("Projects/idea/notes", "");
+        assert_verdicts(agent, IDEA, &[("uv init", Some(PYTHON))]);
+        refused(&write(agent, "Projects/idea/pyproject.toml"), &[PYTHON]);
+    });
+}
+
 /// `babylon init` refuses one that has a manifest staged, so the redirect
 /// must not name it there. A plain `git init` leaves no index.
 #[test]

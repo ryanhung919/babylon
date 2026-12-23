@@ -1,7 +1,8 @@
 //! The marker of an unfinished run: a file in the project's `.git` folder,
 //! where git never sees it, and which goes where the project goes. It is
 //! written before the project has a manifest and removed by the last step.
-//! A manifest without it is therefore not this command's to finish.
+//! Without it, a project with a manifest is worked on only where all of its
+//! local steps are done and it is not on GitHub yet.
 //!
 //! It records what the run was asked for, and only that is resumed: another
 //! profile or framework would put a second stack in the folder. Once the first
@@ -111,8 +112,9 @@ pub enum Commit {
     None,
     /// The one the run made, of a project that passed its check.
     Inits,
-    /// One of the owner's, made while local steps were left.
-    Owners,
+    /// One of the owner's, made while local steps were left: on `main`, or on
+    /// what is checked out.
+    Owners(&'static str),
 }
 
 /// Tells whose commit it is by the marker, or, where the run was stopped
@@ -126,8 +128,8 @@ pub fn commit(project: &Project) -> Result<Commit, String> {
     }
     Ok(match repository::committed_on(project)? {
         None => Commit::None,
-        Some(place) if finish::is_committed_by_init(project, place)? => Commit::Inits,
-        Some(_) => Commit::Owners,
+        Some((place, _)) if finish::is_committed_by_init(project, place)? => Commit::Inits,
+        Some((place, _)) => Commit::Owners(place),
     })
 }
 

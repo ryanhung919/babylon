@@ -8,6 +8,9 @@ use crate::support::{Outcome, changes};
 
 const TITLE: &str = "chore: scaffold the project";
 
+/// Command lines of git.
+type Commands = &'static [&'static [&'static str]];
+
 impl Machine {
     /// With a `gh` that works, and `notes` committed in `demo` if so.
     fn before_the_run(notes: bool) -> Machine {
@@ -45,29 +48,38 @@ impl Machine {
     /// Asserts that a run is refused, a dry one too, with nothing changed and
     /// GitHub not asked.
     #[track_caller]
-    fn assert_owners_commit_refused(&self) {
+    fn assert_owners_commit_refused(&self, undo: &str) {
         let before = self.files();
-        let refused = format!("babylon: {}\n", self.committed_by_owner());
+        let refused = format!("babylon: {}\n", self.committed_by_owner(undo));
         for dry_run in [&[][..], &["--dry-run"]] {
             let out = self.babylon(&[&ARGS, dry_run].concat());
             self.assert_refused(&before, &out, &refused);
         }
     }
 
-    fn committed_by_owner(&self) -> String {
+    fn committed_by_owner(&self, undo: &str) -> String {
         format!(
             "{} was committed before init had finished it, and init neither changes nor pushes \
-             such a project: undo that commit, with its files kept staged, and the same command \
-             resumes; or keep it, and the command with `--local` ends the run and leaves the \
-             project as it is",
+             such a project: undo that with {undo}, which keeps its files staged, and the same \
+             command resumes; or keep it, and the command with `--local` ends the run and leaves \
+             the project as it is",
             self.demo()
         )
+    }
+
+    /// Runs the commands in backticks of `undo` as the owner would type them.
+    fn owner_types(&self, undo: &str) {
+        for command in undo.split('`').skip(1).step_by(2) {
+            let words: Vec<&str> = command.split(' ').collect();
+            assert_eq!(words[0], "git", "{undo}");
+            self.owner(&words[1..]);
+        }
     }
 
     /// Asserts that `--local` removes the marker and does nothing else, with
     /// no tool at hand but git.
     #[track_caller]
-    fn assert_local_only_ends_the_run(&self) {
+    fn assert_local_only_ends_the_run(&self, says: &str) {
         let path = self.home.join("only-git").display().to_string();
         let before = self.files();
         let local = [&ARGS[..], &["--local"]].concat();
@@ -75,6 +87,8 @@ impl Machine {
         assert_eq!(left.stdout, "remove that mark\n", "{left:?}");
         let out = self.babylon_with(&path, &local);
         assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+        let ended = format!("{says} demo\t{}\n", self.demo());
+        assert_eq!(out.stdout, ended);
         let removed = [format!("removed {MARKER}")];
         assert_eq!(changes(&before, &self.files()), removed);
     }
@@ -95,6 +109,13 @@ impl Machine {
     }
 }
 
+/// What `--local` says of a project that passed no check.
+const ENDED: &str = "ended the run, with the project as it was committed and not checked:";
+
+const UNDO_THE_FIRST: &str = "`git update-ref -d HEAD`";
+const UNDO_THE_LAST: &str = "`git reset --soft HEAD~1`";
+const ON_MAIN: &str = "`git switch main` and then ";
+
 /// The two cases it was found by: a run stopped at `uv add --dev`, and one
 /// whose check failed. The title does not make the commit `init`'s.
 #[test]
@@ -106,17 +127,17 @@ fn a_commit_by_hand_before_the_run_was_done_is_refused_until_it_is_undone() {
             std::fs::remove_file(machine.home.join("Projects/demo/ty.toml")).expect("remove it");
         }
         machine.owner_commits(title);
-        machine.assert_owners_commit_refused();
+        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
         // With no branch `main` at all.
         machine.owner(&["branch", "-m", "mine"]);
-        machine.assert_owners_commit_refused();
+        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
         // Another commit on top is no other case.
         machine.home.write("Projects/demo/more.txt", title);
         machine.owner_commits("more");
-        machine.assert_owners_commit_refused();
+        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
 
         let marker = machine.home.read(MARKER);
-        machine.assert_local_only_ends_the_run();
+        machine.assert_local_only_ends_the_run(ENDED);
         // It lacks something, so it is the owner's.
         let before = machine.files();
         let out = machine.babylon(&ARGS);
@@ -124,7 +145,7 @@ fn a_commit_by_hand_before_the_run_was_done_is_refused_until_it_is_undone() {
         assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
 
         machine.home.write(MARKER, &marker);
-        machine.owner(&["update-ref", "-d", "HEAD"]);
+        machine.owner_types(UNDO_THE_FIRST);
     }
     machine.assert_finishes(TITLE);
 }
@@ -137,12 +158,13 @@ fn a_commit_by_hand_counts_on_main_and_on_what_is_checked_out() {
     machine.stopped_by("just check", "exit 9");
     machine.owner(&["branch", "docs"]);
     machine.owner_commits("wip");
+    machine.assert_owners_commit_refused(UNDO_THE_LAST);
     machine.owner(&["switch", "--quiet", "docs"]);
-    machine.assert_owners_commit_refused();
+    machine.assert_owners_commit_refused(&format!("{ON_MAIN}{UNDO_THE_LAST}"));
     machine.owner(&["switch", "--quiet", "--detach", "main"]);
-    machine.assert_owners_commit_refused();
+    machine.assert_owners_commit_refused(&format!("{ON_MAIN}{UNDO_THE_LAST}"));
     machine.owner(&["switch", "--quiet", "docs"]);
-    machine.assert_local_only_ends_the_run();
+    machine.assert_local_only_ends_the_run(ENDED);
     // Without the marker `main` counts too: no second project beside it.
     let before = machine.files();
     let out = machine.babylon(&ARGS);
@@ -177,6 +199,94 @@ fn a_commit_that_main_has_no_more_does_not_count() {
     }
 }
 
+/// What the refusal names undoes all that the owner committed since, and
+/// nothing older, wherever they are: the run resumes with every file.
+#[test]
+fn the_command_the_refusal_names_undoes_the_commit() {
+    let last_two = "`git reset --soft HEAD~2`";
+    let to_main = "`git symbolic-ref HEAD refs/heads/main`";
+    let on_main = |undo| format!("{ON_MAIN}{undo}");
+    const DETACH: &[&str] = &["switch", "--quiet", "--detach"];
+    const DOCS: &[&str] = &["switch", "--quiet", "--create", "docs", "HEAD~2"];
+    const MINE: &[&str] = &["symbolic-ref", "HEAD", "refs/heads/mine"];
+    const NO_MAIN: &[&str] = &["branch", "--quiet", "-D", "main"];
+    // What the owner does in Git before the two commits, and after them.
+    let cases: [(bool, Commands, Commands, String); 6] = [
+        (true, &[], &[], last_two.to_string()),
+        (true, &[], &[DOCS], on_main(last_two)),
+        (false, &[], &[DETACH], on_main(UNDO_THE_FIRST)),
+        // On no branch, `update-ref` would leave no repository.
+        (false, &[], &[DETACH, NO_MAIN], to_main.to_string()),
+        (true, &[DETACH], &[], to_main.to_string()),
+        (false, &[MINE], &[], UNDO_THE_FIRST.to_string()),
+    ];
+    for (notes, before, after, undo) in cases {
+        let machine = Machine::before_the_run(notes);
+        machine.stopped_by("just check", "exit 9");
+        before.iter().for_each(|command| machine.owner(command));
+        machine.owner_commits("wip");
+        machine.home.write("Projects/demo/more.txt", "more\n");
+        machine.owner_commits("more");
+        after.iter().for_each(|command| machine.owner(command));
+
+        machine.assert_owners_commit_refused(&undo);
+        machine.owner_types(&undo);
+
+        let staged = machine.git_says(&["ls-files"]);
+        for file in ["pyproject.toml", "ty.toml", "more.txt"] {
+            assert!(staged.lines().any(|one| one == file), "{undo}: {staged}");
+        }
+        let titles = [TITLE, "\na commit"];
+        machine.assert_finishes(&titles[..1 + usize::from(notes)].concat());
+    }
+}
+
+/// The manifest may be moved before the commit, or be of another stack: a
+/// second project at the root is not what the owner wants beside it.
+#[test]
+fn a_commit_by_hand_with_the_manifest_in_a_subfolder_counts() {
+    for moved in ["backend/pyproject.toml", "a b/c/package.json"] {
+        let machine = Machine::before_the_run(true);
+        machine.stopped_by("just check", "exit 9");
+        let to = machine.home.join("Projects/demo").join(moved);
+        std::fs::create_dir_all(to.parent().unwrap()).expect("make it");
+        std::fs::rename(machine.home.join("Projects/demo/pyproject.toml"), to).expect("move it");
+        machine.owner_commits(TITLE);
+        machine.assert_owners_commit_refused(UNDO_THE_LAST);
+
+        // Without the marker as well, on `main` and beside it.
+        machine.assert_local_only_ends_the_run(ENDED);
+        for place in ["main", "HEAD~1"] {
+            machine.owner(&["switch", "--quiet", "--detach", place]);
+            let before = machine.files();
+            for args in [&ARGS[..], &["init", "demo", "--python", "--local"]] {
+                let out = machine.babylon(args);
+                let refused = format!("an established project, by its {moved}, and");
+                assert!(out.stderr.contains(&refused), "{out:?}");
+            }
+            assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
+        }
+    }
+}
+
+/// `init`'s own commit is found by who made it, wherever the owner has moved
+/// the manifest since.
+#[test]
+fn a_manifest_moved_after_inits_own_commit_does_not_make_that_the_owners() {
+    let machine = Machine::before_the_run(false);
+    machine.stopped_by("git commit", "\"$real\" \"$@\"; kill -9 $PPID; exit 9");
+    machine.home.folder("Projects/demo/backend");
+    machine.owner(&["mv", "pyproject.toml", "backend/pyproject.toml"]);
+    machine.owner_commits("move");
+
+    let out = machine.babylon(&ARGS);
+
+    assert_eq!(out.code, Some(0), "{out:?}");
+    let titles = machine.on_github(&["log", "--format=%s", "main"]);
+    assert_eq!(titles, format!("move\n{TITLE}"));
+    assert!(!machine.home.join("Projects/demo/pyproject.toml").exists());
+}
+
 /// While `init` is at work, too: the commit is not taken for its own.
 #[test]
 fn a_commit_by_hand_during_the_run_stops_it() {
@@ -191,10 +301,10 @@ fn a_commit_by_hand_during_the_run_stops_it() {
         let out = machine.stopped_by(command, commit);
         let stopped = format!(
             "babylon: init stopped at the step `{step}`: {}\n",
-            machine.committed_by_owner()
+            machine.committed_by_owner(UNDO_THE_FIRST)
         );
         assert!(out.stderr.contains(&stopped), "{out:?}");
-        machine.assert_owners_commit_refused();
+        machine.assert_owners_commit_refused(UNDO_THE_FIRST);
         assert!(!machine.home.join(REPOSITORY).exists());
     }
 }
@@ -214,11 +324,11 @@ fn a_commit_of_inits_own_that_is_not_recorded_is_gone_on_with() {
     machine.home.write("Projects/demo/more.txt", "more\n");
     machine.owner(&["add", "--all"]);
     machine.owner(&amend);
-    machine.assert_owners_commit_refused();
+    machine.assert_owners_commit_refused(UNDO_THE_FIRST);
     // On another branch it stands in nobody's way.
     machine.owner(&["branch", "--quiet", "-m", "mine"]);
     machine.owner(&["branch", "main", &own]);
-    machine.assert_local_only_ends_the_run();
+    machine.assert_local_only_ends_the_run("created");
     machine.home.write(MARKER, &marker);
     machine.assert_finishes(TITLE);
     assert_eq!(machine.on_github(&["rev-parse", "main"]), own);
@@ -266,7 +376,7 @@ fn once_the_commit_is_recorded_main_is_pushed_whatever_the_owner_does() {
     machine.owner(&amend);
     machine.owner(&["branch", "main"]);
     let marker = machine.home.read(MARKER);
-    machine.assert_local_only_ends_the_run();
+    machine.assert_local_only_ends_the_run("created");
     machine.home.write(MARKER, &marker);
     machine.assert_finishes("mine");
     // Pushed is told by the same commit, with one more on top.

@@ -238,6 +238,48 @@ fn an_existing_gitignore_gains_the_lines_of_the_initializers_own() {
     assert_eq!(machine.ignored(&[ignored, kept].concat()), ignored);
 }
 
+/// The owner saves the file between the look at it and the write, in each of
+/// the two steps that write it. The next run takes both in.
+#[test]
+fn a_gitignore_that_the_owner_changes_meanwhile_is_kept_and_stops_the_run() {
+    let edit = "echo theirs >> \"$HOME/Projects/demo/.gitignore\"";
+    for (written, command, step) in [
+        (
+            "echo /made > .gitignore;",
+            "git ls-files --others --excl",
+            "initializer",
+        ),
+        ("", "git --literal-pathspecs add --force", "overlay"),
+    ] {
+        let machine = Machine::new();
+        machine.home.write("Projects/demo/.gitignore", "mine\n");
+        // The initializer's files are staged with the same command.
+        let there = format!("[ {step} = initializer ] || [ -e \"$HOME/Projects/demo/justfile\" ]");
+        let uv = machine.fake_uv(&format!("{written} echo > pyproject.toml"));
+        let git = machine.intercept(command, &format!("if {there}; then {edit}; fi"));
+        let path = format!("{}:{git}", machine.home.join("stand-in").display());
+
+        let out = machine.babylon_with(&path, &INIT);
+
+        let ignore = machine.home.join("Projects/demo/.gitignore");
+        let stopped = format!(
+            "babylon: init stopped at the step `{step}`: {} was changed meanwhile\n",
+            ignore.display()
+        );
+        assert!(out.stderr.starts_with(&stopped), "{out:?}");
+        let kept = machine.home.read("Projects/demo/.gitignore");
+        assert!(kept.starts_with("mine\ntheirs\n"), "{kept}");
+        assert!(!kept.contains(".DS_Store"), "{kept}");
+
+        let out = machine.babylon_with(&uv, &INIT);
+        let stopped = "babylon: init stopped at the step `dependencies`: ";
+        assert!(out.stderr.starts_with(stopped), "{out:?}");
+        let lines = machine.home.read("Projects/demo/.gitignore");
+        assert!(lines.starts_with("mine\ntheirs\n"), "{lines}");
+        assert!(lines.contains("\n.DS_Store\n"), "{lines}");
+    }
+}
+
 /// Git does not follow a `.gitignore` that is a symlink, so with one a
 /// project's secrets would be staged, whatever it leads to.
 #[test]

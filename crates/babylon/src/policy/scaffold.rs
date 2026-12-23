@@ -38,7 +38,7 @@ impl Profile {
 /// The name that `folder` gives the project started in it, if it is one that
 /// `babylon init` takes.
 fn name(folder: &Greenfield) -> Option<&str> {
-    let name = folder.name.as_deref()?;
+    let name = folder.name()?;
     name::check(name).is_ok().then_some(name)
 }
 
@@ -92,7 +92,7 @@ pub fn started(
     let mut found = greenfield(&folders.next()??)?;
     for folder in folders {
         if greenfield(&folder?)? != found {
-            found.name = None;
+            found.folder = None;
         }
     }
     Some(found)

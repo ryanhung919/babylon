@@ -16,8 +16,8 @@
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::{fs, io};
 
 use babylon_shared::{RealPath, RealPaths, Worktree, on_disk, real_path, worktree_at};
 pub use babylon_shared::{WorktreeKind, main_checkout_of};
@@ -99,9 +99,45 @@ pub struct Membership {
 /// A greenfield directory as the place of a new project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Greenfield {
-    /// The name of the folder. `None` for the projects root itself, and for a
-    /// name that is not UTF-8.
-    pub name: Option<String>,
+    /// The folder directly under the projects root. `None` for the root
+    /// itself, where the project gets a folder that is not known.
+    pub folder: Option<PathBuf>,
+}
+
+impl Greenfield {
+    /// The name of the folder, where that is UTF-8.
+    pub fn name(&self) -> Option<&str> {
+        self.folder.as_ref()?.file_name()?.to_str()
+    }
+
+    /// Whether `babylon init` starts no project in the folder because of a
+    /// repository directly in it, or because it cannot be listed. Reads the
+    /// folder.
+    pub fn is_closed(&self) -> bool {
+        let folder = self.folder.as_ref();
+        folder.is_some_and(|folder| !matches!(repository_below(folder), Ok(None)))
+    }
+}
+
+/// The repository directly in `folder`, the first by name of several. A
+/// symlink to one does not count: Git keeps it as a link.
+pub fn repository_below(folder: &Path) -> Result<Option<PathBuf>, String> {
+    let cannot_read = |error| format!("cannot read {}: {error}", folder.display());
+    let entries = match fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entries => entries.map_err(cannot_read)?,
+    };
+    let mut first = None;
+    for entry in entries {
+        let entry = entry.map_err(cannot_read)?;
+        let is_folder = entry.file_type().map_err(cannot_read)?.is_dir();
+        let path = entry.path();
+        let is_first = first.as_ref().is_none_or(|first| path < *first);
+        if is_folder && is_first && worktree_at(&path).is_some() {
+            first = Some(path);
+        }
+    }
+    Ok(first)
 }
 
 impl Resolver {
@@ -344,20 +380,20 @@ impl Resolver {
         if own.is_some_and(|repository| !is_new(&repository)) {
             return None;
         }
-        let name = folder.file_name().filter(|_| folder != self.root);
-        Some(Greenfield {
-            name: name.and_then(|name| name.to_str()).map(str::to_string),
-        })
+        let folder = (folder != self.root).then_some(folder);
+        Some(Greenfield { folder })
     }
 
     /// Where a write to `resolution` starts a project by hand: it is a
     /// manifest at the root of a greenfield directory directly under the
-    /// projects root. Gives that directory and the manifest's name.
+    /// projects root, in which `babylon init` can start it instead. Gives that
+    /// directory and the manifest's name.
     pub fn starts_project(&self, resolution: &Resolution) -> Option<(Greenfield, &'static str)> {
         let (folder, file) = (resolution.path.parent()?, resolution.path.file_name()?);
         let manifest = manifest::NAMES.into_iter().find(|name| file == *name)?;
         let is_child = folder.parent() == Some(self.root.as_path());
-        is_child.then(|| Some((self.started_in(resolution)?, manifest)))?
+        let folder = is_child.then(|| self.started_in(resolution))??;
+        (!folder.is_closed()).then_some((folder, manifest))
     }
 
     /// The unversioned folder `path` is in: the direct child of the projects

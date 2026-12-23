@@ -221,9 +221,10 @@ fn by_hand(
     mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
 ) -> Option<String> {
     let started = starts(call.program, call.arguments())?;
+    // One that `babylon init` refuses too is no place to send anyone to.
     let greenfield = |path: &Path| {
         *looks = looks.checked_sub(1)?;
-        greenfield(path)
+        greenfield(path).filter(|folder| !folder.is_closed())
     };
     let here = || Some(folder.to_path_buf());
     let at = |word| calls.path(folder, word);

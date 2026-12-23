@@ -17,7 +17,9 @@ mod registry;
 mod resolve;
 mod snapshot;
 
-pub use resolve::{Greenfield, Resolution, Resolver, WorktreeKind, main_checkout_of};
+pub use resolve::{
+    Greenfield, Resolution, Resolver, WorktreeKind, main_checkout_of, repository_below,
+};
 pub use snapshot::{FirstSnapshot, Source, Use as SnapshotUse, path as snapshot_path};
 
 pub use edit::{add, remove};
