@@ -1,8 +1,6 @@
 //! Runs of `babylon init` stopped at each step, and what the next one makes
 //! of the marker they leave.
 
-use std::fs::File;
-
 use crate::machine::{MARKER, Machine};
 use crate::support::changes;
 
@@ -33,21 +31,26 @@ const fn command_then_changes(line: &'static str, step: &'static str) -> Command
     }
 }
 
+/// How a step stages what it gave.
+const STAGE: &str = "git --literal-pathspecs add --force";
+
 /// What every profile's run does, before and after the profile's own steps.
 const BEFORE: [Command; 2] = [
     command("git init --quiet", "repository"),
     // The marker is written.
     command_then_changes("git config --local push.autoSetupRemote", "repository"),
 ];
-const STAGE_AND_OVERLAY: [Command; 3] = [
-    // The initializer's files are moved into the project.
-    command_then_changes("add --ignore-removal", "initializer"),
-    command("git ls-remote", "overlay"),
-    // The overlay's files are moved into the project.
-    command_then_changes("git add --force --ignore-removal", "overlay"),
+const GIVE_AND_OVERLAY: [Command; 5] = [
+    // The initializer's files are listed and moved into the project.
+    command_then_changes("git ls-files --others -z --exclude-per", "initializer"),
+    // The list and the scratch folder are removed: by the step `leftovers`
+    // of the run that is killed.
+    command_then_changes(STAGE, "initializer"),
+    command_then_changes("git ls-remote", "overlay"),
+    command_then_changes(STAGE, "overlay"),
+    command("update-index --add", "lockfile"),
 ];
-const AFTER: [Command; 5] = [
-    command("git add --force -- ", "lockfile"),
+const AFTER: [Command; 4] = [
     command("just setup", "setup"),
     command("just check", "check"),
     command("git add --all", "commit"),
@@ -81,6 +84,19 @@ fn a_typescript_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
     );
 }
 
+/// A test of its own for the same reason.
+#[test]
+fn a_rust_run_stopped_at_any_step_ends_as_an_uninterrupted_one() {
+    let [stopped, whole] = [Machine::with_rust(), Machine::with_rust()];
+    resumes_after_every_stop(
+        [&stopped, &whole],
+        "--rust",
+        // Not the one that asks `cargo` about the name.
+        command("--name demo;", "initializer"),
+        &[command("generate-lockfile", "dependencies")],
+    );
+}
+
 /// Stops one run after another on the first machine, each further on than
 /// the last: at each command by its failure and, where that is another case,
 /// by a kill once it has done its work. The second machine's run is whole.
@@ -100,15 +116,12 @@ fn resumes_after_every_stop(
         // did not stage is missing from the commit.
         machine.home.write(
             ".config/git/ignore",
-            "pyproject.toml\npackage.json\njustfile\nscripts/\n*.lock\n*-lock.yaml\n",
+            "pyproject.toml\npackage.json\nCargo.*\nsrc/\njustfile\nscripts/\n*.lock\n*-lock.yaml\n",
         );
         machine.add_lefthook();
     }
 
-    let commands = BEFORE
-        .iter()
-        .chain([&initializer])
-        .chain(&STAGE_AND_OVERLAY);
+    let commands = BEFORE.iter().chain([&initializer]).chain(&GIVE_AND_OVERLAY);
     for Command {
         line,
         step,
@@ -230,6 +243,11 @@ fn a_missing_file_is_added_again_only_where_a_run_is_unfinished() {
     machine
         .home
         .write("Projects/demo/.git/babylon-init/README.md", "");
+    let left = machine
+        .babylon(&[&args[..], &["--dry-run"]].concat())
+        .stdout;
+    let first = "stage what a stopped run had moved into it, and remove the rest\n";
+    assert!(left.starts_with(first), "{left}");
 
     let out = machine.babylon(&args);
 
@@ -321,54 +339,5 @@ fn a_marker_that_names_no_profile_is_refused_and_says_what_to_write() {
     }
 
     machine.home.write(MARKER, "profile = \"python\"\n");
-    machine.create_demo();
-}
-
-/// Two runs at once with different profiles: the one that marks the project
-/// first has it.
-#[test]
-fn a_run_that_finds_the_marker_of_another_one_stops() {
-    let machine = Machine::new();
-    for tool in ["fnm", "pnpm"] {
-        machine.stand_in(&format!("tools/{tool}"), "echo 12.3.4");
-    }
-    // The other one gets as far as its marker while this one makes the
-    // repository.
-    let path = machine.intercept(
-        "git config --local push.autoSetupRemote",
-        &format!(
-            "\"$real\" \"$@\"; echo 'profile = \"python\"' > '{}'; exit",
-            machine.home.join(MARKER).display()
-        ),
-    );
-
-    let out = machine.babylon_with(&path, &["init", "demo", "--typescript", "--local"]);
-
-    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
-    assert_names_step(&out.stderr, "start");
-    let reason = other_profile(&machine, "--python", "--typescript");
-    assert!(out.stderr.contains(&reason), "{out:?}");
-    assert_eq!(machine.home.read(MARKER), "profile = \"python\"\n");
-    assert_eq!(machine.demo_entries(), [".git"]);
-}
-
-#[test]
-fn two_runs_do_not_mark_a_project_at_the_same_time() {
-    let machine = Machine::new();
-    let demo = machine.home.git_repo("Projects/demo");
-    let other = File::open(demo.join(".git")).expect("open the folder");
-    other.lock().expect("lock it as the other run");
-
-    let out = machine.babylon(&["init", "demo", "--python", "--local"]);
-
-    assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
-    assert_names_step(&out.stderr, "start");
-    assert!(
-        out.stderr.contains("another run is marking the project"),
-        "{out:?}"
-    );
-    assert!(!machine.home.join(MARKER).exists());
-
-    drop(other);
     machine.create_demo();
 }

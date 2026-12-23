@@ -5,9 +5,12 @@
 //! folder, from which its files are moved into the project, the manifest
 //! last: a manifest in the project says that all of them are there.
 //!
-//! They are staged from the scratch folder too. No other step knows which
-//! files they are, and one the machine ignores would not be committed. The
-//! overlay step gives the project its files in the same way.
+//! No other step knows which files they are, and the commit takes in no
+//! ignored file. So each file that was moved is staged, and only such a one:
+//! at a path where the owner has something, that stays in place and is the
+//! owner's alone. The files are listed beside the scratch folder first, for
+//! the run after one that is stopped on the way ([`LEFTOVERS`]). The overlay
+//! step gives the project its files in the same way.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -16,8 +19,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::Project;
-use super::pipeline::{Step, run};
+use super::pipeline::{Step, read, run};
 use super::repository::git;
+use crate::files;
 
 /// What a profile says about its stack's initializer.
 pub struct Initializer {
@@ -40,13 +44,46 @@ pub const STEP: Step = Step {
         let initializer = project.profile.initializer();
         let scratch = new_scratch(project)?;
         run((initializer.command)(project)?.current_dir(&scratch))?;
-        // Without the machine's ignore file, but with the initializer's own
-        // `.gitignore`.
-        let add = ["-c", "core.excludesFile=/dev/null", "add"];
-        give(project, &add, initializer.manifest)?;
+        let made = made(project, &scratch)?;
+        give(project, &made, initializer.manifest)?;
         Ok(())
     },
 };
+
+/// Takes up what a stopped run left half given: stages the files it had
+/// moved, and forgets the others, which their step makes again. A file the
+/// owner has put at the path of one of those since is not the run's.
+pub const LEFTOVERS: Step = Step {
+    name: "leftovers",
+    line: |_| "stage what a stopped run had moved into it, and remove the rest".to_string(),
+    done: |project| Ok(!scratch(project).exists() && !given(project).exists()),
+    act: |project| Ok(settle(project)?),
+};
+
+/// The files the initializer made in `scratch`, without those that its own
+/// `.gitignore` lists. No other ignore file counts, and neither does what is
+/// staged already: git is given an index that is not there.
+fn made(project: &Project, scratch: &Path) -> Result<Vec<String>, String> {
+    let listed = read(
+        git(project)
+            .current_dir(scratch)
+            .env("GIT_WORK_TREE", scratch)
+            .env(
+                "GIT_INDEX_FILE",
+                project.folder.join(".git/babylon-no-index"),
+            )
+            .args(["ls-files", "--others", "-z"])
+            .arg("--exclude-per-directory=.gitignore"),
+        "",
+    )?;
+    Ok(paths(&listed))
+}
+
+/// The paths in `list`, each of which ends in a NUL.
+fn paths(list: &str) -> Vec<String> {
+    let paths = list.split('\0').filter(|path| !path.is_empty());
+    paths.map(str::to_string).collect()
+}
 
 /// The scratch folder, empty.
 pub fn new_scratch(project: &Project) -> Result<PathBuf, String> {
@@ -57,19 +94,48 @@ pub fn new_scratch(project: &Project) -> Result<PathBuf, String> {
     Ok(scratch)
 }
 
-/// Gives the project what the scratch folder holds: stages all of it with
-/// the git command `add`, and only then moves it, the entry named `last`
-/// after all others. So a file of a stopped run that is in the project is
-/// staged. What else the owner has staged is kept.
-pub fn give(project: &Project, add: &[&str], last: &str) -> Result<(), String> {
-    let scratch = scratch(project);
-    run(git(project)
-        .current_dir(&scratch)
-        .env("GIT_WORK_TREE", &scratch)
-        .args(add)
-        .args(["--ignore-removal", "."]))?;
-    move_files(&scratch, &project.folder, last)?;
+/// Gives the project what the scratch folder holds, the entry named `last`
+/// after all others, and stages those of its `files` that were moved.
+pub fn give(project: &Project, files: &[String], last: &str) -> Result<(), String> {
+    let list: String = files.iter().map(|file| format!("{file}\0")).collect();
+    files::put(&given(project), list.as_bytes(), 0o644)?;
+    move_files(&scratch(project), &project.folder, last)?;
+    settle(project)
+}
+
+/// Stages the files listed as given that have left the scratch folder, also
+/// where an ignore file lists them, and removes the list and the folder, in
+/// that order: without the folder every file would seem to have been moved.
+fn settle(project: &Project) -> Result<(), String> {
+    let (scratch, given) = (scratch(project), given(project));
+    let list = files::read(&given)?.unwrap_or_default();
+    let mut moved = paths(&String::from_utf8_lossy(&list));
+    let is_in = |folder: &Path, file: &str| fs::symlink_metadata(folder.join(file)).is_ok();
+    moved.retain(|file| !is_in(&scratch, file) && is_in(&project.folder, file));
+    if !moved.is_empty() {
+        let add = [
+            "--literal-pathspecs",
+            "add",
+            "--force",
+            "--pathspec-from-file=-",
+        ];
+        read(
+            git(project).args(add).arg("--pathspec-file-nul"),
+            &moved.join("\0"),
+        )?;
+    }
+    match fs::remove_file(&given) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            return Err(format!("cannot remove {}: {error}", given.display()));
+        }
+        _ => {}
+    }
     clear_scratch(project)
+}
+
+/// The list of the files being given.
+fn given(project: &Project) -> PathBuf {
+    project.folder.join(".git/babylon-given")
 }
 
 /// The scratch folder, inside `.git`, so that git never sees it and a move
@@ -79,7 +145,7 @@ fn scratch(project: &Project) -> PathBuf {
 }
 
 /// Removes the scratch folder with everything in it, if it is there.
-pub fn clear_scratch(project: &Project) -> Result<(), String> {
+fn clear_scratch(project: &Project) -> Result<(), String> {
     let scratch = scratch(project);
     match fs::remove_dir_all(&scratch) {
         Err(error) if error.kind() != ErrorKind::NotFound => {

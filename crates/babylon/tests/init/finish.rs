@@ -2,7 +2,7 @@
 //! commit, made of a project that passed.
 
 use crate::machine::{IDENTITY, Machine, NO_LEFTHOOK};
-use crate::overlays::{FILES, fails, said, succeeds};
+use crate::overlays::{fails, said, succeeds};
 use crate::support::changes;
 
 const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];
@@ -350,31 +350,6 @@ fn a_file_the_machine_ignores_is_committed_when_the_project_was_given_it() {
          tests/test_main.py\nty.toml\nuv.lock"
     );
     assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
-}
-
-/// A file of the owner's at a path the project is given one at is the
-/// owner's alone where the project's own ignore file, or the machine's,
-/// lists it. What `init` writes itself is in the commit all the same.
-#[test]
-fn an_ignored_file_of_the_owner_stays_out_of_the_commit() {
-    for ignored_by in ["Projects/demo/.gitignore", ".config/git/ignore"] {
-        let machine = Machine::new();
-        machine.home.write("Projects/demo/AGENTS.md", "private\n");
-        machine
-            .home
-            .write(ignored_by, "AGENTS.md\nCLAUDE.md\nuv.lock\n");
-
-        machine.create_demo();
-
-        let given: Vec<&str> = FILES.lines().filter(|file| *file != "AGENTS.md").collect();
-        assert_eq!(
-            machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
-            given.join("\n"),
-            "{ignored_by}"
-        );
-        assert_eq!(machine.home.read("Projects/demo/AGENTS.md"), "private\n");
-        assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
-    }
 }
 
 /// The stand-in for `uv` writes a file that its own `.gitignore` lists, and

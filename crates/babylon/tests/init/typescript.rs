@@ -285,10 +285,10 @@ fn a_typescript_run_that_cannot_work_stops_before_anything_is_created() {
              scripts/setup.sh, lefthook.yml, .node-version, .oxlintrc.json, .oxfmtrc.json, \
              tsconfig.json, tsconfig.build.json, vitest.config.ts, src/main.ts, \
              src/greeting.ts, tests/greeting.test.ts, and the lines .gitignore lacks\n\
+             stage pnpm-lock.yaml for the first commit, also where this machine ignores it\n\
              run `pnpm pkg set` in it, for its name and the scripts it lacks\n\
              run `pnpm add -D` in it, for the latest oxlint, oxfmt, typescript and vitest, and \
              the types of its Node\n\
-             stage pnpm-lock.yaml for the first commit, also where this machine ignores it\n\
              run `just setup` in it, for the tools it lacks, its dependencies and the Git \
              hooks\n\
              run `just check` in it\n\

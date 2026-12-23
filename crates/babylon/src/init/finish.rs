@@ -23,8 +23,10 @@ pub struct Passed {
 /// went on without.
 const WARNING: &str = "setup: warning: ";
 
-/// Stages the lockfile the step before wrote, also where the machine ignores
-/// it: the commit takes in no ignored file by itself.
+/// Stages the lockfile before a later step writes it, as an empty file: the
+/// commit takes in what a staged file holds by then, also where the machine
+/// ignores it. One that is there already is the owner's own, or was staged by
+/// a stopped run.
 pub const LOCKFILE: Step = Step {
     name: "lockfile",
     line: |project| {
@@ -33,9 +35,14 @@ pub const LOCKFILE: Step = Step {
             project.profile.lockfile()
         )
     },
-    done: |project| Ok(is_committed(project)? || lockfile_is_staged(project)?),
+    done: |project| {
+        let lockfile = project.folder.join(project.profile.lockfile());
+        Ok(lockfile.exists() || is_committed(project)? || lockfile_is_staged(project)?)
+    },
     act: |project| {
-        run(git(project).args(["add", "--force", "--", project.profile.lockfile()]))?;
+        let empty = read(git(project).args(["hash-object", "-w", "--stdin"]), "")?;
+        let entry = format!("100644,{},{}", empty.trim(), project.profile.lockfile());
+        run(git(project).args(["update-index", "--add", "--cacheinfo", &entry]))?;
         Ok(())
     },
 };
@@ -79,8 +86,8 @@ pub const CHECK: Step = Step {
 /// git finds for the project. What comes after this commit is the owner's
 /// work, so nothing is committed once it is there.
 ///
-/// Each file the project was given is staged by the step that gave it, one
-/// that is ignored too. Every other ignored file is the owner's own, and
+/// Each file the project was given was staged by a step before, one that is
+/// ignored too. Every other ignored file is the owner's own, and
 /// stays out.
 pub const COMMIT: Step = Step {
     name: "commit",

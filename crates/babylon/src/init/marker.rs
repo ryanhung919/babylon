@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::pipeline::Step;
 use super::repository::is_committed;
-use super::{Profile, Project, initializer};
+use super::{Profile, Project};
 use crate::files::{self, Lock};
 
 /// The marker as written, in TOML. A key it does not know is an error: a
@@ -40,23 +40,13 @@ fn line(profile: Profile) -> String {
 pub const START: Step = Step {
     name: "start",
     line: |_| "mark the project as unfinished, in its .git folder".to_string(),
-    done: |project| {
-        // Another run may have written it since this one began.
-        check(project)?;
-        Ok(is_there(project) || is_committed(project)?)
-    },
+    done: |project| Ok(is_there(project) || is_committed(project)?),
     act: |project| {
-        // Of two runs at once, the second must not overwrite the profile of
-        // the first, so one looks and writes at a time.
-        let _lock = Lock::try_take(&project.folder.join(".git"))?
-            .ok_or_else(|| "another run is marking the project".to_string())?;
-        if !is_there(project) {
-            let text = format!(
-                "# `babylon init` has not finished this project: run the same command again.\n{}\n",
-                line(project.profile)
-            );
-            files::put(&path(project), text.as_bytes(), 0o644)?;
-        }
+        let text = format!(
+            "# `babylon init` has not finished this project: run the same command again.\n{}\n",
+            line(project.profile)
+        );
+        files::put(&path(project), text.as_bytes(), 0o644)?;
         Ok(())
     },
 };
@@ -68,8 +58,6 @@ pub const FINISH: Step = Step {
     line: |_| "remove that mark".to_string(),
     done: |project| Ok(!is_there(project) && is_committed(project)?),
     act: |project| {
-        // Left by a run stopped just before its initializer step ended.
-        initializer::clear_scratch(project)?;
         let path = path(project);
         match fs::remove_file(&path) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -79,6 +67,20 @@ pub const FINISH: Step = Step {
         }
     },
 };
+
+/// Takes the lock on the project's folder that a run holds to its end, or
+/// says that another run has it. It goes with the process that holds it, and
+/// a program the run started does not inherit it, so a killed run is resumed
+/// whatever it left running.
+pub fn lock(project: &Project) -> Result<Lock, String> {
+    let folder = &project.folder;
+    Lock::try_take(folder)?.ok_or_else(|| {
+        format!(
+            "another run of init is at work on {}, so this one has changed nothing",
+            folder.display()
+        )
+    })
+}
 
 /// Refuses to resume a run that was started for another profile, or for one
 /// that cannot be told.

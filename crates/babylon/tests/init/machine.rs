@@ -203,7 +203,8 @@ impl Machine {
     }
 
     /// Runs the shell script `lines` in place of each command line that has
-    /// `command` in it, whichever tool's, on the `PATH` returned. In it
+    /// `command` in it, whichever tool's, on the `PATH` returned; a `;` ends
+    /// the line, for a command that is the start of another one. In `lines`
     /// `"$real" "$@"` is that command itself, and `$PPID` is who runs it.
     pub fn intercept(&self, command: &str, lines: &str) -> String {
         let tools = std::fs::read_dir(self.home.join("tools")).expect("read the tools");
@@ -214,7 +215,7 @@ impl Machine {
             self.stand_in(
                 &format!("intercept/{program}"),
                 &format!(
-                    "real='{}'\ncase \"{program} $*\" in\n*'{command}'*)\n{lines}\n;;\nesac\n\
+                    "real='{}'\ncase \"{program} $*;\" in\n*'{command}'*)\n{lines}\n;;\nesac\n\
                      exec \"$real\" \"$@\"",
                     real.display()
                 ),

@@ -160,31 +160,55 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         rust: rust::Latest::default(),
         passed: finish::Passed::default(),
     };
-    marker::check(&project)?;
-    refusal::check_content(&project)?;
-    let walk = if options.dry_run {
-        Walk::DryRun
-    } else {
-        Walk::Act
-    };
-    pipeline::walk(&[PREFLIGHT], &project, walk)?;
-    let steps = steps(profile);
-    let manifest = refusal::established_by(&project)
-        .map_err(|problem| pipeline::stopped(&PREFLIGHT, &problem))?;
-    if let Some(manifest) = manifest {
-        // One that lacks nothing is a finished run's: there is nothing to do.
-        let left = pipeline::walk(&steps, &project, Walk::DryRun);
-        if !left.is_ok_and(|left| left.is_empty()) {
-            return Err(refusal::established(&project, &manifest));
-        }
-    }
-    let taken = pipeline::walk(&steps, &project, walk)?;
     let named = format!("{}\t{}\n", project.name, project.folder.display());
-    Ok(match walk {
-        _ if taken.is_empty() => format!("nothing to do: {named}"),
-        Walk::DryRun => taken.iter().map(|step| format!("{step}\n")).collect(),
-        Walk::Act => format!("created {named}"),
-    })
+    let nothing = format!("nothing to do: {named}");
+    if options.dry_run {
+        if is_finished(&project)? {
+            return Ok(nothing);
+        }
+        let left = pipeline::walk(&steps(profile), &project, Walk::DryRun)?;
+        return Ok(left.iter().map(|step| format!("{step}\n")).collect());
+    }
+    // One run at a time, from before it looks at the project to its end.
+    let early = project.folder.is_dir().then(|| marker::lock(&project));
+    let early = early.transpose()?;
+    if is_finished(&project)? {
+        return Ok(nothing);
+    }
+    pipeline::walk(profile.first_steps(), &project, Walk::Act)?;
+    pipeline::walk(&[FOLDER], &project, Walk::Act)?;
+    let _lock = match early {
+        Some(lock) => lock,
+        None => {
+            let lock = marker::lock(&project)?;
+            // Another run may have come and gone while there was no folder
+            // to lock.
+            if is_finished(&project)? {
+                return Ok(nothing);
+            }
+            lock
+        }
+    };
+    pipeline::walk(&steps(profile), &project, Walk::Act)?;
+    Ok(format!("created {named}"))
+}
+
+/// Whether the project is a finished run's, which lacks nothing. One that is
+/// not this command's to work on is an error.
+fn is_finished(project: &Project) -> Result<bool, String> {
+    marker::check(project)?;
+    refusal::check_content(project)?;
+    pipeline::walk(&[PREFLIGHT], project, Walk::DryRun)?;
+    let manifest = refusal::established_by(project)
+        .map_err(|problem| pipeline::stopped(&PREFLIGHT, &problem))?;
+    let Some(manifest) = manifest else {
+        return Ok(false);
+    };
+    let left = pipeline::walk(&steps(project.profile), project, Walk::DryRun);
+    if left.is_ok_and(|left| left.is_empty()) {
+        return Ok(true);
+    }
+    Err(refusal::established(project, &manifest))
 }
 
 /// Every step of a run after [`PREFLIGHT`], in order.
@@ -192,10 +216,10 @@ fn steps(profile: Profile) -> Vec<Step> {
     [
         profile.first_steps(),
         &[FOLDER, repository::STEP, marker::START],
-        &[repository::IDENTITY],
+        &[repository::IDENTITY, initializer::LEFTOVERS],
         &[initializer::STEP, overlay::STEP],
-        profile.steps(),
         &[finish::LOCKFILE],
+        profile.steps(),
         &[finish::SETUP, finish::CHECK, finish::COMMIT],
         &[marker::FINISH],
     ]
@@ -235,8 +259,13 @@ const FOLDER: Step = Step {
     line: |project| format!("create the folder {}", project.folder.display()),
     done: |project| Ok(project.folder.is_dir()),
     act: |project| {
-        fs::create_dir(&project.folder)
-            .map_err(|error| format!("cannot create {}: {error}", project.folder.display()))?;
-        Ok(())
+        match fs::create_dir(&project.folder) {
+            // Another run was first, and the lock says which one goes on.
+            Err(_) if project.folder.is_dir() => Ok(()),
+            Err(error) => {
+                Err(format!("cannot create {}: {error}", project.folder.display()).into())
+            }
+            Ok(()) => Ok(()),
+        }
     },
 };

@@ -5,8 +5,9 @@
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
-//! check and the first commit, `resume.rs` the runs that were stopped or
-//! overlap, `refusals.rs` what no project is created in, `typescript.rs` and
+//! check and the first commit, `ignored.rs` what stays out of that
+//! commit, `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
+//! `refusals.rs` what no project is created in, `typescript.rs` and
 //! `rust.rs` what only those profiles have, `e2e.rs` the end-to-end runs of
 //! `just e2e`, and `machine.rs` what they all run on.
 
@@ -16,7 +17,9 @@ mod support;
 
 mod e2e;
 mod finish;
+mod ignored;
 mod machine;
+mod overlaps;
 mod overlays;
 mod refusals;
 mod resume;
@@ -218,8 +221,8 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
                 scripts/setup.sh, lefthook.yml, ruff.toml, ty.toml, pytest.toml, \
                 tests/test_main.py, and the lines .gitignore lacks\n\
-                run `uv add --dev` in it, for the latest ruff, ty and pytest\n\
                 stage uv.lock for the first commit, also where this machine ignores it\n\
+                run `uv add --dev` in it, for the latest ruff, ty and pytest\n\
                 run `just setup` in it, for the tools it lacks, its dependencies and the Git \
                 hooks\n\
                 run `just check` in it\n\
