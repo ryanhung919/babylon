@@ -55,21 +55,20 @@ fn the_rust_that_is_asked_for_is_the_latest_stable_release() {
     let path = path(&machine);
     machine.stand_in("no-installer/curl", "exec /usr/bin/curl \"$@\"");
     machine.stand_in("no-installer/rustup", "echo \"$*\" > \"$HOME/log\"; exit 9");
-    let release = "https://static.rust-lang.org/dist/channel-rust-stable.toml.sha256";
-    let there = machine.in_project(machine.home.path(), "/usr/bin/curl", &["-sSfL", release]);
-    succeeds(&there);
+    let url = "https://static.rust-lang.org/dist/channel-rust-stable.toml";
+    let file = machine.in_project(machine.home.path(), "/usr/bin/curl", &["-sSfL", url]);
+    let file = String::from_utf8(file.stdout).expect("UTF-8");
+    let (_, latest) = file
+        .split_once("[pkg.rust]\nversion = \"")
+        .expect("the version");
+    let latest = latest.split(' ').next().expect("a version");
 
     let out = machine.babylon_with(&path, &["init", "demo", "--rust", "--local"]);
 
     assert_eq!(out.code, Some(1), "{out:?}");
     let asked = machine.home.read("log");
-    let version = asked
-        .strip_prefix("toolchain install ")
-        .and_then(|rest| rest.split(' ').next())
-        .expect("a version");
-    let parts: Vec<&str> = version.split('.').collect();
-    assert!(parts.len() == 3, "{version}");
-    assert!(parts.iter().all(|part| part.parse::<u32>().is_ok()));
+    let install = format!("toolchain install {latest} ");
+    assert!(asked.starts_with(&install), "{asked}");
     assert!(!machine.home.join("Projects/demo").exists());
 }
 

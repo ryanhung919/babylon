@@ -90,7 +90,9 @@ impl Machine {
         self.home.write("log", "");
         let path = format!("{}:/usr/bin:/bin", self.home.join("bin").display());
         let demo = self.demo();
-        let out = self.run_in(Path::new(&demo), &path, &[("CI", "1")], "just", &["setup"]);
+        // As on a contributor's machine: a `cargo` in `~/bin` is a stand-in.
+        let env = [("CI", "1"), ("RUSTUP_AUTO_INSTALL", "1")];
+        let out = self.run_in(Path::new(&demo), &path, &env, "just", &["setup"]);
         succeeds(&out);
         (said(&out), self.home.read("log"))
     }

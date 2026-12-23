@@ -168,6 +168,11 @@ fn a_rust_check_finds_each_kind_of_problem_and_changes_no_file() {
         machine.home.write(&path, &bad);
         fails(&machine.just(&["check"]), why);
         assert_eq!(machine.home.read(&path), bad);
+        if file == "Cargo.toml" {
+            for recipe in ["lint", "test", "build"] {
+                fails(&machine.just(&[recipe]), why);
+            }
+        }
         assert_eq!(machine.home.read("Projects/demo/Cargo.lock"), lockfile);
         machine.home.write(&path, good);
     }
@@ -185,7 +190,7 @@ fn a_rust_commit_checks_the_format_of_the_staged_files_and_the_lint() {
     for (text, problem) in [
         // rustfmt's own default is an edition that has no `async`.
         (
-            "fn main() {\n    drop(async {});\n    println!(\"Hello, world!\");\n}\n",
+            "fn main() {\n    drop(async move {});\n    println!(\"Hello, world!\");\n}\n",
             None,
         ),
         ("fn  main() {}\n", Some("Diff in")),
