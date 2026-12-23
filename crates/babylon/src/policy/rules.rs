@@ -12,9 +12,12 @@ use super::commands::without_version;
 use crate::projects::PackageManager;
 use crate::resolver::Word;
 
+mod initializers;
 mod javascript;
 mod python;
 mod tasks;
+
+pub use initializers::{Folder, scaffold};
 
 /// Every pair of a declared manager and a program that rivals it.
 pub fn rivals() -> impl Iterator<Item = &'static Rival> {
@@ -463,15 +466,37 @@ impl Rival {
         }
     }
 
-    /// Reads `word`, a flag as the command gets it. `None` when it exempts
-    /// the command or could: a variable in its name can make it any flag.
+    /// Reads `word`, a flag as the command gets it: one that an equivalent
+    /// has a flag for is known too. `None` as in [`Program::flag`].
     fn flag(&self, word: &str) -> Option<Flag> {
+        let actions = || self.commands.iter().map(|command| &command.action);
+        let has_equivalent = |name: &str| {
+            let mut flags = actions()
+                .chain(&self.script)
+                .flat_map(|action| match action {
+                    Action::Packages { bare, named } => [bare.as_slice(), named.as_slice()],
+                    Action::Runs { instead, .. } => [*instead, &[]],
+                })
+                .flatten()
+                .flat_map(|instead| instead.flags);
+            flags.any(|(flag, _)| flag[1..] == *name)
+        };
+        self.program.flag(word, &has_equivalent)
+    }
+}
+
+impl Program {
+    /// Reads `word`, a flag as the command gets it. `is_known` says whether
+    /// one is known besides those the program lists, by its name without its
+    /// first `-`. `None` when it exempts the command or could: a variable in
+    /// its name can make it any flag.
+    fn flag(&self, word: &str, is_known: &dyn Fn(&str) -> bool) -> Option<Flag> {
         if word.starts_with("--") {
             let (name, joined) = match word.split_once('=') {
                 Some((name, _)) => (name, Some(name.len() + 1)),
                 None => (word, None),
             };
-            return self.named(&name[1..], joined);
+            return self.named(&name[1..], joined, is_known);
         }
         // Several short flags can stand in one word (`-Dg`). The first that
         // takes a value ends them: what follows in the word is the value.
@@ -487,10 +512,10 @@ impl Rival {
                 break;
             }
             let end = at + letter.len_utf8();
-            let is_known = last.is_known;
-            last = self.named(&word[at..end], None)?;
-            last.is_known &= is_known;
-            let is_optional = || (self.program.optional)(&format!("-{letter}"), &word[end..]);
+            let was_known = last.is_known;
+            last = self.named(&word[at..end], None, is_known)?;
+            last.is_known &= was_known;
+            let is_optional = || (self.optional)(&format!("-{letter}"), &word[end..]);
             if end < word.len() && (matches!(last.value, Value::Next) || is_optional()) {
                 last.value = Value::Joined(end);
                 break;
@@ -500,28 +525,21 @@ impl Rival {
     }
 
     /// The flag `name`, given without its first `-`, and where the value
-    /// `joined` to it with a `=` starts. `None` as in [`Rival::flag`].
-    fn named(&self, name: &str, joined: Option<usize>) -> Option<Flag> {
-        let program = self.program;
+    /// `joined` to it with a `=` starts. The rest is as in [`Program::flag`].
+    fn named(
+        &self,
+        name: &str,
+        joined: Option<usize>,
+        is_known: &dyn Fn(&str) -> bool,
+    ) -> Option<Flag> {
         let find = |flags: &'static [&'static str]| flags.iter().find(|flag| flag[1..] == *name);
         let is_in = |flags| find(flags).is_some();
-        if name.contains(['$', '`']) || is_in(program.exempt) {
+        if name.contains(['$', '`']) || is_in(self.exempt) {
             return None;
         }
-        let actions = self.commands.iter().map(|command| &command.action);
-        let mut equivalents = actions
-            .chain(&self.script)
-            .flat_map(|action| match action {
-                Action::Packages { bare, named } => [bare.as_slice(), named.as_slice()],
-                Action::Runs { instead, .. } => [*instead, &[]],
-            })
-            .flatten()
-            .flat_map(|instead| instead.flags);
-        let adds = is_in(program.adding);
-        let takes_value = find(program.adding).or_else(|| find(program.with_value));
-        let is_known = takes_value.is_some()
-            || is_in(program.switches)
-            || equivalents.any(|(flag, _)| flag[1..] == *name);
+        let adds = is_in(self.adding);
+        let takes_value = find(self.adding).or_else(|| find(self.with_value));
+        let is_known = takes_value.is_some() || is_in(self.switches) || is_known(name);
         let value = if takes_value.is_some() {
             joined.map_or(Value::Next, Value::Joined)
         } else if joined.is_some() || name == "-" || is_known {
@@ -531,7 +549,7 @@ impl Rival {
         } else {
             Value::Unsure
         };
-        let group = find(program.groups).copied();
+        let group = find(self.groups).copied();
         Some(Flag {
             is_known,
             name: takes_value.copied(),

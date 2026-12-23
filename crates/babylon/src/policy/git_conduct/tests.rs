@@ -20,7 +20,10 @@ fn asked(line: &str, cwd: &Path) -> (Option<String>, usize) {
         times += 1;
         true
     };
-    (refusal(line, start, is_policed, |_, _| None), times)
+    (
+        refusal(line, start, is_policed, |_, _| None, |_| None),
+        times,
+    )
 }
 
 /// Any line is answered, with one line at most.
@@ -183,6 +186,6 @@ fn a_folder_is_asked_about_once_and_only_so_many_are() {
         times += 1;
         false
     };
-    let refused = refusal(&each, start, is_policed, |_, _| None);
+    let refused = refusal(&each, start, is_policed, |_, _| None, |_| None);
     assert_eq!((refused, times), (None, 40));
 }
