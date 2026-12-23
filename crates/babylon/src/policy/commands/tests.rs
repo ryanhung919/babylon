@@ -145,11 +145,9 @@ fn a_known_folder_is_where_bash_and_zsh_both_run_the_command() {
     assert!(checked > 200, "only {checked} commands were checked");
 }
 
-/// Random lines that make folders and fill them, each run by both shells in a
-/// place of its own. Where the line is said to have made the folder a command
-/// runs in, both ran it there and nothing had put a file in it.
-#[test]
-fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
+/// Random lines that make folders and fill them, each `say` with its own
+/// number.
+fn lines_that_make_folders(count: usize) -> Vec<String> {
     let commands = [
         "mkdir n",
         "mkdir n",
@@ -190,14 +188,20 @@ fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
         "false",
         "! mkdir n",
     ];
-    let joints = [" && ", " && ", " && ", "; ", "\n", " || ", " | ", " & "];
-    let (_temp, top) = folders();
-    // The number of files, counted without another program.
-    let script = b"#!/bin/sh\nn=0\nfor f in *; do [ ! -f \"$f\" ] || n=1; done\npwd=$(pwd -P)\necho \"$1 $n $pwd\" >>\"$OUT\"\n";
-    crate::testing::executable(&top.join("say"), script);
+    // After a `&` the line waits: what follows would run beside the command
+    // that is looked at, and could fill its folder at any moment.
+    let joints = [
+        " && ",
+        " && ",
+        " && ",
+        "; ",
+        "\n",
+        " || ",
+        " | ",
+        " & wait; ",
+    ];
     let mut numbers = Numbers(0x3c6e_f372_fe94_f82b);
-    let mut checked = 0;
-    for at in 0..400 {
+    let line = |_| {
         let mut line = "mkdir n".to_string();
         for n in 0..2 + numbers.below(5) {
             line += joints[numbers.below(joints.len())];
@@ -211,6 +215,22 @@ fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
             };
         }
         line += " && say 9";
+        line
+    };
+    (0..count).map(line).collect()
+}
+
+/// Random lines that make folders and fill them, each run by both shells in a
+/// place of its own. Where the line is said to have made the folder a command
+/// runs in, both ran it there and nothing had put a file in it.
+#[test]
+fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
+    let (_temp, top) = folders();
+    // The number of files, counted without another program.
+    let script = b"#!/bin/sh\nn=0\nfor f in *; do [ ! -f \"$f\" ] || n=1; done\npwd=$(pwd -P)\necho \"$1 $n $pwd\" >>\"$OUT\"\n";
+    crate::testing::executable(&top.join("say"), script);
+    let mut checked = 0;
+    for (at, line) in lines_that_make_folders(400).iter().enumerate() {
         for shell in ["/bin/bash", "/bin/zsh"] {
             let place = top.join(format!("{at}{}", &shell[5..]));
             fs::create_dir_all(place.join("a/b")).expect("a folder");
@@ -218,7 +238,7 @@ fn a_folder_known_to_be_made_by_the_line_is_new_and_without_a_file() {
             std::os::unix::fs::symlink("a/b", place.join("link")).expect("a symlink");
             // What is known before the line runs.
             let start = from(&place, &top).expect("a start");
-            let known: Vec<_> = calls_in_new_folders(&line, start)
+            let known: Vec<_> = calls_in_new_folders(line, start)
                 .filter(|call| call.program == "say")
                 .filter_map(|call| {
                     let folder = call.folder.clone().filter(|folder| !folder.exists())?;
