@@ -8,7 +8,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 2. Read its parent epic, which holds the spec: the sections that bear on the ticket, plus Testing Decisions and Out of Scope.
 3. Read `GLOSSARY.md` and the ADRs the spec names. Use glossary terms in code, tests and messages.
 4. Confirm your worktree is based on the integration branch the orchestrator named, and reset onto it if not. Check the ticket's blockers are merged there. If not, stop and report.
-5. Index your worktree with `codegraph init .` (about a second), then find code by the rules under "Finding code" in `AGENTS.md`: `codegraph node <name> --file <path>` for a symbol you can name, before opening its whole file. After your own edits, `codegraph sync -q` first.
+5. Index your worktree with `codegraph init .` (about a second), then find code by the rules under "Finding code" in `AGENTS.md`: look up a symbol you can name by its exact name before opening its whole file.
 6. Look up current documentation with the `ctx7` CLI for any crate, Cargo feature or Claude Code hook behaviour you rely on. Do not write these from memory.
 
 ## While working
@@ -27,7 +27,7 @@ The procedure every implementer agent follows. The orchestrating session picks t
 ## Finishing
 
 - Show each new test failing without the code it guards: break that code, name the test that failed, restore it, and say so in the report, one line per test. A test that passes either way checks nothing.
-- `just check` must pass. Paste its final lines in the report. A failing or skipped check is reported as such.
+- `just check` must pass on your final commit, with nothing left uncommitted: the reviewer relies on that pass. Paste its final lines in the report. A failing or skipped check is reported as such.
 - Commit on the branch you were given, with Conventional Commits messages and no AI attribution. Merge the integration branch tip into it before reporting done. Do not push, open a pull request, or close or edit the issue.
 - Title a merge commit yourself, `git merge --no-ff -m 'merge: …'`: the commit-msg hook rejects git's default "Merge branch …" title.
 - The rule against pushing binds implementers only. See the [orchestrator](orchestrator.md)
