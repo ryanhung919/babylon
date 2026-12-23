@@ -78,8 +78,8 @@ install_brew_tools() {
     fi
     say "installing with Homebrew: ${missing[*]}"
     # No cleanup pass: installing these must not remove old versions of
-    # anything else Homebrew manages.
-    HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 brew install "${missing[@]}"
+    # anything else Homebrew manages. And no question: Homebrew asks by default.
+    HOMEBREW_NO_ASK=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_ENV_HINTS=1 brew install "${missing[@]}"
 }
 
 # 4. User-level Cargo configuration: intermediate build files go to one central

@@ -4,6 +4,9 @@
 //! most refuse a folder that holds a manifest. So it runs in a scratch
 //! folder, from which its files are moved into the project, the manifest
 //! last: a manifest in the project says that all of them are there.
+//!
+//! They are staged from the scratch folder too. No other step knows which
+//! files they are, and one the machine ignores would not be committed.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -13,6 +16,7 @@ use std::process::Command;
 
 use super::Project;
 use super::pipeline::{Step, run};
+use super::repository::git;
 
 /// What a profile says about its stack's initializer.
 pub struct Initializer {
@@ -39,6 +43,13 @@ pub const STEP: Step = Step {
         fs::create_dir(&scratch)
             .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
         run((initializer.command)(project)?.current_dir(&scratch))?;
+        // Without the machine's ignore file, but with the initializer's own
+        // `.gitignore`. What the owner has staged is kept.
+        run(git(project)
+            .current_dir(&scratch)
+            .env("GIT_WORK_TREE", &scratch)
+            .args(["-c", "core.excludesFile=/dev/null"])
+            .args(["add", "--ignore-removal", "."]))?;
         move_files(&scratch, &project.folder, initializer.manifest)?;
         clear(&scratch)?;
         Ok(())

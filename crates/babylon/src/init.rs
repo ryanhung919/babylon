@@ -6,6 +6,7 @@
 //! a [`Profile`] and that file. Only [`name`] is used by a hook.
 
 mod actions;
+mod finish;
 mod initializer;
 pub mod name;
 mod overlay;
@@ -51,6 +52,13 @@ impl Profile {
         }
     }
 
+    /// The file in which its package manager records the exact versions.
+    fn lockfile(self) -> &'static str {
+        match self {
+            Profile::Python => python::LOCKFILE,
+        }
+    }
+
     /// The files it adds to those every project gets.
     fn layers(self) -> &'static [Layer] {
         match self {
@@ -89,6 +97,7 @@ struct Project {
     folder: PathBuf,
     profile: Profile,
     python: python::Latest,
+    passed: finish::Passed,
 }
 
 /// Creates the project `options` describe under `projects_root`, or says
@@ -108,6 +117,7 @@ pub fn init(options: Options, projects_root: &Path) -> Result<String, String> {
         name,
         profile,
         python: python::Latest::default(),
+        passed: finish::Passed::default(),
     };
     let walk = if options.dry_run {
         Walk::DryRun
@@ -128,8 +138,10 @@ fn steps(profile: Profile) -> Vec<Step> {
     [
         &[PREFLIGHT],
         profile.first_steps(),
-        &[FOLDER, repository::STEP, initializer::STEP, overlay::STEP],
+        &[FOLDER, repository::STEP, repository::IDENTITY],
+        &[initializer::STEP, overlay::STEP],
         profile.steps(),
+        &[finish::SETUP, finish::CHECK, finish::COMMIT],
     ]
     .concat()
 }
@@ -137,8 +149,9 @@ fn steps(profile: Profile) -> Vec<Step> {
 /// The programs every profile's run needs.
 const TOOLS: [&str; 2] = ["git", "just"];
 
-/// Finds the tools the run needs. A missing one stops the run, a dry run
-/// too, so there is never anything left for this step to do.
+/// Finds the tools the run needs and the owner's identity for its commit. A
+/// missing one stops the run, a dry run too, so there is never anything left
+/// for this step to do.
 const PREFLIGHT: Step = Step {
     name: "preflight",
     line: |_| "find the tools the run needs".to_string(),
@@ -150,11 +163,12 @@ const PREFLIGHT: Step = Step {
             .copied()
             .filter(|tool| find_program(&folders, tool).is_none())
             .collect();
-        if missing.is_empty() {
-            Ok(true)
-        } else {
-            Err(format!("not found on PATH: {}", missing.join(", ")))
+        if !missing.is_empty() {
+            return Err(format!("not found on PATH: {}", missing.join(", ")));
         }
+        // Where only the repository can tell, its own step asks again.
+        repository::finds_identity(project)?;
+        Ok(true)
     },
     act: |_| Ok(()),
 };

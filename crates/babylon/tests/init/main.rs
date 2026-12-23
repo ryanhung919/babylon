@@ -4,24 +4,29 @@
 //! gives `babylon` a `PATH` of its own, so that a tool can be missing.
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
-//! tools a new project is given, and `machine.rs` what both run on.
+//! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
+//! check and the first commit, `e2e.rs` the end-to-end runs of `just e2e`,
+//! and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
 mod support;
 
+mod e2e;
+mod finish;
 mod machine;
 mod overlays;
+mod setup;
 
-use machine::Machine;
+use machine::{IDENTITY, Machine};
 use support::changes;
 
 #[test]
 fn a_python_project_is_a_package_in_a_repository_on_main() {
     let machine = Machine::new();
     // The machine's own default is another branch.
-    let global = "[init]\n\tdefaultBranch = trunk\n";
-    machine.home.write(".gitconfig", global);
+    let global = format!("{IDENTITY}[init]\n\tdefaultBranch = trunk\n");
+    machine.home.write(".gitconfig", &global);
 
     machine.create_demo();
 
@@ -67,7 +72,6 @@ fn a_run_on_another_branch_leaves_the_branches_alone() {
     let machine = Machine::new();
     machine.create_demo();
     let demo = machine.home.join("Projects/demo");
-    machine.home.commit_all(&demo);
     machine
         .home
         .git(&demo, ["checkout", "--quiet", "-b", "feature"]);
@@ -127,8 +131,8 @@ fn a_half_made_repository_is_finished() {
     machine.create_demo();
 
     assert_eq!(
-        machine.git_says(&["status", "--porcelain", "src"]),
-        "?? src/"
+        machine.git_says(&["log", "--format=%s"]),
+        "chore: scaffold the project"
     );
     assert_eq!(
         machine.git_says(&["symbolic-ref", "HEAD"]),
@@ -172,7 +176,7 @@ fn a_repository_named_in_the_environment_is_not_touched() {
         .env("GIT_WORK_TREE", &other)
         .run();
 
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    machine.assert_created(&out, "demo");
     assert_eq!(machine.home.read("other/.git/config"), before);
     assert_eq!(
         machine.git_says(&["config", "push.autoSetupRemote"]),
@@ -205,9 +209,13 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 run `uv init` in it, for a package with a source directory on that Python\n\
                 add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
                 scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
-                lefthook.yml, ruff.toml, ty.toml, pytest.toml, tests/test_main.py, and the lines \
-                .gitignore lacks\n\
-                run `uv add --dev` in it, for the latest ruff, ty and pytest\n";
+                scripts/setup.sh, lefthook.yml, ruff.toml, ty.toml, pytest.toml, \
+                tests/test_main.py, and the lines .gitignore lacks\n\
+                run `uv add --dev` in it, for the latest ruff, ty and pytest\n\
+                run `just setup` in it, for the tools it lacks, its dependencies and the Git \
+                hooks\n\
+                run `just check` in it\n\
+                commit everything in it as `chore: scaffold the project`\n";
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     assert_eq!(out.stdout, format!("{name}{folder}{rest}"));
     assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
@@ -266,7 +274,7 @@ fn a_failed_step_is_named_with_what_its_program_said_and_the_next_run_resumes() 
     assert_eq!(
         out.stderr,
         "babylon: init stopped at the step `initializer`: `uv tool run uv@9.8.7 init --app \
-         --package --vcs none --no-workspace --no-readme --python 3.10.2 --name demo` failed (exit status: 3)\n\
+         --package --vcs none --no-workspace --no-readme --python 3.10 --name demo` failed (exit status: 3)\n\
          the disk is full\n\
          Once that is fixed, run the same command again: it resumes at this step.\n"
     );
@@ -448,7 +456,7 @@ fn a_name_may_use_every_allowed_character_up_to_the_limit() {
     let longest = "a".repeat(64);
     for name in ["a", "my-app_2", &longest] {
         let out = machine.babylon(&["init", name, "--python", "--local"]);
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{name}");
+        machine.assert_created(&out, name);
         let module = name.replace('-', "_");
         assert!(
             machine

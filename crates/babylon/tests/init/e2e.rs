@@ -1,0 +1,81 @@
+//! The end-to-end runs of `just e2e`: a project made with the machine's own
+//! tools and GitHub, and judged as a contributor would.
+
+use std::path::Path;
+use std::process::Output;
+
+use crate::machine::Machine;
+use crate::overlays::{fails, said, succeeds};
+
+/// The recipe's `PATH`, behind stand-ins for the installers: a tool that is
+/// missing on the machine fails the test and installs nothing.
+fn path(machine: &Machine) -> String {
+    for program in ["curl", "brew", "sudo"] {
+        machine.stand_in(
+            &format!("no-installer/{program}"),
+            &format!("echo \"{program} $*\" >> \"$HOME/installers\"; exit 9"),
+        );
+    }
+    let recipe = std::env::var("PATH").expect("a PATH");
+    let first = machine.home.join("no-installer");
+    format!("{}:{recipe}", first.display())
+}
+
+#[test]
+#[ignore = "slow and needs the network: `just e2e` runs it"]
+fn a_python_project_is_complete_checked_and_committed() {
+    let machine = Machine::new();
+    let path = path(&machine);
+    let run = |program: &str, args: &[&str]| -> Output {
+        machine.run_in(Path::new(&machine.demo()), &path, &[], program, args)
+    };
+
+    let out = machine
+        .prepared(&path, &["init", "demo", "--python", "--local"])
+        // GitHub itself, not the test's stand-in for it.
+        .env("GIT_CONFIG_COUNT", "0")
+        .run();
+
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    assert_eq!(out.stdout, format!("created demo\t{}\n", machine.demo()));
+    assert!(!machine.home.join("installers").exists());
+
+    // The files, and the first commit on `main`, which holds them all.
+    assert_eq!(
+        machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
+        ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
+         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
+         scripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\n\
+         tests/test_main.py\nty.toml\nuv.lock"
+    );
+    assert_eq!(
+        machine.git_says(&["log", "main", "--format=%s|%an <%ae>"]),
+        "chore: scaffold the project|Test <test@example.com>"
+    );
+    assert_eq!(
+        machine.git_says(&["symbolic-ref", "HEAD"]),
+        "refs/heads/main"
+    );
+    assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
+
+    let check = run("just", &["check"]);
+    succeeds(&check);
+    assert!(said(&check).contains("1 passed"), "{}", said(&check));
+
+    // The hooks are active.
+    machine.home.write("Projects/demo/notes.txt", "notes\n");
+    succeeds(&run("git", &["add", "--all"]));
+    let commit = |message: &str| run("git", &["commit", "--message", message]);
+    fails(&commit("Added notes"), "is not a Conventional Commit");
+    fails(
+        &commit("docs: add notes\n\nCo-Authored-By: Claude <noreply@anthropic.com>"),
+        "credits an AI",
+    );
+    succeeds(&commit(
+        "docs: add notes\n\nCo-Authored-By: Ada <ada@example.com>",
+    ));
+    assert_eq!(
+        machine.git_says(&["log", "--format=%s"]),
+        "docs: add notes\nchore: scaffold the project"
+    );
+}
