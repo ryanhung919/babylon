@@ -28,10 +28,7 @@ const SETTERS: [&str; 4] = ["export", "declare", "typeset", "readonly"];
 /// that start with a name that ends in `_`, or the one of that name. One can
 /// send an install elsewhere or make it machine-wide.
 const SETTINGS: [(&str, &[&str]); 17] = [
-    (
-        "npm_config_",
-        &["npm", "npx", "pnpm", "pnpx", "pnx", "yarn"],
-    ),
+    ("npm_config_", &["npm", "pnpm", "pnpx", "pnx", "yarn"]),
     ("pnpm_config_", &["pnpm", "pnpx", "pnx"]),
     ("YARN_", &["yarn"]),
     ("PIP_", &["pip", "python"]),

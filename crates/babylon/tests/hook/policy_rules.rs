@@ -13,7 +13,7 @@ mod tasks;
 const REGISTRY: &str = "Projects/babylon/config/projects.toml";
 
 #[test]
-fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
+fn npm_and_yarn_are_refused_where_pnpm_is_declared() {
     each(|home, agent| {
         home.project("Projects/a", &["package.json", "pnpm-lock.yaml"]);
         assert_verdicts(
@@ -41,19 +41,6 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("npm test", Some("pnpm test")),
                 ("npm t -- -g 'a b'", Some("pnpm test -g 'a b'")),
                 ("npm start --unheard-of", Some("pnpm start")),
-                (
-                    "npx eslint .",
-                    Some("pnpm exec eslint .` or `pnpm dlx eslint ."),
-                ),
-                (
-                    "npx -y prettier@3 --check .",
-                    Some("pnpm dlx prettier@3 --check ."),
-                ),
-                (
-                    "npx -p typescript tsc -g",
-                    Some("pnpm dlx --package typescript tsc -g"),
-                ),
-                ("npx --unheard-of a b", Some("pnpm exec` or `pnpm dlx")),
                 ("yarn", Some("pnpm install")),
                 (
                     "yarn --frozen-lockfile",
@@ -81,9 +68,10 @@ fn npm_npx_and_yarn_are_refused_where_pnpm_is_declared() {
                 ("npm install --color always axios", Some("pnpm add")),
                 ("npm install --color always", Some("pnpm install")),
                 ("npm run", None),
-                ("npx", None),
-                ("npx --version", None),
-                ("npx pnpm@9 install", None),
+                // It runs a tool and changes no dependency.
+                ("npx eslint .", None),
+                ("npx -y prettier@3 --check .", None),
+                ("npx -p typescript tsc", None),
                 ("npm exec pnpm install", None),
                 ("npx --no-install tsc", None),
                 ("npm publish", None),
@@ -188,12 +176,6 @@ fn a_tool_the_project_may_have_installed_is_also_run_from_there() {
             agent,
             "Projects/a",
             &[
-                ("npx tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
-                (
-                    "npx tsc -p .",
-                    Some("pnpm exec tsc -p .` or `pnpm dlx tsc -p ."),
-                ),
-                ("npx --yes tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
                 ("npm exec tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
                 ("npm x -y tsc", Some("pnpm exec tsc` or `pnpm dlx tsc")),
                 (
@@ -204,20 +186,13 @@ fn a_tool_the_project_may_have_installed_is_also_run_from_there() {
                     "npm exec -- eslint --fix",
                     Some("pnpm exec eslint --fix` or `pnpm dlx eslint --fix"),
                 ),
-                ("npx tsc@5", Some("pnpm dlx tsc@5")),
                 ("npm exec tsc@latest", Some("pnpm dlx tsc@latest")),
+                ("npm exec --unheard-of a tsc@5", Some("pnpm dlx")),
                 (
-                    "npx -p typescript tsc",
-                    Some("pnpm dlx --package typescript tsc"),
+                    "npm exec @angular/cli new",
+                    Some("pnpm dlx @angular/cli new"),
                 ),
-                (
-                    "npx --package=typescript tsc",
-                    Some("pnpm dlx --package typescript tsc"),
-                ),
-                ("npx --unheard-of -p typescript tsc", Some("pnpm dlx")),
-                ("npx --unheard-of a tsc@5", Some("pnpm dlx")),
-                ("npx @angular/cli new", Some("pnpm dlx @angular/cli new")),
-                ("npx user/repo", Some("pnpm dlx user/repo")),
+                ("npm exec user/repo", Some("pnpm dlx user/repo")),
                 (
                     "npm exec --package=typescript -- tsc -p .",
                     Some("pnpm dlx --package typescript tsc -p ."),
@@ -792,16 +767,11 @@ fn a_flag_joined_to_its_value_is_carried_over_like_one_beside_it() {
             "Projects/a",
             &[
                 (
-                    "npx --package=typescript tsc",
-                    Some("pnpm dlx --package typescript tsc"),
-                ),
-                (
-                    "npx -y --package='a@1' b -c=d",
-                    Some("pnpm dlx --package 'a@1' b -c=d"),
+                    "npm exec --package='a@1' b",
+                    Some("pnpm dlx --package 'a@1' b"),
                 ),
                 // Two flags once the shell is done with it.
-                ("npx --package={a,b} c", Some("pnpm dlx")),
-                ("npx --package=pnpm x", Some("pnpm dlx --package pnpm x")),
+                ("npm exec --package={a,b} c", Some("pnpm dlx")),
                 // A switch: `false` turns it off.
                 ("npm run build --silent=false", Some("pnpm run")),
                 ("npm install --save-dev=false axios", Some("pnpm add")),

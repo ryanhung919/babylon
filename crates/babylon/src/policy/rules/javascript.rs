@@ -2,8 +2,11 @@
 //!
 //! Yarn 1 and later differ, and what is declared does not say which it is,
 //! so an equivalent for Yarn is one that both have. A one-off tool that is
-//! not installed has none (`yarn dlx` is not in 1), so `npx` passes there,
-//! and so does an update (`yarn upgrade` in 1, `yarn up` later).
+//! not installed has none (`yarn dlx` is not in 1), so `npm exec` passes
+//! there, and so does an update (`yarn upgrade` in 1, `yarn up` later).
+//!
+//! `npx` is no rival anywhere: it runs a tool and leaves the project's
+//! dependencies and lockfile alone.
 
 use super::*;
 
@@ -151,29 +154,6 @@ static NPM: Program = Program {
     switches: NPM_SWITCHES,
     optional: takes_boolean,
     after: After::Flags,
-    ..PROGRAM
-};
-
-static NPX: Program = Program {
-    names: &[&["npx"]],
-    exempt: NPM_EXEMPT,
-    adding: &["-p", "--package"],
-    with_value: &[
-        "-c",
-        "--call",
-        "-w",
-        "--workspace",
-        "--cache",
-        "--userconfig",
-        "--registry",
-        "--loglevel",
-    ],
-    switches: &[
-        "--workspaces",
-        "--prefer-offline",
-        "--prefer-online",
-        "--offline",
-    ],
     ..PROGRAM
 };
 
@@ -720,12 +700,6 @@ pub static RIVALS: &[Rival] = &[
             runs(NPM_CREATE, Script::Next, PNPM_CREATE),
             runs(&["exec", "x"], Script::Next, PNPM_TOOL),
         ],
-        script: None,
-    },
-    Rival {
-        declared: PackageManager::Pnpm,
-        program: &NPX,
-        commands: &[runs(&[], Script::Next, PNPM_TOOL)],
         script: None,
     },
     Rival {

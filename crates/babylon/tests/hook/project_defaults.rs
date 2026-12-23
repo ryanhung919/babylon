@@ -68,7 +68,7 @@ fn npm_is_refused_in_a_nested_package_of_a_project_that_declares_uv_alone() {
             "Projects/pipeline/cloudflare/worker",
             &[
                 ("npm test", Some("pnpm test")),
-                ("npx wrangler@4 deploy", Some("pnpm dlx wrangler@4 deploy")),
+                ("npx wrangler@4 deploy", None),
                 ("pip install pandas", Some("uv add pandas")),
             ],
         );
@@ -274,7 +274,7 @@ fn a_project_without_the_manifest_of_an_ecosystem_gets_no_default_for_it() {
             agent,
             "Projects/rusty/web",
             &[
-                (npm[0], Some("pnpm dlx ctx7@latest library x")),
+                (npm[0], None),
                 (npm[1], Some("pnpm add axios")),
                 ("pip install pandas", None),
             ],
