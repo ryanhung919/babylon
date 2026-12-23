@@ -49,13 +49,15 @@ fn newest_pnpm(project: &Project) -> Result<&str, String> {
     })
 }
 
+/// The major version alone, so a project takes its security releases.
 fn newest_node(project: &Project) -> Result<&str, String> {
-    ask_once(&project.typescript.node, || {
+    let version = ask_once(&project.typescript.node, || {
         let mut fnm = Command::new("fnm");
         fnm.args(["ls-remote", "--lts", "--latest"]);
         // `v26.15.1 (Lithium)`
         at_root(project, &mut fnm)
-    })
+    })?;
+    Ok(version.split('.').next().unwrap_or(version))
 }
 
 /// The version `ask` is answered with, asked for only the first time.
@@ -177,6 +179,8 @@ pub const LAYER: Layer = Layer {
                 include_str!("overlays/typescript/install.sh"),
             )
             .replace("PROJECT_TOOLS", "fnm pnpm")
+            // `oxfmt` leaves out the files it has no format for.
+            .replace("PROJECT_FORMATTED", "*")
             .replace("PROJECT_CODE", "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}");
         if !text.contains("PROJECT_NODE") {
             return Ok(text);

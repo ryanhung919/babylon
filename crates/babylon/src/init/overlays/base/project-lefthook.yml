@@ -3,7 +3,7 @@
 pre-commit:
   jobs:
     - name: format
-      glob: "PROJECT_CODE"
+      glob: "PROJECT_FORMATTED"
       run: just fmt-staged {staged_files}
     - name: lint
       glob: "PROJECT_CODE"
