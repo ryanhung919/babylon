@@ -13,10 +13,10 @@ pub const PACKAGE: &str = "fastapi[standard]";
 pub const INITIALIZER: Initializer = Initializer {
     line: "run `uv init --bare` in it, for a package on that Python without code",
     manifest: python::MANIFEST,
-    command: |project| {
+    commands: |project| {
         let mut command = uv_init(project)?;
         command.args(["--bare", "--pin-python"]);
-        Ok(command)
+        Ok(vec![command])
     },
 };
 

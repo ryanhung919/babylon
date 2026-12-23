@@ -6,17 +6,24 @@ use std::process::Command;
 use super::initializer::Initializer;
 use super::overlay::{File, Layer};
 use super::pipeline::{Problem, Step, ask_once, read, run};
-use super::{Project, name};
+use super::{Framework, Project, name, nextjs};
 use crate::files;
 
-const MANIFEST: &str = "package.json";
+pub const MANIFEST: &str = "package.json";
 
 pub const LOCKFILE: &str = "pnpm-lock.yaml";
 
 const TOOLS: [&str; 4] = ["oxlint", "oxfmt", "typescript", "vitest"];
 
+fn tools(project: &Project) -> &'static [&'static str] {
+    match project.framework {
+        Some(Framework::NextJs) => &nextjs::TOOLS,
+        _ => &TOOLS,
+    }
+}
+
 /// The type declarations of Node, which are at Node's own major version.
-const NODE_TYPES: &str = "@types/node";
+pub const NODE_TYPES: &str = "@types/node";
 
 /// The scripts of `package.json`, to which the `justfile` delegates.
 const SCRIPTS: [(&str, &str); 7] = [
@@ -29,6 +36,13 @@ const SCRIPTS: [(&str, &str); 7] = [
     ("test", "vitest run"),
 ];
 
+fn scripts(project: &Project) -> &'static [(&'static str, &'static str)] {
+    match project.framework {
+        Some(Framework::NextJs) => &nextjs::SCRIPTS,
+        _ => &SCRIPTS,
+    }
+}
+
 /// What a run asks for once and its later steps use again.
 #[derive(Default)]
 pub struct Latest {
@@ -40,7 +54,7 @@ pub struct Latest {
 
 /// The newest `pnpm` that its own release-age rule accepts, which the
 /// installed one fetches and runs.
-fn newest_pnpm(project: &Project) -> Result<&str, String> {
+pub fn newest_pnpm(project: &Project) -> Result<&str, String> {
     ask_once(&project.typescript.pnpm, || {
         let mut pnpm = Command::new("pnpm");
         pnpm.args(["with", "latest", "--version"]);
@@ -48,14 +62,19 @@ fn newest_pnpm(project: &Project) -> Result<&str, String> {
     })
 }
 
-/// The major version alone, so a project takes its security releases.
-fn newest_node(project: &Project) -> Result<&str, String> {
-    let version = ask_once(&project.typescript.node, || {
+/// `26.15.1`
+pub fn newest_node_release(project: &Project) -> Result<&str, String> {
+    ask_once(&project.typescript.node, || {
         let mut fnm = Command::new("fnm");
         fnm.args(["ls-remote", "--lts", "--latest"]);
         // `v26.15.1 (Lithium)`
         read(fnm.current_dir(project.root()?), "")
-    })?;
+    })
+}
+
+/// The major version alone, so a project takes its security releases.
+fn newest_node(project: &Project) -> Result<&str, String> {
+    let version = newest_node_release(project)?;
     Ok(version.split('.').next().unwrap_or(version))
 }
 
@@ -84,16 +103,20 @@ pub const VERSIONS: Step = Step {
 pub const INITIALIZER: Initializer = Initializer {
     line: "run `pnpm init` in it, which declares that `pnpm`",
     manifest: MANIFEST,
-    command: |project| {
-        let mut command = Command::new("pnpm");
-        command.args(["with", newest_pnpm(project)?]).args([
-            "--ignore-workspace",
-            "init",
-            "--bare",
-        ]);
-        Ok(command)
+    commands: |project| {
+        let mut command = pnpm_init_with(project)?;
+        command.args(["init", "--bare"]);
+        Ok(vec![command])
     },
 };
+
+/// The newest `pnpm`, for an initializer: a `pnpm-workspace.yaml` in a
+/// folder above has no say.
+pub fn pnpm_init_with(project: &Project) -> Result<Command, String> {
+    let mut command = Command::new("pnpm");
+    command.args(["with", newest_pnpm(project)?, "--ignore-workspace"]);
+    Ok(command)
+}
 
 pub const LAYER: Layer = Layer {
     files: &[File {
@@ -181,8 +204,8 @@ fn missing_fields(project: &Project) -> Result<Vec<String>, String> {
         .into_iter()
         .filter(|(key, _)| manifest.get(key).is_none())
         .map(|(key, value)| format!("{key}={value}"));
-    let scripts = SCRIPTS
-        .into_iter()
+    let scripts = scripts(project)
+        .iter()
         .filter(|(key, _)| manifest["scripts"].get(key).is_none())
         .map(|(key, value)| format!("scripts.{key}=\"{value}\""));
     Ok(own.chain(scripts).collect())
@@ -192,10 +215,12 @@ fn missing_fields(project: &Project) -> Result<Vec<String>, String> {
 /// It installs nothing: that is `just setup`'s work.
 pub const DEPENDENCIES: Step = Step {
     name: "dependencies",
-    line: |_| {
-        "run `pnpm add -D` in it, for the latest oxlint, oxfmt, typescript and vitest, and the \
-         types of its Node"
-            .to_string()
+    line: |project| {
+        let (last, first) = tools(project).split_last().unwrap_or((&"", &[]));
+        format!(
+            "run `pnpm add -D` in it, for the latest {} and {last}, and the types of its Node",
+            first.join(", ")
+        )
     },
     done: |project| {
         let lockfile = project.folder.join(LOCKFILE);
@@ -223,10 +248,10 @@ fn missing_tools(project: &Project) -> Result<Vec<String>, String> {
             .iter()
             .all(|group| manifest[group].get(tool).is_none())
     };
-    let mut missing: Vec<String> = TOOLS
-        .into_iter()
+    let mut missing: Vec<String> = tools(project)
+        .iter()
         .filter(|tool| lacks(tool))
-        .map(str::to_string)
+        .map(|tool| tool.to_string())
         .collect();
     if lacks(NODE_TYPES) {
         let node = files::read(&project.folder.join(".node-version"))?.unwrap_or_default();

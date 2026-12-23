@@ -65,7 +65,10 @@ const BASE: Layer = Layer {
         },
         File {
             path: "README.md",
-            text: include_str!("overlays/base/project-readme.md"),
+            text: concat!(
+                "# PROJECT_NAME\n\n",
+                include_str!("overlays/base/project-guide.md")
+            ),
         },
         File {
             path: "AGENTS.md",
@@ -89,7 +92,12 @@ const BASE: Layer = Layer {
         },
     ],
     ignored: include_str!("overlays/base/gitignore"),
-    fill: |project, text| Ok(text.replace("PROJECT_NAME", &project.name)),
+    fill: |project, text| {
+        Ok(text
+            .replace("PROJECT_GUIDE", "README.md")
+            .replace("PROJECT_NOTES\n", "")
+            .replace("PROJECT_NAME", &project.name))
+    },
     ..Layer::EMPTY
 };
 

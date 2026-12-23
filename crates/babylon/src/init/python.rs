@@ -220,7 +220,7 @@ fn minor(release: &str) -> String {
 pub const INITIALIZER: Initializer = Initializer {
     line: "run `uv init` in it, for a package with a source directory on that Python",
     manifest: MANIFEST,
-    command: uv_init,
+    commands: |project| Ok(vec![uv_init(project)?]),
 };
 
 /// `uv init` for a package, as every Python project starts.

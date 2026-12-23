@@ -32,9 +32,18 @@ fn a_python_project_is_complete_checked_and_committed() {
 #[test]
 #[ignore = "slow and needs the network: `just e2e` runs it"]
 fn a_typescript_project_is_complete_checked_and_committed() {
-    let machine = Machine::new();
+    let (machine, _) = Machine::with_node();
     let path = path(&machine);
     is_complete_checked_and_committed(&machine, &path, &["--typescript"], crate::typescript::FILES);
+}
+
+#[test]
+#[ignore = "slow and needs the network: `just e2e` runs it"]
+fn a_nextjs_project_is_complete_checked_and_committed() {
+    let (machine, _) = Machine::with_node();
+    let path = path(&machine);
+    let flags = ["--typescript", "--nextjs"];
+    is_complete_checked_and_committed(&machine, &path, &flags, crate::nextjs::FILES);
 }
 
 #[test]

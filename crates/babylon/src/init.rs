@@ -11,6 +11,7 @@ mod fastapi;
 mod finish;
 mod initializer;
 pub mod name;
+mod nextjs;
 mod overlay;
 mod pipeline;
 mod python;
@@ -115,15 +116,17 @@ impl Profile {
 #[derive(Clone, Copy, PartialEq)]
 pub enum Framework {
     FastApi,
+    NextJs,
 }
 
 impl Framework {
-    pub const ALL: [Framework; 1] = [Framework::FastApi];
+    pub const ALL: [Framework; 2] = [Framework::FastApi, Framework::NextJs];
 
     /// The flag that asks for it on the command line.
     pub fn flag(self) -> &'static str {
         match self {
             Framework::FastApi => "--fastapi",
+            Framework::NextJs => "--nextjs",
         }
     }
 
@@ -131,6 +134,7 @@ impl Framework {
     pub fn profile(self) -> Profile {
         match self {
             Framework::FastApi => Profile::Python,
+            Framework::NextJs => Profile::TypeScript,
         }
     }
 
@@ -138,6 +142,7 @@ impl Framework {
     fn initializer(self) -> Initializer {
         match self {
             Framework::FastApi => fastapi::INITIALIZER,
+            Framework::NextJs => nextjs::INITIALIZER,
         }
     }
 
@@ -145,6 +150,7 @@ impl Framework {
     fn layers(self) -> &'static [Layer] {
         match self {
             Framework::FastApi => &[fastapi::LAYER],
+            Framework::NextJs => &[nextjs::LAYER],
         }
     }
 
@@ -152,6 +158,7 @@ impl Framework {
     fn steps(self) -> &'static [Step] {
         match self {
             Framework::FastApi => &[fastapi::DEPENDENCY],
+            Framework::NextJs => &[],
         }
     }
 }

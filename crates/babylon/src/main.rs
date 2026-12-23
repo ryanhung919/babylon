@@ -44,8 +44,9 @@ commands:
       [--provider <claude|codex>             which package managers it declares and, for a
        --session ID [--agent ID]]            session, which chain versions its agent holds
   init <name> --python|--typescript|--rust   create a project under the projects root with its
-      [--fastapi] [--local] [--dry-run]      stack's own initializer; --fastapi, with
-                                             --python, starts it on FastAPI; --local, for
+      [--fastapi|--nextjs] [--local]         stack's own initializer; --fastapi, with
+      [--dry-run]                            --python, starts it on FastAPI, and --nextjs,
+                                             with --typescript, on Next.js; --local, for
                                              now required, leaves GitHub out; with
                                              --dry-run, only print the steps left
   add <path> [--id ID] [--description TEXT]  list a repository as a project

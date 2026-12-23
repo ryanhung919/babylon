@@ -6,8 +6,8 @@
 //! This file holds the walk through the steps, `overlays.rs` the files and
 //! tools a new project is given, `setup.rs` its `just setup`, `finish.rs` the
 //! check and the first commit, `typescript.rs` and `rust.rs` what only those
-//! profiles have, `fastapi.rs` what a framework adds, `e2e.rs` the end-to-end
-//! runs of `just e2e`, and `machine.rs` what they all run on.
+//! profiles have, `fastapi.rs` and `nextjs.rs` what a framework adds, `e2e.rs` the
+//! end-to-end runs of `just e2e`, and `machine.rs` what they all run on.
 
 // The shared harness lives beside this folder, in tests/support/.
 #[path = "../support/mod.rs"]
@@ -17,6 +17,7 @@ mod e2e;
 mod fastapi;
 mod finish;
 mod machine;
+mod nextjs;
 mod overlays;
 mod rust;
 mod setup;
@@ -502,6 +503,10 @@ fn a_wrong_command_line_is_a_usage_error() {
         (
             &["init", "demo", "--python", "--fastapi", "--fastapi"],
             "init takes one framework, and --fastapi is a second one",
+        ),
+        (
+            &["init", "demo", "--nextjs", "--python", "--local"],
+            "--nextjs goes with --typescript, not with --python",
         ),
         (
             &["init", "demo", "--python", "--public"],

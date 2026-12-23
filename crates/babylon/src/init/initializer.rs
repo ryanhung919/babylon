@@ -24,8 +24,8 @@ pub struct Initializer {
     pub line: &'static str,
     /// The manifest it writes at the top of the project.
     pub manifest: &'static str,
-    /// The command, which is run in an empty folder.
-    pub command: fn(&Project) -> Result<Command, String>,
+    /// The commands, run one after the other in a folder that starts empty.
+    pub commands: fn(&Project) -> Result<Vec<Command>, String>,
 }
 
 pub const STEP: Step = Step {
@@ -42,7 +42,9 @@ pub const STEP: Step = Step {
         clear(&scratch)?;
         fs::create_dir(&scratch)
             .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
-        run((initializer.command)(project)?.current_dir(&scratch))?;
+        for mut command in (initializer.commands)(project)? {
+            run(command.current_dir(&scratch))?;
+        }
         // Without the machine's ignore file, but with the initializer's own
         // `.gitignore`. What the owner has staged is kept.
         run(git(project)

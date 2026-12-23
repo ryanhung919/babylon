@@ -109,7 +109,7 @@ fn cargo_init(project: &Project, rust: &str) -> Command {
 pub const INITIALIZER: Initializer = Initializer {
     line: "run `cargo init` in it, for a program on the latest edition of that Rust",
     manifest: MANIFEST,
-    command: |project| Ok(cargo_init(project, rust(project)?)),
+    commands: |project| Ok(vec![cargo_init(project, rust(project)?)]),
 };
 
 pub const LAYER: Layer = Layer {
