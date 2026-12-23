@@ -8,7 +8,8 @@
 # one gives itself a stand-in. `just live` does not come here: its sessions
 # need the real programs. `uv` often lives beside `claude` in ~/.local/bin, so
 # its path is handed over in BABYLON_TEST_UV, for the tests that run the real
-# one.
+# one. `just e2e` names the programs whose folders it needs as well in
+# BABYLON_TEST_PROGRAMS.
 set -euo pipefail
 
 path=""
@@ -16,7 +17,7 @@ add() {
     case ":${path}:" in *":$1:"*) return ;; esac
     path="${path:+${path}:}$1"
 }
-for program in cargo rustc cargo-nextest just git; do
+for program in cargo rustc cargo-nextest just git ${BABYLON_TEST_PROGRAMS:-}; do
     found="$(command -v "${program}" || true)"
     case "${found}" in
         /*) add "$(dirname "${found}")" ;;

@@ -38,7 +38,39 @@ fn created(project: &Project) -> Result<bool, String> {
             git_folder.display()
         ));
     }
-    Ok(git_folder.is_dir() && succeeds(git(project).args(["rev-parse", "--git-dir"]))?)
+    exists(project)
+}
+
+/// Whether the project's folder is the main checkout of a repository.
+fn exists(project: &Project) -> Result<bool, String> {
+    Ok(git_folder(project).is_dir() && succeeds(git(project).args(["rev-parse", "--git-dir"]))?)
+}
+
+/// Whether the project's manifest is committed on the branch checked out,
+/// which says that the first commit was made.
+pub fn is_committed(project: &Project) -> Result<bool, String> {
+    let manifest = format!("HEAD:{}", project.profile.initializer().manifest);
+    Ok(exists(project)? && succeeds(git(project).args(["cat-file", "-e", &manifest]))?)
+}
+
+/// Whether git was given a name and an email address to commit under. It
+/// would otherwise make them up from the machine's own names.
+pub fn has_identity(project: &Project) -> Result<bool, String> {
+    for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        let mut git = if exists(project)? {
+            git(project)
+        } else {
+            // Not where `babylon` was called: that repository may have an
+            // identity of its own.
+            let mut git = Command::new("git");
+            in_its_own_repository(git.current_dir("/"));
+            git
+        };
+        if !succeeds(git.args(["-c", "user.useConfigOnly=true", "var", who]))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the repository has the branch `main` or, before the first commit,
@@ -64,10 +96,22 @@ fn git_folder(project: &Project) -> PathBuf {
 /// folder or is named in the environment.
 pub fn git(project: &Project) -> Command {
     let mut command = Command::new("git");
+    in_its_own_repository(command.current_dir(&project.folder)).env("GIT_DIR", git_folder(project));
     command
-        .current_dir(&project.folder)
-        .env("GIT_DIR", git_folder(project))
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR");
+}
+
+/// Takes from `command`'s environment what names another repository, as git
+/// does for a hook it starts.
+pub fn in_its_own_repository(command: &mut Command) -> &mut Command {
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_PREFIX",
+    ] {
+        command.env_remove(name);
+    }
     command
 }

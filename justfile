@@ -15,7 +15,7 @@ default:
 setup:
     scripts/setup.sh
 
-# Run everything CI runs: format check, lint and tests, after removing the build folders of removed workspaces
+# Run everything CI runs: format check, lint and tests, and in CI `just e2e`, after removing the build folders of removed workspaces
 check: prune-builds
     scripts/check.sh
 
@@ -126,6 +126,10 @@ roles:
 # Run all tests with cargo-nextest, with only cargo's, just's, git's and the system's folders on PATH
 test: mark-build
     scripts/nextest.sh --workspace --locked
+
+# Run the end-to-end tests of `babylon init`, which need the network, in a temporary home with the real tools; fails when it ran none
+e2e: mark-build
+    BABYLON_TEST_PROGRAMS="uv lefthook" scripts/nextest.sh -p babylon --locked --test init --run-ignored only --no-tests fail -E 'test(/^e2e::/)'
 
 # Run the tests whose names contain FILTER, e.g. `just test-one wide_characters`
 test-one filter: mark-build

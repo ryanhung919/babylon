@@ -13,7 +13,7 @@ just check
 
 | Recipe | What it does |
 | --- | --- |
-| `just setup` | Installs what the project needs. |
+| `just setup` | Installs the tools that are missing and the dependencies, and activates the Git hooks. |
 | `just dev` | Runs the project. |
 | `just check` | Runs everything CI runs: the format check, the linter, the type checker and the tests. |
 | `just fmt` | Formats the code. |
@@ -23,4 +23,4 @@ just check
 
 ## Commits
 
-Titles follow [Conventional Commits](https://www.conventionalcommits.org), such as `feat: add a login page`. Where [`lefthook`](https://lefthook.dev) is installed and active, it checks the message and the staged files. CI runs `just check` either way.
+Titles follow [Conventional Commits](https://www.conventionalcommits.org), such as `feat: add a login page`. [`lefthook`](https://lefthook.dev) checks the message and the staged files, where `just setup` found it or could install it. CI runs `just check` either way.

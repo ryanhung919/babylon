@@ -21,8 +21,8 @@ const TOOLS: [&str; 3] = ["ruff", "ty", "pytest"];
 pub struct Latest {
     /// The version of the newest `uv`.
     uv: OnceCell<String>,
-    /// The version of the Python the project starts on, once it is installed
-    /// and has nothing against the project's name.
+    /// The Python the project starts on, as `.python-version` names it, once
+    /// it is installed and has nothing against the project's name.
     python: OnceCell<String>,
 }
 
@@ -76,17 +76,21 @@ pub const NAME: Step = Step {
                 root.display()
             )));
         }
-        let python = match recorded_python(project)? {
-            Some(version) => version,
-            None => newest_stable(&read(
-                uv_in(project, root)?
-                    .args(["python", "list", "--only-downloads"])
-                    .args(["--output-format", "json"]),
-                "",
-            )?)?,
+        let (release, python) = match recorded_python(project)? {
+            Some(version) => (version.clone(), version),
+            None => {
+                let release = newest_stable(&read(
+                    uv_in(project, root)?
+                        .args(["python", "list", "--only-downloads"])
+                        .args(["--output-format", "json"]),
+                    "",
+                )?)?;
+                let minor = minor(&release);
+                (release, minor)
+            }
         };
         // Without a `python3.x` beside the owner's programs.
-        run(uv_in(project, root)?.args(["python", "install", "--no-bin", &python]))?;
+        run(uv_in(project, root)?.args(["python", "install", "--no-bin", &release]))?;
         if let Some(reason) = taken(project, root, &python)? {
             return Err(Problem::Refused(name::refusal(&project.name, &reason)));
         }
@@ -200,6 +204,12 @@ fn newest_stable(list: &str) -> Result<String, String> {
         .ok_or_else(|| "`uv python list` names no stable Python".to_string())
 }
 
+/// The minor version of `release`, `3.15` of `3.15.3`. A project records no
+/// more than that, so it takes the security releases of its Python.
+fn minor(release: &str) -> String {
+    release.split('.').take(2).collect::<Vec<_>>().join(".")
+}
+
 /// `uv`'s own initializer. It makes a package, with its code under `src/`,
 /// so that tests can import it. It creates no repository, which the step
 /// before did, and does not add the project as a member to a package in a
@@ -226,6 +236,10 @@ pub const LAYER: Layer = Layer {
         File {
             path: "justfile",
             text: include_str!("overlays/python/justfile"),
+        },
+        File {
+            path: "scripts/setup.sh",
+            text: include_str!("overlays/python/scripts/setup.sh"),
         },
         File {
             path: "lefthook.yml",

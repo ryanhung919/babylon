@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# `just check`: the format check, lint and tests, then a note that they passed
+# `just check`: the format check, lint and tests, with CI set the end-to-end
+# tests too, then a note that they passed
 # on this commit's code. `check.sh --passed`, `just checked`, says whether
 # they did, so a reviewer does not run again what the author just ran.
 #
@@ -30,6 +31,11 @@ if [[ "${1:-}" == --passed ]]; then
 fi
 
 just fmt-check lint test
+if [[ -n "${CI:-}" ]]; then
+    just e2e
+else
+    echo "left out: the end-to-end tests of \`babylon init\`, which \`just e2e\` runs and CI always does"
+fi
 
 # Not for code that changed meanwhile, which was checked in part only. The
 # checks passed, so a note that cannot be written changes no result.

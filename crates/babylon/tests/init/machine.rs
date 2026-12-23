@@ -14,8 +14,11 @@ pub struct Machine {
 }
 
 impl Machine {
-    /// With `just` and `uv` in `~/tools`, and in `~/github` what git is
-    /// given for GitHub: two repositories with tags of this test's own.
+    /// With `just` and `uv` in `~/tools`, a Git identity, and in `~/github`
+    /// what git is given for GitHub: two repositories with tags of this
+    /// test's own. `lefthook` is on no `PATH` until
+    /// [`Machine::add_lefthook`], and a `curl` that fails is, so that no test
+    /// downloads an installer.
     pub fn new() -> Machine {
         let home = Home::new();
         let checkout = home.git_repo("babylon");
@@ -23,6 +26,7 @@ impl Machine {
         home.folder("Projects");
         home.symlink(&real_program("just"), "tools/just");
         home.symlink(&real_uv(), "tools/uv");
+        home.write(".gitconfig", IDENTITY);
         for (action, tags) in ACTIONS {
             let commit = "1".repeat(40);
             let tags: String = tags
@@ -32,7 +36,22 @@ impl Machine {
             home.git_repo(&format!("github/{action}"));
             home.write(&format!("github/{action}/.git/packed-refs"), &tags);
         }
-        Machine { home, checkout }
+        let machine = Machine { home, checkout };
+        machine.stand_in("tools/curl", "echo 'a test ran curl' >&2; exit 9");
+        machine
+    }
+
+    /// Puts an executable shell script of `lines` at `path` in the home.
+    pub fn stand_in(&self, path: &str, lines: &str) {
+        self.home.write(path, &format!("#!/bin/sh\n{lines}\n"));
+        self.home.set_mode(path, 0o755);
+    }
+
+    /// Puts the real `lefthook` with the other tools: a copy, as the hook
+    /// file names the program that wrote it, which a test may take away.
+    pub fn add_lefthook(&self) {
+        std::fs::copy(real_program("lefthook"), self.home.join("tools/lefthook"))
+            .expect("copy lefthook");
     }
 
     /// The `PATH` with every tool on it.
@@ -127,9 +146,7 @@ impl Machine {
     /// Puts the shell script `lines` in place of `uv`, and returns a `PATH`
     /// that finds it there with the other tools behind it.
     pub fn uv_stand_in(&self, lines: &str) -> String {
-        self.home
-            .write("stand-in/uv", &format!("#!/bin/sh\n{lines}"));
-        self.home.set_mode("stand-in/uv", 0o755);
+        self.stand_in("stand-in/uv", lines);
         let [stand_in, tools] = ["stand-in", "tools"].map(|folder| self.home.join(folder));
         format!("{}:{}:/usr/bin:/bin", stand_in.display(), tools.display())
     }
@@ -165,7 +182,7 @@ impl Machine {
         names
     }
 
-    /// Asserts that `demo` holds all it is given.
+    /// Asserts that `demo` holds all it is given and what its check left.
     #[track_caller]
     pub fn assert_demo_is_complete(&self) {
         assert_eq!(
@@ -174,7 +191,10 @@ impl Machine {
                 ".git",
                 ".github",
                 ".gitignore",
+                ".pytest_cache",
                 ".python-version",
+                ".ruff_cache",
+                ".venv",
                 ".worktreeinclude",
                 "AGENTS.md",
                 "CLAUDE.md",
@@ -213,6 +233,9 @@ impl Machine {
         assert_eq!(changes(before, &self.files()), Vec::<String>::new());
     }
 }
+
+/// The global Git configuration of the machine.
+pub const IDENTITY: &str = "[user]\n\tname = Test\n\temail = test@example.com\n";
 
 /// The actions a new project's workflow uses, with tags in no order. The
 /// newest major versions are v10 and v3.
@@ -255,7 +278,7 @@ fn real_uv() -> PathBuf {
 /// for all tests of this checkout, in its build folder. In each test's own
 /// home every project would download the Python interpreter and the
 /// development tools again.
-fn uv_folders() -> [(&'static str, PathBuf); 3] {
+pub fn uv_folders() -> [(&'static str, PathBuf); 3] {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     [
         ("UV_CACHE_DIR", folder.join("uv-cache")),

@@ -6,40 +6,27 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::machine::Machine;
-use crate::support::{changes, real_program};
+use crate::support::changes;
 
 const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];
 
 impl Machine {
     /// Runs a recipe in the project `demo`.
-    fn just(&self, args: &[&str]) -> Output {
+    pub fn just(&self, args: &[&str]) -> Output {
         self.in_demo("just", args)
     }
 
-    /// Creates `demo` with the hooks active, everything committed and
-    /// `lefthook` on `PATH`.
+    /// Creates `demo` with `lefthook` on `PATH`, and so its hooks active.
     fn create_demo_with_hooks(&self) {
-        // A copy: the hook file names the program that wrote it, and a test
-        // takes that away.
-        self.home.folder("tools");
-        std::fs::copy(real_program("lefthook"), self.home.join("tools/lefthook"))
-            .expect("copy lefthook");
+        self.add_lefthook();
         self.create_demo();
-        succeeds(&self.just(&["setup"]));
-        succeeds(&self.in_demo("lefthook", &["install"]));
-        self.home.write(
-            ".gitconfig",
-            "[user]\n\tname = Test\n\temail = test@example.com\n",
-        );
-        self.stage();
-        succeeds(&self.commit("chore: scaffold"));
     }
 
-    fn stage(&self) {
+    pub fn stage(&self) {
         succeeds(&self.in_demo("git", &["add", "--all"]));
     }
 
-    fn commit(&self, message: &str) -> Output {
+    pub fn commit(&self, message: &str) -> Output {
         self.in_demo("git", &["commit", "--message", message])
     }
 
@@ -58,25 +45,25 @@ impl Machine {
 
     /// `uv` with every command line it is given written to `~/uv-log`, on
     /// the `PATH` returned.
-    fn logged_uv(&self) -> String {
-        self.uv_stand_in("echo \"$*\" >> \"$HOME/uv-log\"\nexec \"$HOME/tools/uv\" \"$@\"\n")
+    pub fn logged_uv(&self) -> String {
+        self.uv_stand_in("echo \"$*\" >> \"$HOME/uv-log\"\nexec \"$HOME/tools/uv\" \"$@\"")
     }
 }
 
-fn said(out: &Output) -> String {
+pub fn said(out: &Output) -> String {
     [&out.stdout, &out.stderr]
         .map(|said| String::from_utf8_lossy(said))
         .concat()
 }
 
 #[track_caller]
-fn succeeds(out: &Output) {
+pub fn succeeds(out: &Output) {
     assert_eq!(out.status.code(), Some(0), "{}", said(out));
 }
 
 /// Asserts that `out` failed and said `why`.
 #[track_caller]
-fn fails(out: &Output, why: &str) {
+pub fn fails(out: &Output, why: &str) {
     assert!(
         !out.status.success() && said(out).contains(why),
         "{}",
@@ -91,10 +78,10 @@ fn a_project_is_given_these_files() {
     machine.create_demo();
 
     assert_eq!(
-        machine.git_says(&["ls-files", "--others"]),
+        machine.git_says(&["ls-files"]),
         ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
          CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
-         scripts/check-commit-msg.sh\nsrc/demo/__init__.py\ntests/test_main.py\nty.toml\nuv.lock"
+         scripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\ntests/test_main.py\nty.toml\nuv.lock"
     );
     assert_eq!(
         machine.home.read("Projects/demo/.worktreeinclude"),
@@ -121,7 +108,7 @@ fn a_project_names_babylon_nowhere() {
     let machine = Machine::new();
     machine.create_demo();
 
-    let files = machine.git_says(&["ls-files", "--others"]);
+    let files = machine.git_says(&["ls-files"]);
     for file in files.lines().chain([".git/config"]) {
         let text = machine.home.read(&format!("Projects/demo/{file}"));
         assert!(!text.to_lowercase().contains("babylon"), "{file}: {text}");
@@ -138,23 +125,26 @@ fn a_file_the_owner_has_is_never_overwritten() {
         "AGENTS.md",
         "CLAUDE.md",
         "README.md",
-        "justfile",
         "lefthook.yml",
         "pytest.toml",
         "ruff.toml",
         "scripts/check-commit-msg.sh",
+        "scripts/setup.sh",
         "tests/test_main.py",
         "ty.toml",
     ];
     for file in files {
         machine.home.write(&format!("Projects/demo/{file}"), "mine");
     }
+    let recipes = "setup:\ncheck:\n";
+    machine.home.write("Projects/demo/justfile", recipes);
 
     machine.create_demo();
 
     for file in files {
         assert_eq!(machine.home.read(&format!("Projects/demo/{file}")), "mine");
     }
+    assert_eq!(machine.home.read("Projects/demo/justfile"), recipes);
 }
 
 /// What an interrupted run leaves is some of the files.
@@ -294,7 +284,8 @@ fn secrets_and_build_results_are_ignored_and_agent_configuration_is_not() {
 #[test]
 fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() {
     let machine = Machine::new();
-    let [uv, python] = machine.newest();
+    let [uv, release] = machine.newest();
+    let (python, _) = release.rsplit_once('.').expect("a patch version");
     let resolved = "tool run uv@latest --version\n";
     let newest = format!("tool run uv@{uv}");
     let path = machine.logged_uv();
@@ -311,13 +302,19 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
     let (first, rest) = log.split_once('\n').expect("two lines");
     assert_eq!(format!("{first}\n"), resolved);
     assert!(
-        rest.lines().all(|line| line.starts_with(&newest)),
+        !rest.contains("uv@latest"),
         "the version is asked for once: {log}"
     );
     assert!(
-        rest.ends_with(&format!(
+        rest.contains(&format!("{newest} python install --no-bin {release}\n")),
+        "{log}"
+    );
+    // What follows is the project's own `just setup`.
+    assert!(
+        rest.contains(&format!(
             "{newest} init --app --package --vcs none --no-workspace --no-readme --python \
-             {python} --name demo\n{newest} add --dev --no-sync ruff ty pytest\n"
+             {python} --name demo\n{newest} add --dev --no-sync ruff ty pytest\n\
+             python find\nsync --locked\n"
         )),
         "{log}"
     );
@@ -354,9 +351,6 @@ fn passes_its_own_check(name: &str, greeting: &str) {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     let folder = machine.home.join("Projects").join(name);
     let just = |recipe: &str| machine.in_project(&folder, "just", &[recipe]);
-    succeeds(&just("setup"));
-    machine.home.commit_all(&folder);
-
     let check = just("check");
 
     succeeds(&check);
@@ -390,7 +384,6 @@ fn a_project_with_the_longest_name_passes_its_own_check_and_runs() {
 fn check_finds_each_kind_of_problem_and_changes_no_file() {
     let machine = Machine::new();
     machine.create_demo();
-    succeeds(&machine.just(&["setup"]));
     let code = "Projects/demo/src/demo/__init__.py";
     let good = machine.home.read(code);
     let raise = "\n\ndef f() -> None:\n    try:\n        main()\n    except OSError:\n        \
@@ -452,7 +445,7 @@ fn a_commit_checks_the_staged_files_only() {
     fails(&machine.commit("feat: change it"), "F401");
     assert_eq!(
         machine.git_says(&["log", "--format=%s"]),
-        "feat: add a constant\nchore: scaffold"
+        "feat: add a constant\nchore: scaffold the project"
     );
 }
 
