@@ -10,8 +10,10 @@ use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use super::pipeline::Step;
-use super::{Project, actions};
+use super::{Project, actions, initializer};
 use crate::files;
+
+const IGNORE: &str = ".gitignore";
 
 /// Files and `.gitignore` lines that belong together. Their texts are real
 /// files under `overlays/<layer>/`.
@@ -86,8 +88,9 @@ pub const STEP: Step = Step {
     },
     done: |project| Ok(missing_files(project)?.is_empty() && ignore_file(project)?.is_none()),
     act: |project| {
+        let scratch = initializer::new_scratch(project)?;
         for file in missing_files(project)? {
-            let path = project.folder.join(file.path);
+            let path = scratch.join(file.path);
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)
                     .map_err(|error| format!("cannot create {}: {error}", folder.display()))?;
@@ -95,12 +98,20 @@ pub const STEP: Step = Step {
             let text = actions::at_newest(project, filled(project, file)?)?;
             files::put(&path, text.as_bytes(), 0o644)?;
         }
-        if let Some((existing, wanted)) = ignore_file(project)? {
-            let path = ignore_path(project)?;
-            match existing {
-                Some(existing) => files::replace(&path, existing.as_bytes(), wanted.as_bytes())?,
-                None => files::put(&path, wanted.as_bytes(), 0o644)?,
-            };
+        let ignore = ignore_file(project)?;
+        if let Some((_, wanted)) = &ignore {
+            files::put(&scratch.join(IGNORE), wanted.as_bytes(), 0o644)?;
+        }
+        // Each is the project's, whatever its own ignore file or the
+        // machine's lists.
+        initializer::give(project, &["add", "--force"], IGNORE)?;
+        // One that was there already is not moved over.
+        if let Some((Some(existing), wanted)) = ignore {
+            files::replace(
+                &ignore_path(project)?,
+                existing.as_bytes(),
+                wanted.as_bytes(),
+            )?;
         }
         Ok(())
     },
@@ -125,11 +136,6 @@ fn filled(project: &Project, file: &File) -> Result<String, String> {
         })
 }
 
-/// Every path in the project that a layer gives something to.
-pub fn paths(project: &Project) -> impl Iterator<Item = &'static str> {
-    files(project).map(|file| file.path).chain([".gitignore"])
-}
-
 /// The files of every layer that the project has nothing in place of.
 fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
     let mut missing = Vec::new();
@@ -148,7 +154,7 @@ fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
 /// The project's `.gitignore`. One that is a symlink is an error: Git does
 /// not follow it, so whatever it led to, nothing would be ignored.
 fn ignore_path(project: &Project) -> Result<PathBuf, String> {
-    let path = project.folder.join(".gitignore");
+    let path = project.folder.join(IGNORE);
     if path.is_symlink() {
         return Err(format!(
             "{} is a symlink, which Git does not follow, so it would ignore nothing",

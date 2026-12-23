@@ -173,10 +173,14 @@ impl Machine {
         );
     }
 
-    /// Puts back the marker of an unfinished run, as if the one that made
-    /// `demo` had been stopped.
-    pub fn mark_unfinished(&self) {
-        self.home.write("Projects/demo/.git/babylon-unfinished", "");
+    /// Puts back the marker of an unfinished run for `profile`, as if the
+    /// one that made `demo` had been stopped.
+    pub fn mark_unfinished(&self, profile: &str) {
+        let text = format!(
+            "# `babylon init` has not finished this project: run the same command again.\n\
+             profile = \"{profile}\"\n"
+        );
+        self.home.write(MARKER, &text);
     }
 
     pub fn demo(&self) -> String {
@@ -299,6 +303,9 @@ impl Machine {
         assert_eq!(changes(before, &self.files()), Vec::<String>::new());
     }
 }
+
+/// The marker that an unfinished run leaves in `demo`.
+pub const MARKER: &str = "Projects/demo/.git/babylon-unfinished";
 
 /// What a project's `just setup` says where `lefthook` is not installed.
 pub const NO_LEFTHOOK: &str = "\

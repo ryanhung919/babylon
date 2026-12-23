@@ -6,7 +6,8 @@
 //! last: a manifest in the project says that all of them are there.
 //!
 //! They are staged from the scratch folder too. No other step knows which
-//! files they are, and one the machine ignores would not be committed.
+//! files they are, and one the machine ignores would not be committed. The
+//! overlay step gives the project its files in the same way.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -37,23 +38,39 @@ pub const STEP: Step = Step {
     },
     act: |project| {
         let initializer = project.profile.initializer();
-        let scratch = scratch(project);
-        clear_scratch(project)?;
-        fs::create_dir(&scratch)
-            .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
+        let scratch = new_scratch(project)?;
         run((initializer.command)(project)?.current_dir(&scratch))?;
         // Without the machine's ignore file, but with the initializer's own
-        // `.gitignore`. What the owner has staged is kept.
-        run(git(project)
-            .current_dir(&scratch)
-            .env("GIT_WORK_TREE", &scratch)
-            .args(["-c", "core.excludesFile=/dev/null"])
-            .args(["add", "--ignore-removal", "."]))?;
-        move_files(&scratch, &project.folder, initializer.manifest)?;
-        clear_scratch(project)?;
+        // `.gitignore`.
+        let add = ["-c", "core.excludesFile=/dev/null", "add"];
+        give(project, &add, initializer.manifest)?;
         Ok(())
     },
 };
+
+/// The scratch folder, empty.
+pub fn new_scratch(project: &Project) -> Result<PathBuf, String> {
+    let scratch = scratch(project);
+    clear_scratch(project)?;
+    fs::create_dir(&scratch)
+        .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
+    Ok(scratch)
+}
+
+/// Gives the project what the scratch folder holds: stages all of it with
+/// the git command `add`, and only then moves it, the entry named `last`
+/// after all others. So a file of a stopped run that is in the project is
+/// staged. What else the owner has staged is kept.
+pub fn give(project: &Project, add: &[&str], last: &str) -> Result<(), String> {
+    let scratch = scratch(project);
+    run(git(project)
+        .current_dir(&scratch)
+        .env("GIT_WORK_TREE", &scratch)
+        .args(add)
+        .args(["--ignore-removal", "."]))?;
+    move_files(&scratch, &project.folder, last)?;
+    clear_scratch(project)
+}
 
 /// The scratch folder, inside `.git`, so that git never sees it and a move
 /// is a rename.

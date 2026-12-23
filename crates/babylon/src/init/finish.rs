@@ -4,9 +4,9 @@
 use std::cell::Cell;
 use std::process::Command;
 
+use super::Project;
 use super::pipeline::{Step, read, run};
-use super::repository::{git, in_its_own_repository, is_committed};
-use super::{Project, overlay};
+use super::repository::{exists, git, in_its_own_repository, is_committed};
 
 /// The title of the first commit. The project's own hook checks it.
 const TITLE: &str = "chore: scaffold the project";
@@ -22,6 +22,28 @@ pub struct Passed {
 /// How a line starts by which a project's `scripts/setup.sh` says what it
 /// went on without.
 const WARNING: &str = "setup: warning: ";
+
+/// Stages the lockfile the step before wrote, also where the machine ignores
+/// it: the commit takes in no ignored file by itself.
+pub const LOCKFILE: Step = Step {
+    name: "lockfile",
+    line: |project| {
+        format!(
+            "stage {} for the first commit, also where this machine ignores it",
+            project.profile.lockfile()
+        )
+    },
+    done: |project| Ok(is_committed(project)? || lockfile_is_staged(project)?),
+    act: |project| {
+        run(git(project).args(["add", "--force", "--", project.profile.lockfile()]))?;
+        Ok(())
+    },
+};
+
+fn lockfile_is_staged(project: &Project) -> Result<bool, String> {
+    let listed = ["ls-files", "--", project.profile.lockfile()];
+    Ok(exists(project)? && !read(git(project).args(listed), "")?.is_empty())
+}
 
 /// It installs only what is missing, so an interrupted one is run again. Of
 /// what a successful one said, the owner is told the warnings.
@@ -57,18 +79,15 @@ pub const CHECK: Step = Step {
 /// git finds for the project. What comes after this commit is the owner's
 /// work, so nothing is committed once it is there.
 ///
-/// It takes in every file the project was given, one the machine's ignore
-/// file lists too. The initializer's are staged by the step that ran it.
+/// Each file the project was given is staged by the step that gave it, one
+/// that is ignored too. Every other ignored file is the owner's own, and
+/// stays out.
 pub const COMMIT: Step = Step {
     name: "commit",
     line: |_| format!("commit everything in it as `{TITLE}`"),
     done: is_committed,
     act: |project| {
         run(git(project).args(["add", "--all"]))?;
-        run(git(project)
-            .args(["add", "--force", "--"])
-            .args(overlay::paths(project))
-            .arg(project.profile.lockfile()))?;
         run(git(project).args(["commit", "--quiet", "--message", TITLE]))?;
         Ok(())
     },

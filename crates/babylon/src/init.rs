@@ -135,6 +135,8 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
         typescript: typescript::Latest::default(),
         passed: finish::Passed::default(),
     };
+    marker::check(&project)?;
+    refusal::check_content(&project)?;
     let walk = if options.dry_run {
         Walk::DryRun
     } else {
@@ -168,6 +170,7 @@ fn steps(profile: Profile) -> Vec<Step> {
         &[repository::IDENTITY],
         &[initializer::STEP, overlay::STEP],
         profile.steps(),
+        &[finish::LOCKFILE],
         &[finish::SETUP, finish::CHECK, finish::COMMIT],
         &[marker::FINISH],
     ]

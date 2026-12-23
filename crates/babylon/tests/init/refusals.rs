@@ -92,6 +92,39 @@ fn a_folder_in_another_repository_is_refused() {
     inside(&machine, &other);
 }
 
+/// `init` would make a repository around it.
+#[test]
+fn a_folder_that_holds_a_repository_is_refused() {
+    let holds = |machine: &Machine| {
+        let reason = format!(
+            "{0} holds the repository {0}/api, and init starts no project around another one",
+            machine.demo()
+        );
+        assert_demo_refused(machine, &reason);
+    };
+
+    // One with a `.git` folder, in a folder and in the owner's repository.
+    let machine = Machine::new();
+    machine.home.git_repo("Projects/demo/api");
+    holds(&machine);
+    machine.home.git_repo("Projects/demo");
+    holds(&machine);
+
+    // One with a `.git` file.
+    let machine = Machine::new();
+    let other = machine.home.git_repo("other");
+    machine.home.worktree(&other, "Projects/demo/api");
+    holds(&machine);
+
+    // A symlink is a link in the project, wherever it leads.
+    let machine = Machine::new();
+    let other = machine.home.git_repo("other");
+    machine.home.symlink(&other, "Projects/demo/api");
+    machine.home.folder("Projects/demo/docs");
+    machine.home.write("Projects/demo/notes.txt", "notes\n");
+    assert_demo_accepted(&machine);
+}
+
 #[test]
 fn a_name_the_registry_ignores_or_gives_to_another_project_is_refused() {
     let machine = Machine::new();

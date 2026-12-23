@@ -218,6 +218,7 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 scripts/setup.sh, lefthook.yml, ruff.toml, ty.toml, pytest.toml, \
                 tests/test_main.py, and the lines .gitignore lacks\n\
                 run `uv add --dev` in it, for the latest ruff, ty and pytest\n\
+                stage uv.lock for the first commit, also where this machine ignores it\n\
                 run `just setup` in it, for the tools it lacks, its dependencies and the Git \
                 hooks\n\
                 run `just check` in it\n\

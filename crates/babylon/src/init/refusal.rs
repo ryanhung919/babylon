@@ -8,7 +8,7 @@ use std::path::Path;
 use babylon_shared::{real_path, worktree_at};
 
 use super::pipeline::read;
-use super::repository::{exists, git};
+use super::repository::{exists, git, is_committed};
 use super::{Project, marker, name};
 use crate::projects::{MANIFESTS, Resolver, manifest_at_root};
 
@@ -34,6 +34,34 @@ pub fn check(name: &str, folder: &Path, resolver: &Resolver) -> Result<(), Strin
             repository.root.display()
         ))
     })
+}
+
+/// Refuses the project where a folder directly in its own is a repository,
+/// around which it would make another. Once the first commit is there a run
+/// makes nothing, so what the owner has put in the project does not matter.
+pub fn check_content(project: &Project) -> Result<(), String> {
+    let folder = &project.folder;
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    let cannot_read = |error| format!("cannot read {}: {error}", folder.display());
+    let mut held = Vec::new();
+    for entry in fs::read_dir(folder).map_err(cannot_read)? {
+        let entry = entry.map_err(cannot_read)?;
+        // Of the entry itself: Git keeps a symlink as a link.
+        let is_folder = entry.file_type().map_err(cannot_read)?.is_dir();
+        if is_folder && worktree_at(&entry.path()).is_some() {
+            held.push(entry.path());
+        }
+    }
+    match held.iter().min() {
+        Some(repository) if !is_committed(project)? => Err(format!(
+            "{} holds the repository {}, and init starts no project around another one",
+            folder.display(),
+            repository.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// The name on disk of the folder `name` in `root`, where it is there under

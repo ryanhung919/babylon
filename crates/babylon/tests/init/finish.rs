@@ -2,7 +2,7 @@
 //! commit, made of a project that passed.
 
 use crate::machine::{IDENTITY, Machine, NO_LEFTHOOK};
-use crate::overlays::{fails, said, succeeds};
+use crate::overlays::{FILES, fails, said, succeeds};
 use crate::support::changes;
 
 const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];
@@ -329,6 +329,16 @@ fn a_file_the_machine_ignores_is_committed_when_the_project_was_given_it() {
         ".config/git/ignore",
         "*.log\n*.lock\n*.toml\n.*\nsrc/\nscripts/\ntests/\njustfile\n*.md\nlefthook.yml\n",
     );
+    // A run that is stopped with some of the files in place loses none.
+    machine.home.folder("Projects/demo/tests");
+    machine.home.set_mode("Projects/demo/tests", 0o555);
+    let out = machine.babylon(&INIT);
+    machine.home.set_mode("Projects/demo/tests", 0o755);
+    assert!(
+        out.stderr
+            .starts_with("babylon: init stopped at the step `overlay`: cannot move "),
+        "{out:?}"
+    );
 
     machine.create_demo();
 
@@ -340,6 +350,31 @@ fn a_file_the_machine_ignores_is_committed_when_the_project_was_given_it() {
          tests/test_main.py\nty.toml\nuv.lock"
     );
     assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
+}
+
+/// A file of the owner's at a path the project is given one at is the
+/// owner's alone where the project's own ignore file, or the machine's,
+/// lists it. What `init` writes itself is in the commit all the same.
+#[test]
+fn an_ignored_file_of_the_owner_stays_out_of_the_commit() {
+    for ignored_by in ["Projects/demo/.gitignore", ".config/git/ignore"] {
+        let machine = Machine::new();
+        machine.home.write("Projects/demo/AGENTS.md", "private\n");
+        machine
+            .home
+            .write(ignored_by, "AGENTS.md\nCLAUDE.md\nuv.lock\n");
+
+        machine.create_demo();
+
+        let given: Vec<&str> = FILES.lines().filter(|file| *file != "AGENTS.md").collect();
+        assert_eq!(
+            machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
+            given.join("\n"),
+            "{ignored_by}"
+        );
+        assert_eq!(machine.home.read("Projects/demo/AGENTS.md"), "private\n");
+        assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
+    }
 }
 
 /// The stand-in for `uv` writes a file that its own `.gitignore` lists, and
@@ -361,8 +396,8 @@ fn a_file_the_initializer_itself_ignores_stays_out() {
         "{out:?}"
     );
     assert_eq!(
-        machine.git_says(&["ls-files"]),
-        ".gitignore\ngiven\npyproject.toml"
+        machine.git_says(&["ls-files", "given", "local", "pyproject.toml"]),
+        "given\npyproject.toml"
     );
     assert!(machine.home.join("Projects/demo/local").is_file());
 }
@@ -377,6 +412,8 @@ fn a_run_on_a_finished_project_checks_and_commits_nothing() {
         .write("Projects/demo/src/demo/work.py", UNUSED_IMPORT);
     // No commit is made, so no identity is needed either.
     machine.home.write(".gitconfig", "");
+    // Nor is one made around a repository.
+    machine.home.git_repo("Projects/demo/vendor");
     let before = machine.files();
 
     let out = machine.babylon(&INIT);
