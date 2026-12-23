@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::machine::{Machine, handed_over};
 use crate::overlays::{fails, said, succeeds};
+use crate::setup::LOG;
 use crate::support::changes;
 
 const INIT: [&str; 4] = ["init", "demo", "--typescript", "--local"];
@@ -233,55 +234,28 @@ fn a_typescript_run_that_cannot_work_stops_before_anything_is_created() {
 /// they are asked to `~/log`.
 #[test]
 fn a_typescript_setup_installs_only_what_is_missing() {
-    let machine = Machine::new();
-    let justfile = concat!(
-        include_str!("../../src/init/overlays/typescript/settings.just"),
-        "setup:\n    bash scripts/setup.sh\n"
-    );
-    let script = include_str!("../../src/init/overlays/base/project-setup.sh")
-        .replace("PROJECT_TOOLS", "fnm pnpm")
-        .replace(
-            "PROJECT_INSTALL\n",
-            include_str!("../../src/init/overlays/typescript/install.sh"),
-        );
-    machine.home.write("Projects/demo/justfile", justfile);
-    machine
-        .home
-        .write("Projects/demo/scripts/setup.sh", &script);
-    let log = "echo \"$(basename \"$0\") $*\" >> \"$HOME/log\"";
+    let (machine, _) = Machine::with_node();
+    machine.create("--typescript");
     machine.stand_in(
         "made/fnm",
         &format!(
-            "{log}\ncase \"$*\" in\n'exec -- node --version') test -e \"$HOME/node\";;\n\
+            "{LOG}\ncase \"$*\" in\n'exec -- node --version') test -e \"$HOME/node\";;\n\
              install) touch \"$HOME/node\";;\nesac"
         ),
     );
-    machine.stand_in("made/pnpm", log);
+    machine.stand_in("made/pnpm", LOG);
     machine.stand_in(
-        "tools/curl",
+        "bin/curl",
         &format!(
-            "{log}\ncase \"$*\" in\n\
+            "{LOG}\ncase \"$*\" in\n\
              *fnm*) echo 'mkdir -p \"$2\"; cp \"$HOME/made/fnm\" \"$2\"';;\n\
              *) echo 'mkdir -p \"$PNPM_HOME/bin\"; cp \"$HOME/made/pnpm\" \"$PNPM_HOME/bin\"';;\n\
              esac"
         ),
     );
-    machine.stand_in("tools/sudo", log);
-    let setup = || {
-        machine.home.write("log", "");
-        let demo = machine.demo();
-        let out = machine.run_in(
-            Path::new(&demo),
-            &machine.path(),
-            &[("CI", "1")],
-            "just",
-            &["setup"],
-        );
-        succeeds(&out);
-        (said(&out), machine.home.read("log"))
-    };
+    machine.stand_in("bin/sudo", LOG);
 
-    let (told, first) = setup();
+    let (told, first) = machine.setup_in_ci();
     assert!(told.contains("setup: missing: fnm pnpm\n"), "{told}");
     assert_eq!(
         first,
@@ -290,7 +264,7 @@ fn a_typescript_setup_installs_only_what_is_missing() {
          fnm exec -- node --version\nfnm install\n\
          fnm exec -- pnpm install --frozen-lockfile\n"
     );
-    let (told, second) = setup();
+    let (told, second) = machine.setup_in_ci();
     assert!(!told.contains("setup: "), "{told}");
     assert_eq!(
         second,

@@ -2,11 +2,12 @@
 //! The installers are stand-ins that write to `~/installers` when they are
 //! run: no test reaches a real one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::machine::{Machine, NO_LEFTHOOK};
 use crate::overlays::{said, succeeds};
+use crate::support::real_program;
 
 /// The home of a contributor who cloned the project and has only `just`.
 struct Contributor {
@@ -71,6 +72,27 @@ impl Contributor {
 
     fn remove(&self, program: &str) {
         std::fs::remove_file(self.machine.home.join("bin").join(program)).expect("remove it");
+    }
+}
+
+/// A line of a stand-in that writes how it was called to `~/log`.
+pub const LOG: &str = "echo \"$(basename \"$0\") $*\" >> \"$HOME/log\"";
+
+impl Machine {
+    /// Runs `just setup` in the project `demo` as CI does, with nothing but
+    /// `just` and the stand-ins in `~/bin` on `PATH`. Returns what it said and
+    /// what they wrote to `~/log`.
+    pub fn setup_in_ci(&self) -> (String, String) {
+        let just = self.home.join("bin/just");
+        if !just.exists() {
+            self.home.symlink(&real_program("just"), "bin/just");
+        }
+        self.home.write("log", "");
+        let path = format!("{}:/usr/bin:/bin", self.home.join("bin").display());
+        let demo = self.demo();
+        let out = self.run_in(Path::new(&demo), &path, &[("CI", "1")], "just", &["setup"]);
+        succeeds(&out);
+        (said(&out), self.home.read("log"))
     }
 }
 
