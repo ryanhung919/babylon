@@ -12,6 +12,8 @@ use crate::files;
 
 const MANIFEST: &str = "package.json";
 
+pub const LOCKFILE: &str = "pnpm-lock.yaml";
+
 const TOOLS: [&str; 4] = ["oxlint", "oxfmt", "typescript", "vitest"];
 
 /// The type declarations of Node, which are at Node's own major version.
@@ -225,7 +227,7 @@ pub const DEPENDENCIES: Step = Step {
             .to_string()
     },
     done: |project| {
-        let lockfile = project.folder.join("pnpm-lock.yaml");
+        let lockfile = project.folder.join(LOCKFILE);
         Ok(missing_tools(project)?.is_empty() && lockfile.is_file())
     },
     act: |project| {

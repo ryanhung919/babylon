@@ -57,6 +57,14 @@ impl Profile {
         }
     }
 
+    /// The file in which its package manager records the exact versions.
+    fn lockfile(self) -> &'static str {
+        match self {
+            Profile::Python => python::LOCKFILE,
+            Profile::TypeScript => typescript::LOCKFILE,
+        }
+    }
+
     /// The files it adds to those every project gets.
     fn layers(self) -> &'static [Layer] {
         match self {
@@ -141,7 +149,8 @@ fn steps(profile: Profile) -> Vec<Step> {
     [
         &[PREFLIGHT],
         profile.first_steps(),
-        &[FOLDER, repository::STEP, initializer::STEP, overlay::STEP],
+        &[FOLDER, repository::STEP, repository::IDENTITY],
+        &[initializer::STEP, overlay::STEP],
         profile.steps(),
         &[finish::SETUP, finish::CHECK, finish::COMMIT],
     ]
@@ -168,13 +177,8 @@ const PREFLIGHT: Step = Step {
         if !missing.is_empty() {
             return Err(format!("not found on PATH: {}", missing.join(", ")));
         }
-        if !repository::is_committed(project)? && !repository::has_identity(project)? {
-            return Err(
-                "git has no name and email address for the first commit: they are the settings \
-                 `user.name` and `user.email`"
-                    .to_string(),
-            );
-        }
+        // Where only the repository can tell, its own step asks again.
+        repository::finds_identity(project)?;
         Ok(true)
     },
     act: |_| Ok(()),

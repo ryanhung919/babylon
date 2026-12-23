@@ -125,6 +125,11 @@ fn filled(project: &Project, file: &File) -> Result<String, String> {
         })
 }
 
+/// Every path in the project that a layer gives something to.
+pub fn paths(project: &Project) -> impl Iterator<Item = &'static str> {
+    files(project).map(|file| file.path).chain([".gitignore"])
+}
+
 /// The files of every layer that the project has nothing in place of.
 fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
     let mut missing = Vec::new();

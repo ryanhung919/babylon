@@ -140,8 +140,10 @@ fn a_file_the_owner_has_is_never_overwritten() {
     let recipes = "setup:\ncheck:\n";
     machine.home.write("Projects/demo/justfile", recipes);
 
-    machine.create_demo();
+    let out = machine.babylon(&INIT);
 
+    // The owner's own `just setup` has nothing to warn of.
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
     for file in files {
         assert_eq!(machine.home.read(&format!("Projects/demo/{file}")), "mine");
     }
@@ -160,8 +162,10 @@ fn a_missing_file_is_added_again_and_no_other_is_changed() {
         std::fs::remove_file(machine.home.join(file)).expect("remove it");
     }
 
-    machine.create_demo();
+    let out = machine.babylon(&INIT);
 
+    // The project is committed, so its setup did not run again.
+    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
     assert_eq!(missing.clone().map(|file| machine.home.read(&file)), texts);
     assert_eq!(
         changes(&before, &machine.files()),
@@ -298,7 +302,7 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
     };
 
     let out = machine.babylon_with(&path, &INIT);
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    machine.assert_created(&out, "demo");
     let log = machine.home.read("uv-log");
     let (first, rest) = log.split_once('\n').expect("two lines");
     assert_eq!(format!("{first}\n"), resolved);
@@ -349,7 +353,7 @@ fn python_and_the_development_tools_are_set_through_uv_and_only_where_missing() 
 fn passes_its_own_check(name: &str, greeting: &str) {
     let machine = Machine::new();
     let out = machine.babylon(&["init", name, "--python", "--local"]);
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
+    machine.assert_created(&out, name);
     let folder = machine.home.join("Projects").join(name);
     let just = |recipe: &str| machine.in_project(&folder, "just", &[recipe]);
     let check = just("check");
@@ -521,7 +525,7 @@ fn each_action_of_ci_is_at_the_newest_major_version_github_has() {
         .env("GIT_CONFIG_COUNT", "0")
         .run();
 
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    machine.assert_created(&out, "demo");
     let workflow = machine.home.read("Projects/demo/.github/workflows/ci.yml");
     for action in ["actions/checkout", "extractions/setup-just"] {
         let (_, rest) = workflow

@@ -3,9 +3,9 @@
 //! run: no test reaches a real one.
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Output;
 
-use crate::machine::{Machine, download_folders};
+use crate::machine::{Machine, NO_LEFTHOOK};
 use crate::overlays::{said, succeeds};
 
 /// The home of a contributor who cloned the project and has only `just`.
@@ -50,17 +50,8 @@ impl Contributor {
 
     fn run(&self, program: &str, args: &[&str], env: &[(&str, &str)]) -> Output {
         let bin = self.machine.home.join("bin");
-        Command::new(bin.join(program))
-            .args(args)
-            .current_dir(&self.clone)
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("HOME", self.machine.home.path())
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .envs(download_folders())
-            .envs(env.iter().copied())
-            .output()
-            .expect("run it")
+        let path = format!("{}:/usr/bin:/bin", bin.display());
+        self.machine.run_in(&self.clone, &path, env, program, args)
     }
 
     fn setup(&self, env: &[(&str, &str)]) -> Output {
@@ -148,10 +139,7 @@ fn without_homebrew_or_with_a_failing_one_setup_goes_on_without_lefthook() {
     contributor
         .machine
         .stand_in("bin/brew", "echo 'no bottle' >&2; exit 1");
-    let how = [
-        "setup: lefthook is not installed, so no Git hook checks a commit here.",
-        "setup: Install it as https://lefthook.dev/install/ says, then run 'just setup' again.",
-    ];
+    let how: Vec<&str> = NO_LEFTHOOK.lines().collect();
 
     let failing = contributor.setup(&[]);
     contributor.remove("brew");
@@ -176,7 +164,9 @@ fn hooks_that_cannot_be_activated_do_not_fail_the_setup() {
 
     succeeds(&out);
     assert!(
-        said(&out).contains("setup: the Git hooks are not active"),
+        said(&out).contains(
+            "setup: warning: the Git hooks are not active, so none checks a commit here.\n"
+        ),
         "{}",
         said(&out)
     );

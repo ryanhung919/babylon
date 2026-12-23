@@ -40,12 +40,6 @@ impl Machine {
         (machine, node)
     }
 
-    fn create_typescript_demo(&self) {
-        let out = self.babylon(&INIT);
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
-        assert_eq!(out.stdout, format!("created demo\t{}\n", self.demo()));
-    }
-
     fn package(&self) -> serde_json::Value {
         serde_json::from_str(&self.home.read("Projects/demo/package.json")).expect("JSON")
     }
@@ -55,7 +49,7 @@ impl Machine {
 fn a_typescript_project_has_its_tools_and_passes_its_own_check() {
     let (machine, node) = Machine::with_node();
 
-    machine.create_typescript_demo();
+    machine.create("--typescript");
 
     assert_eq!(machine.git_says(&["ls-files"]), FILES);
     assert_eq!(
@@ -126,7 +120,7 @@ fn a_typescript_project_has_its_tools_and_passes_its_own_check() {
 #[test]
 fn a_typescript_check_finds_each_kind_of_problem_and_changes_no_file() {
     let (machine, _) = Machine::with_node();
-    machine.create_typescript_demo();
+    machine.create("--typescript");
     let code = "Projects/demo/src/greeting.ts";
     let good = machine.home.read(code);
     for (text, why) in [
@@ -154,7 +148,7 @@ fn a_typescript_check_finds_each_kind_of_problem_and_changes_no_file() {
 fn a_typescript_commit_checks_the_staged_files_only() {
     let (machine, _) = Machine::with_node();
     machine.add_lefthook();
-    machine.create_typescript_demo();
+    machine.create("--typescript");
     let write = |file: &str, text: &str| machine.home.write(&format!("Projects/demo/{file}"), text);
     write("src/other.ts", "debugger\n");
     for (text, problem) in [
@@ -186,7 +180,7 @@ fn a_resumed_typescript_run_keeps_what_is_recorded() {
 
     let out = machine.babylon(&INIT);
 
-    assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
+    assert_eq!(out.code, Some(0), "{out:?}");
     let package = machine.package();
     assert_eq!(package["name"], "mine");
     assert_eq!(package["scripts"]["dev"], "node mine.ts");

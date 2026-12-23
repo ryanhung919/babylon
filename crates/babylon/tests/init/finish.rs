@@ -1,11 +1,15 @@
 //! The last steps of a run: the project's own setup and check, and the first
 //! commit, made of a project that passed.
 
-use crate::machine::{IDENTITY, Machine};
+use crate::machine::{IDENTITY, Machine, NO_LEFTHOOK};
 use crate::overlays::{fails, said, succeeds};
 use crate::support::changes;
 
 const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];
+
+/// A global Git configuration whose one identity is that of `~/included`, for
+/// the repositories under the projects root.
+const CONDITIONAL: &str = "[includeIf \"gitdir:~/Projects/\"]\n\tpath = ~/included\n";
 
 /// What is in a file of the owner's that the project's linter refuses.
 const UNUSED_IMPORT: &str = "import os\n";
@@ -77,8 +81,9 @@ fn a_failed_check_leaves_no_commit_and_shows_what_it_said() {
         let out = machine.babylon(&INIT);
 
         assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
+        let failure = out.stderr.strip_prefix(NO_LEFTHOOK).expect("the warnings");
         assert!(
-            out.stderr.starts_with(
+            failure.starts_with(
                 "babylon: init stopped at the step `check`: `just check` failed (exit status: 1)\n"
             ),
             "{out:?}"
@@ -126,6 +131,25 @@ fn a_failed_setup_is_named_with_what_it_said() {
     assert_eq!(machine.git_says(&["for-each-ref"]), "");
 }
 
+/// A global `core.hooksPath` keeps `lefthook` from activating the hooks. That
+/// is the one line of a successful setup the owner is told.
+#[test]
+fn hooks_that_are_not_active_are_told_on_standard_error() {
+    let machine = Machine::new();
+    machine.add_lefthook();
+    let global = format!("{IDENTITY}[core]\n\thooksPath = ~/hooks\n");
+    machine.home.write(".gitconfig", &global);
+
+    let out = machine.babylon(&INIT);
+
+    assert_eq!(out.code, Some(0), "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "setup: warning: the Git hooks are not active, so none checks a commit here.\n"
+    );
+    assert_eq!(out.stdout, format!("created demo\t{}\n", machine.demo()));
+}
+
 /// Git would make an identity up from the machine's names, which is not the
 /// owner's.
 #[test]
@@ -153,6 +177,74 @@ fn a_missing_identity_is_found_before_anything_is_created() {
                  Once that is fixed, run the same command again: it resumes at this step.\n",
             );
         }
+    }
+}
+
+/// Git reads such an include only in a repository in the folder it names, and
+/// none is there before the run.
+#[test]
+fn an_identity_from_a_conditional_include_is_used() {
+    let machine = Machine::new();
+    machine.home.write(".gitconfig", CONDITIONAL);
+    machine.home.write(
+        "included",
+        "[user]\n\tname = Included\n\temail = included@example.com\n",
+    );
+    let before = machine.files();
+
+    let dry_run = machine.babylon(&[&INIT[..], &["--dry-run"]].concat());
+
+    assert_eq!(
+        (dry_run.code, dry_run.stderr.as_str()),
+        (Some(0), ""),
+        "{dry_run:?}"
+    );
+    let left = "create a Git repository in it, on main, with push.autoSetupRemote set\n\
+                check that Git has a name and email address for the first commit there\n\
+                run `uv init` in it";
+    assert!(dry_run.stdout.contains(left), "{dry_run:?}");
+    assert_eq!(changes(&before, &machine.files()), Vec::<String>::new());
+
+    machine.create_demo();
+
+    assert_eq!(
+        machine.git_says(&["log", "main", "--format=%s|%an <%ae>|%cn <%ce>"]),
+        "chore: scaffold the project|Included <included@example.com>|\
+         Included <included@example.com>"
+    );
+}
+
+/// The include gives no identity, or is for another folder.
+#[test]
+fn an_identity_missing_from_the_repository_stops_the_run_before_the_initializer() {
+    for global in [
+        CONDITIONAL,
+        "[includeIf \"gitdir:~/work/\"]\n\tpath = ~/included\n",
+    ] {
+        let machine = Machine::new();
+        machine.home.write(".gitconfig", global);
+        if global != CONDITIONAL {
+            machine.home.write("included", IDENTITY);
+        }
+        // The next run finds the repository, and stops as well.
+        for step in ["identity", "preflight"] {
+            let out = machine.babylon(&INIT);
+
+            assert_eq!((out.code, out.stdout.as_str()), (Some(1), ""), "{out:?}");
+            assert_eq!(
+                out.stderr,
+                format!(
+                    "babylon: init stopped at the step `{step}`: git has no name and email \
+                     address for the first commit: they are the settings `user.name` and \
+                     `user.email`\n\
+                     Once that is fixed, run the same command again: it resumes at this step.\n"
+                )
+            );
+            assert_eq!(machine.demo_entries(), [".git"]);
+        }
+
+        machine.home.write(".gitconfig", IDENTITY);
+        machine.create_demo();
     }
 }
 
@@ -212,6 +304,60 @@ fn a_repository_with_a_commit_of_the_owner_gets_the_scaffold_as_its_next() {
         "chore: scaffold the project\na commit"
     );
     assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
+}
+
+/// The ignore file of the machine is for the owner's own files, which stay
+/// out, and a file the owner committed before stays in.
+#[test]
+fn a_file_the_machine_ignores_is_committed_when_the_project_was_given_it() {
+    let machine = Machine::new();
+    machine.home.write("Projects/demo/old.log", "log\n");
+    let demo = machine.home.join("Projects/demo");
+    machine
+        .home
+        .git(&demo, ["init", "--quiet", "--initial-branch=main"]);
+    machine.home.commit_all(&demo);
+    machine.home.write("Projects/demo/new.log", "log\n");
+    machine.home.write(
+        ".config/git/ignore",
+        "*.log\n*.lock\n*.toml\n.*\nsrc/\nscripts/\ntests/\njustfile\n*.md\nlefthook.yml\n",
+    );
+
+    machine.create_demo();
+
+    assert_eq!(
+        machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
+        ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
+         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\nold.log\npyproject.toml\npytest.toml\n\
+         ruff.toml\nscripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\n\
+         tests/test_main.py\nty.toml\nuv.lock"
+    );
+    assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
+}
+
+/// The stand-in for `uv` writes a file that its own `.gitignore` lists, and
+/// does not know the step after.
+#[test]
+fn a_file_the_initializer_itself_ignores_stays_out() {
+    let machine = Machine::new();
+    machine.home.write(".config/git/ignore", "given\n");
+    let path = machine.fake_uv(
+        "echo local > .gitignore; echo text > local; echo text > given; \
+         echo '[project]' > pyproject.toml",
+    );
+
+    let out = machine.babylon_with(&path, &INIT);
+
+    assert!(
+        out.stderr
+            .starts_with("babylon: init stopped at the step `dependencies`: "),
+        "{out:?}"
+    );
+    assert_eq!(
+        machine.git_says(&["ls-files"]),
+        ".gitignore\ngiven\npyproject.toml"
+    );
+    assert!(machine.home.join("Projects/demo/local").is_file());
 }
 
 /// What follows the first commit is the owner's work.

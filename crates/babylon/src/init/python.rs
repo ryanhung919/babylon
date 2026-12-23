@@ -14,6 +14,8 @@ use crate::files;
 
 const MANIFEST: &str = "pyproject.toml";
 
+pub const LOCKFILE: &str = "uv.lock";
+
 const TOOLS: [&str; 3] = ["ruff", "ty", "pytest"];
 
 /// What a run asks for once and its later steps use again.
@@ -308,7 +310,7 @@ pub const DEPENDENCIES: Step = Step {
 };
 
 fn lockfile(project: &Project) -> PathBuf {
-    project.folder.join("uv.lock")
+    project.folder.join(LOCKFILE)
 }
 
 /// The development tools the manifest does not name yet. One it names stays

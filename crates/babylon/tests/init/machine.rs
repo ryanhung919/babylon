@@ -94,14 +94,28 @@ impl Machine {
     /// Runs `program` in the project at `folder`, as a contributor with
     /// every tool on `PATH` would.
     pub fn in_project(&self, folder: &Path, program: &str, args: &[&str]) -> Output {
+        self.run_in(folder, &self.path(), &[], program, args)
+    }
+
+    /// Runs `program`, found on `path`, in the project at `folder`, with
+    /// `env` added to what every contributor's terminal has.
+    pub fn run_in(
+        &self,
+        folder: &Path,
+        path: &str,
+        env: &[(&str, &str)],
+        program: &str,
+        args: &[&str],
+    ) -> Output {
         Command::new(program)
             .args(args)
             .current_dir(folder)
             .env_clear()
-            .env("PATH", self.path())
+            .env("PATH", path)
             .env("HOME", self.home.path())
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .envs(download_folders())
+            .envs(env.iter().copied())
             .output()
             .unwrap_or_else(|error| panic!("run {program}: {error}"))
     }
@@ -129,9 +143,34 @@ impl Machine {
 
     /// Creates the project `demo` and asserts that it worked.
     pub fn create_demo(&self) {
-        let out = self.babylon(&["init", "demo", "--python", "--local"]);
-        assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""), "{out:?}");
-        assert_eq!(out.stdout, format!("created demo\t{}\n", self.demo()));
+        self.create("--python");
+    }
+
+    /// Creates `demo` for the profile given and asserts that it worked.
+    pub fn create(&self, profile: &str) {
+        let out = self.babylon(&["init", "demo", profile, "--local"]);
+        self.assert_created(&out, "demo");
+    }
+
+    /// Asserts that `out` created the project `name` and, on standard error,
+    /// said only that no Git hook is active, where `lefthook` is missing.
+    #[track_caller]
+    pub fn assert_created(&self, out: &Outcome, name: &str) {
+        let warnings = if self.home.join("tools/lefthook").exists() {
+            ""
+        } else {
+            NO_LEFTHOOK
+        };
+        assert_eq!(
+            (out.code, out.stderr.as_str()),
+            (Some(0), warnings),
+            "{out:?}"
+        );
+        let folder = self.home.join("Projects").join(name);
+        assert_eq!(
+            out.stdout,
+            format!("created {name}\t{}\n", folder.display())
+        );
     }
 
     pub fn demo(&self) -> String {
@@ -234,6 +273,12 @@ impl Machine {
     }
 }
 
+/// What a project's `just setup` says where `lefthook` is not installed.
+pub const NO_LEFTHOOK: &str = "\
+setup: warning: lefthook is not installed, so no Git hook checks a commit here.
+setup: warning: Install it as https://lefthook.dev/install/ says, then run 'just setup' again.
+";
+
 /// The global Git configuration of the machine.
 pub const IDENTITY: &str = "[user]\n\tname = Test\n\temail = test@example.com\n";
 
@@ -278,7 +323,7 @@ pub fn handed_over(program: &str) -> PathBuf {
 /// say so: one place for all tests of this checkout, in its build folder. In
 /// each test's own home every project would download its interpreter and the
 /// development tools again.
-pub fn download_folders() -> [(&'static str, PathBuf); 7] {
+fn download_folders() -> [(&'static str, PathBuf); 7] {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR"));
     [
         ("UV_CACHE_DIR", folder.join("uv-cache")),
