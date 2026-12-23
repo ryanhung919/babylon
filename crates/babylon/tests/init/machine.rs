@@ -175,6 +175,46 @@ impl Machine {
         );
     }
 
+    /// Runs `init`, which creates `demo`, in a folder that holds files of the
+    /// owner, and asserts that these stay, that the first commit ignores
+    /// `ignored`, and that neither `just check` nor a second run leaves
+    /// anything to commit.
+    #[track_caller]
+    pub fn starts_clean_among_the_owners_files(&self, init: &[&str], ignored: &[&str]) {
+        let own = [
+            (".gitignore", "/mine/\n!.env.example\n"),
+            ("README.md", "Mine\n"),
+            (".env.example", "KEY=\n"),
+            ("notes/today.txt", "mine\n"),
+        ];
+        for (file, text) in own.iter().chain(&[("mine/secret.txt", "mine\n")]) {
+            self.home.write(&format!("Projects/demo/{file}"), text);
+        }
+
+        self.assert_created(&self.babylon(init), "demo");
+
+        let committed = |file: &str| self.git_says(&["show", &format!("HEAD:{file}")]);
+        for (file, text) in &own[1..] {
+            assert_eq!(committed(file), text.trim_end());
+        }
+        let mut lines = committed(".gitignore");
+        lines.push('\n');
+        assert_eq!(lines, self.home.read("Projects/demo/.gitignore"));
+        assert!(lines.starts_with("/mine/\n"), "{lines}");
+        for file in ignored.iter().chain(&["mine/secret.txt", ".env"]) {
+            let out = self.in_demo("git", &["check-ignore", "--quiet", file]);
+            assert!(out.status.success(), "{file} is not ignored: {lines}");
+        }
+        let check = self.in_demo("just", &["check"]);
+        assert!(check.status.success(), "{check:?}");
+        assert_eq!(self.git_says(&["status", "--porcelain"]), "");
+        let before = self.files();
+        let again = self.babylon(init);
+        let nothing = format!("nothing to do: demo\t{}\n", self.demo());
+        assert_eq!((again.code, again.stdout), (Some(0), nothing));
+        assert_eq!(changes(&before, &self.files()), Vec::<String>::new());
+    }
+
     /// Puts back the marker of an unfinished run for `profile`, as if the
     /// one that made `demo` had been stopped.
     pub fn mark_unfinished(&self, profile: &str) {

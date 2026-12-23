@@ -204,6 +204,40 @@ fn an_existing_gitignore_gains_the_lines_it_lacks() {
     }
 }
 
+/// The stand-in for `uv` writes one too, as many initializers do. What the
+/// owner's un-ignores has to stay so, and the lines keep their order.
+#[test]
+fn an_existing_gitignore_gains_the_lines_of_the_initializers_own() {
+    let machine = Machine::new();
+    let own = ".next/\n!.env.example\n!certs/ca.pem\nmine";
+    machine.home.write("Projects/demo/.gitignore", own);
+    machine.home.write(
+        "generated",
+        "# See the manual.\n\n# dependencies\n/node_modules\n.yarn/*\n!.yarn/patches\n\n\
+         # next.js\n.next/\n\n# secrets\n.env*\n*.pem\n",
+    );
+    let path = machine.fake_uv("cp \"$HOME/generated\" .gitignore; echo > pyproject.toml");
+
+    let out = machine.babylon_with(&path, &INIT);
+
+    let stopped = "babylon: init stopped at the step `dependencies`: ";
+    assert!(out.stderr.starts_with(stopped), "{out:?}");
+    assert_eq!(
+        machine.home.read("Projects/demo/.gitignore"),
+        ".next/\n# secrets\n.env*\n\
+         # Secrets stay out; the example of them, which holds none, stays in.\n.env\n.env.*\n\
+         !.env.example\n*.pem\n!certs/ca.pem\nmine\n\n\
+         # dependencies\n/node_modules\n.yarn/*\n!.yarn/patches\n\n\
+         # Agent configuration is shared, except what belongs to one person or checkout.\n\
+         !.agents/\n!.claude/\n!.codex/\n.claude/settings.local.json\n.claude/worktrees/\n\n\
+         # macOS\n.DS_Store\n\n\
+         # Python\n__pycache__/\n.venv/\n.pytest_cache/\n.ruff_cache/\n/dist/\n"
+    );
+    let ignored = [".env", "certs/other.pem", ".yarn/cache"];
+    let kept = [".env.example", "certs/ca.pem", ".yarn/patches"];
+    assert_eq!(machine.ignored(&[ignored, kept].concat()), ignored);
+}
+
 /// Git does not follow a `.gitignore` that is a symlink, so with one a
 /// project's secrets would be staged, whatever it leads to.
 #[test]
@@ -582,7 +616,7 @@ fn a_name_python_or_a_development_tool_uses_is_refused_with_the_reason() {
         ("tests", "the project's tests are in a folder of that name"),
         ("python", program),
         ("python3", program),
-        ("py", "pytest brings a module of that name"),
+        ("py", "the package pytest brings a module of that name"),
     ] {
         let out = machine.babylon(&["init", name, "--python", "--local"]);
         machine.assert_refused(
@@ -591,4 +625,24 @@ fn a_name_python_or_a_development_tool_uses_is_refused_with_the_reason() {
             &format!("babylon: `{name}` cannot be a project's name: {reason}\n"),
         );
     }
+}
+
+/// Of the shell that `init` runs in, or in the projects root.
+#[test]
+fn a_module_of_another_environment_refuses_no_name() {
+    let machine = Machine::new();
+    let [uv, python] = machine.newest();
+    let root = machine.home.join("Projects");
+    let uv = format!("uv@{uv}");
+    let made = machine.in_project(
+        &root,
+        "uv",
+        &["tool", "run", &uv, "venv", "--python", &python],
+    );
+    assert!(made.status.success(), "{made:?}");
+    let minor = python.rsplit_once('.').expect("a patch version").0;
+    let module = format!("Projects/.venv/lib/python{minor}/site-packages/demo.py");
+    machine.home.write(&module, "");
+
+    machine.create_demo();
 }

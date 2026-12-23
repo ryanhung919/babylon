@@ -1,5 +1,3 @@
-# PROJECT_NAME
-
 ## Setup
 
 The one prerequisite is [`just`](https://just.systems/man/en/packages.html), which runs the project's recipes. After cloning:

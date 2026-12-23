@@ -44,9 +44,11 @@ commands:
       [--provider <claude|codex>             which package managers it declares and, for a
        --session ID [--agent ID]]            session, which chain versions its agent holds
   init <name> --python|--typescript|--rust   create a project under the projects root with its
-      [--local] [--dry-run]                  stack's own initializer; --local, for now
-                                             required, leaves GitHub out; with --dry-run,
-                                             only print the steps left
+      [--fastapi|--nextjs] [--local]         stack's own initializer; --fastapi, with
+      [--dry-run]                            --python, starts it on FastAPI, and --nextjs,
+                                             with --typescript, on Next.js; --local, for
+                                             now required, leaves GitHub out; with
+                                             --dry-run, only print the steps left
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
   doctor [--json]                            check Babylon's health and say what fixes it
@@ -241,12 +243,13 @@ fn parse_why(rest: &[OsString]) -> Result<Command, String> {
     Ok(Command::Why { path, json, agent })
 }
 
-/// `init` takes exactly one name and one profile flag, `--local` and
-/// `--dry-run`, in any order. A name that is not UTF-8 is refused later, as
-/// any other invalid name.
+/// `init` takes exactly one name, one profile flag and at most one flag for a
+/// framework of that profile, with `--local` and `--dry-run`, in any order. A
+/// name that is not UTF-8 is refused later, as any other invalid name.
 fn parse_init(rest: &[OsString]) -> Result<Command, String> {
     let mut name = None;
     let mut profile = None;
+    let mut framework: Option<init::Framework> = None;
     let (mut local, mut dry_run) = (false, false);
     for arg in rest {
         let text = arg.to_string_lossy();
@@ -262,6 +265,18 @@ fn parse_init(rest: &[OsString]) -> Result<Command, String> {
             profile = Some(asked);
             continue;
         }
+        if let Some(asked) = init::Framework::ALL
+            .into_iter()
+            .find(|framework| framework.flag() == text)
+        {
+            if framework.is_some() {
+                return Err(format!(
+                    "init takes one framework, and {text} is a second one"
+                ));
+            }
+            framework = Some(asked);
+            continue;
+        }
         match &*text {
             "--local" if !local => local = true,
             "--dry-run" if !dry_run => dry_run = true,
@@ -274,10 +289,19 @@ fn parse_init(rest: &[OsString]) -> Result<Command, String> {
         let flags = init::Profile::ALL.map(init::Profile::flag);
         format!("init needs a profile: {}", flags.join(" or "))
     })?;
+    if let Some(framework) = framework.filter(|framework| framework.profile() != profile) {
+        return Err(format!(
+            "{} goes with {}, not with {}",
+            framework.flag(),
+            framework.profile().flag(),
+            profile.flag()
+        ));
+    }
     Ok(Command::Init {
         options: init::Options {
             name,
             profile,
+            framework,
             local,
             dry_run,
         },
