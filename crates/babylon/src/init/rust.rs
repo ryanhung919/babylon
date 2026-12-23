@@ -6,7 +6,7 @@ use std::process::Command;
 use super::initializer::Initializer;
 use super::overlay::{File, Layer};
 use super::pipeline::{Problem, Step, ask_once, read, run};
-use super::{Project, name};
+use super::{Project, name, toml_value};
 use crate::files;
 
 const MANIFEST: &str = "Cargo.toml";
@@ -31,11 +31,9 @@ pub struct Latest {
 fn rust(project: &Project) -> Result<&str, String> {
     let path = project.folder.join(TOOLCHAIN_FILE);
     if let Some(text) = files::read(&path)? {
-        let channel = value(&text, &["toolchain", "channel"]).ok_or_else(|| {
-            format!(
-                "{} names no Rust: it has no `channel` under `[toolchain]`",
-                path.display()
-            )
+        let path = path.display().to_string();
+        let channel = text_at(&text, &["toolchain", "channel"], &path)?.ok_or_else(|| {
+            format!("{path} names no Rust: it has no `channel` under `[toolchain]`")
         })?;
         return Ok(project.rust.rust.get_or_init(|| channel));
     }
@@ -43,22 +41,16 @@ fn rust(project: &Project) -> Result<&str, String> {
         let mut curl = Command::new("curl");
         curl.args(["--proto", "=https", "--tlsv1.2", "-sSfL", CHANNEL]);
         // `1.100.1 (20ddd0171 2026-11-25)`
-        value(
-            read(curl.current_dir(project.root()?), "")?.as_bytes(),
-            &["pkg", "rust", "version"],
-        )
-        .ok_or_else(|| format!("{CHANNEL} names no version of Rust"))
+        let list = read(curl.current_dir(project.root()?), "")?;
+        text_at(list.as_bytes(), &["pkg", "rust", "version"], CHANNEL)?
+            .ok_or_else(|| format!("{CHANNEL} names no version of Rust"))
     })
 }
 
-/// The text at `keys` in the TOML `text`, if it has one there.
-fn value(text: &[u8], keys: &[&str]) -> Option<String> {
-    let table: toml::Table = std::str::from_utf8(text).ok()?.parse().ok()?;
-    let (last, tables) = keys.split_last()?;
-    let table = tables
-        .iter()
-        .try_fold(&table, |table, key| table.get(*key)?.as_table())?;
-    Some(table.get(*last)?.as_str()?.to_string())
+/// [`toml_value::at`], where that is text.
+fn text_at(text: &[u8], keys: &[&str], source: &str) -> Result<Option<String>, String> {
+    let value = toml_value::at(text, keys, source)?;
+    Ok(value.and_then(|value| value.as_str().map(str::to_string)))
 }
 
 /// Installs the Rust the project is built with, leaving `rustup` itself as
@@ -73,7 +65,7 @@ pub const TOOLCHAIN: Step = Step {
             project.name
         )
     },
-    done: |project| Ok(project.folder.join(MANIFEST).is_file() || project.rust.rust.get().is_some()),
+    done: |project| Ok(project.has_manifest() || project.rust.rust.get().is_some()),
     act: |project| {
         let rust = rust(project)?;
         run(Command::new("rustup")

@@ -17,7 +17,7 @@ mod javascript;
 mod python;
 mod tasks;
 
-pub use initializers::{Folder, scaffold};
+pub use initializers::{Folder, project_started_by};
 
 /// Every pair of a declared manager and a program that rivals it.
 pub fn rivals() -> impl Iterator<Item = &'static Rival> {

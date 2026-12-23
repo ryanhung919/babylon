@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use crate::machine::{Machine, NO_LEFTHOOK};
-use crate::overlays::{said, succeeds};
+use crate::machine::{said, succeeds};
 use crate::support::real_program;
 
 /// The home of a contributor who cloned the project and has only `just`.

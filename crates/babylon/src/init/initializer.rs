@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::pipeline::{Step, read, run};
-use super::repository::git;
-use super::{Project, overlay};
+use super::repository::{git, own};
+use super::{Project, gitignore};
 use crate::files;
 
 /// What a profile says about its stack's initializer.
@@ -37,10 +37,7 @@ pub struct Initializer {
 pub const STEP: Step = Step {
     name: "initializer",
     line: |project| project.initializer().line.to_string(),
-    done: |project| {
-        let manifest = project.initializer().manifest;
-        Ok(project.folder.join(manifest).is_file())
-    },
+    done: |project| Ok(project.has_manifest()),
     act: |project| {
         let initializer = project.initializer();
         let scratch = new_scratch(project)?;
@@ -48,7 +45,7 @@ pub const STEP: Step = Step {
             run(command.current_dir(&scratch))?;
         }
         let made = made(project, &scratch)?;
-        overlay::add_ignored(project, &scratch)?;
+        gitignore::add_ignored(project, &scratch)?;
         give(project, &made, initializer.manifest)?;
         Ok(())
     },
@@ -72,10 +69,7 @@ fn made(project: &Project, scratch: &Path) -> Result<Vec<String>, String> {
         git(project)
             .current_dir(scratch)
             .env("GIT_WORK_TREE", scratch)
-            .env(
-                "GIT_INDEX_FILE",
-                project.folder.join(".git/babylon-no-index"),
-            )
+            .env("GIT_INDEX_FILE", own(project, "no-index"))
             .args(["ls-files", "--others", "-z"])
             .arg("--exclude-per-directory=.gitignore"),
         "",
@@ -128,24 +122,29 @@ fn settle(project: &Project) -> Result<(), String> {
             &moved.join("\0"),
         )?;
     }
-    match fs::remove_file(&given) {
-        Err(error) if error.kind() != ErrorKind::NotFound => {
-            return Err(format!("cannot remove {}: {error}", given.display()));
-        }
-        _ => {}
-    }
+    remove_if_there(&given)?;
     clear_scratch(project)
+}
+
+/// Removes the file `path`, which may be gone already.
+pub fn remove_if_there(path: &Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("cannot remove {}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The list of the files being given.
 fn given(project: &Project) -> PathBuf {
-    project.folder.join(".git/babylon-given")
+    own(project, "given")
 }
 
 /// The scratch folder, inside `.git`, so that git never sees it and a move
 /// is a rename.
 fn scratch(project: &Project) -> PathBuf {
-    project.folder.join(".git/babylon-init")
+    own(project, "init")
 }
 
 /// Removes the scratch folder with everything in it, if it is there.

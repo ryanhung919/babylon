@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Deserialize;
+use toml::Value;
 
 use super::initializer::Initializer;
 use super::overlay::{File, Layer};
-use super::pipeline::{Problem, Step, read, run};
-use super::{Framework, Project, fastapi, name};
+use super::pipeline::{Problem, Step, ask_once, read, run};
+use super::{Framework, Project, fastapi, name, toml_value};
 use crate::files;
 
 pub const MANIFEST: &str = "pyproject.toml";
@@ -32,18 +33,12 @@ pub struct Latest {
 /// The installed one knows only the Pythons of its own release day, and it
 /// stays as it is.
 fn uv(project: &Project) -> Result<Command, String> {
-    let version = match project.python.uv.get() {
-        Some(version) => version,
-        None => {
-            // `uv 0.14.0 (5fa93ac02 2026-12-17 ...)`
-            let said = read(uv_at("latest").arg("--version"), "")?;
-            let version = said
-                .split_whitespace()
-                .nth(1)
-                .ok_or_else(|| format!("uv gives no version: {said}"))?;
-            project.python.uv.get_or_init(|| version.to_string())
-        }
-    };
+    let version = ask_once(&project.python.uv, || {
+        let mut latest = uv_at("latest");
+        let said = read(latest.current_dir(project.root()?).arg("--version"), "")?;
+        // `uv 0.14.0 (5fa93ac02 2026-12-17 ...)`
+        Ok(said.strip_prefix("uv ").unwrap_or(&said).to_string())
+    })?;
     Ok(uv_at(version))
 }
 
@@ -67,9 +62,7 @@ pub const NAME: Step = Step {
             project.name
         )
     },
-    done: |project| {
-        Ok(project.folder.join(MANIFEST).is_file() || project.python.python.get().is_some())
-    },
+    done: |project| Ok(project.has_manifest() || project.python.python.get().is_some()),
     act: |project| {
         let root = project.root()?;
         let (release, python) = match recorded_python(project)? {
@@ -338,24 +331,15 @@ pub fn requirements(project: &Project, keys: &[&str]) -> Result<Vec<String>, Str
     let Some(text) = files::read(&manifest)? else {
         return Ok(Vec::new());
     };
-    let table: toml::Table = std::str::from_utf8(&text)
-        .map_err(|error| error.to_string())
-        .and_then(|text| {
-            text.parse()
-                .map_err(|error: toml::de::Error| error.to_string())
-        })
-        .map_err(|error| format!("cannot read {}: {error}", manifest.display()))?;
-    let table = toml::Value::Table(table);
-    let list = keys
-        .iter()
-        .try_fold(&table, |value, key| value.get(key))
-        .and_then(toml::Value::as_array);
+    let list = toml_value::at(&text, keys, &manifest.display().to_string())?;
     Ok(list
+        .as_ref()
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
         // A requirement such as `ruff>=0.17`. Another group, included by a
         // table, is not looked into.
-        .filter_map(toml::Value::as_str)
+        .filter_map(Value::as_str)
         .map(|requirement| {
             requirement
                 .chars()

@@ -5,7 +5,7 @@
 use std::path::Path;
 use std::process::Output;
 
-use crate::machine::Machine;
+use crate::machine::{Machine, fails, said, succeeds};
 use crate::support::changes;
 
 /// What `git ls-files` prints for a new project.
@@ -54,27 +54,6 @@ impl Machine {
     pub fn logged_uv(&self) -> String {
         self.uv_stand_in("echo \"$*\" >> \"$HOME/uv-log\"\nexec \"$HOME/tools/uv\" \"$@\"")
     }
-}
-
-pub fn said(out: &Output) -> String {
-    [&out.stdout, &out.stderr]
-        .map(|said| String::from_utf8_lossy(said))
-        .concat()
-}
-
-#[track_caller]
-pub fn succeeds(out: &Output) {
-    assert_eq!(out.status.code(), Some(0), "{}", said(out));
-}
-
-/// Asserts that `out` failed and said `why`.
-#[track_caller]
-pub fn fails(out: &Output, why: &str) {
-    assert!(
-        !out.status.success() && said(out).contains(why),
-        "{}",
-        said(out)
-    );
 }
 
 #[test]
@@ -236,6 +215,48 @@ fn an_existing_gitignore_gains_the_lines_of_the_initializers_own() {
     let ignored = [".env", "certs/other.pem", ".yarn/cache"];
     let kept = [".env.example", "certs/ca.pem", ".yarn/patches"];
     assert_eq!(machine.ignored(&[ignored, kept].concat()), ignored);
+}
+
+/// The owner saves the file between the look at it and the write, in each of
+/// the two steps that write it. The next run takes both in.
+#[test]
+fn a_gitignore_that_the_owner_changes_meanwhile_is_kept_and_stops_the_run() {
+    let edit = "echo theirs >> \"$HOME/Projects/demo/.gitignore\"";
+    for (written, command, step) in [
+        (
+            "echo /made > .gitignore;",
+            "git ls-files --others --excl",
+            "initializer",
+        ),
+        ("", "git --literal-pathspecs add --force", "overlay"),
+    ] {
+        let machine = Machine::new();
+        machine.home.write("Projects/demo/.gitignore", "mine\n");
+        // The initializer's files are staged with the same command.
+        let there = format!("[ {step} = initializer ] || [ -e \"$HOME/Projects/demo/justfile\" ]");
+        let uv = machine.fake_uv(&format!("{written} echo > pyproject.toml"));
+        let git = machine.intercept(command, &format!("if {there}; then {edit}; fi"));
+        let path = format!("{}:{git}", machine.home.join("stand-in").display());
+
+        let out = machine.babylon_with(&path, &INIT);
+
+        let ignore = machine.home.join("Projects/demo/.gitignore");
+        let stopped = format!(
+            "babylon: init stopped at the step `{step}`: {} was changed meanwhile\n",
+            ignore.display()
+        );
+        assert!(out.stderr.starts_with(&stopped), "{out:?}");
+        let kept = machine.home.read("Projects/demo/.gitignore");
+        assert!(kept.starts_with("mine\ntheirs\n"), "{kept}");
+        assert!(!kept.contains(".DS_Store"), "{kept}");
+
+        let out = machine.babylon_with(&uv, &INIT);
+        let stopped = "babylon: init stopped at the step `dependencies`: ";
+        assert!(out.stderr.starts_with(stopped), "{out:?}");
+        let lines = machine.home.read("Projects/demo/.gitignore");
+        assert!(lines.starts_with("mine\ntheirs\n"), "{lines}");
+        assert!(lines.contains("\n.DS_Store\n"), "{lines}");
+    }
 }
 
 /// Git does not follow a `.gitignore` that is a symlink, so with one a

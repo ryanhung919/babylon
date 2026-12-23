@@ -32,6 +32,13 @@ Done when the owner has seen the steps of exactly the command you will run.
 
 Run the same command without `--dry-run`. It asks no questions and can take minutes.
 
-When it fails, it names the step. Put the cause right and run the same command again: it resumes where it stopped.
+When it fails, what it says decides. The first of these that fits counts:
+
+1. **It is about a repository on GitHub**: the name is taken, the repository is public, or `origin` is another one. Ask the owner, who alone settles it. Never rename or delete a repository or change its visibility. `--local` ends the run with the project on this machine only.
+2. **It refuses the name** as a project's name, such as one that Python, `cargo` or a tool uses already. The dry run does not find all of those. Give the owner the reason and return to step 1 of this skill for another name.
+3. **It refuses for any other reason**: do what its message says, which may be to wait, to use other flags or to undo a commit. Never start a second project to get around it.
+4. **It stopped at a step**: put the cause right and run the same command again. It resumes at that step.
+
+Exit 0 can come with warnings on standard error, such as Git hooks that are not active. Pass each one on to the owner.
 
 Done when it exits 0. Tell the owner where the project is, then work inside it by its own instructions.

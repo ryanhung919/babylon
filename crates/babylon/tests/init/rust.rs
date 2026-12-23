@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use crate::machine::Machine;
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 use crate::setup::LOG;
 use crate::support::{changes, real_program};
 
@@ -376,26 +376,31 @@ fn a_rust_run_stops_before_anything_is_created_where_cargo_cannot_check_the_name
 }
 
 #[test]
-fn a_toolchain_file_that_names_no_channel_is_refused_and_kept() {
+fn a_toolchain_file_that_names_no_rust_is_refused_with_the_reason_and_kept() {
     let machine = Machine::with_rust();
     let file = "Projects/demo/rust-toolchain.toml";
-    machine
-        .home
-        .write(file, "[toolchain]\ncomponents = [\"clippy\"]\n");
-    let before = machine.files();
-
+    let path = machine.home.join(file).display().to_string();
+    let no_channel = format!("{path} names no Rust: it has no `channel` under `[toolchain]`\n");
+    let unreadable = format!("cannot read {path}: TOML parse error at line 1, column ");
+    for (text, problem) in [
+        ("", &no_channel),
+        ("[toolchain]\ncomponents = [\"clippy\"]\n", &no_channel),
+        ("[toolchain]\nchannel = 1\n", &no_channel),
+        ("toolchain = \"stable\"\n", &no_channel),
+        ("[toolchain\nchannel = \"stable\"\n", &unreadable),
+    ] {
+        machine.home.write(file, text);
+        let before = machine.files();
+        let out = machine.babylon(&INIT);
+        let stopped = format!("babylon: init stopped at the step `toolchain`: {problem}");
+        assert!(out.stderr.starts_with(&stopped), "{text:?}: {out:?}");
+        machine.assert_refused(&before, &out, &out.stderr);
+    }
+    // No text at all.
+    std::fs::write(machine.home.join(file), [0xff]).expect("write it");
     let out = machine.babylon(&INIT);
-
-    machine.assert_refused(
-        &before,
-        &out,
-        &format!(
-            "babylon: init stopped at the step `toolchain`: {} names no Rust: it has no \
-             `channel` under `[toolchain]`\n\
-             Once that is fixed, run the same command again: it resumes at this step.\n",
-            machine.home.join(file).display()
-        ),
-    );
+    let not_text = format!("cannot read {path}: invalid utf-8");
+    assert!(out.stderr.contains(&not_text), "{out:?}");
 }
 
 /// The installers and the tools they install are stand-ins.

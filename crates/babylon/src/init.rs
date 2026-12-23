@@ -1,15 +1,17 @@
 //! `babylon init`: provisions a new project under the projects root for one
 //! profile (ADR 0015).
 //!
-//! The work is the list of steps in [`steps`], walked by [`pipeline`]. A
+//! The work is the list of steps in [`steps_left`], walked by [`pipeline`]. A
 //! profile adds what only it needs from a file of its own, so a new one is
 //! a [`Profile`] and that file, and so is a [`Framework`] on its profile.
-//! Only [`name`] is used by a hook.
+//! A hook uses only [`name`] and what gives the command: [`Stack`] and
+//! [`flags`].
 
 mod actions;
 mod fastapi;
 mod finish;
 mod github;
+mod gitignore;
 mod initializer;
 mod marker;
 pub mod name;
@@ -20,6 +22,7 @@ mod python;
 mod refusal;
 mod repository;
 mod rust;
+mod toml_value;
 mod typescript;
 
 use std::cell::Cell;
@@ -169,6 +172,16 @@ impl Framework {
     }
 }
 
+/// What a project is provisioned for: a profile and one of its frameworks, if
+/// any.
+pub type Stack = (Profile, Option<Framework>);
+
+/// The flags that ask for `stack` on the command line.
+pub fn flags((profile, framework): Stack) -> String {
+    let framework = framework.map(|framework| format!(" {}", framework.flag()));
+    format!("{}{}", profile.flag(), framework.unwrap_or_default())
+}
+
 /// What the command line asks for.
 pub struct Options {
     pub name: String,
@@ -212,6 +225,11 @@ impl Project {
     fn initializer(&self) -> Initializer {
         self.framework
             .map_or_else(|| self.profile.initializer(), Framework::initializer)
+    }
+
+    /// Whether the initializer's work is there: its manifest comes last.
+    fn has_manifest(&self) -> bool {
+        self.folder.join(self.initializer().manifest).is_file()
     }
 
     /// The files it is given besides those every project gets.
@@ -277,8 +295,15 @@ pub fn init(options: Options, resolver: &Resolver) -> Result<String, String> {
     if steps.is_empty() {
         return Ok(nothing);
     }
+    // Before the last step removes what tells.
+    let commit = marker::commit(&project)?;
     pipeline::walk(&steps, &project, Walk::Act)?;
-    Ok(format!("created {named}"))
+    Ok(match commit {
+        Commit::Owners(_) => {
+            format!("ended the run, with the project as it was committed and not checked: {named}")
+        }
+        Commit::None | Commit::Inits => format!("created {named}"),
+    })
 }
 
 /// The steps of the project's run after [`PREFLIGHT`], in order, without the
@@ -290,8 +315,10 @@ fn steps_left(project: &Project) -> Result<Vec<Step>, String> {
     marker::check(project)?;
     pipeline::walk(&[PREFLIGHT], project, Walk::DryRun)?;
     let commit = marker::commit(project)?;
-    if commit == Commit::Owners && project.github.wanted {
-        return Err(refusal::committed_by_owner(project));
+    if let Commit::Owners(place) = commit
+        && project.github.wanted
+    {
+        return Err(refusal::committed_by_owner(project, place)?);
     }
     let [before, after] = if commit != Commit::None {
         [Vec::new(), Vec::new()]

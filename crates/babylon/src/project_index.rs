@@ -4,15 +4,21 @@
 //! them stands the command that creates a project (ADR 0015), so that an
 //! agent has it whether or not there is a project yet.
 
+use crate::init::{Framework, Profile};
 use crate::ls;
 use crate::projects::Project;
 use crate::resolver::{Limit, Unit};
 
 /// The line that gives the command that creates a project. It starts the
-/// index, so it is never what the size limit leaves out.
-const CREATE: &str = "To create a project, run `~/.local/bin/babylon init <name> \
-                      --python|--typescript|--rust [--fastapi|--nextjs] [--local] [--dry-run]`: \
-                      it sets up the whole repository as the owner wants it.";
+/// index, so the size limit leaves it out only where a notice takes the room.
+fn create() -> String {
+    format!(
+        "To create a project, run `~/.local/bin/babylon init <name> {} [{}] [--local] \
+         [--dry-run]`: it sets up the whole repository as the owner wants it.",
+        Profile::ALL.map(Profile::flag).join("|"),
+        Framework::ALL.map(Framework::flag).join("|")
+    )
+}
 
 const HEADER: &str = "\nBabylon's project index: the projects on this machine, one per line, as ID, \
                       path and description.";
@@ -31,7 +37,7 @@ pub fn after(notice: &str, projects: &[Project], limit: Limit) -> Option<String>
     if !notice.is_empty() {
         text.push_str("\n\n");
     }
-    text.push_str(CREATE);
+    text.push_str(&create());
     let room = limit.size.checked_sub(limit.unit.size(&text))?;
     if let Some(index) = index(projects, room, limit.unit) {
         text.push_str(&index);

@@ -36,6 +36,59 @@ fn asked(line: &str) -> (Option<String>, [usize; 2]) {
     (refused, times)
 }
 
+/// Where a project would be started costs a look at the disk, so it is asked
+/// once for a folder, and only for a refusal that names `uv add`.
+#[test]
+fn where_a_project_is_started_is_asked_once_and_only_for_a_certain_refusal() {
+    let times = |line: &str| {
+        let mut times = 0;
+        let start = Start {
+            cwd: Path::new("/a"),
+            home: Path::new("/"),
+            has_cdpath: false,
+            is_top: &|_| false,
+        };
+        let _ = refusal(
+            line,
+            start,
+            |_| true,
+            |folder, ecosystem| {
+                Some(Declared {
+                    manager: match ecosystem {
+                        Ecosystem::JavaScript => PackageManager::Pnpm,
+                        _ => PackageManager::Uv,
+                    },
+                    evidence: Evidence::GreenfieldDefault {
+                        folder: folder.to_path_buf(),
+                        has_manifest: false,
+                    },
+                })
+            },
+            |_| {
+                times += 1;
+                Some(Greenfield { folder: None })
+            },
+        );
+        times
+    };
+    for (line, expected) in [
+        ("cargo build; uv sync; git status", 0),
+        // Refused, with a command that needs no project.
+        ("npm install axios", 0),
+        ("python -m venv .venv", 0),
+        // Not refused after all.
+        ("pip install -r requirements.txt", 0),
+        ("pip install a", 1),
+        (
+            "pip install a; pip install b; poetry add c; pip install a",
+            1,
+        ),
+        ("pip install a; cd /; pip install a", 2),
+    ] {
+        assert_eq!(times(line), expected, "{line}");
+    }
+}
+
 /// The refusal of `line` in `/a/b`, where the requirements file `path`
 /// declares pip.
 fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
@@ -55,7 +108,7 @@ fn asked_where_pip_is_declared(line: &str, path: &str) -> Option<String> {
                 evidence: Evidence::File(PathBuf::from(path)),
             })
         },
-        |_| Some(Greenfield { name: None }),
+        |_| Some(Greenfield { folder: None }),
     )
 }
 

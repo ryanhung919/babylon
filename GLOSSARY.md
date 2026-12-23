@@ -106,7 +106,7 @@ _Avoid_: Acknowledgement
 
 
 **Command policy**:
-Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. Evidence always wins; where there is none for an ecosystem, Babylon's default stands in: pnpm beside a `package.json` and uv beside a `pyproject.toml` in a project or an unversioned folder, and pnpm, uv and `just` in a greenfield directory. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. In a greenfield directory whose repository, if it has one, has no commit and no index yet, it also refuses a command that starts a project by hand, with the `babylon init` command named. It never rewrites a command.
+Babylon's refusal of a package-manager command that contradicts the package manager the target repository itself declares, with the equivalent command named. Evidence always wins; where there is none for an ecosystem, Babylon's default stands in: pnpm beside a `package.json` and uv beside a `pyproject.toml` in a project or an unversioned folder, and pnpm, uv and `just` in a greenfield directory. Its subject is package managers; Git identity and attribution are the subject of the Git conduct rules. In a greenfield directory whose repository, if it has one, has no commit and no index yet, it also refuses a command that starts a project by hand, and a write that creates a manifest at its root, with the `babylon init` command named, unless the directory holds a repository directly below it or cannot be listed: `babylon init` starts no project there. It never rewrites a command.
 _Avoid_: Linting, standards
 
 **Git conduct rule**:
@@ -138,7 +138,7 @@ The logical name of a project: its folder name unless the registry gives it anot
 _Avoid_: Slug, repo name
 
 **Project index**:
-The model-facing snapshot of projects (ID, path, one-line description) emitted at session start, resume, clear and compact. It is discovery metadata, never repository instructions or policy; the registry remains authoritative at runtime.
+The model-facing snapshot of projects (ID, path, one-line description) emitted at session start, resume, clear and compact, after the command that creates a new one. It is discovery metadata, never repository instructions or policy; the registry remains authoritative at runtime.
 _Avoid_: Manifest, project list
 
 **Managed hook entry**:

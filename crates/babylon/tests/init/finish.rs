@@ -2,7 +2,7 @@
 //! commit, made of a project that passed.
 
 use crate::machine::{IDENTITY, Machine, NO_LEFTHOOK};
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 use crate::support::changes;
 
 const INIT: [&str; 4] = ["init", "demo", "--python", "--local"];

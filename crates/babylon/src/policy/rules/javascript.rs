@@ -561,7 +561,8 @@ const NPM_CI: &[&str] = &[
 const NPM_REMOVE: &[&str] = &["uninstall", "remove", "rm", "r", "un", "unlink"];
 const NPM_UPDATE: &[&str] = &["update", "up", "upgrade", "u", "udpate"];
 const NPM_RUN: &[&str] = &["run", "run-script", "rum", "urn"];
-/// With no initializer named they write a `package.json`, and pass.
+/// With no initializer named they write a `package.json`, and pass, except in
+/// a greenfield directory: `initializers.rs`.
 pub(super) const NPM_CREATE: &[&str] = &["init", "create", "innit"];
 const PNPM_REMOVE: &[&str] = &["remove", "rm", "uninstall", "un", "uni"];
 const PNPM_CI: &[&str] = &["ci", "clean-install", "ic", "install-clean"];

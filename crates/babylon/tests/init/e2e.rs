@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Output;
 
 use crate::machine::Machine;
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 
 /// The recipe's `PATH`, behind stand-ins for the installers, so that a tool
 /// that is missing on the machine fails the test and installs nothing, and

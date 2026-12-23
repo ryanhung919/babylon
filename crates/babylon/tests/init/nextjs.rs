@@ -1,7 +1,7 @@
 //! What a Next.js project has beside a plain TypeScript one.
 
 use crate::machine::Machine;
-use crate::overlays::{fails, said, succeeds};
+use crate::machine::{fails, said, succeeds};
 use crate::support::changes;
 
 /// What `git ls-files` prints for a new project.

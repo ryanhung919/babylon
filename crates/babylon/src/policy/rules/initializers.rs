@@ -4,7 +4,7 @@
 //! `npx` is not one, whatever it runs (ADR 0012).
 
 use super::*;
-use crate::policy::scaffold::Profile;
+use crate::init::{Framework, Profile, Stack};
 
 /// A command that starts a project.
 struct Initializer {
@@ -27,7 +27,7 @@ enum Starter {
 pub struct Scaffold<'w, 'a> {
     /// The subcommand: `init`.
     pub command: &'a str,
-    pub profile: Profile,
+    pub stack: Stack,
     pub folder: Folder<'w, 'a>,
 }
 
@@ -154,7 +154,10 @@ static INITIALIZERS: &[Initializer] = &[
 
 /// What `program` with `arguments` starts. `None` when it starts no project,
 /// or it is not sure.
-pub fn scaffold<'w, 'a>(program: &str, arguments: &'w [Word<'a>]) -> Option<Scaffold<'w, 'a>> {
+pub fn project_started_by<'w, 'a>(
+    program: &str,
+    arguments: &'w [Word<'a>],
+) -> Option<Scaffold<'w, 'a>> {
     let mut each = INITIALIZERS.iter();
     each.find_map(|one| one.read(one.program.arguments(program, arguments)?))
 }
@@ -168,7 +171,7 @@ impl Initializer {
         if arguments.first().as_ref().is_some_and(is_toolchain) {
             words.next();
         }
-        let mut profile = self.profile;
+        let mut framework = None;
         let mut command = None;
         let mut starter = self.starter;
         let mut is_sure = true;
@@ -194,7 +197,7 @@ impl Initializer {
                 }
                 let name = text.split('@').next().unwrap_or_default();
                 if matches!(name, "next-app" | "create-next-app") {
-                    profile = Profile::NextJs;
+                    framework = Some(Framework::NextJs);
                 }
                 starter = Starter::Never;
             } else if is_sure && named.is_none() {
@@ -213,7 +216,7 @@ impl Initializer {
         };
         Some(Scaffold {
             command: command?,
-            profile,
+            stack: (self.profile, framework),
             folder,
         })
     }

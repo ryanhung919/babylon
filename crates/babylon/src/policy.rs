@@ -11,6 +11,7 @@
 //! legitimate work, so whatever is not certain passes.
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::iter;
 use std::mem;
 use std::path::Path;
@@ -29,7 +30,7 @@ use commands::{Call, Calls, calls, calls_in_new_folders};
 use git_conduct::Removals;
 use rules::{
     Action, After, Argument, Asked, Equivalent, Flag, Folder, Name, OWN_EXTRAS, OWN_VERSION, Rival,
-    Script, Value, rivals, scaffold as starts,
+    Script, Value, project_started_by, rivals,
 };
 pub use scaffold::write_refusal;
 
@@ -58,7 +59,7 @@ pub fn refusal(
     line: &str,
     start: Start,
     mut is_policed: impl FnMut(&Path) -> bool,
-    mut declared: impl FnMut(&Path, Ecosystem) -> Option<Declared>,
+    declared: impl FnMut(&Path, Ecosystem) -> Option<Declared>,
     mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
 ) -> Option<String> {
     let is_rival = |call: &Call| {
@@ -69,16 +70,21 @@ pub fn refusal(
     };
     let can_be_refused = |call: Call| {
         git_conduct::is_broken_by(&call)
-            || starts(call.program, call.arguments()).is_some()
+            || project_started_by(call.program, call.arguments()).is_some()
             || is_rival(&call)
     };
     if !calls(line, None).any(can_be_refused) {
         return None;
     }
-    let mut known: Vec<Judged> = Vec::new();
+    let mut judge = Judge {
+        known: Vec::new(),
+        looks: JUDGED,
+        declared,
+        // One that `babylon init` refuses too is no place to send anyone to.
+        greenfield: |path: &Path| greenfield(path).filter(|folder| !folder.is_closed()),
+    };
     let mut refused: Vec<String> = Vec::new();
     let mut removals = Removals::default();
-    let mut looks = JUDGED;
     let mut each = calls(line, Some(start));
     while let Some(call) = each.next() {
         if refused.len() + removals.len() >= NAMED {
@@ -88,24 +94,18 @@ pub fn refusal(
         let Some(folder) = call.folder.as_ref().filter(|_| !call.is_configured()) else {
             continue;
         };
-        if let Some(clause) = by_hand(&call, folder, &each, &mut looks, &mut greenfield) {
+        if let Some(clause) = judge.by_hand(&call, folder, &each) {
             // Perhaps what ran before has started the project already.
-            if !call.is_after_write && !refused.contains(&clause) {
-                refused.push(clause);
+            if !call.is_after_write {
+                add(&mut refused, clause);
             }
             // What a rival would name instead is refused here too.
             continue;
         }
         for rival in rivals() {
-            let clause = by_rival(
-                rival,
-                &call,
-                folder,
-                &mut known,
-                &mut declared,
-                &mut greenfield,
-            );
-            refused.extend(clause.filter(|clause| !refused.contains(clause)));
+            if let Some(clause) = judge.by_rival(rival, &call, folder) {
+                add(&mut refused, clause);
+            }
         }
     }
     // A project started in a folder the line itself makes. Only here is such
@@ -116,9 +116,9 @@ pub fn refusal(
             && let Some(call) = each.next().filter(|call| !call.is_after_write)
         {
             let folder = call.folder.as_ref().filter(|_| !call.is_configured());
-            let clause = folder
-                .and_then(|folder| by_hand(&call, folder, &each, &mut looks, &mut greenfield));
-            refused.extend(clause.filter(|clause| !refused.contains(clause)));
+            if let Some(clause) = folder.and_then(|folder| judge.by_hand(&call, folder, &each)) {
+                add(&mut refused, clause);
+            }
         }
     }
     refused.extend(removals.clauses());
@@ -130,76 +130,117 @@ pub fn refusal(
     })
 }
 
+/// Adds `clause` to what is `refused`, unless it is there.
+fn add(refused: &mut Vec<String>, clause: String) {
+    if !refused.contains(&clause) {
+        refused.push(clause);
+    }
+}
+
+/// What the commands of one line are judged by.
+struct Judge<D, G> {
+    /// What was asked of `declared` so far.
+    known: Vec<Judged>,
+    /// How many more folders may be asked about for an initializer.
+    looks: usize,
+    declared: D,
+    /// The greenfield directory that a project started at a path would be in,
+    /// if `babylon init` can start it there.
+    greenfield: G,
+}
+
 /// A folder that a line runs a rival in, and one ecosystem there.
 struct Judged {
     folder: Rc<Path>,
     ecosystem: Ecosystem,
     declared: Option<Declared>,
-    /// The greenfield directory a project is to be started in before anything
-    /// can be added, if one is.
-    started: Option<Greenfield>,
+    /// The greenfield directory to start a project in before anything can be
+    /// added, if there is one. Asked for only by a refusal that names it.
+    started: OnceCell<Option<Greenfield>>,
 }
 
-/// What a refusal says of `call`, run in `folder`, when it is a command of
-/// `rival` and another manager is declared there. `known` is what was asked
-/// so far.
-fn by_rival(
-    rival: &'static Rival,
-    call: &Call,
-    folder: &Rc<Path>,
-    known: &mut Vec<Judged>,
-    declared: impl FnOnce(&Path, Ecosystem) -> Option<Declared>,
-    greenfield: impl FnOnce(&Path) -> Option<Greenfield>,
-) -> Option<String> {
-    let arguments = rival.program.arguments(call.program, call.arguments())?;
-    let version = rival.program.version(call.program);
-    let equivalent = |file: &str| equivalent(rival, arguments, Given { version, file });
-    let (name, mut instead) = equivalent(REQUIREMENTS)?;
-    let ecosystem = rival.declared.ecosystem();
-    let is_here = |one: &Judged| one.folder == *folder && one.ecosystem == ecosystem;
-    let at = known.iter().position(is_here).unwrap_or(known.len());
-    if at == JUDGED {
-        return None;
+impl<D, G> Judge<D, G>
+where
+    D: FnMut(&Path, Ecosystem) -> Option<Declared>,
+    G: FnMut(&Path) -> Option<Greenfield>,
+{
+    /// What a refusal says of `call`, run in `folder`, when it is a command of
+    /// `rival` and another manager is declared there.
+    fn by_rival(
+        &mut self,
+        rival: &'static Rival,
+        call: &Call,
+        folder: &Rc<Path>,
+    ) -> Option<String> {
+        let arguments = rival.program.arguments(call.program, call.arguments())?;
+        let version = rival.program.version(call.program);
+        let equivalent = |file: &str| equivalent(rival, arguments, Given { version, file });
+        let (name, mut instead) = equivalent(REQUIREMENTS)?;
+        let ecosystem = rival.declared.ecosystem();
+        let is_here = |one: &Judged| one.folder == *folder && one.ecosystem == ecosystem;
+        let known = &mut self.known;
+        let at = known.iter().position(is_here).unwrap_or(known.len());
+        if at == JUDGED {
+            return None;
+        }
+        if at == known.len() {
+            known.push(Judged {
+                folder: folder.clone(),
+                ecosystem,
+                declared: (self.declared)(folder, ecosystem),
+                started: OnceCell::new(),
+            });
+        }
+        let Judged {
+            declared, started, ..
+        } = &known[at];
+        let there = declared.as_ref()?;
+        if there.manager != rival.declared
+            || there.evidence.is_default() && names_requirements(rival, arguments)
+        {
+            return None;
+        }
+        if let Some(file) = elsewhere(&there.evidence, folder)
+            && let Some((_, there)) = equivalent(&file)
+        {
+            instead = there;
+        }
+        // `uv add` fails where no folder has a `pyproject.toml`.
+        if !has_manifest(there) && instead.contains("`uv add") {
+            let started = started.get_or_init(|| (self.greenfield)(folder));
+            instead = scaffold::then_add(started.as_ref(), &instead);
+        }
+        // The program's own words, such as `python -m pip`.
+        let own = call.arguments().len() - arguments.len();
+        let written = written(call, own, &name);
+        Some(format!(
+            "run {instead}, not `{written}` ({} is declared here by {})",
+            there.manager.name(),
+            there.evidence
+        ))
     }
-    if at == known.len() {
-        let declared = declared(folder, ecosystem);
-        let started = match &declared {
-            Some(there) if !has_manifest(there) => greenfield(folder),
-            _ => None,
+
+    /// What a refusal says of `call`, one of `calls` run in `folder`, when it
+    /// starts a project by hand in a greenfield directory.
+    fn by_hand(&mut self, call: &Call, folder: &Path, calls: &Calls) -> Option<String> {
+        let started = project_started_by(call.program, call.arguments())?;
+        let greenfield = |path: &Path| {
+            self.looks = self.looks.checked_sub(1)?;
+            (self.greenfield)(path)
         };
-        known.push(Judged {
-            folder: folder.clone(),
-            ecosystem,
-            declared,
-            started,
-        });
+        let here = || Some(folder.to_path_buf());
+        let at = |word| calls.path(folder, word);
+        let place = match started.folder {
+            Folder::Here => scaffold::started(iter::once(here()), greenfield),
+            Folder::Named(word) => scaffold::started(iter::once(at(word)), greenfield),
+            Folder::AnyOf(words) => {
+                let any = iter::once(here()).chain(words.into_iter().map(at));
+                scaffold::started(any, greenfield)
+            }
+        }?;
+        let written = written(call, 0, started.command);
+        Some(scaffold::clause(&place, started.stack, &written))
     }
-    let Judged {
-        declared, started, ..
-    } = &known[at];
-    let there = declared.as_ref()?;
-    if there.manager != rival.declared
-        || there.evidence.is_default() && names_requirements(rival, arguments)
-    {
-        return None;
-    }
-    if let Some(file) = elsewhere(&there.evidence, folder)
-        && let Some((_, there)) = equivalent(&file)
-    {
-        instead = there;
-    }
-    // `uv add` fails where no folder has a `pyproject.toml`.
-    if !has_manifest(there) && instead.contains("`uv add") {
-        instead = scaffold::then_add(started.as_ref(), &instead);
-    }
-    // The program's own words, such as `python -m pip`.
-    let own = call.arguments().len() - arguments.len();
-    let written = written(call, own, &name);
-    Some(format!(
-        "run {instead}, not `{written}` ({} is declared here by {})",
-        there.manager.name(),
-        there.evidence
-    ))
 }
 
 /// Whether the ecosystem's manifest is there, or something says that it is.
@@ -208,35 +249,6 @@ fn has_manifest(there: &Declared) -> bool {
         return true;
     };
     has_manifest
-}
-
-/// What a refusal says of `call`, run in `folder`, when it starts a project by
-/// hand in a greenfield directory. `looks` is how many more folders may be
-/// asked about.
-fn by_hand(
-    call: &Call,
-    folder: &Path,
-    calls: &Calls,
-    looks: &mut usize,
-    mut greenfield: impl FnMut(&Path) -> Option<Greenfield>,
-) -> Option<String> {
-    let started = starts(call.program, call.arguments())?;
-    let greenfield = |path: &Path| {
-        *looks = looks.checked_sub(1)?;
-        greenfield(path)
-    };
-    let here = || Some(folder.to_path_buf());
-    let at = |word| calls.path(folder, word);
-    let place = match started.folder {
-        Folder::Here => scaffold::started(iter::once(here()), greenfield),
-        Folder::Named(word) => scaffold::started(iter::once(at(word)), greenfield),
-        Folder::AnyOf(words) => {
-            let any = iter::once(here()).chain(words.into_iter().map(at));
-            scaffold::started(any, greenfield)
-        }
-    }?;
-    let written = written(call, 0, started.command);
-    Some(scaffold::clause(&place, started.profile, &written))
 }
 
 /// `call` as a refusal shows it: whole, or, where that does not fit, its

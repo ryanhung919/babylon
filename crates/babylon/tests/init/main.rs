@@ -1,6 +1,7 @@
 //! `babylon init`: a new project under the projects root (ADR 0015).
 //!
-//! The real `git`, `just` and `uv` run, as a contributor's would. Each test
+//! The real `git`, `just` and tools of each profile run, as a contributor's
+//! would, except where a test puts a stand-in; `gh` always is one. Each test
 //! gives `babylon` a `PATH` of its own, so that a tool can be missing.
 //!
 //! This file holds the walk through the steps, `overlays.rs` the files and
@@ -348,6 +349,34 @@ fn a_python_version_already_in_the_folder_is_the_one_used() {
     assert!(!log.contains(" python list "), "{log}");
     assert!(log.contains(" python install --no-bin 3.12.1\n"), "{log}");
     assert!(log.ends_with(" --python 3.12.1 --name demo\n"), "{log}");
+}
+
+/// `uv` follows the settings of the folder it runs in, and the one `babylon`
+/// is called from is another project's.
+#[test]
+fn the_newest_uv_is_looked_for_in_the_projects_root() {
+    let machine = Machine::new();
+    let elsewhere = machine.home.folder("elsewhere");
+    let args = ["init", "demo", "--python", "--local"];
+    for (said, problem) in [
+        ("exit 9", "`uv tool run uv@latest --version` failed"),
+        ("echo uv", "this is no version: uv"),
+    ] {
+        let lines = format!("pwd > \"$HOME/ran-in\"; {said}; exit");
+        let path = machine.intercept("uv tool run uv@latest", &lines);
+
+        let out = machine.prepared(&path, &args).current_dir(&elsewhere);
+        let out = out.run();
+
+        let stopped = format!("babylon: init stopped at the step `name`: {problem}");
+        assert!(out.stderr.starts_with(&stopped), "{out:?}");
+        let root = machine.home.join("Projects");
+        assert_eq!(
+            machine.home.read("ran-in").trim_end(),
+            root.to_str().unwrap()
+        );
+        assert!(!machine.home.join("Projects/demo").exists());
+    }
 }
 
 #[test]

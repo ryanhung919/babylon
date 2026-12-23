@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use super::Project;
-use super::pipeline::{Step, ask, run, succeeds};
+use super::pipeline::{Step, ask, read, run, succeeds};
+use crate::projects::MANIFESTS;
 
 const PUSH_SETTING: &str = "push.autoSetupRemote";
 
@@ -49,23 +50,47 @@ pub fn exists(project: &Project) -> Result<bool, String> {
 /// The branch a project is made on and pushed from.
 pub const MAIN: &str = "refs/heads/main";
 
-/// Where the project's manifest is committed, which says that the first commit
+/// Where a manifest is committed, and which, which says that the first commit
 /// was made, by whomever: on `main`, which is what is pushed, or else on what
 /// is checked out. The owner may have switched from one to the other.
-pub fn committed_on(project: &Project) -> Result<Option<&'static str>, String> {
-    for place in [MAIN, "HEAD"] {
-        if has_manifest(project, place)? {
-            return Ok(Some(place));
+pub fn committed_on(project: &Project) -> Result<Option<(&'static str, String)>, String> {
+    if exists(project)? {
+        for place in [MAIN, "HEAD"] {
+            if commit_at(project, place)?.is_some()
+                && let Some(manifest) = manifest_in(project, place)?
+            {
+                return Ok(Some((place, manifest)));
+            }
         }
     }
     Ok(None)
+}
+
+/// A manifest, of whatever stack, anywhere among the files of `commit`.
+pub fn manifest_in(project: &Project, commit: &str) -> Result<Option<String>, String> {
+    manifest_among(project, &["ls-tree", "-r", "-z", "--name-only", commit])
+}
+
+/// The same among the files the repository tracks.
+pub fn tracked_manifest(project: &Project) -> Result<Option<String>, String> {
+    manifest_among(project, &["ls-files", "-z"])
+}
+
+fn manifest_among(project: &Project, list: &[&str]) -> Result<Option<String>, String> {
+    let paths = read(git(project).args(list), "")?;
+    let is_manifest = |path: &&str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        MANIFESTS.contains(&name)
+    };
+    Ok(paths.split('\0').find(is_manifest).map(str::to_string))
 }
 
 pub fn is_committed(project: &Project) -> Result<bool, String> {
     Ok(committed_on(project)?.is_some())
 }
 
-/// Whether `commit` is one the repository has, with the project's manifest.
+/// Whether `commit` is one the repository has, with the project's manifest
+/// where its initializer puts it.
 pub fn has_manifest(project: &Project, commit: &str) -> Result<bool, String> {
     let manifest = format!("{commit}:{}", project.initializer().manifest);
     Ok(exists(project)? && succeeds(git(project).args(["cat-file", "-e", &manifest]))?)
@@ -139,6 +164,18 @@ fn push_is_set(project: &Project) -> Result<bool, String> {
 
 fn git_folder(project: &Project) -> PathBuf {
     project.folder.join(".git")
+}
+
+/// Asks git for commits, the last one first. Not by `git log`: the owner's
+/// settings for that change what it leaves out and how it prints the rest.
+pub fn rev_list(project: &Project, args: &[&str]) -> Result<String, String> {
+    read(git(project).arg("rev-list").args(args), "")
+}
+
+/// What `init` itself keeps in the project's `.git` folder under `name`, where
+/// git never sees it.
+pub fn own(project: &Project, name: &str) -> PathBuf {
+    git_folder(project).join(format!("babylon-{name}"))
 }
 
 /// Git on the project's own repository, whatever repository surrounds the

@@ -1,7 +1,8 @@
 //! The marker of an unfinished run: a file in the project's `.git` folder,
 //! where git never sees it, and which goes where the project goes. It is
 //! written before the project has a manifest and removed by the last step.
-//! A manifest without it is therefore not this command's to finish.
+//! Without it, a project with a manifest is worked on only where all of its
+//! local steps are done and it is not on GitHub yet.
 //!
 //! It records what the run was asked for, and only that is resumed: another
 //! profile or framework would put a second stack in the folder. Once the first
@@ -9,15 +10,13 @@
 //! owner's to change, and only what follows the commit is left to a run. A
 //! project that the owner has committed before that is not worked on.
 
-use std::fs;
-use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use serde::Deserialize;
 
 use super::pipeline::Step;
 use super::repository;
-use super::{Framework, Profile, Project, finish};
+use super::{Framework, Profile, Project, Stack, finish, flags, initializer};
 use crate::files::{self, Lock};
 
 /// The marker as written, in TOML. A key it does not know is an error: a
@@ -47,7 +46,7 @@ fn read(project: &Project) -> Result<Option<Started>, String> {
 
 /// What the run was started for, or `None` where that is no profile, or a
 /// framework that does not go with it.
-fn asked(started: Started) -> Option<(Profile, Option<Framework>)> {
+fn asked(started: Started) -> Option<Stack> {
     let is = |flag: &str, word: &str| flag.trim_start_matches('-') == word;
     let profile = Profile::ALL
         .into_iter()
@@ -59,12 +58,6 @@ fn asked(started: Started) -> Option<(Profile, Option<Framework>)> {
         .into_iter()
         .find(|framework| framework.profile() == profile && is(framework.flag(), &word))?;
     Some((profile, Some(framework)))
-}
-
-/// The flags that ask for the two, as typed.
-fn flags((profile, framework): (Profile, Option<Framework>)) -> String {
-    let framework = framework.map(|framework| format!(" {}", framework.flag()));
-    format!("{}{}", profile.flag(), framework.unwrap_or_default())
 }
 
 /// The first step once there is a `.git` folder, and the first of a run that
@@ -111,8 +104,9 @@ pub enum Commit {
     None,
     /// The one the run made, of a project that passed its check.
     Inits,
-    /// One of the owner's, made while local steps were left.
-    Owners,
+    /// One of the owner's, made while local steps were left: on `main`, or on
+    /// what is checked out.
+    Owners(&'static str),
 }
 
 /// Tells whose commit it is by the marker, or, where the run was stopped
@@ -126,8 +120,8 @@ pub fn commit(project: &Project) -> Result<Commit, String> {
     }
     Ok(match repository::committed_on(project)? {
         None => Commit::None,
-        Some(place) if finish::is_committed_by_init(project, place)? => Commit::Inits,
-        Some(_) => Commit::Owners,
+        Some((place, _)) if finish::is_committed_by_init(project, place)? => Commit::Inits,
+        Some((place, _)) => Commit::Owners(place),
     })
 }
 
@@ -138,16 +132,9 @@ pub const FINISH: Step = Step {
     line: |_| "remove that mark".to_string(),
     done: |project| Ok(project.finished.get()),
     act: |project| {
-        let path = path(project);
-        match fs::remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(format!("cannot remove {}: {error}", path.display()).into())
-            }
-            _ => {
-                project.finished.set(true);
-                Ok(())
-            }
-        }
+        initializer::remove_if_there(&path(project))?;
+        project.finished.set(true);
+        Ok(())
     },
 };
 
@@ -202,5 +189,5 @@ pub fn is_there(project: &Project) -> bool {
 }
 
 fn path(project: &Project) -> PathBuf {
-    project.folder.join(".git/babylon-unfinished")
+    repository::own(project, "unfinished")
 }
