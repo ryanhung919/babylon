@@ -176,6 +176,7 @@ Codex CLI at tag `rust-v0.179.0`. Paths are relative to the repo root. Every bul
 - A successful compaction queues a pending `SessionStart` with source `compact`, which runs with the session's next pending start hooks. `codex-rs/core/src/session/mod.rs:5704-5707`, `codex-rs/core/src/hook_runtime.rs:143-180`.
 - For a subagent, a pending `compact` (or `resume` or `clear`) start is dropped. Only `startup` and `fork` become `SubagentStart`. So a subagent's compaction is visible through `PreCompact` and `PostCompact` only. `codex-rs/core/src/hook_runtime.rs:148-173`.
 - The replacement history keeps the retained user messages and the summary, then renders the whole world state as new, so the full cwd `AGENTS.md` fragment is re-emitted (A6). `codex-rs/core/src/compact.rs:639-660`, `:753-800`, `codex-rs/core/src/compact.rs:464-471`.
+- **live**, 0.180.0: a hook's earlier `additionalContext` is dropped. No `replacement_history` of four automatic compactions held the instructions or the project index a hook had given.
 
 ### B8. Clear, resume and fork
 
@@ -203,7 +204,7 @@ Codex CLI at tag `rust-v0.179.0`. Paths are relative to the repo root. Every bul
 
 ### B2. Tool events: `PreToolUse`, `PostToolUse`, `PermissionRequest`
 
-All **source** at tag `rust-v0.179.0` unless marked. No live confirmation: the one live session hit the account usage limit before any tool call (see "Not established").
+All **source** at tag `rust-v0.179.0` unless marked. What was since seen live, on 0.180.0, is in [`hooks.md`](hooks.md), "The gate, observed on Codex 0.180.0".
 
 **PreToolUse: outputs**
 
@@ -324,10 +325,9 @@ The Claude column is what the ADRs record (0001, 0002, 0006, 0007, verified on 2
 ## Not established
 
 - Whether `session_id` changes after `/clear` or `/new`. The TUI dispatch was read, but not the thread creation below it.
-- Whether a hook's earlier `additionalContext` (a `developer` message) survives compaction. The replacement history is built from retained user messages and a summary, so it is believed dropped, but this was not traced item by item.
 - Whether a `PostCompact` or `SubagentStart` output can carry `additionalContext` to the model.
 - Whether a subagent spawned as a warm fork holds its parent's earlier hook context. The fork copies history, so it should, but this was not traced.
 - The wire placement of base instructions per API mode.
 - Behaviour under a sandboxed filesystem for symlinks that leave the readable roots.
 - `.codex/prompts` and repository-level plugins were not searched.
-- None of the tool path was seen live (B2a, B2b, B5): the account's usage limit was reached before the first tool call.
+- Of the tool path (B2, B5), only what [`hooks.md`](hooks.md) records under "The gate, observed on Codex 0.180.0" was seen live.

@@ -66,7 +66,17 @@ Recorded on 2026-12-22 with `claude -p` sessions started outside every project, 
 - A second shell command in the same project brought nothing.
 - After `/compact` in the same session, the next shell command there brought the instructions again.
 
-The same on Codex is not yet seen live (#65).
+## The gate, observed on Codex 0.180.0
+
+Recorded on 2026-12-26 with `codex exec` sessions started outside every project, against the installed hook and the owner's own `~/.codex`:
+
+- A first shell command ran, the model quoted the instructions that came with its result, and a patch in its next response passed with no refusal.
+- A first patch was refused with the instructions, and its retry passed.
+- A second shell command in the same project brought nothing.
+- After an automatic compaction inside one session (`model_auto_compact_token_limit` set low), the next shell command there brought the instructions again.
+- After `codex exec resume` without a compaction they came once more too: every resume begins a new epoch (ADR 0006, "As built").
+- The model called its tools from inside a script, through one tool named `exec`. The hook still saw each inner call under its own name. A shell command and a patch in one script are one response: the shell command ran with the instructions, and the patch was refused until the next response.
+- Each session warned `clamping SessionEnd hook timeout to 3s`: Codex allows that event less than the 5 seconds Babylon's entry asks for. Nothing else came of it.
 
 ## Observed on Codex 0.179.0
 
