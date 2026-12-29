@@ -98,7 +98,7 @@ Babylon is a reliability tool, not a security boundary. It trusts every reposito
 
 ## How it was built
 
-This is a solo project. I set the specifications and made the 22 [architecture decisions](docs/adr/), and coding agents wrote the Rust from tickets. A separate reviewer agent checked the work before it merged ([the workflow](docs/agents/orchestrator.md)). The tests run the real binary in scratch home directories, and a live suite runs real Claude Code and Codex sessions.
+This is a personal project and I'm not taking contributions, but you're welcome to read it, download it or fork it. I set the specifications and made the 22 [architecture decisions](docs/adr/), and coding agents wrote the Rust from tickets. A separate reviewer agent checked the work before it merged ([the workflow](docs/agents/orchestrator.md)). The tests run the real binary in scratch home directories, and a live suite runs real Claude Code and Codex sessions.
 
 ## Documentation
 
@@ -109,3 +109,7 @@ This is a solo project. I set the specifications and made the 22 [architecture d
 | [Working on Babylon](docs/development.md) | commands, checks, layout, Rust terms |
 | [Hooks](docs/hooks.md) | what each agent's hooks do, as observed |
 | [Glossary](GLOSSARY.md) | the words this project uses |
+
+## License
+
+[MIT](LICENSE)

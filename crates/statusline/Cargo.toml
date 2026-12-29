@@ -3,6 +3,7 @@ name = "statusline"
 description = "Babylon's statusline binary for Claude Code and Codex."
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]
