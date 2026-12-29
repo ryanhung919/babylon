@@ -27,6 +27,9 @@ if [ "$(id -u)" -eq 0 ]; then
     fail "run 'just setup' as your own user, not as root or with sudo"
 fi
 
+# Before anything is downloaded or changed: nothing here works elsewhere.
+[ "$(uname -s)" = Darwin ] || fail "Babylon supports macOS only"
+
 rustup_was_installed=false
 
 # 1. rustup, the official Rust toolchain manager, with the minimal profile.
@@ -49,7 +52,7 @@ install_toolchain() {
     local channel installed
     channel="$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)"
     [ -n "$channel" ] || fail "rust-toolchain.toml names no channel"
-    if rustup toolchain list | grep -q "^$channel-" &&
+    if grep -q "^$channel-" <<<"$(rustup toolchain list)" &&
         installed="$(rustup component list --installed --toolchain "$channel")" &&
         grep -q '^clippy' <<<"$installed" &&
         grep -q '^rustfmt' <<<"$installed"; then

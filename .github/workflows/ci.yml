@@ -3,11 +3,14 @@
 name: CI
 
 # Only `main` runs it: ticket and integration branches are checked locally
-# with `just check`, and a private repository pays for macOS minutes.
+# with `just check`.
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -20,7 +23,7 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install just
         run: brew install just
       - name: Set up the toolchain
