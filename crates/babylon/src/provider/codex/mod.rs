@@ -385,6 +385,9 @@ pub fn check_unregistrable(home: &Path, saved: &SavedOriginal) -> Result<(), Str
 pub struct Found {
     /// Whether it holds Babylon's server entry for this home directory.
     pub entry: bool,
+    /// Whether the owner set `enabled = false` on that entry, with which
+    /// Codex does not start the server.
+    pub turned_off: bool,
     /// What install, without `--replace-statusline`, would do with the
     /// selection.
     pub selection: OnInstall,

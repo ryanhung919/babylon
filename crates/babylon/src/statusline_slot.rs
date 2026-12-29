@@ -40,8 +40,8 @@ use crate::files;
 pub enum Slot {
     /// No statusline is set.
     Empty,
-    /// Babylon's statusline. `as_wanted` is false when it is spelled some
-    /// other way than install writes it, as after an edit by hand.
+    /// Babylon's statusline. `as_wanted` is false when install has
+    /// something to put right in it, as after an edit by hand.
     Babylons { as_wanted: bool },
     /// A statusline that is not Babylon's: its value, as the provider's
     /// file spells it.
@@ -53,8 +53,8 @@ pub enum Slot {
 pub enum OnInstall {
     /// It holds Babylon's statusline, as wanted: nothing to do.
     Leave,
-    /// It holds Babylon's statusline, spelled another way: write it as
-    /// wanted. Nothing is replaced, so the saved original stays as it is.
+    /// It holds Babylon's statusline with something to put right: do that.
+    /// Nothing is replaced, so the saved original stays as it is.
     Rewrite,
     /// It holds someone else's statusline and the owner did not authorize
     /// replacing it: it stays.

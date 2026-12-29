@@ -56,7 +56,7 @@ fn turned_off(file: &Path, reach: &str) -> Problem {
     )
 }
 
-/// The user-level settings hold Babylon's statusline as install writes it.
+/// The user-level settings hold Babylon's statusline with all it needs.
 /// A statusline that is not Babylon's, which install keeps unless the
 /// owner passes `--replace-statusline`, is the owner's decision and
 /// passes. Settings that cannot be read as JSON are the hooks check's to
@@ -73,7 +73,8 @@ pub fn statusline(context: &Context) -> Vec<Problem> {
             format!("{user} has no `statusLine`, so Claude Code does not show Babylon's statusline")
         }
         Ok(Some(OnInstall::Rewrite)) => format!(
-            "the `statusLine` in {user} runs Babylon's statusline but is not what install writes"
+            "the `statusLine` in {user} runs Babylon's statusline without the `type` or \
+             `refreshInterval` it needs"
         ),
         Err(text) => {
             return vec![problem(

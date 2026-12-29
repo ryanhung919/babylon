@@ -419,7 +419,7 @@ fn without_a_final_newline_the_entries_are_written_without_one() {
 }
 
 /// A selection is Babylon's only when the server entry it names is
-/// Babylon's exactly (ADR 0020). The owner may keep a server of their own
+/// Babylon's too (ADR 0020). The owner may keep a server of their own
 /// under Babylon's name and select it: that is theirs, both parts.
 #[test]
 fn a_selection_naming_a_server_entry_of_the_owners_is_the_owners() {
@@ -458,6 +458,43 @@ fn a_selection_naming_a_server_entry_of_the_owners_is_the_owners() {
              it will fail now that Babylon is gone, so delete it by hand\n",
             home.join(CONFIG).display()
         )
+    );
+}
+
+/// Options the owner added to Babylon's server entry, such as approving its
+/// tool, leave the entry Babylon's: install goes through and keeps them,
+/// and uninstall takes the entry out with every table under it, wherever
+/// in the file those stand.
+#[test]
+fn options_the_owner_added_to_babylons_server_entry_stay_until_uninstall_takes_the_entry_out() {
+    let machine = Machine::with_codex(PLAIN);
+    let home = &machine.home;
+    ok(machine.install());
+    let theirs = format!(
+        "{}{}startup_timeout_sec = 5\ntools.other.approval_mode = \"prompt\"\n\n\
+         [mcp_servers.babylon-statusline.tools.statusline]\napproval_mode = \"approve\"\n\n\
+         [mcp_servers.last]\ncommand = \"x\"\n",
+        plain_selecting(BABYLONS).replace(
+            "[mcp_servers.context7]\n",
+            "[mcp_servers.babylon-statusline.env]\nTZ = \"UTC\"\n\n[mcp_servers.context7]\n"
+        ),
+        machine.server_entry()
+    );
+    home.write(CONFIG, &theirs);
+
+    ok(machine.install());
+    assert_eq!(home.read(CONFIG), theirs);
+    ok(machine.install_replacing());
+    assert_eq!(home.read(CONFIG), theirs);
+    assert!(!home.join(ORIGINAL).exists());
+
+    let outcome = machine.uninstall();
+
+    assert_eq!(outcome.code, Some(0), "{outcome:?}");
+    assert_eq!(outcome.stderr, "");
+    assert_eq!(
+        home.read(CONFIG),
+        format!("{PLAIN}\n[mcp_servers.last]\ncommand = \"x\"\n")
     );
 }
 

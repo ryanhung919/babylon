@@ -24,8 +24,7 @@ fn settings_with_statusline(statusline: &str) -> String {
 }
 
 #[test]
-fn a_claude_statusline_missing_or_not_as_install_writes_it_fails_and_one_kept_by_the_owner_passes()
-{
+fn a_claude_statusline_missing_or_lacking_what_it_needs_fails_and_one_kept_by_the_owner_passes() {
     let (home, checkout) = healthy();
     let settings = home.join(".claude/settings.json");
     let fix = format!("      fix: run `cd {} && just install`", checkout.display());
@@ -45,7 +44,7 @@ fn a_claude_statusline_missing_or_not_as_install_writes_it_fails_and_one_kept_by
     assert_eq!(out.code, Some(1));
     assert_session_start_silent(&home);
 
-    // Babylon's command, but not as install writes it.
+    // Babylon's command, without the interval it needs.
     home.claude_settings(&settings_with_statusline(
         r#"{"type": "command", "command": "~/.local/bin/statusline claude"}"#,
     ));
@@ -54,11 +53,17 @@ fn a_claude_statusline_missing_or_not_as_install_writes_it_fails_and_one_kept_by
         section(&out, "claude-statusline"),
         format!(
             "FAIL  claude-statusline\n      \
-             problem: the `statusLine` in {} runs Babylon's statusline but is not what install \
-             writes\n{fix}",
+             problem: the `statusLine` in {} runs Babylon's statusline without the `type` or \
+             `refreshInterval` it needs\n{fix}",
             settings.display()
         )
     );
+
+    // With options the owner set, which install keeps.
+    home.claude_settings(&settings_with_statusline(
+        r#"{"type": "command", "command": "~/.local/bin/statusline claude", "refreshInterval": 5, "padding": 2}"#,
+    ));
+    assert_healthy(&home);
 
     // Settings that are JSON but no object, which install cannot edit.
     home.claude_settings("[]\n");
@@ -233,6 +238,50 @@ fn codex_without_babylons_server_entry_or_selection_fails_and_a_selection_kept_b
     assert_eq!(section(&out, "codex-statusline"), "ok    codex-statusline");
 }
 
+/// Options the owner set on Babylon's server entry are theirs, and pass,
+/// unless they turn the server off.
+#[test]
+fn codex_with_the_owners_options_on_babylons_server_entry_passes_unless_it_is_turned_off() {
+    let (home, _) = healthy();
+    let config = home.join(CODEX_CONFIG);
+    let config = config.display();
+    let approved = approved_codex_hooks(&home);
+
+    // With options the owner set on the server entry, which install keeps.
+    home.write(
+        CODEX_CONFIG,
+        &format!(
+            "{CODEX_OWN}\n{CODEX_SELECTION}\n{}startup_timeout_sec = 5\n\n\
+             [mcp_servers.babylon-statusline.tools.statusline]\napproval_mode = \"approve\"\n\n\
+             {approved}",
+            codex_entry(&home)
+        ),
+    );
+    assert_healthy(&home);
+
+    // Turned off by the owner, Codex does not start the server, and an
+    // install would not turn it on again.
+    home.write(
+        CODEX_CONFIG,
+        &format!(
+            "{CODEX_OWN}\n{CODEX_SELECTION}\n{}enabled = false\n\n{approved}",
+            codex_entry(&home)
+        ),
+    );
+    assert_eq!(
+        section(&doctor(&home, &[]), "codex-statusline"),
+        codex_failure(
+            &format!(
+                "{config} sets `enabled = false` on Babylon's server entry \
+                 `[mcp_servers.babylon-statusline]`, so Codex does not show Babylon's statusline"
+            ),
+            &format!(
+                "only the owner can act: delete `enabled = false` from that entry in {config}"
+            )
+        )
+    );
+}
+
 #[test]
 fn a_codex_configuration_install_could_not_register_in_fails_with_what_is_wrong() {
     let (home, checkout) = healthy();
@@ -332,6 +381,30 @@ fn a_codex_home_elsewhere_without_babylons_entries_fails_until_a_new_session_in_
     );
     let out = doctor_with_codex_home(&home, &orca);
     assert_eq!((out.stdout.as_str(), out.code), (ALL_OK, Some(0)));
+
+    // Copied in, and turned off in that copy alone.
+    home.write(
+        "Library/Application Support/orca/codex-accounts/1/home/config.toml",
+        &registered.replace(
+            "args = [\"codex\"]\n",
+            "args = [\"codex\"]\nenabled = false\n",
+        ),
+    );
+    assert_eq!(
+        section(&doctor_with_codex_home(&home, &orca), "codex-statusline"),
+        codex_failure(
+            &format!(
+                "{} sets `enabled = false` on Babylon's server entry \
+                 `[mcp_servers.babylon-statusline]`, so Codex does not show Babylon's statusline",
+                orca_config.display()
+            ),
+            &format!(
+                "only the owner can act: delete `enabled = false` from that entry in {}",
+                orca_config.display()
+            )
+        )
+    );
+
     // A folder that is not Orca's: no session copies anything into it.
     let other = home.folder("codex-elsewhere");
     assert_eq!(

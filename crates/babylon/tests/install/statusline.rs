@@ -393,23 +393,47 @@ fn a_statusline_of_any_shape_is_the_owners_unless_its_command_is_exactly_babylon
 }
 
 /// Babylon's statusline spelled another way, as after an edit by hand, is
-/// still Babylon's: install writes it as wanted without the flag and saves
-/// nothing, and uninstall takes it out.
+/// still Babylon's: install puts back what Babylon needs without the flag,
+/// keeps the options the owner set and saves nothing, and uninstall takes
+/// the setting out.
 #[test]
-fn babylons_statusline_spelled_another_way_is_rewritten_and_never_saved_as_an_original() {
-    let machine = Machine::new();
-    let home = &machine.home;
-    home.claude_settings(&only(
-        "{ \"command\": \"~/.local/bin/statusline claude\", \"refreshInterval\": 5, \"padding\": 2 }",
-    ));
+fn babylons_statusline_edited_by_the_owner_keeps_their_options_and_is_never_saved_as_an_original() {
+    for (theirs, after) in [
+        // The type is missing; the owner's options stay as they set them.
+        (
+            "{ \"command\": \"~/.local/bin/statusline claude\", \"refreshInterval\": 5, \"padding\": 2 }",
+            "{ \"command\": \"~/.local/bin/statusline claude\", \"refreshInterval\": 5, \"padding\": 2, \"type\": \"command\" }",
+        ),
+        // A type Claude Code does not know, and no interval.
+        (
+            "{ \"type\": \"text\", \"padding\": 2, \"command\": \"~/.local/bin/statusline claude\" }",
+            "{ \"type\": \"command\", \"padding\": 2, \"command\": \"~/.local/bin/statusline claude\", \"refreshInterval\": 60 }",
+        ),
+        // Nothing is wrong with it: it stays byte for byte.
+        (
+            "{\"padding\":2,  \"type\":\"command\", \"command\":\"~/.local/bin/statusline claude\",\"refreshInterval\":5}",
+            "{\"padding\":2,  \"type\":\"command\", \"command\":\"~/.local/bin/statusline claude\",\"refreshInterval\":5}",
+        ),
+    ] {
+        let machine = Machine::new();
+        let home = &machine.home;
+        home.claude_settings(&only(theirs));
 
-    ok(machine.install());
+        ok(machine.install());
 
-    let rewritten = format!("{{\n  \"statusLine\": {BABYLONS},\n  \"hooks\": {{\n");
-    assert!(home.read(SETTINGS).starts_with(&rewritten));
-    assert!(!home.join(ORIGINAL).exists());
-    ok(machine.uninstall());
-    assert_eq!(home.read(SETTINGS), "{}\n");
+        let kept = format!("{{\n  \"statusLine\": {after},\n  \"hooks\": {{\n");
+        let installed = home.read(SETTINGS);
+        assert!(installed.starts_with(&kept), "{theirs}: {installed}");
+        assert!(!home.join(ORIGINAL).exists(), "{theirs}");
+
+        // The flag is about a statusline that is not Babylon's.
+        ok(machine.install_replacing_statusline());
+        assert_eq!(home.read(SETTINGS), installed);
+        assert!(!home.join(ORIGINAL).exists(), "{theirs}");
+
+        ok(machine.uninstall());
+        assert_eq!(home.read(SETTINGS), "{}\n");
+    }
 }
 
 /// An install killed after it saved the original and before it wrote the
