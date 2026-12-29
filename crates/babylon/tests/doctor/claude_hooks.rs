@@ -337,3 +337,85 @@ fn a_boundary_entry_missing_or_changed_fails() {
         }
     }
 }
+
+/// `disableAllHooks` in a settings file that outranks the entries turns
+/// them all off, and the statusline with them, though each is registered
+/// as it should be. Claude Code takes the value of the highest file that
+/// sets it, managed settings above the user's.
+#[test]
+fn hooks_claude_code_was_told_not_to_run_fail_the_check_with_the_file_that_says_so() {
+    let (home, _) = healthy();
+    let settings_with = |disabled: Value| {
+        let mut settings: Value =
+            serde_json::from_str(&home.read(".claude/settings.json")).expect("JSON");
+        settings["disableAllHooks"] = disabled;
+        settings.to_string()
+    };
+    let turned_off_in = |file: &std::path::Path| {
+        format!(
+            "FAIL  claude-hooks\n      \
+             problem: {file} sets `disableAllHooks` to true, so Claude Code runs none of \
+             Babylon's hooks and does not show its statusline\n      \
+             fix: only the owner can act: delete `disableAllHooks` from {file}, or set it to false",
+            file = file.display()
+        )
+    };
+
+    let user = home.claude_settings(&settings_with(serde_json::json!(true)));
+    let out = doctor(&home, &[]);
+    assert_eq!(section(&out, "claude-hooks"), turned_off_in(&user));
+    assert_eq!(out.code, Some(1));
+
+    // Managed settings overrule the user's, either way.
+    let managed = home.claude_managed_settings(r#"{"disableAllHooks": false}"#);
+    assert_eq!(
+        section(&doctor(&home, &[]), "claude-hooks"),
+        "ok    claude-hooks"
+    );
+    home.claude_managed_settings(r#"{"disableAllHooks": true}"#);
+    home.claude_settings(&settings_with(serde_json::json!(false)));
+    assert_eq!(
+        section(&doctor(&home, &[]), "claude-hooks"),
+        turned_off_in(&managed)
+    );
+
+    // Not installed, there is nothing of Babylon's to turn off.
+    std::fs::remove_file(home.join(support::INSTALL_RECORD)).expect("remove the record");
+    assert!(!section(&doctor(&home, &[]), "claude-hooks").contains("disableAllHooks"));
+}
+
+/// A project's own settings can turn the hooks off for that project alone,
+/// its local file above its shared one.
+#[test]
+fn a_project_that_turns_every_hook_off_fails_the_check_on_project_settings() {
+    let (home, _) = healthy();
+    let shared = home.write(
+        "Projects/dragunov/.claude/settings.json",
+        r#"{"disableAllHooks": true}"#,
+    );
+
+    assert_fails(
+        &doctor(&home, &[]),
+        "project-settings",
+        &[
+            &format!(
+                "problem: {} sets `disableAllHooks` to true, so Claude Code runs none of \
+                 Babylon's hooks and does not show its statusline in that project",
+                shared.display()
+            ),
+            &format!(
+                "fix: only the owner can act: delete `disableAllHooks` from {}, or set it to false",
+                shared.display()
+            ),
+        ],
+    );
+
+    home.write(
+        "Projects/dragunov/.claude/settings.local.json",
+        r#"{"disableAllHooks": false}"#,
+    );
+    assert_eq!(
+        section(&doctor(&home, &[]), "project-settings"),
+        "ok    project-settings"
+    );
+}

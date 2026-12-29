@@ -2,6 +2,8 @@
 //! `SessionStart` hook find wrong with what Babylon registered in Claude
 //! Code's settings, and what fixes it.
 
+use std::path::Path;
+
 use super::super::hook_entries::{self, Finding};
 use super::settings;
 use crate::health::{Context, Problem, install_fix, problem};
@@ -10,7 +12,8 @@ use crate::projects::Roots;
 use crate::statusline_slot::OnInstall;
 
 /// The user-level settings hold one managed hook entry for each row of the
-/// hook table, as the table says, and nothing else runs `babylon hook`.
+/// hook table, as the table says, nothing else runs `babylon hook`, and
+/// Claude Code is not told to run no hooks at all.
 pub fn hooks(context: &Context) -> Vec<Problem> {
     let user = settings::user_settings(&context.home);
     let user = user.display();
@@ -25,11 +28,31 @@ pub fn hooks(context: &Context) -> Vec<Problem> {
             )];
         }
     };
-    hook_entries::problems(
+    let mut problems = hook_entries::problems(
         &settings::ENTRIES,
         &settings::user_settings(&context.home),
         findings,
         context,
+    );
+    // Not installed, there is nothing of Babylon's to turn off.
+    if !context.not_installed
+        && let Some(file) = settings::hooks_turned_off(&context.home)
+    {
+        problems.push(turned_off(&file, ""));
+    }
+    problems
+}
+
+/// Every hook is turned off by the settings file `file`. `reach` ends the
+/// sentence with where that counts.
+fn turned_off(file: &Path, reach: &str) -> Problem {
+    let file = file.display();
+    problem(
+        format!(
+            "{file} sets `disableAllHooks` to true, so Claude Code runs none of Babylon's hooks \
+             and does not show its statusline{reach}"
+        ),
+        format!("only the owner can act: delete `disableAllHooks` from {file}, or set it to false"),
     )
 }
 
@@ -92,8 +115,8 @@ pub fn attribution(context: &Context) -> Vec<Problem> {
     )]
 }
 
-/// No project's own settings hold a managed hook entry as well. Reads
-/// the settings of the checkout and of every project.
+/// No project's own settings hold a managed hook entry as well, or turn
+/// every hook off. Reads the settings of the checkout and of every project.
 pub fn project_settings(context: &Context) -> Vec<Problem> {
     let Some(checkout) = &context.checkout else {
         return Vec::new();
@@ -137,5 +160,11 @@ pub fn project_settings(context: &Context) -> Vec<Problem> {
             ));
         }
     }
+    let turned_off_in = settings::hooks_turned_off_in(&context.home, &folders);
+    problems.extend(
+        turned_off_in
+            .iter()
+            .map(|file| turned_off(file, " in that project")),
+    );
     problems
 }
