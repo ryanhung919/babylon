@@ -13,7 +13,9 @@
 //! The *server entry* tells Codex how to start the statusline. Codex
 //! starts the command itself, without a shell, so no `~` is read as the
 //! home directory: the entry holds the home directory's own path. It is
-//! Babylon's only when it says exactly that and nothing more.
+//! Babylon's only when its `command` and `args` are exactly these. Any
+//! other option, such as an approval of its tool, is the owner's: install
+//! keeps it, and it goes when the entry does.
 //!
 //! The *selection*, `tui.status_line_provider`, is Codex's statusline
 //! slot. It is Babylon's when its `server` is `babylon-statusline`, unless
@@ -91,6 +93,15 @@ impl Wanted {
         Value::Table(entry)
     }
 
+    /// Whether `found`, a server entry, is Babylon's: it runs what the
+    /// entry install writes runs.
+    fn is_entry(&self, found: &Value) -> bool {
+        let wanted = self.entry();
+        ["command", "args"]
+            .iter()
+            .all(|key| found.get(key).is_some() && found.get(key) == wanted.get(key))
+    }
+
     /// The entry as install appends it. JSON's string syntax is also valid
     /// TOML basic string syntax, so `serde_json` does the escaping.
     fn block(&self) -> String {
@@ -139,6 +150,9 @@ enum Spelled {
     /// A table of its own, `[table.key]`: its lines, from the header to
     /// its last key.
     Block(Range<usize>),
+    /// The same with tables inside it that are not inline: the lines of
+    /// each one that has a header, in the order they stand in the file.
+    Blocks(Vec<Range<usize>>),
     /// Some other way, such as dotted keys. It is not edited.
     Unhandled,
 }
@@ -160,6 +174,46 @@ fn line_end(text: &str, at: usize) -> usize {
 /// made.
 fn opens_with(text: &str, span: &Range<usize>) -> Option<u8> {
     text.as_bytes().get(span.start).copied()
+}
+
+/// The lines of the table `own`, whose header is at `header`, up to its
+/// last key. The lines of each table inside it that has a header of its
+/// own are added to `inner`. `None` when it holds an array of tables,
+/// `[[header]]`, whose lines this does not find.
+fn block(
+    text: &str,
+    header: &Range<usize>,
+    own: &DeTable,
+    inner: &mut Vec<Range<usize>>,
+) -> Option<Range<usize>> {
+    let mut end = header.end;
+    let mut tables = vec![own];
+    while let Some(table) = tables.pop() {
+        for (_, entry) in table.iter() {
+            let span = entry.span();
+            match entry.get_ref() {
+                DeValue::Table(table) if opens_with(text, &span) == Some(b'[') => {
+                    let lines = block(text, &span, table, inner)?;
+                    inner.push(lines);
+                }
+                // Dotted keys, or a longer header, made this table: its
+                // keys stand among `own`'s, or under headers of their own.
+                DeValue::Table(table) if opens_with(text, &span) != Some(b'{') => {
+                    tables.push(table);
+                }
+                DeValue::Array(items)
+                    if items.iter().any(|item| {
+                        matches!(item.get_ref(), DeValue::Table(_))
+                            && opens_with(text, &item.span()) == Some(b'[')
+                    }) =>
+                {
+                    return None;
+                }
+                _ => end = end.max(span.end),
+            }
+        }
+    }
+    Some(line_start(text, header.start)..line_end(text, end))
 }
 
 /// The positions the `toml` crate reports for `text`.
@@ -208,19 +262,21 @@ impl<'a> Located<'a> {
                 value: span,
             },
             Some(b'[') => {
-                let mut end = span.end;
-                for (_, entry) in own.iter() {
-                    let inner = entry.span();
-                    // A table inside that is not inline has lines of its
-                    // own somewhere else.
-                    if matches!(entry.get_ref(), DeValue::Table(_))
-                        && opens_with(text, &inner) != Some(b'{')
-                    {
-                        return Some(Spelled::Unhandled);
-                    }
-                    end = end.max(inner.end);
+                let holds_tables = own.iter().any(|(_, entry)| {
+                    matches!(entry.get_ref(), DeValue::Table(_))
+                        && opens_with(text, &entry.span()) != Some(b'{')
+                });
+                let mut blocks = Vec::new();
+                let Some(block) = block(text, &span, own, &mut blocks) else {
+                    return Some(Spelled::Unhandled);
+                };
+                if holds_tables {
+                    blocks.push(block);
+                    blocks.sort_by_key(|lines| lines.start);
+                    Spelled::Blocks(blocks)
+                } else {
+                    Spelled::Block(block)
                 }
-                Spelled::Block(line_start(text, span.start)..line_end(text, end))
             }
             _ => Spelled::Unhandled,
         })
@@ -333,6 +389,18 @@ fn without(text: &str, spelled: Spelled) -> Result<String, String> {
             line_start(text, key.start)..line_end(text, value.end),
         )),
         Spelled::Block(lines) => Ok(cut_block(text, lines)),
+        // From the last one, so that the earlier ones stay where they are.
+        // Cutting one at the end of a text that [`ends_mid_line`] takes the
+        // newline before it too, which may be the last of the block before.
+        Spelled::Blocks(blocks) => {
+            Ok(blocks
+                .into_iter()
+                .rev()
+                .fold(text.to_string(), |text, lines| {
+                    let end = lines.end.min(text.len());
+                    cut_block(&text, lines.start..end)
+                }))
+        }
         Spelled::Unhandled => Err(UNSAFE.to_string()),
     }
 }
@@ -375,7 +443,7 @@ fn with_babylons_selection(text: &str) -> Result<String, String> {
             let block = ending_as(text, lines.end, &block);
             Ok(splice(text, lines, block))
         }
-        Some(Spelled::Unhandled) => Err(UNSAFE.to_string()),
+        Some(Spelled::Blocks(_) | Spelled::Unhandled) => Err(UNSAFE.to_string()),
         None => with_new_selection(text, &selection_inline(), Some(&selection_block())),
     }
 }
@@ -446,12 +514,12 @@ pub(super) struct PlannedUninstall {
 
 /// What the slot holds. A selection is Babylon's when it names Babylon's
 /// server, unless the server entry of that name is someone else's: one
-/// that is not exactly the entry `wanted` (ADR 0020). The text of a
+/// that does not run what `wanted` runs (ADR 0020). The text of a
 /// selection that is not Babylon's is worked out only when it is to be
 /// replaced.
 fn slot(doc: &Table, wanted: &Wanted) -> Slot {
     let entry_is_someone_elses =
-        member(doc, MCP_SERVERS, SERVER).is_some_and(|found| *found != wanted.entry());
+        member(doc, MCP_SERVERS, SERVER).is_some_and(|found| !wanted.is_entry(found));
     match member(doc, TUI, SELECTION) {
         None => Slot::Empty,
         Some(value)
@@ -470,7 +538,7 @@ fn slot(doc: &Table, wanted: &Wanted) -> Slot {
 /// out: its server entry, or its selection.
 pub(super) fn is_registered(text: &str, wanted: &Wanted) -> bool {
     text.parse::<Table>().is_ok_and(|doc| {
-        member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry())
+        member(&doc, MCP_SERVERS, SERVER).is_some_and(|found| wanted.is_entry(found))
             || matches!(slot(&doc, wanted), Slot::Babylons { .. })
     })
 }
@@ -480,8 +548,11 @@ pub(super) fn is_registered(text: &str, wanted: &Wanted) -> bool {
 pub(super) fn found(text: &str, wanted: &Wanted) -> Result<super::Found, String> {
     let selection = plan_install(text, wanted, false)?.step;
     let doc = parse(text)?;
+    let entry = member(&doc, MCP_SERVERS, SERVER).filter(|found| wanted.is_entry(found));
+    let enabled = entry.and_then(|entry| entry.get("enabled"));
     Ok(super::Found {
-        entry: member(&doc, MCP_SERVERS, SERVER) == Some(&wanted.entry()),
+        entry: entry.is_some(),
+        turned_off: enabled.and_then(Value::as_bool) == Some(false),
         selection,
     })
 }
@@ -507,15 +578,15 @@ pub(super) fn plan_install(
     replace: bool,
 ) -> Result<Planned<OnInstall>, String> {
     let doc = parse(original)?;
-    let entry = wanted.entry();
     let found = member(&doc, MCP_SERVERS, SERVER);
-    if found.is_some_and(|found| *found != entry) {
+    if found.is_some_and(|found| !wanted.is_entry(found)) {
         return Err(format!(
             "it already has an MCP server named `{SERVER}` that is not the one Babylon \
              registers, so nothing was changed; remove that `[{MCP_SERVERS}.{SERVER}]` entry \
              or give it another name, and run the command again"
         ));
     }
+    let entry = found.cloned().unwrap_or_else(|| wanted.entry());
     // The entry is Babylon's, or is about to be: a selection naming it is
     // Babylon's too.
     let slot = match slot(&doc, wanted) {
@@ -561,7 +632,7 @@ pub(super) fn plan_uninstall(
 ) -> Result<PlannedUninstall, String> {
     let doc = parse(original)?;
     let found = member(&doc, MCP_SERVERS, SERVER);
-    let ours = found == Some(&wanted.entry());
+    let ours = found.is_some_and(|found| wanted.is_entry(found));
     let step = on_uninstall(&slot(&doc, wanted), saved);
     let mut text = original.to_string();
     let selection = match &step {

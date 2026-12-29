@@ -214,6 +214,8 @@ pub fn other_forms_in(
                     path: path.clone(),
                     event: handler.event.to_string(),
                     command: handler.command.to_string(),
+                    blocks_tool_calls: handler.event == "PreToolUse"
+                        && handler.handler["onFailure"] == "block",
                 });
             }
         }

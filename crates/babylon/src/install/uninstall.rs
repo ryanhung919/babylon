@@ -162,21 +162,35 @@ pub fn uninstall(home: &Path, launchd: bool) -> Result<String, String> {
     // A hook still running may be writing its last: what is left then holds
     // nothing an installation would trust, so it stops nothing.
     let _ = fs::remove_dir_all(Store::new(home).folder());
-    // A handler that runs Babylon under another spelling is not a managed
-    // hook entry, so it stays, naming a program that is gone.
+    warn_about_other_forms(home, &search.folders);
+    Ok(report + "uninstalled babylon\n")
+}
+
+/// Warns about each handler that runs Babylon under another spelling, in
+/// the providers' user-level files and those in `folders`. It is not a
+/// managed hook entry, so it stays, naming a program that is gone.
+fn warn_about_other_forms(home: &Path, folders: &[PathBuf]) {
     for provider in Provider::ALL {
-        for handler in provider.other_forms(home, &search.folders) {
+        for handler in provider.other_forms(home, folders) {
+            let consequence = if handler.blocks_tool_calls {
+                format!(
+                    ", and its `onFailure` is `block`, so every tool call {} runs it for is \
+                     blocked until you delete it by hand",
+                    provider.title()
+                )
+            } else {
+                ", so delete it by hand".to_string()
+            };
             eprintln!(
                 "babylon: warning: {} has a {} handler that runs Babylon as `{}`, which is \
                  not Babylon's managed hook entry and was left in place; it will fail now that \
-                 Babylon is gone, so delete it by hand",
+                 Babylon is gone{consequence}",
                 handler.path.display(),
                 handler.event,
                 handler.command
             );
         }
     }
-    Ok(report + "uninstalled babylon\n")
 }
 
 /// The error of an uninstall that could not take Babylon out of

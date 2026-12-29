@@ -134,6 +134,31 @@ fn an_entry_that_says_what_babylons_says_is_taken_out_however_it_is_written() {
     }
 }
 
+/// Tables the owner added under the entry go with it, wherever they stand
+/// and however the file ends. What is left ends as the file did.
+#[test]
+fn an_entry_with_tables_under_it_is_taken_out_whole_from_a_file_with_or_without_a_last_newline() {
+    const TOOL: &str =
+        "[mcp_servers.babylon-statusline.tools.statusline]\napproval_mode = \"approve\"\n";
+    const ENV: &str = "[mcp_servers.babylon-statusline.env]\n";
+    for (original, left) in [
+        (format!("x = 1\n\n{ENTRY}\n{TOOL}"), "x = 1\n"),
+        (format!("x = 1\n\n{TOOL}\n{ENTRY}"), "x = 1\n"),
+        (format!("x = 1\n\n{TOOL}\n{ENTRY}\n{ENV}"), "x = 1\n"),
+        (format!("{ENTRY}{TOOL}{ENV}"), ""),
+        (
+            format!("{TOOL}\n[a]\nx = 1\n\n{ENTRY}\n[b]\ny = 2\n"),
+            "[a]\nx = 1\n\n[b]\ny = 2\n",
+        ),
+        (format!("{ENTRY}\n[a]\nx = 1\n\n{TOOL}"), "[a]\nx = 1\n"),
+    ] {
+        assert_eq!(uninstalled(&original), left, "{original:?}");
+        let original = original.strip_suffix('\n').expect("a last newline");
+        let left = left.strip_suffix('\n').unwrap_or(left);
+        assert_eq!(uninstalled(original), left, "{original:?}");
+    }
+}
+
 /// Beside a selection of the owner's that stays, install takes Babylon's
 /// entry out however it is written, and plans nothing more for what that
 /// leaves. With the flag the entry stays where it is.
@@ -168,13 +193,14 @@ fn an_install_that_keeps_the_owners_selection_plans_the_file_without_babylons_en
     }
 }
 
+/// What the entry runs makes it Babylon's. One that runs something else, or
+/// with other arguments, is the owner's.
 #[test]
-fn an_entry_with_anything_more_or_less_is_not_babylons() {
+fn an_entry_that_runs_anything_but_babylons_statusline_is_not_babylons() {
     for theirs in [
-        format!("{ENTRY}startup_timeout_sec = 5\n"),
-        format!("{ENTRY}\n[mcp_servers.babylon-statusline.env]\nTZ = \"UTC\"\n"),
         "[mcp_servers.babylon-statusline]\ncommand = \"/home/me/.local/bin/statusline\"\n"
             .to_string(),
+        ENTRY.replace("[\"codex\"]", "[\"codex\", \"--mine\"]"),
         ENTRY.replace("/home/me", "/home/you"),
         "[mcp_servers]\nbabylon-statusline = 3\n".to_string(),
     ] {
@@ -370,6 +396,31 @@ fn install_then_uninstall_gives_back_every_file_install_accepts() {
             "after {:?}",
             planned.text
         );
+    }
+}
+
+/// An array of tables under the entry, which no option of Codex's is, is
+/// refused before anything is cut: its lines are not told apart from the
+/// comments around them.
+#[test]
+fn an_array_of_tables_under_the_entry_is_refused() {
+    for array in [
+        "[[mcp_servers.babylon-statusline.arr]]\n",
+        "[[mcp_servers.babylon-statusline.arr]]\nx = 1\n",
+        "[mcp_servers.babylon-statusline.env]\nA = \"1\"\n[[mcp_servers.babylon-statusline.arr]]\n# \u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\n",
+    ] {
+        for original in [
+            format!("{ENTRY}{array}"),
+            format!("{ENTRY}\n# mine\n{array}"),
+        ] {
+            let problem = plan_uninstall(&original, &wanted(), None)
+                .err()
+                .unwrap_or_else(|| panic!("{original:?} was accepted"));
+            assert!(
+                problem.contains("did not pass its own check"),
+                "{original:?}: {problem}"
+            );
+        }
     }
 }
 

@@ -357,6 +357,9 @@ pub fn statusline(context: &Context) -> Vec<Problem> {
     let entry = (!found.entry && found.selection != OnInstall::Keep)
         .then_some("Babylon's server entry `[mcp_servers.babylon-statusline]`");
     let lacks: Vec<&str> = entry.into_iter().chain(selection).collect();
+    if lacks.is_empty() && found.turned_off {
+        return vec![turned_off(&config)];
+    }
     if lacks.is_empty() {
         let registered = found.entry && found.selection == OnInstall::Leave;
         return match context.codex_home.as_deref() {
@@ -374,6 +377,19 @@ pub fn statusline(context: &Context) -> Vec<Problem> {
     )]
 }
 
+/// The owner turned Babylon's server entry off in the configuration
+/// `config`, an option install keeps.
+fn turned_off(config: &Path) -> Problem {
+    let shown = config.display();
+    problem(
+        format!(
+            "{shown} sets `enabled = false` on Babylon's server entry \
+             `[mcp_servers.babylon-statusline]`, so Codex does not show Babylon's statusline"
+        ),
+        format!("only the owner can act: delete `enabled = false` from that entry in {shown}"),
+    )
+}
+
 /// Where Orca keeps a Codex home folder for each account, inside the home
 /// directory. Orca copies `~/.codex/config.toml` into it each time it
 /// opens a Codex session (`docs/statusline.md`).
@@ -382,11 +398,15 @@ const ORCA_CODEX_ACCOUNTS: &str = "Library/Application Support/orca/codex-accoun
 /// The configuration in `folder`, which `CODEX_HOME` names, holds the
 /// Babylon entries `~/.codex/config.toml` holds.
 fn codex_home_copy(context: &Context, folder: &Path) -> Vec<Problem> {
-    let copied = found(&config_in(folder), &context.home).is_ok_and(|found| {
-        found.is_some_and(|found| found.entry && found.selection == OnInstall::Leave)
-    });
-    if copied {
-        return Vec::new();
+    let copy = found(&config_in(folder), &context.home).ok().flatten();
+    if let Some(copy) = copy
+        && copy.entry
+        && copy.selection == OnInstall::Leave
+    {
+        return match copy.turned_off {
+            true => vec![turned_off(&config_in(folder))],
+            false => Vec::new(),
+        };
     }
     let config = config_file(&context.home);
     let fix = if folder.starts_with(context.home.join(ORCA_CODEX_ACCOUNTS)) {

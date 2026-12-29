@@ -13,6 +13,8 @@
 //!
 //! It is Babylon's only if it is an object whose `command` is exactly the
 //! managed statusline command; the same rule as for a managed hook entry.
+//! Its other options, such as `padding`, are the owner's: install puts
+//! back only what the statusline needs ([`completed`]).
 //! What install and uninstall may do with it is decided in
 //! [`crate::statusline_slot`], for every provider alike. This module reads
 //! the setting out of the settings text and makes the edit that was
@@ -23,7 +25,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::json_edit::{self, Member, Span};
+use crate::json_edit::{self, Lookup, Member, Span};
 use crate::provider::hook_entries::{LOST, STEP_LIMIT, as_value, render};
 use crate::statusline_slot::{OnInstall, OnUninstall, Planned, Slot, on_install, on_uninstall};
 
@@ -68,6 +70,20 @@ fn is_babylons(value: &Value) -> bool {
     value.get("command").and_then(Value::as_str) == Some(MANAGED_STATUSLINE_COMMAND)
 }
 
+/// Babylon's statusline as the owner has it in `value`, with what it needs
+/// put back: the type, and an interval where there is none. Every other
+/// option stays, an interval of the owner's too.
+fn completed(value: &Value) -> Value {
+    let mut value = value.clone();
+    if let Some(options) = value.as_object_mut() {
+        options.insert("type".to_string(), Value::from(WANTED.r#type));
+        options
+            .entry("refreshInterval")
+            .or_insert(Value::from(WANTED.refresh_interval));
+    }
+    value
+}
+
 /// The members of the settings object in `text`.
 struct Located {
     root: Span,
@@ -90,6 +106,16 @@ impl Located {
         self.members.iter().rposition(|member| member.key == KEY)
     }
 
+    /// The `statusLine` setting's value in `text`, parsed, and as spelled.
+    fn value<'a>(&self, text: &'a str) -> Result<Option<(Value, &'a str)>, String> {
+        let Some(index) = self.setting() else {
+            return Ok(None);
+        };
+        let spelled = text.get(self.members[index].value.clone()).ok_or(LOST)?;
+        let value = serde_json::from_str(spelled).map_err(|_| LOST.to_string())?;
+        Ok(Some((value, spelled)))
+    }
+
     fn spans(&self) -> Vec<Span> {
         self.members
             .iter()
@@ -100,14 +126,12 @@ impl Located {
 
 /// What the statusline slot holds in the settings `text`.
 fn slot(text: &str, located: &Located) -> Result<Slot, String> {
-    let Some(index) = located.setting() else {
+    let Some((value, spelled)) = located.value(text)? else {
         return Ok(Slot::Empty);
     };
-    let spelled = text.get(located.members[index].value.clone()).ok_or(LOST)?;
-    let value: Value = serde_json::from_str(spelled).map_err(|_| LOST.to_string())?;
     Ok(if is_babylons(&value) {
         Slot::Babylons {
-            as_wanted: value == as_value(&WANTED),
+            as_wanted: value == completed(&value),
         }
     } else {
         Slot::Other(spelled.to_string())
@@ -143,6 +167,36 @@ fn with_babylons(text: &str, located: &Located) -> Option<String> {
             format!("{}: {}", Value::from(KEY), render(&WANTED, &unit, indent))
         }),
     }
+}
+
+/// The text with Babylon's statusline [`completed`] where it stands. Only
+/// the options that are missing or wrong are written.
+fn with_completed(text: &str, located: &Located, wanted: &Value) -> Option<String> {
+    let mut text = text.to_string();
+    let start = located.members[located.setting()?].value.start;
+    for key in ["type", "refreshInterval"] {
+        let wanted = wanted.get(key)?;
+        // An edit moves the end of the value, never its start.
+        let object = start..start + json_edit::root(text.get(start..)?)?.end;
+        text = match json_edit::member(&text, &object, key)? {
+            Lookup::Found(member) => {
+                let spelled = text.get(member.value.clone())?;
+                if serde_json::from_str::<Value>(spelled).ok()? == *wanted {
+                    continue;
+                }
+                json_edit::replace(&text, &member.value, &wanted.to_string())?
+            }
+            Lookup::Absent => {
+                let members = json_edit::members(&text, &object)?;
+                let spans: Vec<Span> = members.into_iter().map(|member| member.span).collect();
+                let unit = json_edit::indent_unit(&text);
+                json_edit::append(&text, &object, &spans, &unit, |_| {
+                    format!("{}: {wanted}", Value::from(key))
+                })?
+            }
+        };
+    }
+    Some(text)
 }
 
 /// The text with no `statusLine` setting at all. Every member with the
@@ -190,7 +244,14 @@ pub(super) fn plan_install(original: &str, replace: bool) -> Result<Planned<OnIn
     let step = on_install(slot(original, &located)?, replace);
     let text = match step {
         OnInstall::Leave | OnInstall::Keep => original.to_string(),
-        OnInstall::Rewrite | OnInstall::Take { .. } => {
+        OnInstall::Rewrite => {
+            let (value, _) = located.value(original)?.ok_or(LOST)?;
+            let wanted = completed(&value);
+            let text = with_completed(original, &located, &wanted).ok_or(LOST)?;
+            check(original, &text, Some(&wanted))?;
+            text
+        }
+        OnInstall::Take { .. } => {
             let text = with_babylons(original, &located).ok_or(LOST)?;
             check(original, &text, Some(&as_value(&WANTED)))?;
             text
