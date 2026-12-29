@@ -56,7 +56,7 @@ The core knows nothing about either agent. Each one is an adapter that turns its
 - **Evidence beats defaults.** A lockfile or `packageManager` decides which tool is right, and a command Babylon is unsure of runs ([ADR 0012](docs/adr/0012-command-policy-from-repository-evidence.md)).
 - **Speed is gated on work, not milliseconds.** A time limit fails at random on a busy machine, so the gate checks CPU instructions, peak memory and the ratio to an empty program ([ADR 0017](docs/adr/0017-performance-gated-on-load-independent-measures.md)).
 
-The hook runs before every tool call. When it has nothing to say, on a quiet Apple M2, it takes a median of 1.87 ms (1.91 ms at p95) and 1.13 MiB of memory, where starting an empty program takes 1.49 ms ([how it is measured](docs/performance.md)).
+The hook runs before every tool call. When it has nothing to say it takes about 1.4 times as long as starting an empty program: about 2 ms on a quiet Apple M2, and 4 ms (6.6 ms at p95) while other agents keep the machine busy. It uses 1.1 MiB of memory ([how it is measured](docs/performance.md)).
 
 ## Getting started
 
