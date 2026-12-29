@@ -1,6 +1,6 @@
 # Babylon
 
-One set of rules for every coding agent, in every repository. Babylon runs inside the hooks of Claude Code and Codex: it gives an agent a repository's instructions before its first file change there, and refuses commands that break that repository's rules.
+One set of rules for every coding agent, in every repository. Babylon runs inside the hooks of Claude Code and Codex: it gives an agent a repository's instructions before its first file edit there, and refuses commands that break that repository's rules.
 
 [![CI](https://github.com/ryanhung919/babylon/actions/workflows/ci.yml/badge.svg)](https://github.com/ryanhung919/babylon/actions/workflows/ci.yml)
 
@@ -10,7 +10,7 @@ An agent loads the instructions of the folder it was started in. When it moves t
 
 ## What it does
 
-An agent's first file change in a project is refused once, with that project's instructions:
+An agent's first file edit in a project is refused once, with that project's instructions. A read or a shell command runs, and gets them with its result.
 
 ```text
 babylon hook: This operation did not run: it needs the repository instructions below, which you did not
@@ -29,7 +29,7 @@ babylon hook: Babylon refused this command and nothing in it ran: run `pnpm add 
 `npm install axios` (pnpm is declared here by packageManager in ~/Projects/shop/package.json).
 ```
 
-- **Context**: tracks which instructions each agent and subagent holds, and gives them again after compaction ([what agents are told](docs/agent-rules.md)).
+- **Context**: tracks which instructions each agent and subagent holds, and gives the main agent them again after compaction ([what agents are told](docs/agent-rules.md)).
 - **Guardrails**: package managers, Git identity and AI attribution in commits ([the rules](docs/agent-rules.md#command-policy)).
 - **Scaffolding**: `babylon init <name> --python|--typescript|--rust` creates a project with linting, tests, Git hooks and CI, and pushes it to a new private GitHub repository ([details](docs/creating-projects.md)).
 - **Upkeep**: when Claude Code, Codex or Babylon changes, a background job runs real sessions of the agent and reports a hook that no longer works ([details](docs/upkeep.md)).
@@ -54,16 +54,17 @@ The core knows nothing about either agent. Each one is an adapter that turns its
 - **It fails closed.** If the hook crashes or hangs, the tool call is blocked, and a rollback command stays reachable ([ADR 0005](docs/adr/0005-enforcement-hooks-fail-closed.md)).
 - **Delivery is confirmed, not assumed.** Instructions count as held only once a later model response proves they were in the request ([ADR 0002](docs/adr/0002-delivery-is-confirmed.md)).
 - **Evidence beats defaults.** A lockfile or `packageManager` decides which tool is right, and a command Babylon is unsure of runs ([ADR 0012](docs/adr/0012-command-policy-from-repository-evidence.md)).
-- **Speed is gated on work, not time.** CI-style timing is noisy, so the gate counts CPU instructions and peak memory ([ADR 0017](docs/adr/0017-performance-gated-on-load-independent-measures.md)).
+- **Speed is gated on work, not milliseconds.** A time limit fails at random on a busy machine, so the gate checks CPU instructions, peak memory and the ratio to an empty program ([ADR 0017](docs/adr/0017-performance-gated-on-load-independent-measures.md)).
 
-The hook runs before every tool call. On a quiet Apple M2 it takes a median of 1.87 ms (1.91 ms at p95) and 1.13 MiB of memory, where starting an empty program takes 1.49 ms ([how it is measured](docs/performance.md)).
+The hook runs before every tool call. When it has nothing to say, on a quiet Apple M2, it takes a median of 1.87 ms (1.91 ms at p95) and 1.13 MiB of memory, where starting an empty program takes 1.49 ms ([how it is measured](docs/performance.md)).
 
 ## Getting started
 
-Babylon supports macOS on Apple Silicon, with Claude Code, Codex or both.
+You need macOS on Apple Silicon, [Homebrew](https://brew.sh), and Claude Code, Codex or both.
 
 ```sh
 brew install just
+git clone https://github.com/ryanhung919/babylon && cd babylon
 just setup     # Rust toolchain and tools; no prompts, no sudo
 just check     # format, lint and tests
 ```
@@ -71,10 +72,14 @@ just check     # format, lint and tests
 `config/projects.toml` is my own registry. Any Git repository directly under `~/Projects` is a project without being listed, so delete my `[[project]]` and `ignore` entries, and add only repositories kept elsewhere. Then:
 
 ```sh
-just install   # edits ~/.claude/settings.json and ~/.codex, keeping your entries
+just build
+target/release/babylon install --launchd   # edits ~/.claude/settings.json and ~/.codex, keeping your entries
+target/release/babylon doctor              # says what is left to do, and how
 ```
 
-Codex runs the hooks only after you [approve them](docs/installing.md#codexs-approval). `just install` also loads the upkeep job, which runs short sessions of your agents after each update and so spends tokens (under a cent for Claude Code). `just uninstall` takes everything out again.
+Codex runs the hooks only after you [approve them](docs/installing.md#codexs-approval). `--launchd` starts a background job that runs short sessions of your agents after each of their updates, which spends tokens (under a cent for Claude Code). `just uninstall` takes out the hooks, the job and the programs.
+
+I use `just install`, which first runs every check and a performance gate whose baseline was recorded on my Mac.
 
 ### Recovering from a broken Babylon
 
@@ -89,11 +94,11 @@ If neither starts, [remove the hook entries by hand](docs/installing.md#recoveri
 
 ## Security
 
-Babylon is a reliability tool, not a security boundary. It trusts every repository in your projects folder: a cloned one has its instruction files, and whatever they link to, given to your agent. Command rules are best effort and can be bypassed. Keep your agent's own permissions and sandbox on.
+Babylon is a reliability tool, not a security boundary. It trusts every repository in your projects folder: a cloned one has its instruction files given to your agent, and a symlinked one is followed even out of the repository. Naming a project's path in any tool call is enough. Command rules are best effort and can be bypassed. Keep your agent's own permissions and sandbox on.
 
 ## How it was built
 
-This is a solo project. I wrote the specifications and the 22 [architecture decisions](docs/adr/), and coding agents wrote the Rust from tickets. A separate reviewer agent checked the work before it merged ([the workflow](docs/agents/orchestrator.md)). The tests run the real binary in scratch home directories, and a live suite runs real Claude Code and Codex sessions.
+This is a solo project. I set the specifications and made the 22 [architecture decisions](docs/adr/), and coding agents wrote the Rust from tickets. A separate reviewer agent checked the work before it merged ([the workflow](docs/agents/orchestrator.md)). The tests run the real binary in scratch home directories, and a live suite runs real Claude Code and Codex sessions.
 
 ## Documentation
 

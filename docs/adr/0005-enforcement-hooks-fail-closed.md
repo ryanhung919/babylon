@@ -16,7 +16,7 @@ With `onFailure: "block"` a `PreToolUse` hook blocks the call on a crash, a time
 - **Timeouts.** Enforcement hooks carry an explicit timeout, provisionally 3 to 5 seconds, because the default is 600 seconds and a hung hook stalls the session. The ordinary-hook target stays p95 at or under 10 ms.
 - **Protocol integrity.** Output uses typed serialization. The complete response is serialized before anything is written. Stdout carries protocol output only, diagnostics go to stderr, and a serialization or output failure exits non-zero.
 - **No bypass.** There is no bypass switch or file. A failing enforcement hook also blocks the agent's own repair commands, so recovery is from an external terminal, which is already required whenever Bash is blocked. The binary is installed by atomic replacement so it is never briefly missing; installation is idempotent; `babylon doctor` diagnoses.
-- **Marker stays.** Fail-closed cannot protect against a hook that is absent or disabled, so the participation marker of ADR 0004 is retained.
+- **Marker stays.** Fail-closed cannot protect against a hook that is absent or disabled, so the design of ADR 0004, which is not built, keeps its participation marker.
 - **Not a security boundary.** Hooks are reliability mechanisms. They are not a defence against adversarial agents or disabled native integration. Native permissions and repository governance are preserved.
 
 ## Compaction recovery

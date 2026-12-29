@@ -48,15 +48,15 @@ _Avoid_: Sent, loaded
 The state of an instruction chain once an event attributable to a later model response proves a request that included it completed. It does not mean the agent complied.
 _Avoid_: Loaded, read, applied
 
-**Acquisition**:
+**Acquisition** (designed, not built: ADR 0004):
 An agent's explicit, read-only request to receive the instruction chain for a path or project without performing an unrelated operation. It uses the same gate and delivery state as a first touch and reports only hook participation and emission, never delivery.
 _Avoid_: Load, preload, restore
 
-**Hook participation**:
+**Hook participation** (designed, not built: ADR 0004):
 The fact that Babylon's hook handled one specific invocation, shown to the stateless command by a marker the hook writes into the rewritten command. It proves nothing about what the model received.
 _Avoid_: Success, confirmation
 
-**Pending acquisition**:
+**Pending acquisition** (designed, not built: ADR 0004):
 An acquisition whose chain was emitted earlier in the same model response, so the instructions cannot yet be relied on. It is not a successful acquisition.
 _Avoid_: Queued, partial
 
