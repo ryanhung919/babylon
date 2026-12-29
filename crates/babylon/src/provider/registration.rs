@@ -50,4 +50,7 @@ pub struct OtherForm {
     pub path: PathBuf,
     pub event: String,
     pub command: String,
+    /// It runs for tool calls and its `onFailure` is `block`: the provider
+    /// blocks each call it runs it for once the program is gone.
+    pub blocks_tool_calls: bool,
 }

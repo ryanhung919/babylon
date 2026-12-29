@@ -9,7 +9,7 @@
 use std::fs;
 
 use super::codex::{BABYLONS, CONFIG, PLAIN, plain_selecting};
-use super::settings::left_in_place;
+use super::settings::{left_in_place, left_in_place_blocking};
 use super::{Machine, assert_no_leftovers, assert_unchanged, failed, ok};
 
 pub(super) const HOOKS: &str = ".codex/hooks.json";
@@ -461,7 +461,7 @@ fn uninstall_warns_about_a_codex_handler_that_runs_babylon_under_another_spellin
         r#"{{
   "hooks": {{
     "PreToolUse": [
-      {{ "hooks": [{{ "type": "command", "command": "{full}" }}] }},
+      {{ "hooks": [{{ "type": "command", "command": "{full}", "onFailure": "block" }}] }},
       {{ "hooks": [{{ "type": "command", "command": "{claudes}" }}] }}
     ]
   }}
@@ -481,7 +481,7 @@ fn uninstall_warns_about_a_codex_handler_that_runs_babylon_under_another_spellin
         outcome.stderr,
         format!(
             "{}{}",
-            left_in_place(&hooks, "PreToolUse", &full),
+            left_in_place_blocking(&hooks, &full, "Codex"),
             left_in_place(&hooks, "PreToolUse", claudes)
         )
     );

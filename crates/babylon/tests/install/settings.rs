@@ -268,6 +268,9 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
           {{ "type": "command", "command": "{full}" }}
         ]
       }}
+    ],
+    "Stop": [
+      {{ "hooks": [{{ "type": "command", "command": "babylon hook", "onFailure": "block" }}] }}
     ]
   }}
 }}
@@ -308,14 +311,14 @@ fn a_command_that_only_resembles_the_managed_one_is_not_babylons() {
     assert_eq!(
         outcome.stderr,
         [
-            format!("{command} --verbose"),
-            format!("{command} "),
-            "babylon hook".to_string(),
-            full,
+            left_in_place_blocking(&user, &format!("{command} --verbose"), "Claude Code"),
+            left_in_place(&user, "PreToolUse", &format!("{command} ")),
+            left_in_place(&user, "PreToolUse", "babylon hook"),
+            left_in_place(&user, "PreToolUse", &full),
+            // It fails too, but no tool call waits for it.
+            left_in_place(&user, "Stop", "babylon hook"),
         ]
-        .iter()
-        .map(|handler| left_in_place(&user, "PreToolUse", handler))
-        .collect::<String>()
+        .concat()
     );
     assert_eq!(home.read(SETTINGS), theirs);
 }
@@ -327,6 +330,19 @@ pub(super) fn left_in_place(path: &Path, event: &str, command: &str) -> String {
         "babylon: warning: {} has a {event} handler that runs Babylon as `{command}`, which is \
          not Babylon's managed hook entry and was left in place; it will fail now that Babylon \
          is gone, so delete it by hand\n",
+        path.display()
+    )
+}
+
+/// The same warning for a handler whose `onFailure` is `block`, as in an
+/// edited copy of Babylon's own `PreToolUse` entry: `provider` blocks every
+/// tool call it matches once the program is gone.
+pub(super) fn left_in_place_blocking(path: &Path, command: &str, provider: &str) -> String {
+    format!(
+        "babylon: warning: {} has a PreToolUse handler that runs Babylon as `{command}`, which is \
+         not Babylon's managed hook entry and was left in place; it will fail now that Babylon \
+         is gone, and its `onFailure` is `block`, so every tool call {provider} runs it for is \
+         blocked until you delete it by hand\n",
         path.display()
     )
 }
