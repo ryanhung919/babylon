@@ -7,7 +7,7 @@
 //! tokens, so they are ignored by `just check` and run only by `just live`,
 //! for every installed provider, or `just live claude` and `just live
 //! codex`, for one. `babylon upkeep` runs it and records the result. See
-//! "The live suite" in the README.
+//! "The live suite" in docs/upkeep.md.
 //!
 //! A test that fails keeps its scratch folder and names it. A case whose
 //! session got no answer from the provider's model (signed out, at a usage

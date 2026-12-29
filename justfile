@@ -163,7 +163,7 @@ bench-work: build
     cargo bench -p babylon --locked --bench hook -- work --binary "{{ justfile_directory() }}/target/release/babylon"
     cargo bench -p babylon --locked --bench statusline -- work --binary "{{ justfile_directory() }}/target/release/statusline"
 
-# Run the live suite: headless sessions of every installed provider, or of the one named (`just live codex`), that cost tokens (see README). It writes nothing; `babylon upkeep` runs it and records the result
+# Run the live suite: headless sessions of every installed provider, or of the one named (`just live codex`), that cost tokens (see docs/upkeep.md). It writes nothing; `babylon upkeep` runs it and records the result
 live provider="": live-where build
     BABYLON_LIVE_WHERE= scripts/live.sh {{ quote(provider) }}
 

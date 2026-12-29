@@ -1,11 +1,10 @@
-# Do not delete: Babylon Core
+# What the owner gives every agent
 
-/core folder holds the definitive, agent-agnostic copy of files that symlinks to the various harnesses. 
+The one copy of the instructions and skills that reach Claude Code and Codex in every session. They hold the owner's own working rules, so read them as an example rather than a default.
 
-BABYLON.md -&gt; AGENTS.md, CLAUDE.md 
-
-codex.md -&gt additional info that's referred to in AGENTS.md for codex cli to read
-
-context7.md -&gt additional ctx7 info that symlinks to .claude/rules/ and for codex to read
-
-skills/ -&gt; the skills `babylon install` puts in place: embedded in the binary, so nothing links to them here
+| File | How it reaches the agents |
+| --- | --- |
+| `BABYLON.md` | symlinked as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `codex.md` | Codex only; `BABYLON.md` tells it to read this |
+| `context7.md` | symlinked into `~/.claude/rules/`; `codex.md` points Codex to it |
+| `skills/` | embedded in the binary; `babylon install` puts them in place |

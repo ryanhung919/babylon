@@ -73,7 +73,7 @@ with:\n  ~/.local/bin/babylon-previous rollback\n";
 const NO_PREVIOUS: &str = "there is no previous release to go back to; if this release breaks your \
 agent's tools, remove Babylon's managed hook entries with:\n  ~/.local/bin/babylon uninstall\nthat works only \
 while ~/.local/bin/babylon can start; if it cannot, see \"Recovering from a broken Babylon\" in \
-the README\n";
+docs/installing.md\n";
 
 /// What install prints on a machine without Codex, written by hand.
 const NO_CODEX: &str = "Codex is not installed (there is no ~/.codex), so Babylon's hooks and \
