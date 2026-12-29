@@ -279,7 +279,7 @@ impl Layout {
                 "there is no previous release to go back to; if this release breaks your \
                  agent's tools, remove Babylon's managed hook entries with:\n  {RECOVER_BY_UNINSTALL}\nthat \
                  works only while ~/.local/bin/babylon can start; if it cannot, see \"Recovering \
-                 from a broken Babylon\" in the README\n"
+                 from a broken Babylon\" in docs/installing.md\n"
             ),
         }
     }

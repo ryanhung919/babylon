@@ -1,6 +1,9 @@
 .DS_Store
 
 # Final build output. Intermediate build files live outside the repository,
-# under ~/.cargo/build/ (see README).
+# under ~/.cargo/build/ (see docs/development.md).
 /target/
 .claude/worktrees
+
+# Editor workspaces name folders of one machine.
+*.code-workspace

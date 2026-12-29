@@ -17,6 +17,20 @@ fn version_flag_prints_the_version() {
 }
 
 #[test]
+fn asking_for_help_prints_the_commands_and_succeeds() {
+    for spelling in ["--help", "-h", "help"] {
+        let output = babylon().arg(spelling).output().expect("babylon runs");
+
+        assert_eq!(output.status.code(), Some(0), "{spelling}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.starts_with("usage: babylon <command>\n"), "{stdout}");
+        assert!(stdout.contains("\n  doctor [--json] "), "{stdout}");
+        assert!(stdout.ends_with("standard input\n"), "{stdout}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    }
+}
+
+#[test]
 fn unknown_argument_is_a_usage_error() {
     let output = babylon()
         .arg("--no-such-flag")

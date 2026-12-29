@@ -63,12 +63,14 @@ commands:
   rollback                                   make the previous release the active one again
   upkeep [--now]                             run the live suite when the installed release or
                                              Claude Code changed, and record the result
+  --help                                     print this
   --version                                  print the version
   hook <claude|codex>                        (internal) answer a Claude Code or Codex hook;
                                              the payload comes on standard input";
 
 /// A command line that parsed.
 enum Command {
+    Help,
     Version,
     Ls {
         json: bool,
@@ -128,6 +130,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         return Err("no command given".to_string());
     };
     match first.to_str() {
+        Some("--help" | "-h" | "help") if rest.is_empty() => Ok(Command::Help),
         Some("--version") if rest.is_empty() => Ok(Command::Version),
         Some("ls") => parse_only_flag("ls", "--json", rest).map(|json| Command::Ls { json }),
         Some("doctor") => {
@@ -360,6 +363,7 @@ fn parse_rm(args: &[OsString]) -> Result<Command, String> {
 /// on a failure, whose message goes to standard error.
 fn run(command: Command) -> ExitCode {
     let outcome = match command {
+        Command::Help => print(&format!("{USAGE}\n")),
         Command::Version => print(concat!("babylon ", env!("CARGO_PKG_VERSION"), "\n")),
         Command::Ls { json } => ls(json),
         Command::Why { path, json, agent } => why(&path, json, agent),

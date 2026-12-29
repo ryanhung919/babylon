@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The live suite, `just live [provider]` (see "The live suite" in the
-# README): the live cases of every installed provider, or of the one named,
+# The live suite, `just live [provider]` (see "The live suite" in
+# docs/upkeep.md): the live cases of every installed provider, or of the one named,
 # in one `cargo nextest` run whose result is theirs alone. With no provider
 # named, one whose program is not on PATH is skipped with one line; a named
 # one that is absent is an error.
