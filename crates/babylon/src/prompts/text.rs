@@ -1,6 +1,8 @@
 //! How `babylon prompts` reads a Markdown file: as the sentences an agent
 //! takes as instructions, without what is quoted or in code.
 
+use super::wording::AGAINST;
+
 pub struct Word {
     pub line: usize,
     /// Empty where something quoted was left out, so that no phrase reaches
@@ -15,7 +17,12 @@ pub struct Sentence {
     pub for_haiku: bool,
     /// Whether it is from the lines before the text, such as a description.
     pub is_front: bool,
+    /// Whether it is an item of a list that opens with a denial: "Don't:".
+    pub is_listed_against: bool,
 }
+
+/// A paragraph being read: its lines, each with its number.
+type Paragraph<'a> = Vec<(usize, &'a str)>;
 
 pub struct Text {
     pub sentences: Vec<Sentence>,
@@ -23,6 +30,19 @@ pub struct Text {
     /// Whether it is an agent definition that names Haiku as its model.
     pub for_haiku: bool,
     is_agent: bool,
+    /// Whether the list being read opened with a denial.
+    in_denied_list: bool,
+}
+
+/// `line` without the mark of a list item, and whether it had one.
+fn item(line: &str) -> (&str, bool) {
+    let digits = line.trim_start_matches(|character: char| character.is_ascii_digit());
+    let marks: &[&str] = match digits.len() < line.len() {
+        true => &[". ", ") "],
+        false => &["- ", "* ", "+ "],
+    };
+    let rest = marks.iter().find_map(|mark| digits.strip_prefix(mark));
+    rest.map_or((line, false), |rest| (rest.trim_start(), true))
 }
 
 /// A code block's opening mark.
@@ -50,6 +70,7 @@ impl Text {
             headings: Vec::new(),
             for_haiku: false,
             is_agent: false,
+            in_denied_list: false,
         };
         let lines: Vec<_> = text.lines().collect();
         let front = match lines.first() {
@@ -64,16 +85,22 @@ impl Text {
         read.front(&lines[..start]);
 
         let mut open: Option<Fence> = None;
-        let mut paragraph: Vec<(usize, &str)> = Vec::new();
+        let mut in_comment = false;
+        let mut paragraph: Paragraph = Vec::new();
         for (at, line) in lines.iter().enumerate().skip(start) {
             let trimmed = line.trim_start();
-            let mark = fence(trimmed);
+            let (inner, is_item) = item(trimmed);
+            // A block may open on the line of an item, but not close there.
+            let mark = fence(if open.is_some() { trimmed } else { inner });
             if let Some(opening) = &open {
                 if mark.is_some_and(|(closing, is_bare)| {
                     is_bare && closing.mark == opening.mark && closing.length >= opening.length
                 }) {
                     open = None;
                 }
+            } else if in_comment || trimmed.starts_with("<!--") {
+                read.take(&mut paragraph, false);
+                in_comment = !trimmed.contains("-->");
             } else if let Some((opening, _)) = mark {
                 read.take(&mut paragraph, false);
                 open = Some(opening);
@@ -86,10 +113,7 @@ impl Text {
                 read.take(&mut vec![(at + 1, heading)], false);
             } else {
                 // An item of a list is a paragraph of its own.
-                if ["- ", "* ", "+ ", "|"]
-                    .iter()
-                    .any(|start| trimmed.starts_with(start))
-                {
+                if is_item || trimmed.starts_with('|') {
                     read.take(&mut paragraph, false);
                 }
                 paragraph.push((at + 1, line));
@@ -102,7 +126,7 @@ impl Text {
     /// Reads the YAML before the text: of an agent or a skill, the name, the
     /// model and the description, which may be quoted or go on for lines.
     fn front(&mut self, lines: &[&str]) {
-        let mut description: Vec<(usize, &str)> = Vec::new();
+        let mut description: Paragraph = Vec::new();
         let mut in_description = false;
         for (at, line) in lines.iter().enumerate().skip(1) {
             if line.starts_with([' ', '\t']) {
@@ -145,7 +169,12 @@ impl Text {
     }
 
     /// Splits `paragraph` into sentences and empties it.
-    fn take(&mut self, paragraph: &mut Vec<(usize, &str)>, is_front: bool) {
+    fn take(&mut self, paragraph: &mut Paragraph, is_front: bool) {
+        let (Some((_, first)), Some((_, last))) = (paragraph.first(), paragraph.last()) else {
+            return;
+        };
+        let is_item = item(first.trim_start()).1;
+        let opens_list = last.trim_end().trim_end_matches(['*', '_']).ends_with(':');
         let mut characters: Vec<(usize, char)> = Vec::new();
         for (line, text) in paragraph.drain(..) {
             // One apostrophe for both ways to write it.
@@ -161,11 +190,22 @@ impl Text {
             .flatten()
             .flatten()
             .any(|word| word.text.eq_ignore_ascii_case("haiku"));
+        let is_listed_against = is_item && self.in_denied_list;
+        if !is_item {
+            self.in_denied_list = opens_list
+                && sentences
+                    .last()
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|word| AGAINST.contains(&word.text.to_lowercase().as_str()));
+        }
         self.sentences
             .extend(sentences.into_iter().map(|clauses| Sentence {
                 clauses,
                 for_haiku,
                 is_front,
+                is_listed_against,
             }));
     }
 }
@@ -215,7 +255,34 @@ fn split(characters: &[(usize, char)]) -> Vec<Vec<Vec<Word>>> {
 /// closing mark included. `None` when it opens none.
 fn quoted(mark: char, rest: &[(usize, char)]) -> Option<usize> {
     let closing = match mark {
-        '`' | '"' => mark,
+        '"' => mark,
+        // As many marks close code as open it.
+        '`' => {
+            let run = |from: usize| rest[from..].iter().take_while(|one| one.1 == '`').count();
+            let more = run(0);
+            let mut at = more;
+            while at < rest.len() {
+                match run(at) {
+                    0 => at += 1,
+                    length if length == more + 1 => return Some(at + length),
+                    length => at += length,
+                }
+            }
+            return None;
+        }
+        '<' => {
+            let text = |from: usize, one: &str| {
+                rest.len() >= from + one.len()
+                    && rest[from..]
+                        .iter()
+                        .map(|one| one.1)
+                        .zip(one.chars())
+                        .all(|(a, b)| a == b)
+            };
+            let is_comment = text(0, "!--");
+            let end = (0..rest.len()).find(|&at| is_comment && text(at, "-->"));
+            return end.map(|at| at + 3);
+        }
         '\u{201c}' => '\u{201d}',
         // Both are apostrophes too: a closing one ends a word.
         '\'' | '\u{2018}' => {

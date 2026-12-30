@@ -30,25 +30,21 @@ const DOUBLE_CHECK: Advice = Advice {
     instead: "name the command that must pass, or the behaviour to show",
 };
 
-/// Phrases, in lower case, with `*` for up to three words of any kind.
+const CARE: Advice = Advice {
+    effect: "11% more cost",
+    source: ANTHROPIC,
+    instead: "say what goes wrong and why, or set the effort level",
+};
+
+/// Phrases, in lower case, with `|` between words that serve alike and `*` for
+/// up to three words of any kind.
 const PHRASES: [(&[&str], &Advice); 6] = [
-    (&["double check", "double checking"], &DOUBLE_CHECK),
-    (
-        &["be extra careful", "be very careful", "be careful"],
-        &Advice {
-            effect: "11% more cost",
-            source: ANTHROPIC,
-            instead: "say what goes wrong and why, or set the effort level",
-        },
-    ),
+    (&["double check|checking"], &DOUBLE_CHECK),
+    (&["be careful", "be extra|very careful"], &CARE),
     (
         &[
-            "always delegate",
-            "must delegate",
-            "always use * specialist",
-            "must use * specialist",
-            "always use * subagent",
-            "must use * subagent",
+            "always|must delegate",
+            "always|must use * specialist|subagent",
         ],
         &Advice {
             effect: "55% more cost",
@@ -57,14 +53,11 @@ const PHRASES: [(&[&str], &Advice); 6] = [
         },
     ),
     (
+        // The cost was measured for a review of each call, not of each task.
         &[
-            "review every step",
-            "review each step",
-            "reviewer on every",
-            "reviewer after every",
-            "reviewer after each",
-            "review after every",
-            "review after each",
+            "review every|each step|edit|change|call|action",
+            "review|reviewer after|on every|each step|edit|change|call|action",
+            "review|reviewer after|on every|each tool call",
         ],
         &Advice {
             effect: "89% more cost, no better results",
@@ -73,16 +66,7 @@ const PHRASES: [(&[&str], &Advice); 6] = [
         },
     ),
     (
-        &[
-            "compare several * approaches",
-            "compare multiple * approaches",
-            "consider several * approaches",
-            "consider multiple * approaches",
-            "develop several * approaches",
-            "develop multiple * approaches",
-            "explore several * approaches",
-            "explore multiple * approaches",
-        ],
+        &["compare|consider|develop|explore several|multiple * approaches"],
         &Advice {
             effect: "2.4 to 7.4 times the reasoning, no more tasks solved",
             source: REASONING,
@@ -129,13 +113,47 @@ const LABELS: [&str; 3] = ["IMPORTANT", "CRITICAL", "MANDATORY"];
 /// What shows that a sentence gives an order.
 const ORDERING: [&str; 7] = ["you", "must", "always", "never", "do", "don't", "not"];
 
-/// A phrase after one of these in its clause is advised against.
-const AGAINST: [&str; 9] = [
-    "not", "never", "without", "avoid", "don't", "no", "than", "instead", "nor",
+/// After a label, these say how much something matters: "CRITICAL: must fix".
+const GRADING: [&str; 4] = ["must", "should", "may", "could"];
+
+/// After one of these the rest of a sentence may advise against the wording.
+/// Where it does not, a finding is missed, which costs less than a wrong one.
+pub const AGAINST: [&str; 21] = [
+    "not",
+    "never",
+    "without",
+    "avoid",
+    "don't",
+    "no",
+    "than",
+    "instead",
+    "nor",
+    "neither",
+    "cannot",
+    "can't",
+    "doesn't",
+    "isn't",
+    "needn't",
+    "shouldn't",
+    "won't",
+    "unnecessary",
+    "needless",
+    "skip",
+    "stop",
 ];
 
-/// A clause with one of these is about the wording: "asking for it costs".
-const ABOUT: [&str; 6] = ["asking", "telling", "wording", "capitals", "tokens", "such"];
+/// A sentence with one of these is about the wording, "asking for it costs",
+/// or about what someone wants: "when the user asks to double-check".
+const ABOUT: [&str; 13] = [
+    "asks", "asked", "asking", "wants", "telling", "word", "words", "wording", "phrase", "phrases",
+    "capitals", "tokens", "such",
+];
+
+/// The same for words in capitals, which are shouted whoever asks.
+const ABOUT_CAPITALS: [&str; 6] = ["capitals", "caps", "words", "wording", "phrase", "phrases"];
+
+/// Right before a word in capitals, these mention it.
+const MENTIONING: [&str; 6] = ["write", "writing", "say", "saying", "word", "using"];
 
 const OVERVIEW_HEADINGS: [&str; 12] = [
     "project structure",
@@ -153,62 +171,40 @@ const OVERVIEW_HEADINGS: [&str; 12] = [
 ];
 
 /// What says when an agent is done, or what it has to bring back.
-const FINISH_LINES: [&str; 22] = [
+const FINISH_LINES: [&str; 13] = [
     "finish line",
-    "done when",
-    "done once",
-    "complete when",
-    "finished when",
+    "verdict",
+    "done|complete|finished|stop when|once",
+    "until * pass|passes",
     "must pass",
-    "final report",
-    "your report",
-    "report back",
-    "report the",
-    "report a",
-    "report each",
-    "report every",
-    "report any",
-    "report only",
-    "report whether",
-    "report what",
-    "report which",
-    "return the",
-    "return only",
-    "respond with",
-    "reply with",
+    "final report|output|answer",
+    "your report|output|answer|reply|response",
+    "your * report|output|answer|reply|response should|must",
+    "report back|the|a|an|each|every|any|all|only|whether|what|which",
+    "return the|a|an|each|every|all|only|its|your",
+    "respond|reply|answer|end|finish with|only",
+    "to|then|and|always|must|should|only|please report|return|respond|reply|output",
+    "provide * report|summary|list|answer|output",
 ];
 
-/// The same, when a sentence or a heading starts with it.
-const FINISH_OPENINGS: [&str; 5] = ["report", "return", "output", "respond", "deliver"];
+/// The same, when a clause starts with it.
+const FINISH_OPENINGS: &str = "report|return|output|respond|reply|answer|deliver";
+
+/// The same, anywhere in a heading.
+const FINISH_HEADINGS: &str =
+    "report|reporting|return|output|response|answer|deliverable|deliverables";
 
 impl Text {
     /// Each use of wording that costs without helping, by line.
     pub fn costly_wording(&self) -> Vec<(usize, String, &'static Advice)> {
         let mut found = Vec::new();
         for sentence in &self.sentences {
-            for clause in &sentence.clauses {
-                let words = lower(clause);
-                if words.iter().any(|word| ABOUT.contains(&word.as_str())) {
-                    continue;
-                }
-                for at in 0..words.len() {
-                    if is_against(&words, at) {
-                        continue;
-                    }
-                    for (phrases, advice) in PHRASES {
-                        let length = phrases
-                            .iter()
-                            .filter_map(|phrase| matched(phrase, &words[at..]))
-                            .max();
-                        // Telling Haiku to run a real check did improve its
-                        // results (`docs/prompts.md`).
-                        let helps = sentence.for_haiku || self.for_haiku;
-                        if let Some(length) = length
-                            && !(helps && advice == &DOUBLE_CHECK)
-                        {
-                            found.push((clause[at].line, said(&clause[at..at + length]), advice));
-                        }
-                    }
+            for (clause, at, length, advice) in phrases(sentence) {
+                // Telling Haiku to run a real check did improve its results
+                // (`docs/prompts.md`).
+                let helps = sentence.for_haiku || self.for_haiku;
+                if !(helps && advice == &DOUBLE_CHECK) {
+                    found.push((clause[at].line, said(&clause[at..at + length]), advice));
                 }
             }
             if let Some(word) = shouted(sentence) {
@@ -236,15 +232,20 @@ impl Text {
     /// Whether the text itself says when the agent is done or what it has to
     /// bring back. The description is for whoever starts it.
     pub fn has_finish_line(&self) -> bool {
+        let in_heading = self.headings.iter().any(|(_, heading)| {
+            heading
+                .to_lowercase()
+                .split(|character: char| !character.is_alphanumeric())
+                .any(|word| is_one_of(FINISH_HEADINGS, word))
+        });
         let own = self.sentences.iter().filter(|sentence| !sentence.is_front);
-        own.flat_map(|sentence| sentence.clauses.iter().enumerate())
-            .any(|(nth, clause)| {
+        in_heading
+            || own.flat_map(|sentence| &sentence.clauses).any(|clause| {
                 let words = lower(clause);
-                let opens = nth == 0
-                    && words
-                        .iter()
-                        .find(|word| !word.chars().all(char::is_numeric))
-                        .is_some_and(|word| FINISH_OPENINGS.contains(&word.as_str()));
+                let opens = words
+                    .iter()
+                    .find(|word| !word.is_empty())
+                    .is_some_and(|word| is_one_of(FINISH_OPENINGS, word));
                 opens
                     || (0..words.len()).any(|at| {
                         FINISH_LINES
@@ -255,33 +256,69 @@ impl Text {
     }
 }
 
-/// Whether the words before `at` in their clause turn it into its opposite.
-/// An order of its own, "never skip it and always …", is only turned by the
-/// word right before it.
-fn is_against(words: &[String], at: usize) -> bool {
-    let is_order = ["always", "must"].contains(&words[at].as_str());
-    let from = if is_order { at.saturating_sub(1) } else { 0 };
-    words[from..at]
-        .iter()
-        .any(|word| AGAINST.contains(&word.as_str()))
+/// The costly phrases that `sentence` tells its reader to follow: each one's
+/// clause, where it starts there, its length and the advice.
+fn phrases(sentence: &Sentence) -> Vec<(&[Word], usize, usize, &'static Advice)> {
+    let has = |clause: &[Word], known: &[&str]| {
+        let mut words = lower(clause).into_iter();
+        words.any(|word| known.contains(&word.as_str()))
+    };
+    let mut found = Vec::new();
+    if sentence.is_listed_against || sentence.clauses.iter().any(|clause| has(clause, &ABOUT)) {
+        return found;
+    }
+    for (nth, clause) in sentence.clauses.iter().enumerate() {
+        let words = lower(clause);
+        for at in 0..words.len() {
+            for (known, advice) in PHRASES {
+                let lengths = known
+                    .iter()
+                    .filter_map(|phrase| matched(phrase, &words[at..]));
+                let Some(length) = lengths.max() else {
+                    continue;
+                };
+                // "Be careful not to …" and "be careful: …" say with what.
+                let rest = &words[at + length..];
+                let is_followed = sentence.clauses[nth + 1..]
+                    .iter()
+                    .any(|next| !next.is_empty());
+                let is_specific = match rest.first() {
+                    Some(next) => next == "not",
+                    None => is_followed,
+                };
+                if !(advice == &CARE && is_specific) {
+                    found.push((clause.as_slice(), at, length, advice));
+                }
+            }
+            if AGAINST.contains(&words[at].as_str()) {
+                return found;
+            }
+        }
+    }
+    found
 }
 
 /// The first word of `sentence` that shouts at the reader.
 fn shouted(sentence: &Sentence) -> Option<&Word> {
     let words: Vec<_> = sentence.clauses.iter().flatten().collect();
     let low: Vec<_> = words.iter().map(|word| word.text.to_lowercase()).collect();
-    if words.len() < 2 || low.iter().any(|word| word == "capitals") {
+    let is_about = low
+        .iter()
+        .any(|word| ABOUT_CAPITALS.contains(&word.as_str()));
+    if words.len() < 2 || is_about {
         return None;
     }
+    let is_grade = GRADING.contains(&low[1].as_str());
     let first = words.first().filter(|word| {
         let orders = || low.iter().any(|word| ORDERING.contains(&word.as_str()));
-        LABELS.contains(&word.text.as_str()) && (word.text == LABELS[0] || orders())
+        LABELS.contains(&word.text.as_str()) && !is_grade && (word.text == LABELS[0] || orders())
     });
     first.copied().or_else(|| {
-        let mut words = words.iter();
-        words
-            .find(|word| SHOUTED.contains(&word.text.as_str()))
-            .copied()
+        let at = words
+            .iter()
+            .position(|word| SHOUTED.contains(&word.text.as_str()))?;
+        let is_mention = at > 0 && MENTIONING.contains(&low[at - 1].as_str());
+        (!is_mention).then_some(words[at])
     })
 }
 
@@ -289,15 +326,26 @@ fn lower(words: &[Word]) -> Vec<String> {
     words.iter().map(|word| word.text.to_lowercase()).collect()
 }
 
+/// Whether `word` is among those that `|` separates in `known`.
+fn is_one_of(known: &str, word: &str) -> bool {
+    known.split('|').any(|one| one == word)
+}
+
 /// How many of `words` the `phrase` takes from their start, if it is there.
 fn matched(phrase: &str, words: &[String]) -> Option<usize> {
     let Some((first, rest)) = phrase.split_once(' ') else {
-        return words.first().filter(|word| *word == phrase).map(|_| 1);
+        return words
+            .first()
+            .filter(|word| is_one_of(phrase, word))
+            .map(|_| 1);
     };
     if first == "*" {
         return (0..=3).find_map(|skipped| Some(skipped + matched(rest, words.get(skipped..)?)?));
     }
-    let after = words.split_first().filter(|(word, _)| *word == first)?.1;
+    let after = words
+        .split_first()
+        .filter(|(word, _)| is_one_of(first, word))?
+        .1;
     Some(1 + matched(rest, after)?)
 }
 

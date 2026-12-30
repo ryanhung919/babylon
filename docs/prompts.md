@@ -18,7 +18,14 @@ Without a path it reads the Markdown that Claude Code and Codex give their agent
 
 Anthropic's figures come from one small support benchmark and the first study used mostly open models on small tasks, so read them as a direction.
 
-Text in quotes, code or a block quote is not read, nor is a phrase that its own clause advises against or talks about. Asking Haiku to run a real check is left alone, because Anthropic [advises it for that model](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5).
+A wrong finding costs you more than a missed one, so it leaves alone:
+
+- Text in quotes, code, a comment or a block quote.
+- What follows a word such as "not", "avoid" or "skip" in its sentence, or in a list that such a sentence opens.
+- A sentence about the wording, or about what a user asks for.
+- "Be careful" that goes on to say of what, and a review of each finished task.
+- Asking Haiku to run a real check, because Anthropic [advises it for that model](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5).
+- An agent definition that orders a report or an answer anywhere, however vague.
 
 It misses:
 

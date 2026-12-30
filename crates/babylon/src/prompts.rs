@@ -151,6 +151,8 @@ const ALWAYS_GIVEN: [&str; 4] = [
 /// Whether `path` is where a provider looks for agent definitions: in an
 /// `agents` folder, or anywhere below one in a provider's own folder.
 fn is_among_agents(path: &Path) -> bool {
+    // Without following links: the name it is given by counts.
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let folders: Vec<_> = path
         .parent()
         .into_iter()
