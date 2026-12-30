@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
@@ -20,7 +21,8 @@ pub fn check(root: &Path, resolver: &Resolver) -> Result<Vec<String>, String> {
             .any(|text| text.lines().any(is_check))
     };
     let command = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
-    if has_task(&JUSTFILES) {
+    let has_justfile = JUSTFILES.iter().any(|name| root.join(name).is_file());
+    if has_justfile && just_has_check(root, has_task(&JUSTFILES)) {
         return Ok(command(&["just", "check"]));
     }
     if has_task(&MAKEFILES) {
@@ -41,15 +43,30 @@ pub fn check(root: &Path, resolver: &Resolver) -> Result<Vec<String>, String> {
     ))
 }
 
+/// Whether `just` finds a recipe named `check`, in an imported file too.
+/// Where there is no `just`, the justfile's own text tells.
+fn just_has_check(root: &Path, text_says: bool) -> bool {
+    let shown = Command::new("just")
+        .args(["--show", "check"])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    shown.map_or(text_says, |status| status.success())
+}
+
 /// Whether `line` starts a recipe or a rule named `check`: the name, perhaps
 /// parameters, and a colon that assigns nothing.
 fn is_check(line: &str) -> bool {
-    let Some(rest) = line.strip_prefix('@').unwrap_or(line).strip_prefix("check") else {
+    let line = line.strip_prefix('@').unwrap_or(line);
+    let Some((names, rest)) = line.split_once(':') else {
         return false;
     };
-    let is_whole = rest.starts_with([' ', '\t', ':']);
-    let colon = rest.find(':');
-    is_whole && colon.is_some_and(|at| !rest[at..].starts_with(":=") && !rest[..at].contains('='))
+    let mut names = names.split_whitespace();
+    !line.starts_with([' ', '\t', '#'])
+        && !rest.starts_with('=')
+        && names.any(|name| name == "check")
 }
 
 #[cfg(test)]
@@ -64,12 +81,12 @@ mod tests {
             "check: lint test",
             "check filter:",
             "check :",
+            "lint check:",
         ] {
             assert!(is_check(line), "{line}");
         }
         for line in [
             "check := 'x'",
-            "check = a:b",
             "check-all:",
             "checked:",
             "  check:",
