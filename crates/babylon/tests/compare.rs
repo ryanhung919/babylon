@@ -381,3 +381,19 @@ fn a_ticket_listed_twice_is_refused_and_so_are_more_than_twenty() {
     refused(&format!("tickets = [{}]\n", names.join(", ")), "at most 20");
     assert_eq!(shop.started(), 0);
 }
+
+#[test]
+fn what_it_will_cost_is_told_from_runs_of_the_same_model_and_effort() {
+    let shop = Shop::new();
+    shop.report(&["--runs", "1", "--total", "100"]);
+    for (model, effort) in [("cheap", "low"), ("other", "high")] {
+        let setups = SETUPS.replace(
+            "model = \"cheap\"\neffort = \"high\"",
+            &format!("model = \"{model}\"\neffort = \"{effort}\""),
+        );
+        shop.home.write("evals/setups.toml", &setups);
+        let out = shop.compare(&[]);
+        let unknown = format!("expected: unknown, as no run with {model}, {effort} effort");
+        assert!(out.stdout.contains(&unknown), "{out:?}");
+    }
+}
