@@ -1,0 +1,9 @@
+# Tell which package manager a folder declares.
+project = "babylon"
+ticket = 36
+fix = "9d26131"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-36.rs"

@@ -36,6 +36,9 @@ pub fn clone_without(
     if holds(fix) {
         return Err("the fix is in the history of the starting state".to_string());
     }
+    if tests.is_empty() {
+        return Ok(());
+    }
     let listed = text(
         git(source)
             .args(["diff", "--raw", "--no-abbrev", "--no-renames"])
@@ -93,6 +96,7 @@ pub enum State<'a> {
 pub struct Judge {
     worktree: PathBuf,
     start: String,
+    /// The real fix, with the task's own tests.
     fix: String,
     tests: Vec<String>,
 }
@@ -103,15 +107,48 @@ impl Judge {
         start: &str,
         fix: &str,
         tests: &[String],
+        own_tests: &[(String, Vec<u8>)],
         worktree: PathBuf,
     ) -> Result<Judge, String> {
         fetch(source, &worktree, &[start, fix])?;
-        Ok(Judge {
+        let mut judge = Judge {
             worktree,
             start: start.to_string(),
             fix: fix.to_string(),
             tests: tests.to_vec(),
-        })
+        };
+        if !own_tests.is_empty() {
+            judge.add_to_fix(own_tests)?;
+        }
+        Ok(judge)
+    }
+
+    /// Makes `own_tests` part of the fix, so that they are put in and taken
+    /// away like those that came with it.
+    fn add_to_fix(&mut self, own_tests: &[(String, Vec<u8>)]) -> Result<(), String> {
+        self.git(&["checkout", "--quiet", "--detach", &self.fix])?;
+        for (place, content) in own_tests {
+            let file = self.worktree.join(place);
+            crate::files::create_folder(file.parent().unwrap_or(&self.worktree), 0o755)?;
+            crate::files::put(&file, content, 0o644)?;
+            self.git(&["add", "--force", "--", place])?;
+            self.tests.push(place.clone());
+        }
+        let tree = text(git(&self.worktree).arg("write-tree"))?;
+        self.fix = text(
+            git(&self.worktree)
+                .args(["commit-tree", "-p", &self.fix, "-m", "own tests", &tree])
+                .env("GIT_AUTHOR_NAME", "babylon")
+                .env("GIT_AUTHOR_EMAIL", "babylon@localhost")
+                .env("GIT_COMMITTER_NAME", "babylon")
+                .env("GIT_COMMITTER_EMAIL", "babylon@localhost"),
+        )?;
+        Ok(())
+    }
+
+    /// The hidden tests' places in the repository.
+    pub fn tests(&self) -> &[String] {
+        &self.tests
     }
 
     pub fn worktree(&self) -> &Path {

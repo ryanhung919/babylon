@@ -1,0 +1,9 @@
+# Give a command the instructions of the projects it names.
+project = "babylon"
+ticket = 30
+fix = "159e3e1"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-30.rs"

@@ -38,6 +38,7 @@ struct Set {
     tickets: Vec<PathBuf>,
     /// Those that are only run to decide, so that a setup cannot be tuned to
     /// them.
+    #[serde(default)]
     held_out: Vec<PathBuf>,
 }
 
@@ -58,7 +59,7 @@ pub struct Bounds {
 #[derive(Clone, Deserialize, Serialize)]
 struct Entry {
     ticket: String,
-    /// The hash of its task file: a run of a task that was changed since is
+    /// The hash of its task file and its own tests: a run of a task that was changed since is
     /// no run of this one.
     task: u64,
     is_candidate: bool,
@@ -116,8 +117,11 @@ struct Task {
 impl Task {
     fn read(set: &Path, task: &Path) -> Result<Task, String> {
         let path = beside(set, task);
-        let text =
+        let mut text =
             fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        for (_, test) in super::read_task(&path)?.own_tests(&path)? {
+            text.extend(test);
+        }
         Ok(Task {
             name: task.with_extension("").to_string_lossy().into_owned(),
             hash: files::fnv1a64(&text),

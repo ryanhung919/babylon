@@ -1,5 +1,5 @@
 //! `babylon eval`: has an agent do a closed ticket again, and judges the
-//! result with the tests that came with the real fix.
+//! result with the tests that came with the real fix, or with the task.
 //!
 //! A [`Task`] names the ticket, the commit that fixed it and those tests.
 //! Before an agent starts, the tests must fail on the starting state and
@@ -14,6 +14,7 @@ mod sandbox;
 mod scratch;
 mod verdict;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -54,10 +55,30 @@ struct Task {
     /// The commit the work started from, the fix's first parent if not given.
     start: Option<String>,
     /// The files and folders with the tests that came with the fix.
+    #[serde(default)]
     tests: Vec<String>,
+    /// Tests that did not: the place each has in the repository, and the file
+    /// that holds it, beside the task file.
+    #[serde(default)]
+    own_tests: BTreeMap<String, PathBuf>,
     /// The shell command that runs those tests, from the worktree's top
     /// folder. It succeeds when the ticket is done.
     run: String,
+}
+
+impl Task {
+    /// Its own tests: the place in the repository and the content of each.
+    fn own_tests(&self, path: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
+        let folder = path.parent().unwrap_or(Path::new(""));
+        let read = |(place, file): (&String, &PathBuf)| {
+            let file = folder.join(file);
+            match fs::read(&file) {
+                Ok(text) => Ok((place.clone(), text)),
+                Err(error) => Err(format!("cannot read {}: {error}", file.display())),
+            }
+        };
+        self.own_tests.iter().map(read).collect()
+    }
 }
 
 /// What does the ticket.
@@ -210,7 +231,14 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     let work = scratch.folder("work")?;
     let clone = work.join(CLONE);
     repository::clone_without(&source, &start, &fix, &task.tests, &clone)?;
-    let judge = Judge::new(&source, &start, &fix, &task.tests, folder.join("repo"))?;
+    let judge = Judge::new(
+        &source,
+        &start,
+        &fix,
+        &task.tests,
+        &task.own_tests(path)?,
+        folder.join("repo"),
+    )?;
     let mut hidden = repository::folders(&source)?;
     let judging = Sandbox::new(home, &folder, &hidden)?;
     hidden.push(folder.clone());
@@ -251,8 +279,10 @@ fn read_task(path: &Path) -> Result<Task, String> {
     let text = fs::read_to_string(path).map_err(|error| format!("cannot read {shown}: {error}"))?;
     let task: Task = toml::from_str(&text)
         .map_err(|error| format!("{shown}: {}", toml_problem::describe(&text, &error)))?;
-    if task.tests.is_empty() {
-        return Err(format!("{shown}: `tests` names no file"));
+    if task.tests.is_empty() && task.own_tests.is_empty() {
+        return Err(format!(
+            "{shown}: neither `tests` nor `own_tests` names a file"
+        ));
     }
     Ok(task)
 }
@@ -387,7 +417,7 @@ impl Ready {
             babylon_version: env!("CARGO_PKG_VERSION"),
             start: self.start,
             fix: self.fix,
-            tests: self.task.tests,
+            tests: self.judge.tests().to_vec(),
             run: self.task.run,
             started,
             folder,

@@ -309,6 +309,11 @@ mod tests {
         assert_eq!(mixed(2), Verdict::Inconclusive);
         // Nine or more: 11.
         assert_eq!(mixed(1), Verdict::Keep);
+        // One large ticket that got dearer weighs no more than a small one.
+        let mut pairs = ten("PPP", "PPP", 0.8);
+        pairs[0].baseline = trials("PPP", 10.0);
+        pairs[0].candidate = trials("PPP", 15.0);
+        assert_eq!(verdict(&pairs), Verdict::Keep);
         // Four tickets cannot show it, five can.
         assert_eq!(verdict(&ten("PPP", "PPP", 0.5)[..4]), Verdict::Inconclusive);
         assert_eq!(verdict(&ten("PPP", "PPP", 0.5)[..5]), Verdict::Keep);

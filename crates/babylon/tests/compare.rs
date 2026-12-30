@@ -16,7 +16,7 @@ struct Shop {
 
 /// Does the ticket for 1 dollar as `dear` and for 0.5 as `cheap`. A model
 /// listed in `failing` leaves the work undone, `limited` hits its cost limit
-/// and `expired` has no login. Notes how many run at once.
+/// and `expired` has no login; `clumsy` fails at its first run only. Notes how many run at once.
 const CLAUDE: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo '2.1.358 (Claude Code)'; exit; fi
 while [ $# -gt 0 ]; do [ "$1" = --model ] && model=$2; shift; done
@@ -24,7 +24,7 @@ echo "$model" >> "$HOME/started"
 mkdir -p "$HOME/now"; : > "$HOME/now/$$"; ls "$HOME/now" | wc -l >> "$HOME/at-once"
 sleep 0.3; rm "$HOME/now/$$"
 is() { grep -qx "$model" "$HOME/$1" 2> /dev/null; }
-is failing || echo 2 > price
+is clumsy && [ "$(grep -cx "$model" "$HOME/started")" = 1 ] || is failing || echo 2 > price
 cost=1; [ "$model" = cheap ] && cost=0.5
 subtype=success; is limited && subtype=error_max_budget_usd
 error=false; is expired && error=true
@@ -258,4 +258,32 @@ fn a_run_of_a_task_that_was_changed_does_not_count() {
         .write("evals/a.toml", &format!("# Clearer.\n{task}"));
     shop.report(&["--runs", "1", "--total", "100"]);
     assert_eq!(shop.started(), 8);
+    // So is one whose own test was.
+    let own = "[own_tests]\n\"own.sh\" = \"own.sh\"\n";
+    shop.home.write("evals/own.sh", "true\n");
+    shop.home.write("evals/a.toml", &format!("{task}{own}"));
+    shop.report(&["--runs", "1", "--total", "100"]);
+    assert_eq!(shop.started(), 10);
+    shop.home.write("evals/own.sh", "true # clearer\n");
+    shop.report(&["--runs", "1", "--total", "100"]);
+    assert_eq!(shop.started(), 12);
+}
+
+#[test]
+fn a_run_that_failed_counts_in_the_cost_of_those_that_passed() {
+    let shop = Shop::new();
+    shop.home.write("clumsy", "cheap\n");
+    let report = shop.report(&["--runs", "2", "--at-once", "1", "--total", "100"]);
+    // Six runs for 3 dollars, five of which passed.
+    assert_eq!(report["candidate"]["passed"], 5);
+    assert_eq!(report["candidate"]["cost_per_pass"], 0.6);
+}
+
+#[test]
+fn a_set_without_a_ticket_is_refused() {
+    let shop = Shop::new();
+    shop.home.write("evals/tickets.toml", "tickets = []\n");
+    let out = shop.compare(&["--total", "100"]);
+    assert_eq!(out.code, Some(1), "{out:?}");
+    assert!(out.stderr.contains("names no ticket"), "{out:?}");
 }

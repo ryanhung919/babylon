@@ -7,6 +7,9 @@ pre-commit:
     # `just`, like lint, so rustfmt is found without ~/.cargo/bin on PATH.
     - name: format
       glob: "*.rs"
+      # Tests of another commit's state: the module they use is not beside them.
+      exclude:
+        - "evals/*"
       run: just fmt-staged {staged_files}
 
     # clippy checks whole crates, so this lints the workspace, and only

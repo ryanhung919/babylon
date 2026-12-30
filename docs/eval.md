@@ -20,6 +20,15 @@ tests = ["crates/babylon/tests/scripts/commit_msg.rs"]   # files or folders
 run = "cargo test --locked -p babylon --test scripts commit_msg"
 ```
 
+A fix often tests more than its ticket asked for. Tests written from the ticket alone can take their place, in files beside the task file:
+
+```toml
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-72.rs"      # its place in the repository, and the file
+```
+
 Before any agent starts, `run` must fail on the starting state with the fix's `tests` put in, and pass on the fix. A ticket that does not is refused. Choose one whose tests check behaviour the ticket states: a test that calls a function by the name the real fix gave it fails every other good solution.
 
 ## What the agent can reach
@@ -47,3 +56,39 @@ An agent that could not work, because a login expired for example, is an error a
 Each run has a folder in `~/.local/state/babylon/evals/`: `result.json` with the setup, the commits and the versions of the agent and of Babylon, what the agent was told, its transcript, its change as a patch, and what the tests printed. They are yours to delete.
 
 Ctrl-C stops the agent too. When a run ends, every program whose current folder is in the run's is stopped; one that moved elsewhere goes on, still in the sandbox. Ctrl-C leaves the run's temporary folder, `babylon-eval-…` in `$TMPDIR`, which macOS clears in time.
+
+# `babylon compare`
+
+`babylon compare` runs two setups over the same tickets and says whether to keep the second one, the candidate.
+
+```sh
+babylon compare trial.toml                       # what it would run and cost; starts nothing
+babylon compare trial.toml --total 60            # while you tune the candidate
+babylon compare trial.toml --total 120 --final   # to decide
+```
+
+```toml
+# trial.toml
+tickets = "evals/tickets.toml"
+
+[baseline]
+model = "claude-opus-5-6"
+effort = "high"
+
+[candidate]
+model = "claude-opus-5-6"
+effort = "medium"
+rules = "shorter.md"         # optional; paths start from this file's folder
+```
+
+The file with the tickets lists task files under `tickets`, and under `held_out` those that only `--final` runs, so that a candidate cannot be tuned to them.
+
+Each ticket is run 3 times with each setup (`--runs`), 2 runs at once (`--at-once`), and the setups take turns. No run starts that could pass the `--total` in dollars if it used its whole limit (`--dollars`, 5 unless given). Every run that ends is noted, so the same command goes on where it stopped and pays for nothing twice. A changed task file, rules file, setup or limit starts afresh.
+
+| Verdict | When |
+| --- | --- |
+| Keep | `--final`, every run made and judged, no lost ticket, and a lower cost by more than chance |
+| Reject | A ticket that every one of 3 or more baseline runs passed and no candidate run did, or fewer passes or a higher cost by more than chance; a higher cost does not count if a ticket was gained |
+| Inconclusive | Anything else, always when both setups are the same |
+
+A ticket is lost when most baseline runs passed and most candidate runs failed. "More than chance" is a sign-flip test over the tickets: if the setups were alike, each ticket's difference could as well point the other way, and a sum this large has to come up in at most 1 of 20 such cases. It takes at least 5 tickets to show anything. One comparison in 20 of equal setups can still seem cheaper, so do not repeat a trial until it says "keep".

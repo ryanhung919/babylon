@@ -1,0 +1,9 @@
+# Refuse AI attribution in commits and pull requests.
+project = "babylon"
+ticket = 66
+fix = "1e5fd26"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-66.rs"

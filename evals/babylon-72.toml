@@ -1,0 +1,9 @@
+# Send hand scaffolding to `babylon init`.
+project = "babylon"
+ticket = 72
+fix = "b2afc6f"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-72.rs"

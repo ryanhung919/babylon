@@ -1,0 +1,9 @@
+# Add a project to the registry and take one out.
+project = "babylon"
+ticket = 14
+fix = "3600380"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-14.rs"

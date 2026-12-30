@@ -1,0 +1,9 @@
+# Resolve a path to its project and worktree.
+project = "babylon"
+ticket = 13
+fix = "2e6ae85"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-13.rs"
