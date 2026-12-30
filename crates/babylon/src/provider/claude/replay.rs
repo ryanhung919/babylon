@@ -2,7 +2,9 @@
 //!
 //! `--restricted` holds its file tools to the folder it starts in and loads
 //! no settings of the owner's, no `CLAUDE.md`, hook or skill. Its shell
-//! commands are held by its own sandbox, which the settings below set up.
+//! commands go through Babylon's sandbox, the one the hidden tests run in.
+//! Claude Code's own is not used: it refuses to write any `.git/config`, so
+//! an agent could not run tests that make a repository.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -11,12 +13,7 @@ use std::process::Command;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::eval::{Assignment, Ending, Sandbox, Transcript};
-
-/// The folders of other sessions, below the one where Claude Code lets every
-/// command write. It keeps files of its own for each command directly in it,
-/// and a command that cannot write them seems to fail.
-const OTHER_SESSIONS: &str = "//private/tmp/claude-*/*/**/*";
+use crate::eval::{Assignment, Ending, SHELL, Transcript};
 
 const TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep";
 
@@ -28,49 +25,41 @@ pub fn command(program: &Path, assignment: &Assignment) -> Command {
         .current_dir(assignment.folder)
         .env_clear()
         .envs(sandbox.environment())
+        // Claude Code notes each command's folder here, from inside it.
         .env("CLAUDE_CODE_TMPDIR", sandbox.writable.join("tmp"))
+        .env("CLAUDE_CODE_SHELL_PREFIX", assignment.wrapper)
+        .env("CLAUDE_CODE_SHELL", SHELL)
         .args(["-p", assignment.prompt])
         .args(["--append-system-prompt", assignment.instructions])
         .args(["--model", &assignment.setup.model])
         .args(["--effort", &assignment.setup.effort])
         .args(["--max-budget-usd", &assignment.dollars.to_string()])
         .args(["--restricted", "--strict-mcp-config", "--tools", TOOLS])
-        .args(["--settings", &settings(sandbox).to_string()])
-        .args(["--permission-mode", "acceptEdits"])
+        .args(["--permission-mode", "acceptEdits", "--allowedTools", "Bash"])
+        .args(["--settings", &settings().to_string()])
         .args(["--output-format", "stream-json", "--verbose"])
         .arg("--no-session-persistence");
     command
 }
 
-fn settings(sandbox: &Sandbox) -> Value {
-    let hidden: Vec<_> = sandbox.hidden.iter().map(|path| rooted(path)).collect();
-    let mut readable: Vec<_> = sandbox.readable.iter().map(|path| rooted(path)).collect();
-    readable.push(rooted(&sandbox.writable));
+/// Claude Code still asks about some shell commands, such as one that changes
+/// `lefthook.yml`, and no one is there to answer. The sandbox holds them, so
+/// all may run. A file tool that asks is refused: no sandbox holds it.
+fn settings() -> Value {
+    let answer = json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PermissionRequest",
+            "decision": { "behavior": "allow" }
+        }
+    });
     json!({
-        "sandbox": {
-            "enabled": true,
-            "failIfUnavailable": true,
-            "allowUnsandboxedCommands": false,
-            "autoAllowBashIfSandboxed": true,
-            "network": {
-                "allowedDomains": [],
-                "strictAllowlist": true,
-                "allowLocalBinding": true
-            },
-            "filesystem": {
-                "allowWrite": [rooted(&sandbox.writable)],
-                "denyWrite": [OTHER_SESSIONS],
-                "denyRead": hidden,
-                "allowRead": readable
-            }
+        "hooks": {
+            "PermissionRequest": [{
+                "matcher": "Bash",
+                "hooks": [{ "type": "command", "command": format!("echo '{answer}'") }]
+            }]
         }
     })
-}
-
-/// An absolute path as the sandbox settings spell one: with one `/` it would
-/// start at the settings' own folder.
-fn rooted(path: &Path) -> String {
-    format!("/{}", path.display())
 }
 
 #[derive(Deserialize)]

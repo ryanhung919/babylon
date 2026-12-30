@@ -27,21 +27,18 @@ pub fn clone_without(
     text(git(clone).args(["checkout", "--quiet", "-b", "work", start]))?;
     // It names the folder the commit came from.
     let _ = std::fs::remove_file(clone.join(".git/FETCH_HEAD"));
-    let holds = |object: &str| text(git(clone).args(["cat-file", "-e", object])).is_ok();
+    // Whether the clone has `object`, unless it is empty: every empty file is
+    // the same object, and says nothing.
+    let holds = |object: &str| {
+        text(git(clone).args(["cat-file", "-s", object])).is_ok_and(|size| size != "0")
+    };
     if holds(fix) {
         return Err("the fix is in the history of the starting state".to_string());
     }
     let listed = text(
         git(source)
-            .args([
-                "diff",
-                "--raw",
-                "--no-abbrev",
-                "--no-renames",
-                start,
-                fix,
-                "--",
-            ])
+            .args(["diff", "--raw", "--no-abbrev", "--no-renames"])
+            .args([start, fix, "--"])
             .args(tests),
     )?;
     // `:<mode> <mode> <object before> <object after> <status>\t<path>`
@@ -57,6 +54,14 @@ pub fn clone_without(
         }
     }
     Ok(())
+}
+
+/// Every folder with the commits of the repository at `source`: its worktree
+/// and, for a linked worktree, the git folder it shares.
+pub fn folders(source: &Path) -> Result<Vec<PathBuf>, String> {
+    let shared =
+        text(git(source).args(["rev-parse", "--path-format=absolute", "--git-common-dir"]))?;
+    Ok(vec![source.to_path_buf(), PathBuf::from(shared)])
 }
 
 /// Makes a repository at `to` that holds `commits` of the one at `source`,
@@ -112,41 +117,50 @@ impl Judge {
         &self.worktree
     }
 
-    /// Makes the worktree hold `state`. What git ignores stays, so a build
-    /// is used again.
+    /// Makes the worktree hold `state` and nothing else: what the tests left
+    /// there for another state must not count for this one. The error of
+    /// [`State::Change`] says what git could not read of it; the rest is there.
     pub fn show(&self, state: State) -> Result<(), String> {
         let commit = match state {
             State::Fix => &self.fix,
             State::Start | State::Change(_) => &self.start,
         };
         self.git(&["checkout", "--quiet", "--force", "--detach", commit])?;
-        self.git(&["clean", "--quiet", "--force", "-d"])?;
+        self.clean()?;
         match state {
             State::Start => self.show_tests(),
             State::Fix => Ok(()),
             State::Change(clone) => {
                 // The clone's own git folder is the agent's to change, so
                 // the files are read with this repository's.
-                text(
+                let read = text(
                     git(&self.worktree)
                         .arg("--git-dir")
                         .arg(self.worktree.join(".git"))
                         .arg("--work-tree")
                         .arg(clone)
                         .current_dir(clone)
-                        .args(["add", "--all"]),
-                )?;
+                        .args(["add", "--all", "--ignore-errors"]),
+                );
                 self.git(&["checkout-index", "--all", "--force", "--quiet"])?;
-                self.git(&["clean", "--quiet", "--force", "-d"])
+                self.clean()?;
+                read.map(|_| ())
             }
         }
     }
 
-    /// Puts the tests that came with the fix over whatever is there.
+    /// Twice `--force`, so that a repository inside it goes too.
+    fn clean(&self) -> Result<(), String> {
+        self.git(&["clean", "--quiet", "--force", "--force", "-d", "-x"])
+    }
+
+    /// Makes the files and folders of the tests what they are in the fix:
+    /// one that the fix does not have goes.
     pub fn show_tests(&self) -> Result<(), String> {
         text(
             git(&self.worktree)
-                .args(["checkout", "--quiet", "--force", &self.fix, "--"])
+                .args(["checkout", "--quiet", "--force", "--no-overlay"])
+                .args([&self.fix, "--"])
                 .args(&self.tests),
         )
         .map(|_| ())
@@ -163,13 +177,16 @@ impl Judge {
     }
 }
 
-/// Git in `folder`, with none of the owner's configuration, whose hooks and
-/// filters must not run here.
+/// Git in `folder`, with none of the owner's configuration: its hooks and
+/// filters must not run here, nor its ignored files be left out. The files
+/// for those have a place of their own, which no configuration names.
 fn git(folder: &Path) -> Command {
     let mut git = Command::new("git");
     in_its_own_repository(&mut git)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "core.excludesFile=/dev/null"])
+        .args(["-c", "core.attributesFile=/dev/null"])
         .current_dir(folder);
     git
 }

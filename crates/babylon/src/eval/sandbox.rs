@@ -1,8 +1,7 @@
 //! What a replay may touch: the one folder it works in. It reads nothing
 //! else of the owner's but downloaded toolchains and packages, and has no
-//! network. The provider holds its agent's commands to this with its own
-//! sandbox; the hidden tests, which run what the agent wrote, are held to it
-//! by macOS's `sandbox-exec`.
+//! network. The agent's shell commands and the hidden tests, which run what
+//! the agent wrote, are held to it by macOS's `sandbox-exec`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -11,6 +10,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::files;
+
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// The shell of the agent's commands.
+pub const SHELL: &str = "/bin/zsh";
 
 /// Where the owner's files and other programs' temporary files are, besides
 /// the home directory.
@@ -39,14 +43,15 @@ pub struct Sandbox {
     /// The only folder it may write to.
     pub writable: PathBuf,
     /// Where it may read nothing, but for `readable` and `writable`.
-    pub hidden: Vec<PathBuf>,
-    pub readable: Vec<PathBuf>,
+    hidden: Vec<PathBuf>,
+    readable: Vec<PathBuf>,
 }
 
 impl Sandbox {
     /// A sandbox around `folder`, an absolute path with symlinks resolved.
-    /// It puts there what the tools need to write to.
-    pub fn new(home: &Path, folder: &Path) -> Result<Sandbox, String> {
+    /// It puts there what the tools need to write to. `hidden` is what must
+    /// not be read wherever it is, such as the repository with the fix.
+    pub fn new(home: &Path, folder: &Path, hidden: &[PathBuf]) -> Result<Sandbox, String> {
         let resolved = |path: PathBuf| path.canonicalize().unwrap_or(path);
         files::create_folder(&folder.join("tmp"), 0o700)?;
         files::put(
@@ -73,8 +78,12 @@ impl Sandbox {
             files::put(&folder.join("rustup/settings.toml"), &settings, 0o600)?;
         }
         put_git(&folder.join("bin"))?;
-        let mut hidden = vec![resolved(home.to_path_buf())];
-        hidden.extend(HIDDEN.map(PathBuf::from));
+        let hidden = [home.to_path_buf()]
+            .into_iter()
+            .chain(HIDDEN.map(PathBuf::from))
+            .chain(hidden.iter().cloned())
+            .map(resolved)
+            .collect();
         Ok(Sandbox {
             writable: folder.to_path_buf(),
             hidden,
@@ -110,7 +119,7 @@ impl Sandbox {
 
     /// `line` as a shell runs it, held to this sandbox by macOS.
     pub fn shell(&self, line: &str) -> Command {
-        let mut command = Command::new("/usr/bin/sandbox-exec");
+        let mut command = Command::new(SANDBOX_EXEC);
         command.env_clear().envs(self.environment()).args([
             "-p",
             &self.profile(),
@@ -121,17 +130,35 @@ impl Sandbox {
         command
     }
 
+    /// A program beside the sandbox's folder, out of its own reach, that runs
+    /// its first argument with [`SHELL`] in the sandbox. The environment is the
+    /// caller's.
+    pub fn wrapper(&self) -> Result<PathBuf, String> {
+        let profile = self.writable.with_extension("sb");
+        files::put(&profile, self.profile().as_bytes(), 0o600)?;
+        let program = self.writable.with_extension("sh");
+        let quoted = profile.to_string_lossy().replace('\'', "'\\''");
+        let script = format!("#!/bin/sh\nexec {SANDBOX_EXEC} -f '{quoted}' {SHELL} -c \"$1\"\n");
+        files::put(&program, script.as_bytes(), 0o700)?;
+        Ok(program)
+    }
+
     /// A later line of a profile wins over an earlier one for the same
     /// operation, so what is allowed again names the operation refused.
+    /// `lsopen` is what `open` does: the program it starts is not a child of
+    /// this one, and would be in no sandbox. The two services hold the keychain.
     fn profile(&self) -> String {
         let writable = subpaths([&self.writable]);
         format!(
             "(version 1)\n\
              (allow default)\n\
              (deny network*)\n\
-             (allow network* (local ip \"localhost:*\"))\n\
+             (allow network-bind network-inbound (local ip \"localhost:*\"))\n\
              (allow network-outbound (remote ip \"localhost:*\"))\n\
              (allow network* (remote unix-socket{writable}) (local unix-socket{writable}))\n\
+             (deny lsopen)\n\
+             (deny appleevent-send)\n\
+             (deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\"))\n\
              (deny file-write*)\n\
              (allow file-write*{writable} (subpath \"/dev\"))\n\
              (deny file-read-data{})\n\

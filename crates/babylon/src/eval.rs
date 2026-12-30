@@ -12,6 +12,7 @@ mod repository;
 mod sandbox;
 
 use std::fs::{self, File};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -24,9 +25,9 @@ use crate::projects::Resolver;
 use crate::provider::Provider;
 use crate::resolver::{self, Place};
 use crate::toml_problem;
-use crate::upkeep::process::{Ended, Limit, run_within};
+use crate::upkeep::process::{Ended, Limit, run_whole_within};
 use repository::{Judge, State};
-pub use sandbox::Sandbox;
+pub use sandbox::{SHELL, Sandbox};
 
 pub const DEFAULT_MINUTES: f64 = 30.0;
 pub const DEFAULT_DOLLARS: f64 = 5.0;
@@ -82,6 +83,8 @@ pub struct Assignment<'a> {
     pub setup: &'a Setup,
     pub dollars: f64,
     pub sandbox: &'a Sandbox,
+    /// Runs its first argument, a shell command, in the sandbox.
+    pub wrapper: &'a Path,
 }
 
 /// What a provider reads from what its program printed during a run.
@@ -134,6 +137,8 @@ pub struct Report {
     pub project: String,
     pub ticket: u32,
     pub outcome: Outcome,
+    /// What the outcome does not say, such as why the tests did not pass.
+    pub note: Option<String>,
     pub cost: Option<f64>,
     pub seconds: u64,
     pub calls: usize,
@@ -162,8 +167,21 @@ pub struct Ready {
     start: String,
     fix: String,
     judge: Judge,
+    judging: Sandbox,
+    /// The repository the agent works in, and what holds it there.
+    clone: PathBuf,
+    working: Sandbox,
     /// Holds everything the run writes, and is deleted with this.
-    scratch: Scratch,
+    _scratch: Scratch,
+}
+
+/// How the hidden tests ended.
+#[derive(PartialEq)]
+enum Tests {
+    Pass,
+    Fail,
+    /// They were stopped.
+    NoEnd,
 }
 
 /// A temporary folder, deleted when this is dropped.
@@ -171,7 +189,22 @@ struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        if fs::remove_dir_all(&self.0).is_err() {
+            // A folder that may not be written to keeps what is in it.
+            open_folders(&self.0);
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// Lets the owner write to `folder` and every folder below it. It follows no
+/// symlink: the downloads linked from a run are not its own.
+fn open_folders(folder: &Path) {
+    let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            open_folders(&entry.path());
+        }
     }
 }
 
@@ -209,8 +242,14 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     };
     let scratch = Scratch::new()?;
     let folder = scratch.folder("judge")?;
-    let sandbox = Sandbox::new(home, &folder)?;
+    let work = scratch.folder("work")?;
+    let clone = work.join("repo");
+    repository::clone_without(&source, &start, &fix, &task.tests, &clone)?;
     let judge = Judge::new(&source, &start, &fix, &task.tests, folder.join("repo"))?;
+    let mut hidden = repository::folders(&source)?;
+    let judging = Sandbox::new(home, &folder, &hidden)?;
+    hidden.push(folder.clone());
+    let working = Sandbox::new(home, &work, &hidden)?;
 
     let ready = Ready {
         task,
@@ -218,7 +257,10 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
         start,
         fix,
         judge,
-        scratch,
+        judging,
+        clone,
+        working,
+        _scratch: scratch,
     };
     for (state, expected, problem) in [
         (State::Start, false, "pass on the starting state already"),
@@ -226,7 +268,7 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     ] {
         ready.judge.show(state)?;
         let log = folder.join("tests.txt");
-        if ready.tests_pass(&sandbox, &log)? != expected {
+        if (ready.run_tests(&log)? == Tests::Pass) != expected {
             return Err(format!(
                 "ticket #{} cannot be replayed: its tests {problem}; they printed:\n{}",
                 ready.task.ticket,
@@ -257,13 +299,33 @@ fn last_lines(log: &Path) -> String {
 }
 
 impl Ready {
-    /// Whether the hidden tests pass on what the judge's worktree holds.
-    /// What they print goes to `log`. Tests that do not end do not pass.
-    fn tests_pass(&self, sandbox: &Sandbox, log: &Path) -> Result<bool, String> {
-        let mut command = sandbox.shell(&self.task.run);
+    /// Runs the hidden tests on what the judge's worktree holds. What they
+    /// print goes to `log`.
+    fn run_tests(&self, log: &Path) -> Result<Tests, String> {
+        let mut command = self.judging.shell(&self.task.run);
         command.current_dir(self.judge.worktree());
-        let ended = run_to_file(&mut command, log, TESTS)?;
-        Ok(matches!(ended, Ended::Exited(status) if status.success()))
+        Ok(match run_to_file(&mut command, log, TESTS)? {
+            Ended::Exited(status) if status.success() => Tests::Pass,
+            Ended::Exited(_) => Tests::Fail,
+            Ended::Stopped => Tests::NoEnd,
+        })
+    }
+
+    /// Takes what the agent left in its clone to the judge, and keeps it as a
+    /// patch in `folder`. Gives what is wrong with it, if anything: it does
+    /// not make the run worthless.
+    fn take_change(&self, folder: &Path) -> Result<Option<String>, String> {
+        // The agent can replace its folder by a symlink to a repository that
+        // it cannot read itself, such as the one with the fix.
+        if self.clone.canonicalize().ok().as_ref() != Some(&self.clone) {
+            self.judge.show(State::Start)?;
+            return Ok(Some(
+                "the agent replaced its folder, so nothing in it counts".into(),
+            ));
+        }
+        let unread = self.judge.show(State::Change(&self.clone)).err();
+        files::put(&folder.join("change.patch"), &self.judge.change()?, 0o600)?;
+        Ok(unread.map(|problem| format!("not all the agent left could be read: {problem}")))
     }
 
     /// Lets an agent with `setup` do the ticket and judges what it left.
@@ -271,17 +333,7 @@ impl Ready {
         let provider = Provider::Claude;
         let program = Path::new(provider.program());
         let agent_version = provider.version(program)?;
-        let work = self.scratch.folder("work")?;
-        let sandbox = Sandbox::new(home, &work)?;
-        let clone = work.join("repo");
-        repository::clone_without(
-            &self.source,
-            &self.start,
-            &self.fix,
-            &self.task.tests,
-            &clone,
-        )?;
-        let instructions = instructions(home, provider, &clone, setup.rules.as_deref())?;
+        let instructions = instructions(home, provider, &self.clone, setup.rules.as_deref())?;
         let prompt = prompt(&self.source, self.task.ticket)?;
 
         let started = SystemTime::now()
@@ -302,12 +354,13 @@ impl Ready {
         )?;
 
         let assignment = Assignment {
-            folder: &clone,
+            folder: &self.clone,
             prompt: &prompt,
             instructions: &instructions,
             setup: &setup,
             dollars: limits.dollars,
-            sandbox: &sandbox,
+            sandbox: &self.working,
+            wrapper: &self.working.wrapper()?,
         };
         let mut command = provider
             .assign(program, &assignment)
@@ -319,8 +372,7 @@ impl Ready {
         let seconds = clock.elapsed().as_secs();
         let transcript = provider.transcript(&files::read(&printed)?.unwrap_or_default());
 
-        self.judge.show(State::Change(&clone))?;
-        files::put(&folder.join("change.patch"), &self.judge.change()?, 0o600)?;
+        let mut note = self.take_change(&folder)?;
         let outcome = match (ended, transcript.ending) {
             (Ended::Stopped, _) => Outcome::TimeLimit,
             (_, Ending::CostLimit) => Outcome::CostLimit,
@@ -333,11 +385,13 @@ impl Ready {
             }
             (_, Ending::Done) => {
                 self.judge.show_tests()?;
-                let judging = Sandbox::new(home, &self.scratch.0.join("judge"))?;
-                if self.tests_pass(&judging, &folder.join("tests.txt"))? {
-                    Outcome::Passed
-                } else {
-                    Outcome::Failed
+                match self.run_tests(&folder.join("tests.txt"))? {
+                    Tests::Pass => Outcome::Passed,
+                    Tests::Fail => Outcome::Failed,
+                    Tests::NoEnd => {
+                        note = Some("the hidden tests did not end and were stopped".to_string());
+                        Outcome::Failed
+                    }
                 }
             }
         };
@@ -345,6 +399,7 @@ impl Ready {
             project: self.task.project,
             ticket: self.task.ticket,
             outcome,
+            note,
             cost: transcript.cost,
             seconds,
             calls: transcript.calls,
@@ -392,7 +447,7 @@ fn run_to_file(command: &mut Command, log: &Path, limit: Duration) -> Result<End
         run: limit,
         grace: GRACE,
     };
-    run_within(command, limit).map_err(|error| {
+    run_whole_within(command, limit).map_err(|error| {
         let program = command.get_program().to_string_lossy();
         format!("cannot run `{program}`: {error}")
     })
@@ -458,7 +513,8 @@ fn prompt(source: &Path, ticket: u32) -> Result<String, String> {
         "Do the ticket below in the repository in the current folder. Leave the finished work \
          in the worktree; committing is optional. No one can answer questions, and there is no \
          network: GitHub and other tickets are out of reach, and dependencies are already \
-         downloaded.\n\n# {}\n\n{}",
+         downloaded. The file tools refuse some files of the repository as sensitive, such as \
+         `lefthook.yml`: change those with a shell command, which is allowed here.\n\n# {}\n\n{}",
         ticket.title, ticket.body
     ))
 }
@@ -488,8 +544,12 @@ pub fn render(report: &Report, as_json: bool) -> Result<String, String> {
     let cost = report
         .cost
         .map_or_else(|| "cost unknown".to_string(), |cost| format!("${cost:.2}"));
+    let note = report
+        .note
+        .as_ref()
+        .map_or_else(String::new, |note| format!("note: {note}\n"));
     Ok(format!(
-        "{} #{} {outcome}\n\
+        "{} #{} {outcome}\n{note}\
          setup: {} {}, {}, {} effort, {rules}\n\
          {cost}, {} min {} s, {} tool calls\n\
          stored in {}\n",

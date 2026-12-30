@@ -32,17 +32,17 @@ Before any agent starts, `run` must fail on the starting state with the fix's `t
 | Ticket | Title and body, read with `gh` before the run. Comments are left out, since they tell how it was fixed. |
 | Settings | None of yours: no hooks, skills, `CLAUDE.md` or MCP servers. The repository's own instructions are given in the system prompt. |
 
-The agent's commands are held by Claude Code's own sandbox and the tests by macOS's `sandbox-exec`. Claude Code itself runs with your login, and writes its usual files to `~/.claude`. It works on macOS only, for Claude Code only, and for projects whose tests run offline with what Cargo and rustup have downloaded.
+The agent's commands and the tests are held by the same macOS sandbox (`sandbox-exec`), and the agent's file tools by Claude Code's `--restricted`. Claude Code itself runs with your login, and writes its usual files to `~/.claude`. It works on macOS only, for Claude Code only, and for projects whose tests run offline with what Cargo and rustup have downloaded.
 
 ## The result
 
 | Outcome | Meaning |
 | --- | --- |
-| `passed`, `failed` | The hidden tests' verdict on what the agent left in the worktree. Its own version of those tests is replaced first. |
+| `passed`, `failed` | The hidden tests' verdict on what the agent left in the worktree. Its own version of those tests is replaced first. `note` says when something else was wrong, such as tests that did not end. |
 | `cost_limit`, `time_limit` | The run was stopped, so it is not judged. A run stopped for its time has no known cost. |
 
 An agent that could not work, because a login expired for example, is an error and leaves no result.
 
 Each run has a folder in `~/.local/state/babylon/evals/`: `result.json` with the setup, the commits and the versions of the agent and of Babylon, what the agent was told, its transcript, its change as a patch, and what the tests printed. They are yours to delete.
 
-Ctrl-C stops Babylon but not an agent it has started, which goes on until its cost limit.
+Ctrl-C stops Babylon but not an agent it has started, which goes on until its cost limit. It also leaves the run's temporary folder, `babylon-eval-…` in `$TMPDIR`, which macOS clears in time.

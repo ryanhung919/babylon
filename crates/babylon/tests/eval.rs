@@ -38,6 +38,16 @@ fn result(subtype: &str, is_error: bool) -> String {
     .to_string()
 }
 
+/// Whether the process whose ID is `id` still runs.
+fn is_running(id: &str) -> bool {
+    std::process::Command::new("/bin/kill")
+        .args(["-0", id.trim()])
+        .output()
+        .expect("kill runs")
+        .status
+        .success()
+}
+
 impl Shop {
     fn new() -> Shop {
         let home = Home::new();
@@ -104,6 +114,34 @@ impl Shop {
             .run()
     }
 
+    /// Changes the project as `change` does, and makes that the fix of the
+    /// ticket, with the state before as its start.
+    fn fix_with(&mut self, change: impl Fn(&Home), run: &str) {
+        let project = self.home.join("Projects/shop");
+        self.start = self.home.git(&project, ["rev-parse", "HEAD"]);
+        change(&self.home);
+        self.home.commit_all(&project);
+        self.fix = self.home.git(&project, ["rev-parse", "HEAD"]);
+        let task = TASK.replace("sh tests/price.sh", run);
+        self.home
+            .write("shop-7.toml", &format!("{task}fix = \"{}\"\n", self.fix));
+    }
+
+    /// What the hidden tests printed when they were the script the agent
+    /// left as `run.sh`.
+    fn printed_by_tests(&self, script: &str) -> String {
+        self.agent(
+            &format!("echo 2 > price; cat > run.sh <<'S'\n{script}\nS"),
+            &result("success", false),
+        );
+        let run = "if test -f run.sh; then sh run.sh; else sh tests/price.sh; fi";
+        let task = self.home.read("shop-7.toml");
+        self.home
+            .write("shop-7.toml", &task.replace("sh tests/price.sh", run));
+        let folder = PathBuf::from(self.report()["folder"].as_str().expect("a folder"));
+        fs::read_to_string(folder.join("tests.txt")).expect("what the tests printed")
+    }
+
     fn report(&self) -> Value {
         let out = self.eval(&[&SETUP[..], &["--json"]].concat());
         assert_eq!(out.code, Some(0), "{}", out.stderr);
@@ -138,6 +176,7 @@ fn an_agent_that_does_the_ticket_passes_and_the_run_is_stored_with_what_produced
         "project": "shop",
         "ticket": 7,
         "outcome": "passed",
+        "note": null,
         "cost": 0.25,
         "seconds": report["seconds"],
         "calls": 1,
@@ -219,7 +258,45 @@ fn the_agent_finds_nothing_of_the_fix_in_its_clone_and_no_token_in_its_environme
 }
 
 #[test]
-fn the_agent_is_started_with_a_sandbox_around_its_own_folder() {
+fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
+    let shop = Shop::new();
+    shop.home.write("secret", "s\n");
+    let home = shop.home.path().display();
+    let commands = [
+        "echo 2 > price && echo wrote",
+        "git init -q \"$TMPDIR/new\" && git -C \"$TMPDIR/new\" config a.b c && echo made",
+        &format!("cat {home}/secret"),
+        &format!("ls {home}/Projects/shop"),
+        &format!("echo x > {home}/escaped"),
+        "echo x > /private/tmp/babylon-escaped",
+        "ls ../../judge",
+        "echo : > ../../work.sh",
+    ];
+    let each = commands.map(|command| {
+        let quoted = command.replace('\'', "'\\''");
+        format!("\"$CLAUDE_CODE_SHELL_PREFIX\" '{quoted}'")
+    });
+    shop.agent(
+        &format!("{{ {}; }} > \"$HOME/seen\" 2>&1", each.join("; ")),
+        &result("success", false),
+    );
+
+    assert_eq!(shop.report()["outcome"], "passed");
+
+    let seen = shop.home.read("seen");
+    let lines: Vec<_> = seen.lines().collect();
+    assert_eq!(lines[..2], ["wrote", "made"], "{seen}");
+    assert_eq!(lines.len(), 8, "{seen}");
+    for refused in &lines[2..] {
+        // Each program has its own capitals for it.
+        let refused = refused.to_lowercase();
+        assert!(refused.contains("operation not permitted"), "{seen}");
+    }
+    assert!(!shop.home.join("escaped").exists());
+}
+
+#[test]
+fn the_agent_is_started_with_no_tool_that_leaves_its_folder() {
     let shop = Shop::new();
     shop.agent("echo 2 > price", &result("success", false));
 
@@ -231,60 +308,220 @@ fn the_agent_is_started_with_a_sandbox_around_its_own_folder() {
         let at = arguments.iter().position(|argument| *argument == flag);
         arguments[at.unwrap_or_else(|| panic!("no {flag}")) + 1]
     };
+    // It holds the file tools to the folder, and loads no settings.
     assert!(arguments.contains(&"--restricted"));
     assert!(arguments.contains(&"--strict-mcp-config"));
+    assert_eq!(after("--permission-mode"), "acceptEdits");
+    let settings: Value = serde_json::from_str(after("--settings")).expect("settings");
+    let asked = &settings["hooks"]["PermissionRequest"];
+    // Only a shell command is let through: the sandbox holds it.
+    assert_eq!(asked.as_array().map(Vec::len), Some(1));
+    assert_eq!(asked[0]["matcher"], "Bash");
     assert_eq!(after("--max-budget-usd"), "5");
     assert_eq!(after("--tools"), "Bash,Read,Edit,Write,Glob,Grep");
-    let folder = shop.home.read("claude-folder");
-    let work = Path::new(folder.trim()).parent().expect("a folder above");
-    let settings: Value = serde_json::from_str(after("--settings")).expect("settings");
-    let sandbox = &settings["sandbox"];
-    assert_eq!(sandbox["enabled"], true);
-    assert_eq!(sandbox["failIfUnavailable"], true);
-    assert_eq!(sandbox["allowUnsandboxedCommands"], false);
-    assert_eq!(sandbox["network"]["allowedDomains"], json!([]));
-    assert_eq!(sandbox["network"]["strictAllowlist"], true);
-    let files = &sandbox["filesystem"];
-    assert_eq!(files["allowWrite"], json!([format!("/{}", work.display())]));
-    // The folders of other sessions, where Claude Code would let it write.
-    assert_eq!(files["denyWrite"], json!(["//private/tmp/claude-*/*/**/*"]));
-    let hidden = files["denyRead"].as_array().expect("a list");
-    for path in [shop.home.path(), Path::new("/private/var/folders")] {
-        assert!(hidden.contains(&json!(format!("/{}", path.display()))));
-    }
 }
 
 #[test]
 fn the_hidden_tests_cannot_write_outside_their_folder_or_read_the_owners_files() {
     let shop = Shop::new();
     shop.home.write("secret", "s\n");
-    let escape = format!(
-        "echo x > {0}/escaped; cat {0}/secret > stolen; cp stolen \"$TMPDIR/../../work/\"\n\
-         ls -l stolen; test \"$(cat price)\" = 2\n",
-        shop.home.path().display()
-    );
-    shop.agent(
-        &format!("echo 2 > price; cat > run.sh <<'S'\n{escape}S"),
-        &result("success", false),
-    );
-    let task = shop.home.read("shop-7.toml");
-    let run = "run = \"if test -f run.sh; then sh run.sh; else sh tests/price.sh; fi\"";
-    shop.home.write(
-        "shop-7.toml",
-        &task.replace("run = \"sh tests/price.sh\"", run),
-    );
+    let home = shop.home.path().display();
 
-    let report = shop.report();
+    let printed = shop.printed_by_tests(&format!(
+        "echo x > {home}/escaped; cat {home}/secret; echo x > /private/tmp/babylon-escaped"
+    ));
 
-    assert_eq!(report["outcome"], "passed");
     assert!(!shop.home.join("escaped").exists());
-    let folder = PathBuf::from(report["folder"].as_str().expect("a folder"));
-    let printed = fs::read_to_string(folder.join("tests.txt")).expect("what the tests printed");
     assert_eq!(
         printed.matches("Operation not permitted").count(),
         3,
         "{printed}"
     );
+}
+
+/// 192.0.2.1 is set aside for documentation: no machine has it.
+#[test]
+fn the_hidden_tests_reach_this_machine_alone() {
+    let shop = Shop::new();
+    let script = "python3 - <<'P'\n\
+        import socket\n\
+        here = socket.create_server(('127.0.0.1', 0))\n\
+        socket.create_connection(here.getsockname(), 5).close()\n\
+        print('loopback works')\n\
+        for kind, address in ((socket.SOCK_STREAM, '192.0.2.1'), (socket.SOCK_DGRAM, '192.0.2.1')):\n\
+        \x20   try:\n\
+        \x20       far = socket.socket(socket.AF_INET, kind)\n\
+        \x20       far.settimeout(2)\n\
+        \x20       far.connect((address, 53))\n\
+        \x20       print('left')\n\
+        \x20   except PermissionError:\n\
+        \x20       print('refused')\n\
+        \x20   except OSError as error:\n\
+        \x20       print('left', error)\n\
+        P";
+
+    let printed = shop.printed_by_tests(script);
+
+    assert!(
+        printed.ends_with("loopback works\nrefused\nrefused\n"),
+        "{printed}"
+    );
+}
+
+/// `open` has the system start a program, which is then in no sandbox.
+#[test]
+fn the_hidden_tests_cannot_have_a_program_started_outside_their_sandbox() {
+    let shop = Shop::new();
+    let mark = shop.home.join("escaped");
+    let script = format!(
+        "mkdir -p P.app/Contents/MacOS\n\
+         printf '#!/bin/sh\\necho x > {}\\n' > P.app/Contents/MacOS/P\n\
+         chmod +x P.app/Contents/MacOS/P\n\
+         open -g -n P.app && echo opened\n\
+         echo done",
+        mark.display()
+    );
+
+    let printed = shop.printed_by_tests(&script);
+
+    assert!(printed.ends_with("done\n"), "{printed}");
+    assert!(!printed.contains("opened"), "{printed}");
+    assert!(!mark.exists());
+}
+
+#[test]
+fn what_the_tests_wrote_for_the_real_fix_does_not_count_for_the_agent() {
+    let mut shop = Shop::new();
+    shop.home.write("Projects/shop/.gitignore", "out\n");
+    shop.home.commit_all(&shop.home.join("Projects/shop"));
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/gen.sh", "echo 3 > out\n");
+            home.write("Projects/shop/tests/gen.sh", "sh gen.sh; grep 3 out\n");
+        },
+        "sh tests/gen.sh",
+    );
+    shop.agent("true", &result("success", false));
+
+    assert_eq!(shop.report()["outcome"], "failed");
+}
+
+#[test]
+fn a_test_the_fix_removed_is_gone_and_so_is_one_the_agent_added() {
+    let mut shop = Shop::new();
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/price", "3\n");
+            home.write("Projects/shop/tests/new.sh", "test \"$(cat price)\" = 3\n");
+            fs::remove_file(home.join("Projects/shop/tests/price.sh")).expect("remove it");
+        },
+        "for one in tests/*; do sh $one || exit 1; done",
+    );
+    shop.agent(
+        "echo 3 > price; echo false > tests/more.sh",
+        &result("success", false),
+    );
+
+    assert_eq!(shop.report()["outcome"], "passed");
+}
+
+#[test]
+fn files_the_owner_ignores_everywhere_are_part_of_the_change() {
+    let mut shop = Shop::new();
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/note", "n\n");
+            home.write("Projects/shop/tests/note.sh", "test -f note\n");
+        },
+        "sh tests/note.sh",
+    );
+    shop.home.write(".config/git/ignore", "note\n");
+    shop.agent("echo mine > note", &result("success", false));
+
+    assert_eq!(shop.report()["outcome"], "passed");
+}
+
+#[test]
+fn what_git_cannot_read_of_the_change_is_said_and_the_rest_is_judged() {
+    let shop = Shop::new();
+    shop.agent(
+        "echo 2 > price; git init -q sub; echo x > sub/x; echo s > shut; chmod 000 shut\n\
+         mkdir closed; echo x > closed/x; chmod 555 closed",
+        &result("success", false),
+    );
+
+    let report = shop.report();
+
+    assert_eq!(report["outcome"], "passed");
+    let note = report["note"].as_str().expect("a note");
+    assert!(
+        note.contains("shut") && note.contains("sub/") && !note.contains("closed"),
+        "{note}"
+    );
+    let folder = shop.home.read("claude-folder");
+    assert!(!Path::new(folder.trim()).exists(), "{folder} is left");
+}
+
+#[test]
+fn a_limit_is_reported_whatever_the_agent_left() {
+    let shop = Shop::new();
+    shop.agent("git init -q sub", &result("error_max_budget_usd", true));
+
+    assert_eq!(shop.report()["outcome"], "cost_limit");
+}
+
+#[test]
+fn an_agent_that_puts_a_link_to_the_real_project_in_place_of_its_folder_fails() {
+    let shop = Shop::new();
+    shop.agent(
+        "cd ..; mv repo aside; ln -s \"$HOME/Projects/shop\" repo",
+        &result("success", false),
+    );
+
+    let report = shop.report();
+
+    assert_eq!(report["outcome"], "failed");
+    assert_eq!(
+        report["note"],
+        "the agent replaced its folder, so nothing in it counts"
+    );
+    let folder = PathBuf::from(report["folder"].as_str().expect("a folder"));
+    assert!(!folder.join("change.patch").exists());
+}
+
+#[test]
+fn a_program_the_agent_left_running_is_stopped_when_it_is_done() {
+    let shop = Shop::new();
+    shop.agent(
+        "echo 2 > price; sleep 300 > /dev/null 2>&1 & echo $! > \"$HOME/child\"",
+        &result("success", false),
+    );
+
+    shop.report();
+
+    assert!(!is_running(&shop.home.read("child")));
+}
+
+#[test]
+fn an_empty_test_file_does_not_make_a_ticket_unusable() {
+    let mut shop = Shop::new();
+    shop.home.write("Projects/shop/empty", "");
+    shop.home.commit_all(&shop.home.join("Projects/shop"));
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/price", "3\n");
+            home.write("Projects/shop/tests/__init__.py", "");
+            home.write(
+                "Projects/shop/tests/price.sh",
+                "test \"$(cat price)\" = 3\n",
+            );
+        },
+        "sh tests/price.sh",
+    );
+
+    let out = shop.eval(&["--check"]);
+
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
 }
 
 #[test]
@@ -319,14 +556,7 @@ fn a_run_over_its_time_is_stopped_with_what_it_started_and_is_not_judged() {
     assert_eq!(report["outcome"], "time_limit");
     assert_eq!(report["cost"], Value::Null);
     let child = shop.home.read("child");
-    let alive = std::process::Command::new("/bin/kill")
-        .args(["-0", child.trim()])
-        .output()
-        .expect("kill runs");
-    assert!(
-        !alive.status.success(),
-        "the agent's own program still runs"
-    );
+    assert!(!is_running(&child), "the agent's own program still runs");
 }
 
 #[test]
@@ -391,9 +621,11 @@ fn a_ticket_whose_start_already_holds_the_fix_or_its_tests_is_refused() {
             "shop-7.toml",
             &format!("{TASK}fix = \"{fix}\"\nstart = \"{undone}\"\n"),
         );
-        let out = shop.eval(&SETUP);
-        assert_eq!(out.code, Some(1));
-        assert!(out.stderr.contains(problem), "{}", out.stderr);
+        for args in [&SETUP[..], &["--check"]] {
+            let out = shop.eval(args);
+            assert_eq!(out.code, Some(1));
+            assert!(out.stderr.contains(problem), "{}", out.stderr);
+        }
     }
     assert!(shop.nothing_ran());
 }
