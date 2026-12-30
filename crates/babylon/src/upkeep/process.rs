@@ -2,6 +2,7 @@
 //! it started when it runs past it.
 
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -32,6 +33,40 @@ pub fn run_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended>
     run_within_using(command, limit, KILL)
 }
 
+/// [`run_within`], which also ends what the program left running in its
+/// group when it exited by itself.
+pub fn run_whole_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended> {
+    let mut group = None;
+    let ended = run_noting(command, limit, KILL, &mut group)?;
+    // No new process takes a group's ID while the group has a member.
+    if let Some(group) = group {
+        signal(KILL, &group, "KILL");
+    }
+    Ok(ended)
+}
+
+/// Kills every process whose current folder is `folder` or below it: what a
+/// program started there in a group of its own outlives the program's group.
+/// One that has left the folder is not found.
+pub fn stop_those_in(folder: &Path) {
+    let listed = Command::new("/usr/sbin/lsof")
+        .args(["-w", "-d", "cwd", "-F", "pn"])
+        .stdin(Stdio::null())
+        .output();
+    let Ok(listed) = listed else { return };
+    // `p<process ID>`, then `n<folder>`, a line each.
+    let mut process = String::new();
+    for line in String::from_utf8_lossy(&listed.stdout).lines() {
+        if let Some(id) = line.strip_prefix('p') {
+            process = id.to_string();
+        } else if let Some(path) = line.strip_prefix('n')
+            && Path::new(path).starts_with(folder)
+        {
+            signal(KILL, &process, "KILL");
+        }
+    }
+}
+
 /// The program that sends a signal to a process group.
 pub const KILL: &str = "/bin/kill";
 
@@ -41,7 +76,19 @@ pub const POLL: Duration = Duration::from_millis(100);
 /// [`run_within`], with the program that sends the signals named: a test
 /// names one that cannot start.
 pub fn run_within_using(command: &mut Command, limit: Limit, kill: &str) -> std::io::Result<Ended> {
+    run_noting(command, limit, kill, &mut None)
+}
+
+/// [`run_within_using`], which puts the group it started in `noted`.
+fn run_noting(
+    command: &mut Command,
+    limit: Limit,
+    kill: &str,
+    noted: &mut Option<String>,
+) -> std::io::Result<Ended> {
     let mut child = command.process_group(0).spawn()?;
+    let group = format!("-{}", child.id());
+    *noted = Some(group.clone());
     let started = Instant::now();
     // The last look comes after the last sleep, at the limit itself: a
     // program that ended during that sleep has exited, not run out of time.
@@ -58,7 +105,6 @@ pub fn run_within_using(command: &mut Command, limit: Limit, kill: &str) -> std:
     // The group's ID is the child's process ID. The child is not waited for
     // until the group has been killed: until then its ID cannot be given to
     // another process, so the signals reach no one else.
-    let group = format!("-{}", child.id());
     signal(kill, &group, "TERM");
     // The grace ends as soon as nothing in the group is running any more.
     // Signal 0 is sent to no one: it only asks whether anyone is there, and

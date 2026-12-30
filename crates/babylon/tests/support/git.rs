@@ -32,6 +32,12 @@ impl Home {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            // What git tidies up after a commit goes on when git has ended,
+            // and its lock file comes and goes under a test that lists the
+            // home.
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+            .env("GIT_CONFIG_VALUE_0", "false")
             .current_dir(dir)
             .args(args)
             .output()

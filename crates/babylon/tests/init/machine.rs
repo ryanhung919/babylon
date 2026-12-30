@@ -401,8 +401,11 @@ setup: warning: lefthook is not installed, so no Git hook checks a commit here.
 setup: warning: Install it as https://lefthook.dev/install/ says, then run 'just setup' again.
 ";
 
-/// The global Git configuration of the machine.
-pub const IDENTITY: &str = "[user]\n\tname = Test\n\temail = test@example.com\n";
+/// The global Git configuration of the machine. What git tidies up after a
+/// commit goes on when the commit has ended, and its lock file comes and goes
+/// under a test that lists the home.
+pub const IDENTITY: &str = "[user]\n\tname = Test\n\temail = test@example.com\n\
+    [maintenance]\n\tauto = false\n";
 
 /// The actions a new project's workflow uses, with tags in no order. The
 /// newest major versions are v10 and v3.

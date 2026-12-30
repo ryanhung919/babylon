@@ -12,8 +12,10 @@
 //! thing so far, the other's arm answers that it has none.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::SystemTime;
 
+use crate::eval::{Assignment, Transcript};
 use crate::health::{Context, Problem};
 use crate::resolver::{Capabilities, Decision, Dialect, EventClass, Place};
 use crate::spend::SessionLogs;
@@ -286,6 +288,24 @@ impl Provider {
             Provider::Codex => "files",
         };
         format!("{}'s {files}", self.title())
+    }
+
+    /// The command that has the provider's program, at `program`, do a
+    /// replayed ticket. `None` when it cannot be held to the sandbox.
+    pub fn assign(self, program: &Path, assignment: &Assignment) -> Option<Command> {
+        match self {
+            Provider::Claude => Some(claude::replay::command(program, assignment)),
+            Provider::Codex => None,
+        }
+    }
+
+    /// What `printed`, all that a command of [`Provider::assign`] printed,
+    /// says of the run.
+    pub fn transcript(self, printed: &[u8]) -> Transcript {
+        match self {
+            Provider::Claude => claude::replay::transcript(printed),
+            Provider::Codex => Transcript::none(),
+        }
     }
 
     /// What the provider's session logs hold of the sessions that went on

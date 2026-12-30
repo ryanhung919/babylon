@@ -25,6 +25,8 @@ mod rust;
 mod toml_value;
 mod typescript;
 
+pub use repository::in_its_own_repository;
+
 use std::cell::Cell;
 use std::fs;
 use std::path::{Path, PathBuf};

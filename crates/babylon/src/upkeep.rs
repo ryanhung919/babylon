@@ -20,7 +20,7 @@
 pub mod job;
 pub mod launchd;
 mod log;
-mod process;
+pub mod process;
 pub mod record;
 
 use std::fs::{self, File};
