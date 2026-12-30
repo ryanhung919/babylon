@@ -98,18 +98,17 @@ fn every_wording_is_found_with_its_effect_and_source() {
                 "You [must use the subagent] `scout`.",
                 "You [must delegate] searches.",
                 "[Always delegate] searches.",
-                "Never skip a step and [always delegate] searches.",
             ],
         ),
         (
             "89% more cost, no better results",
             ANTHROPIC,
             &[
-                "Run a [reviewer after every] step.",
-                "Run a [reviewer after each] step.",
-                "Put a [reviewer on every] call.",
-                "Ask for a [review after every] edit.",
-                "Ask for a [review after each] edit.",
+                "Run a [reviewer after every step].",
+                "Run a [reviewer after each step].",
+                "Put a [reviewer on every tool call].",
+                "Ask for a [review after every edit].",
+                "Ask for a [review after each change].",
                 "[Review every step].",
                 "[Review each step].",
             ],
@@ -197,9 +196,83 @@ fn text_about_the_wording_is_not_flagged() {
         "```\nThink deeply.\n``` sh\nThink deeply.\n```",
         "> Be extra careful.",
         "Name it `MUST_RUN` or MUST_RUN.",
+        "1. ```\n   Think deeply.\n   ```",
+        "``Think deeply``",
+        "``a ` think deeply``",
+        "<!-- think deeply -->",
+        "<!--\nthink deeply\n\nthink deeply\n-->",
+        "Run it. <!-- think deeply --> Then stop.",
     ] {
         assert_eq!(found(text), [], "{text}");
     }
+}
+
+/// Each reads as an order when only the words next to it are looked at.
+#[test]
+fn a_sentence_that_advises_against_the_wording_or_reports_a_wish_is_not_flagged() {
+    for text in [
+        "Do not re-read files, double-check edits, or run the tests twice.",
+        "Never plan ahead, think deeply, or review each step.",
+        "Do not, under any circumstances, double-check the diff.",
+        "Avoid: be careful, think deeply, double-check.",
+        "Avoid phrases like double-check, be careful and think deeply.",
+        "Don't:\n\n- double-check your work\n- think deeply",
+        "**Never do these:**\n1. double-check your work\n2. think deeply",
+        "You do not have to always use a subagent.",
+        "Do not assume you must delegate.",
+        "There is no rule that you must use a subagent.",
+        "You cannot always delegate.",
+        "It is unnecessary to double-check the output.",
+        "Skip the double-check when the tests pass.",
+        "Stop double-checking finished work.",
+        "Avoid words such as MUST and ALWAYS.",
+        "Do not write MUST or NEVER in rules.",
+        "Writing ALWAYS or NEVER in all caps is a yellow flag.",
+        "Use when the user wants to compare several approaches.",
+        "When the user asks you to double-check a number, run the script.",
+        "- CRITICAL: must fix before merge",
+        "- IMPORTANT: should fix",
+        "Be careful not to commit secrets.",
+        "Be careful: the script deletes the database.",
+        "Run the review after each ticket is finished.",
+    ] {
+        assert_eq!(found(text), [], "{text}");
+    }
+    for word in [
+        "not",
+        "never",
+        "without",
+        "avoid",
+        "don't",
+        "no",
+        "than",
+        "instead",
+        "nor",
+        "neither",
+        "cannot",
+        "can't",
+        "doesn't",
+        "isn't",
+        "needn't",
+        "shouldn't",
+        "won't",
+        "unnecessary",
+        "needless",
+        "skip",
+        "stop",
+    ] {
+        assert_eq!(found(&format!("It {word} x, think deeply.")), [], "{word}");
+    }
+    // The denial does not open the list.
+    assert_eq!(
+        found("## Do not guess\n\n- think deeply\n"),
+        [(3, "think deeply".to_string())]
+    );
+    // The list has ended.
+    assert_eq!(
+        found("Don't:\n\n- guess\n\nHere:\n\n- think deeply\n"),
+        [(7, "think deeply".to_string())]
+    );
 }
 
 #[test]
@@ -222,7 +295,12 @@ fn a_phrase_does_not_reach_across_a_comma_or_a_list_item() {
 }
 
 #[test]
-fn wording_after_a_closed_fence_or_an_unclosed_quote_is_still_read() {
+fn wording_after_a_closed_fence_or_comment_or_an_unclosed_quote_is_still_read() {
+    for comment in ["<!-- note -->", "<!-- note\n-->"] {
+        let text = format!("{comment}\n\nThink deeply.\n");
+        let line = text.lines().count() as u64;
+        assert_eq!(found(&text), [(line, "Think deeply".to_string())], "{text}");
+    }
     assert_eq!(
         found("```\ncode\n```\nThink deeply.\n"),
         [(4, "Think deeply".to_string())]
@@ -234,16 +312,15 @@ fn wording_after_a_closed_fence_or_an_unclosed_quote_is_still_read() {
 }
 
 #[test]
-fn a_denial_covers_its_own_clause_only() {
+fn a_denial_covers_what_follows_it_in_its_sentence_only() {
     for text in [
         "Do not guess. Think deeply.\n",
-        "Do not guess, think deeply.\n",
-        "Rather than guessing, think deeply.\n",
-        "If there is no test, think deeply.\n",
-        "No tests yet: think deeply.\n",
+        "Think deeply, do not guess.\n",
+        "- Do not guess\n- Think deeply\n",
     ] {
         let words = text.find("hink").map(|at| &text[at - 1..at + 11]);
-        assert_eq!(found(text), [(1, words.unwrap().to_string())], "{text}");
+        let line = text.trim_end().lines().count() as u64;
+        assert_eq!(found(text), [(line, words.unwrap().to_string())], "{text}");
     }
 }
 
@@ -349,6 +426,21 @@ fn an_agent_definition_without_a_finish_line_is_reported() {
         "## Report\n\n- The files",
         "3. Return a list of files.",
         "Respond with a list of file paths, then stop.",
+        "Answer with one entry per claim.",
+        "Reply only `explained`, or `unclear`.",
+        "Read the file and return its JSON content.",
+        "Provide a comprehensive report.",
+        "Your analysis output should be structured as follows.",
+        "## Your Output Format\n\nA list.",
+        "Always report findings by severity.",
+        "Report findings by severity.",
+        "You must report all findings.",
+        "Then return a list of files.",
+        "Stop when `just check` passes.",
+        "Work until every test passes.",
+        "End with a verdict: pass or changes needed.",
+        "## What to return\n\n- The files",
+        "## Reporting\n\nBy severity.",
     ] {
         assert_eq!(found_in("agents/scout.md", &agent(finish)), [], "{finish}");
     }
@@ -357,19 +449,38 @@ fn an_agent_definition_without_a_finish_line_is_reported() {
     let described = "---\nname: scout\ndescription: Report the files.\n---\nLook around.\n";
     assert_eq!(found_in("agents/scout.md", described), missing);
     assert_eq!(
-        found_in(
-            "agents/scout.md",
-            &agent("Look at each log, report and note.")
-        ),
-        missing
-    );
-    assert_eq!(
         found_in(".claude/agents/review/scout.md", &agent("Look around.")),
         missing
     );
     // A document in such a folder, and an agent's text elsewhere.
     assert_eq!(found_in("agents/README.md", "Look around.\n"), []);
     assert_eq!(found_in("notes/scout.md", &agent("Look around.")), []);
+}
+
+#[test]
+fn an_agent_file_is_known_by_where_it_is_however_it_is_named() {
+    let home = Home::new();
+    home.write(
+        ".claude/agents/scout.md",
+        "---\nname: scout\n---\nLook around.\n",
+    );
+    for name in ["scout.md", "./scout.md", "."] {
+        let out = home
+            .babylon(["prompts", name])
+            .current_dir(&home.join(".claude/agents"))
+            .run();
+        assert!(
+            out.stdout.contains(":1: no finish line\n"),
+            "{name}: {out:?}"
+        );
+        assert!(
+            out.stdout.contains(
+                "effect: not measured; Anthropic advises completion criteria \
+                 (https://claude.dev/blog/unhobbling-agent-harnesses/)"
+            ),
+            "{out:?}"
+        );
+    }
 }
 
 #[test]
@@ -393,6 +504,14 @@ fn a_tour_of_the_repository_is_reported_in_the_files_always_given() {
             );
         }
     }
+    let finding = &report("AGENTS.md", &text("Project structure"))["findings"][0];
+    assert_eq!(
+        [&finding["effect"], &finding["source"]],
+        [
+            "no help in finding files; such context files cost over 20% more as a whole",
+            "https://arxiv.org/html/2602.11988v3"
+        ]
+    );
     assert_eq!(found_in("README.md", &text("Project structure")), []);
     assert_eq!(found_in("AGENTS.md", &text("Commands")), []);
 }
