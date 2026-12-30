@@ -246,6 +246,8 @@ fn the_agent_is_started_with_a_sandbox_around_its_own_folder() {
     assert_eq!(sandbox["network"]["strictAllowlist"], true);
     let files = &sandbox["filesystem"];
     assert_eq!(files["allowWrite"], json!([format!("/{}", work.display())]));
+    // The folders of other sessions, where Claude Code would let it write.
+    assert_eq!(files["denyWrite"], json!(["//private/tmp/claude-*/*/**/*"]));
     let hidden = files["denyRead"].as_array().expect("a list");
     for path in [shop.home.path(), Path::new("/private/var/folders")] {
         assert!(hidden.contains(&json!(format!("/{}", path.display()))));
