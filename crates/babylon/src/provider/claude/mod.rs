@@ -50,6 +50,29 @@ pub fn skill_folder(home: &Path) -> PathBuf {
     home.join(".claude/skills")
 }
 
+/// The folder of skills Claude Code copies from the owner's account. Other
+/// agents' skill folders may link to it.
+pub const DOWNLOADED_SKILLS: &str = "synced";
+
+/// Where Claude Code reads the Markdown it gives agents, below the home
+/// directory and below a repository.
+pub const OWN_PROMPTS: &[&str] = &[
+    ".claude/CLAUDE.md",
+    ".claude/rules",
+    ".claude/skills",
+    ".claude/agents",
+    ".claude/commands",
+];
+pub const REPOSITORY_PROMPTS: &[&str] = &[
+    "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".claude/CLAUDE.md",
+    ".claude/rules",
+    ".claude/skills",
+    ".claude/agents",
+    ".claude/commands",
+];
+
 /// The arguments after `babylon` that Claude's managed hook entries run:
 /// the provider is named, as every provider is (ADR 0021).
 pub const HOOK_ARGUMENTS: &[&str] = &["hook", NAMESPACE];

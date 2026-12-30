@@ -11,6 +11,7 @@
 //! (`scripts/check-provider-boundary.sh`). Where only one provider has a
 //! thing so far, the other's arm answers that it has none.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -278,6 +279,31 @@ impl Provider {
             Provider::Claude => Some(claude::skill_folder(home)),
             Provider::Codex => None,
         }
+    }
+
+    /// Whether a folder `name` among the skills holds copies that the
+    /// provider downloads and replaces, so that the owner cannot edit them.
+    pub fn is_downloaded_skills(name: &OsStr) -> bool {
+        name == claude::DOWNLOADED_SKILLS
+    }
+
+    /// The files and folders whose Markdown the provider gives its agents:
+    /// the owner's own, and those of the repository at `worktree`.
+    pub fn prompt_places(self, home: &Path, worktree: Option<&Path>) -> Vec<PathBuf> {
+        let (own, repository) = match self {
+            Provider::Claude => (claude::OWN_PROMPTS, claude::REPOSITORY_PROMPTS),
+            Provider::Codex => (codex::OWN_PROMPTS, codex::REPOSITORY_PROMPTS),
+        };
+        let below = |folder: &Path, names: &[&str]| -> Vec<PathBuf> {
+            names.iter().map(|name| folder.join(name)).collect()
+        };
+        let mut places = below(home, own);
+        places.extend(
+            worktree
+                .into_iter()
+                .flat_map(|folder| below(folder, repository)),
+        );
+        places
     }
 
     /// What a message to the owner calls the user-level files Babylon

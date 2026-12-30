@@ -18,6 +18,7 @@ mod nonce;
 mod policy;
 mod project_index;
 mod projects;
+mod prompts;
 mod provider;
 mod resolver;
 mod run_with_deadline;
@@ -62,6 +63,9 @@ commands:
       [--dollars N] [--json]                 came with the fix; it stops after 30 minutes or
                                              5 dollars unless told otherwise
   eval <task.toml> --check                   only say whether the ticket can be replayed
+  prompts [--json] [path…]                   find wording in rules, skills and agent files that
+                                             costs tokens without better results; without a
+                                             path, in the owner's and this repository's
   doctor [--json]                            check Babylon's health and say what fixes it
   install [--launchd] [--replace-statusline] install this build and register its hooks and its
                                              statusline; with --launchd, also load the upkeep
@@ -112,6 +116,10 @@ enum Command {
         run: Option<(eval::Setup, eval::Limits)>,
         json: bool,
     },
+    Prompts {
+        paths: Vec<PathBuf>,
+        json: bool,
+    },
     Doctor {
         json: bool,
     },
@@ -158,6 +166,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         }
         Some("spend") => parse_spend(rest),
         Some("eval") => parse_eval(rest),
+        Some("prompts") => parse_prompts(rest),
         Some("why") => parse_why(rest),
         Some("init") => parse_init(rest),
         Some("add") => parse_add(rest),
@@ -303,6 +312,20 @@ fn parse_spend(rest: &[OsString]) -> Result<Command, String> {
         days: days.unwrap_or(spend::DEFAULT_DAYS),
         json,
     })
+}
+
+/// `prompts` takes any number of paths, and `--json` at most once.
+fn parse_prompts(rest: &[OsString]) -> Result<Command, String> {
+    let mut paths = Vec::new();
+    let mut json = false;
+    for arg in rest {
+        match arg.to_str() {
+            Some("--json") if !json => json = true,
+            Some(flag) if flag.starts_with('-') => return Err(unexpected_argument("prompts", arg)),
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    Ok(Command::Prompts { paths, json })
 }
 
 /// `install` takes `--launchd` and `--replace-statusline`, each at most
@@ -504,6 +527,7 @@ fn run(command: Command) -> ExitCode {
         Command::Init { options } => init(options),
         Command::Spend { days, json } => spend(days, json),
         Command::Eval { task, run, json } => eval(&task, run, json),
+        Command::Prompts { paths, json } => prompts(&paths, json),
         Command::Add {
             path,
             id,
@@ -586,6 +610,18 @@ fn eval(task: &Path, run: Option<(eval::Setup, eval::Limits)>, json: bool) -> Re
             print(&eval::render(&report, json)?)
         }
     }
+}
+
+fn prompts(paths: &[PathBuf], json: bool) -> Result<(), String> {
+    let here = std::env::current_dir()
+        .map_err(|error| format!("cannot tell the current folder: {error}"))?;
+    let worktree = babylon_shared::worktrees_above(&here).next();
+    let root = worktree.as_ref().map(|worktree| worktree.root.as_path());
+    let report = prompts::check(&home()?, root, paths)?;
+    for problem in &report.unread {
+        eprintln!("babylon: warning: {problem}");
+    }
+    print(&prompts::render(&report, json)?)
 }
 
 fn spend(days: u32, json: bool) -> Result<(), String> {
