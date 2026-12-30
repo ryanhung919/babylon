@@ -8,9 +8,11 @@
 //! ([`repository`]), and neither it nor the tests can reach what is outside
 //! their own folder ([`sandbox`]).
 
+pub mod compare;
 mod repository;
 mod sandbox;
 mod scratch;
+mod verdict;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -59,7 +61,8 @@ struct Task {
 }
 
 /// What does the ticket.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Setup {
     pub model: String,
     pub effort: String,
@@ -121,7 +124,7 @@ pub enum Ending {
     Problem(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Passed,
@@ -479,7 +482,7 @@ fn prompt(source: &Path, ticket: u32) -> Result<String, String> {
     ))
 }
 
-fn json(report: &Report) -> Result<String, String> {
+fn json(report: &impl Serialize) -> Result<String, String> {
     serde_json::to_string_pretty(report)
         .map(|text| text + "\n")
         .map_err(|error| format!("cannot write the report as JSON: {error}"))

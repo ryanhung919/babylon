@@ -64,6 +64,9 @@ commands:
       [--dollars N] [--json]                 came with the fix; it stops after 30 minutes or
                                              5 dollars unless told otherwise
   eval <task.toml> --check                   only say whether the ticket can be replayed
+  compare <setups.toml> [--total N]          do that with two setups over a set of tickets, and
+      [--final] [--runs N] [--at-once N]     say whether to keep the second; without --total,
+      [--minutes N] [--dollars N] [--json]   in dollars, only show what it would run and cost
   prompts [--json] [path…]                   find wording in rules, skills and agent files that
                                              costs tokens without better results; without a
                                              path, in the owner's and this repository's
@@ -120,6 +123,11 @@ enum Command {
         run: Option<(eval::Setup, eval::Limits)>,
         json: bool,
     },
+    Compare {
+        setups: PathBuf,
+        bounds: eval::compare::Bounds,
+        json: bool,
+    },
     Prompts {
         paths: Vec<PathBuf>,
         json: bool,
@@ -174,6 +182,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         }
         Some("spend") => parse_spend(rest),
         Some("eval") => parse_eval(rest),
+        Some("compare") => parse_compare(rest),
         Some("prompts") => parse_prompts(rest),
         Some("verify") => parse_verify(rest),
         Some("why") => parse_why(rest),
@@ -278,6 +287,68 @@ fn parse_eval(rest: &[OsString]) -> Result<Command, String> {
     Ok(Command::Eval {
         task,
         run: Some((setup, limits)),
+        json,
+    })
+}
+
+/// `compare` takes the file with the setups, `--final`, `--json` and limits,
+/// each at most once, in any order.
+fn parse_compare(rest: &[OsString]) -> Result<Command, String> {
+    let (mut setups, mut is_final, mut json) = (None, false, false);
+    let (mut total, mut runs, mut at_once) = (None, None, None);
+    let (mut minutes, mut dollars) = (None, None);
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let named = match arg.to_str() {
+            Some("--final") if !is_final => {
+                is_final = true;
+                continue;
+            }
+            Some("--json") if !json => {
+                json = true;
+                continue;
+            }
+            Some("--total") => &mut total,
+            Some("--runs") => &mut runs,
+            Some("--at-once") => &mut at_once,
+            Some("--minutes") => &mut minutes,
+            Some("--dollars") => &mut dollars,
+            _ if setups.is_none() && !arg.to_string_lossy().starts_with("--") => {
+                setups = Some(PathBuf::from(arg));
+                continue;
+            }
+            _ => return Err(unexpected_argument("compare", arg)),
+        };
+        if named.is_some() {
+            return Err(unexpected_argument("compare", arg));
+        }
+        let name = arg.to_string_lossy();
+        let value = rest.next().ok_or_else(|| format!("{name} needs a value"))?;
+        *named = Some(value.to_string_lossy().into_owned());
+    }
+    let count = |flag: &str, text: Option<String>, default: usize| match text {
+        None => Ok(default),
+        Some(text) => text
+            .parse()
+            .ok()
+            .filter(|count| (1..=10).contains(count))
+            .ok_or_else(|| format!("{flag} takes a whole number from 1 to 10, not `{text}`")),
+    };
+    let bounds = eval::compare::Bounds {
+        runs: count("--runs", runs, eval::compare::DEFAULT_RUNS)?,
+        at_once: count("--at-once", at_once, eval::compare::DEFAULT_AT_ONCE)?,
+        each: eval::Limits {
+            minutes: limit("--minutes", minutes, eval::DEFAULT_MINUTES)?,
+            dollars: limit("--dollars", dollars, eval::DEFAULT_DOLLARS)?,
+        },
+        dollars: total
+            .map(|total| limit("--total", Some(total), 0.0))
+            .transpose()?,
+        is_final,
+    };
+    Ok(Command::Compare {
+        setups: setups.ok_or("compare needs a file with two setups")?,
+        bounds,
         json,
     })
 }
@@ -569,6 +640,11 @@ fn run(command: Command) -> ExitCode {
         Command::Init { options } => init(options),
         Command::Spend { days, json } => spend(days, json),
         Command::Eval { task, run, json } => eval(&task, run, json),
+        Command::Compare {
+            setups,
+            bounds,
+            json,
+        } => compare(&setups, &bounds, json),
         Command::Prompts { paths, json } => prompts(&paths, json),
         Command::Add {
             path,
@@ -658,6 +734,14 @@ fn eval(task: &Path, run: Option<(eval::Setup, eval::Limits)>, json: bool) -> Re
             print(&eval::render(&report, json)?)
         }
     }
+}
+
+fn compare(setups: &Path, bounds: &eval::compare::Bounds, json: bool) -> Result<(), String> {
+    let home = home()?;
+    let checkout = agent_checkout(&home)?;
+    let resolver = || agent_resolver(&home, &checkout);
+    let compared = eval::compare::compare(&home, &resolver, setups, bounds)?;
+    print(&eval::compare::render(&compared, json)?)
 }
 
 /// Says whether the check passed.
