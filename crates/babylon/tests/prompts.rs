@@ -352,6 +352,17 @@ fn an_agent_definition_without_a_finish_line_is_reported() {
     ] {
         assert_eq!(found_in("agents/scout.md", &agent(finish)), [], "{finish}");
     }
+    // The description is for whoever starts the agent, and a word further on
+    // is no order.
+    let described = "---\nname: scout\ndescription: Report the files.\n---\nLook around.\n";
+    assert_eq!(found_in("agents/scout.md", described), missing);
+    assert_eq!(
+        found_in(
+            "agents/scout.md",
+            &agent("Look at each log, report and note.")
+        ),
+        missing
+    );
     assert_eq!(
         found_in(".claude/agents/review/scout.md", &agent("Look around.")),
         missing
