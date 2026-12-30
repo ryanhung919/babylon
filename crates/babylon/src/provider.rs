@@ -280,6 +280,33 @@ impl Provider {
         }
     }
 
+    /// Whether a provider downloads skills to `path` and replaces them there,
+    /// so that the owner cannot edit them.
+    pub fn downloads_skills_to(home: &Path, path: &Path) -> bool {
+        claude::DOWNLOADED_SKILLS
+            .iter()
+            .any(|folder| path == home.join(folder))
+    }
+
+    /// The files and folders whose Markdown the provider gives its agents:
+    /// the owner's own, and those of the repository at `worktree`.
+    pub fn prompt_places(self, home: &Path, worktree: Option<&Path>) -> Vec<PathBuf> {
+        let (own, repository) = match self {
+            Provider::Claude => (claude::OWN_PROMPTS, claude::REPOSITORY_PROMPTS),
+            Provider::Codex => (codex::OWN_PROMPTS, codex::REPOSITORY_PROMPTS),
+        };
+        let below = |folder: &Path, names: &[&str]| -> Vec<PathBuf> {
+            names.iter().map(|name| folder.join(name)).collect()
+        };
+        let mut places = below(home, own);
+        places.extend(
+            worktree
+                .into_iter()
+                .flat_map(|folder| below(folder, repository)),
+        );
+        places
+    }
+
     /// What a message to the owner calls the user-level files Babylon
     /// registers in, after the provider's title: "Claude Code's settings".
     pub fn configuration_title(self) -> String {

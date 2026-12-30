@@ -35,6 +35,7 @@ babylon hook: Babylon refused this command and nothing in it ran: run `pnpm add 
 - **Upkeep**: when Claude Code, Codex or Babylon changes, a background job runs real sessions of the agent and reports a hook that no longer works ([details](docs/upkeep.md)).
 - **Spend**: `babylon spend` shows where Claude Code usage went, by project, agent, model and kind of step ([details](docs/spend.md)).
 - **Eval**: `babylon eval` has an agent do a closed ticket again, away from the real fix, and judges it with the tests that came with it ([details](docs/eval.md)).
+- **Prompts**: `babylon prompts` finds wording in rules, skills and agent files that costs tokens without better results ([details](docs/prompts.md)).
 - **Statusline**: one design for both agents, served to Codex over MCP ([specification](docs/statusline.md)).
 
 ## How it works

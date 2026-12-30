@@ -40,6 +40,16 @@ pub use hooks::{HOOK_ARGUMENTS, HOOKS, NAMESPACE, answer, parse};
 /// Codex's folder inside the home directory.
 const FOLDER: &str = ".codex";
 
+/// Where Codex reads the Markdown it gives agents, below the home directory
+/// and below a repository.
+pub const OWN_PROMPTS: &[&str] = &[
+    ".codex/AGENTS.md",
+    ".codex/AGENTS.override.md",
+    ".codex/skills",
+    ".agents/skills",
+];
+pub const REPOSITORY_PROMPTS: &[&str] = &["AGENTS.md", "AGENTS.override.md", ".agents/skills"];
+
 /// The name of Codex's program, as it is found on `PATH`.
 pub const PROGRAM: &str = "codex";
 
