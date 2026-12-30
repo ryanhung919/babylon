@@ -368,24 +368,27 @@ fn numbers(text: &str, between: char) -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
+    use std::sync::Barrier;
 
     use super::*;
 
-    /// The first item is only done once the last one is.
+    /// Every thread holds one item before any goes on, and the one with the
+    /// first item then does the last: no order of the threads is that of the
+    /// items.
     #[test]
-    fn results_are_in_the_order_of_their_items_whichever_is_done_first() {
-        let (done, last) = mpsc::channel();
-        let last = std::sync::Mutex::new(last);
-        let results = in_order(&[0, 1, 2], |&item| {
-            match item {
-                0 => last.lock().unwrap().recv().expect("the last is done"),
-                2 => done.send(()).expect("the first waits"),
-                _ => {}
+    fn results_are_in_the_order_of_their_items_whichever_thread_did_them() {
+        let (all_hold_one, last_is_taken) = (Barrier::new(READERS), Barrier::new(READERS));
+        let items: Vec<_> = (0..=READERS).collect();
+        let results = in_order(&items, |&item| {
+            if item < READERS {
+                all_hold_one.wait();
             }
-            item * 10
+            if item > 0 {
+                last_is_taken.wait();
+            }
+            item
         });
-        assert_eq!(results, [0, 10, 20]);
+        assert_eq!(results, items);
     }
 
     /// The seconds are what `date -u -j -f %FT%T <time> +%s` prints.
