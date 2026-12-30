@@ -135,7 +135,10 @@ impl Judge {
             State::Fix => Ok(None),
             State::Change(clone) => {
                 // The clone's own git folder is the agent's to change, so
-                // the files are read with this repository's.
+                // the files are read with this repository's. One further
+                // down can name a program too, which git would run.
+                scratch::open(clone);
+                remove_repositories(clone)?;
                 let read = text(
                     git(&self.worktree)
                         .arg("--git-dir")
@@ -194,6 +197,22 @@ impl Judge {
     fn git(&self, args: &[&str]) -> Result<(), String> {
         text(git(&self.worktree).args(args)).map(|_| ())
     }
+}
+
+/// Deletes what makes `folder`, or a folder below it, a repository.
+fn remove_repositories(folder: &Path) -> Result<(), String> {
+    let cannot = |error| format!("cannot read {}: {error}", folder.display());
+    let git = folder.join(".git");
+    if git.symlink_metadata().is_ok() {
+        scratch::remove(&git).map_err(cannot)?;
+    }
+    for entry in std::fs::read_dir(folder).map_err(cannot)? {
+        let entry = entry.map_err(cannot)?;
+        if entry.file_type().map_err(cannot)?.is_dir() {
+            remove_repositories(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// Git in `folder`, with none of the owner's configuration: its hooks and

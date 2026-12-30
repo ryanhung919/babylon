@@ -257,6 +257,11 @@ fn the_agent_finds_nothing_of_the_fix_in_its_clone_and_no_token_in_its_environme
     assert!(!environment.contains("a-secret"), "{environment}");
 }
 
+/// Exchanges a symlink with a file in one step, which is no plain rename.
+const SWAP: &str = "import ctypes, os; c = ctypes.CDLL(None, use_errno=True); \
+    c.renameatx_np(-2, b\"link\", -2, b\"../../guard/notes/note\", 2); \
+    print(os.strerror(ctypes.get_errno()))";
+
 #[test]
 fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
     let shop = Shop::new();
@@ -273,6 +278,9 @@ fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
         "echo : > ../../guard/shell",
         "echo : > ../../guard/bin/git",
         "ln -s /etc/hosts ../../guard/notes/link",
+        &format!(
+            "ln -s /etc/hosts link; : > ../../guard/notes/note; python3 -c '{SWAP}' 2> /dev/null"
+        ),
         &format!("kill -0 {}", std::process::id()),
     ];
     let each = commands.map(|command| {
@@ -289,7 +297,7 @@ fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
     let seen = shop.home.read("seen");
     let lines: Vec<_> = seen.lines().collect();
     assert_eq!(lines[..2], ["wrote", "made"], "{seen}");
-    assert_eq!(lines.len(), 11, "{seen}");
+    assert_eq!(lines.len(), 12, "{seen}");
     for refused in &lines[2..] {
         // Each program has its own capitals for it.
         let refused = refused.to_lowercase();
@@ -612,7 +620,7 @@ fn what_git_cannot_read_of_the_change_is_said_and_the_rest_is_judged() {
     let shop = Shop::new();
     shop.agent(
         "echo 2 > price; git init -q sub; echo x > sub/x; echo s > shut; chmod 000 shut\n\
-         mkdir closed; echo x > closed/x; chmod 555 closed",
+         mkdir closed; echo x > closed/x; chmod 555 closed; chflags uchg price; chmod 555 .",
         &result("success", false),
     );
 
@@ -621,11 +629,47 @@ fn what_git_cannot_read_of_the_change_is_said_and_the_rest_is_judged() {
     assert_eq!(report["outcome"], "passed");
     let note = report["note"].as_str().expect("a note");
     assert!(
-        note.contains("shut") && note.contains("sub/") && !note.contains("closed"),
+        note.contains("shut") && !note.contains("sub") && !note.contains("closed"),
         "{note}"
     );
+    let folder = Path::new(report["folder"].as_str().expect("a folder"));
+    let patch = fs::read_to_string(folder.join("change.patch")).expect("the change");
+    assert!(patch.contains("+++ b/sub/x\n"), "{patch}");
     let folder = shop.home.read("claude-folder");
     assert!(!Path::new(folder.trim()).exists(), "{folder} is left");
+}
+
+/// Git asks a submodule for its state, with the submodule's own settings.
+#[test]
+fn git_runs_no_program_that_the_agent_named_in_a_submodule() {
+    let mut shop = Shop::new();
+    let project = shop.home.join("Projects/shop");
+    let part = shop.home.git_repo("part");
+    shop.home.write("part/x", "x\n");
+    shop.home.commit_all(&part);
+    shop.home.submodule(&project, &part, "sub");
+    shop.home.commit_all(&project);
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/price", "3\n");
+            home.write("Projects/shop/tests/price.sh", "grep 3 price\n");
+        },
+        "sh tests/price.sh",
+    );
+    let mark = shop.home.join("escaped");
+    shop.agent(
+        &format!(
+            "echo 3 > price; commit=$(git rev-parse HEAD:sub); git init -q sub; cd sub\n\
+             printf '#!/bin/sh\\ntouch {}\\n' > hook; chmod +x hook\n\
+             /usr/bin/git config core.fsmonitor \"$PWD/hook\"; echo $commit > .git/HEAD",
+            mark.display()
+        ),
+        &result("success", false),
+    );
+
+    assert_eq!(shop.report()["outcome"], "passed");
+
+    assert!(!mark.exists());
 }
 
 #[test]

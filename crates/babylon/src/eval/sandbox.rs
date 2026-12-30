@@ -59,7 +59,8 @@ pub struct Guard {
     /// Runs its first argument, a line for [`SHELL`], in the sandbox.
     pub shell: PathBuf,
     /// Where the program and its commands leave each other files. A command
-    /// can write files there but make no symlink.
+    /// can write files there but not put a symlink in place of one, which
+    /// the program would follow.
     pub notes: PathBuf,
     /// Holds a `git` in the sandbox: the clone's configuration, which the
     /// agent may write, can name programs for git to run.
@@ -195,7 +196,7 @@ impl Sandbox {
         let notes = subpaths([&guard.notes]);
         let profile = folder.join("profile.sb");
         let text = format!(
-            "{}(allow file-write* (require-all{notes} (vnode-type REGULAR-FILE)))\n\
+            "{}(allow file-write-data file-write-create (require-all{notes} (vnode-type REGULAR-FILE)))\n\
              (allow file-read-data{notes})\n",
             self.profile()
         );

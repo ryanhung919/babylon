@@ -175,6 +175,9 @@ pub struct Ready {
     scratch: Scratch,
 }
 
+/// The clone's name in the agent's folder.
+const CLONE: &str = "repo";
+
 /// How the hidden tests ended.
 #[derive(PartialEq)]
 enum Tests {
@@ -202,7 +205,7 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     let scratch = Scratch::new()?;
     let folder = scratch.folder("judge")?;
     let work = scratch.folder("work")?;
-    let clone = work.join("repo");
+    let clone = work.join(CLONE);
     repository::clone_without(&source, &start, &fix, &task.tests, &clone)?;
     let judge = Judge::new(&source, &start, &fix, &task.tests, folder.join("repo"))?;
     let mut hidden = repository::folders(&source)?;
@@ -279,19 +282,21 @@ impl Ready {
     /// patch in `folder`. Gives what is wrong with it, if anything: it does
     /// not make the run worthless.
     fn take_change(&self, folder: &Path) -> Result<Option<String>, String> {
-        // A program the agent left may still run. Out of its folder, the
-        // clone is out of that program's reach too.
+        // A program the agent left may still run. Under another name, its
+        // folder is out of that program's reach.
         let taken = self.scratch.path("taken");
-        let moved = fs::rename(&self.clone, &taken);
+        fs::rename(&self.working.writable, &taken)
+            .map_err(|error| format!("cannot take what the agent left: {error}"))?;
+        let clone = taken.join(CLONE);
         // The agent can replace its folder by a symlink to a repository that
         // it cannot read itself, such as the one with the fix.
-        if moved.is_err() || !taken.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
+        if !clone.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
             self.judge.show(State::Start)?;
             return Ok(Some(
                 "the agent replaced its folder, so nothing in it counts".into(),
             ));
         }
-        let unread = self.judge.show(State::Change(&taken))?;
+        let unread = self.judge.show(State::Change(&clone))?;
         files::put(&folder.join("change.patch"), &self.judge.change()?, 0o600)?;
         Ok(unread.map(|problem| format!("not all the agent left could be read: {problem}")))
     }
