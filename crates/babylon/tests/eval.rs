@@ -635,8 +635,21 @@ fn what_git_cannot_read_of_the_change_is_said_and_the_rest_is_judged() {
     let folder = Path::new(report["folder"].as_str().expect("a folder"));
     let patch = fs::read_to_string(folder.join("change.patch")).expect("the change");
     assert!(patch.contains("+++ b/sub/x\n"), "{patch}");
-    let folder = shop.home.read("claude-folder");
-    assert!(!Path::new(folder.trim()).exists(), "{folder} is left");
+    // Its clone is `<the run's folder>/work/repo`. The folder is renamed
+    // before it is deleted.
+    let clone = shop.home.read("claude-folder");
+    let run = Path::new(clone.trim())
+        .ancestors()
+        .nth(2)
+        .expect("a folder");
+    let name = run.file_name().expect("a name").to_string_lossy();
+    let left: Vec<_> = fs::read_dir(run.parent().expect("a folder"))
+        .expect("the temporary folder")
+        .filter_map(|entry| Some(entry.ok()?.file_name()))
+        .filter(|entry| entry.to_string_lossy().starts_with(&*name))
+        .collect();
+    assert!(name.starts_with("babylon-eval-"), "{name}");
+    assert!(left.is_empty(), "{left:?}");
 }
 
 /// Git asks a submodule for its state, with the submodule's own settings.
