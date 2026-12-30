@@ -12,10 +12,16 @@ Without a path it reads the Markdown that Claude Code and Codex give their agent
 | A review of every step | 89% more cost | The same |
 | Comparing several approaches | 2.4 to 7.4 times the reasoning | [Study](https://arxiv.org/html/2608.01347) |
 | Asking to think deeply | 1.6 to 2.2 times the reasoning | The same |
-| A tour of the repository in `CLAUDE.md` or `AGENTS.md` | Over 20% more cost | [Study](https://arxiv.org/html/2602.11988v3) |
-| An agent definition that never says what to report or what must pass | Not measured | |
+| A tour of the repository in `CLAUDE.md`, `AGENTS.md` or their local forms | No help in finding files. Such files as a whole cost over 20% more | [Study](https://arxiv.org/html/2602.11988v3) |
+| An agent definition that never says what to report or what must pass | Not measured; Anthropic advises completion criteria | The first |
 | Words in capitals, such as MUST | Not measured; Anthropic [advises plain wording](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) | |
 
 Anthropic's figures come from one small support benchmark and the first study used mostly open models on small tasks, so read them as a direction.
 
-Text in quotes, code or a block quote is not read, nor is a phrase that its own sentence advises against. Asking Haiku to run a real check is left alone, because that improved its results. The words are matched as written, so the same request in other words is missed.
+Text in quotes, code or a block quote is not read, nor is a phrase that its own clause advises against or talks about. Asking Haiku to run a real check is left alone, because Anthropic [advises it for that model](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-haiku-5-5).
+
+It misses:
+
+- The same request in other words: phrases are matched as written.
+- A tour of the repository under another heading, such as "Architecture".
+- Files it does not look at by itself: those that an `@` line imports, `CLAUDE.md` and `AGENTS.md` in subfolders, and Codex's agent definitions, which are TOML. Name the Markdown ones to check them.

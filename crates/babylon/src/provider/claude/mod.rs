@@ -50,9 +50,9 @@ pub fn skill_folder(home: &Path) -> PathBuf {
     home.join(".claude/skills")
 }
 
-/// The folder of skills Claude Code copies from the owner's account. Other
-/// agents' skill folders may link to it.
-pub const DOWNLOADED_SKILLS: &str = "synced";
+/// Where Claude Code copies the skills of the owner's account, below the home
+/// directory.
+pub const DOWNLOADED_SKILLS: [&str; 2] = [".claude/skills/synced", ".agents/skills/synced"];
 
 /// Where Claude Code reads the Markdown it gives agents, below the home
 /// directory and below a repository.

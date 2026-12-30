@@ -11,7 +11,6 @@
 //! (`scripts/check-provider-boundary.sh`). Where only one provider has a
 //! thing so far, the other's arm answers that it has none.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -281,10 +280,12 @@ impl Provider {
         }
     }
 
-    /// Whether a folder `name` among the skills holds copies that the
-    /// provider downloads and replaces, so that the owner cannot edit them.
-    pub fn is_downloaded_skills(name: &OsStr) -> bool {
-        name == claude::DOWNLOADED_SKILLS
+    /// Whether a provider downloads skills to `path` and replaces them there,
+    /// so that the owner cannot edit them.
+    pub fn downloads_skills_to(home: &Path, path: &Path) -> bool {
+        claude::DOWNLOADED_SKILLS
+            .iter()
+            .any(|folder| path == home.join(folder))
     }
 
     /// The files and folders whose Markdown the provider gives its agents:

@@ -1,10 +1,13 @@
-//! The wording `babylon prompts` looks for, and how it reads a file.
+//! The wording `babylon prompts` looks for.
 //!
 //! Only what was measured, or what the model's maker advises, is listed, with
 //! where that was published. A phrase that is quoted, in code or advised
 //! against is a file talking about the wording, not using it.
 
 use serde::Serialize;
+
+pub use super::text::Text;
+use super::text::{Sentence, Word};
 
 /// Why some wording is not worth its tokens.
 #[derive(Debug, PartialEq, Serialize)]
@@ -28,12 +31,12 @@ const DOUBLE_CHECK: Advice = Advice {
 };
 
 /// Phrases, in lower case, with `*` for up to three words of any kind.
-const PHRASES: [(&[&str], &Advice); 5] = [
+const PHRASES: [(&[&str], &Advice); 6] = [
     (&["double check", "double checking"], &DOUBLE_CHECK),
     (
         &["be extra careful", "be very careful", "be careful"],
         &Advice {
-            effect: "11% more cost, no better results",
+            effect: "11% more cost",
             source: ANTHROPIC,
             instead: "say what goes wrong and why, or set the effort level",
         },
@@ -48,7 +51,7 @@ const PHRASES: [(&[&str], &Advice); 5] = [
             "must use * subagent",
         ],
         &Advice {
-            effect: "55% more cost, no better results",
+            effect: "55% more cost",
             source: ANTHROPIC,
             instead: "say when handing work over is worthwhile",
         },
@@ -71,12 +74,14 @@ const PHRASES: [(&[&str], &Advice); 5] = [
     ),
     (
         &[
-            "compare several approaches",
-            "compare multiple approaches",
-            "consider several approaches",
-            "consider multiple approaches",
-            "explore several approaches",
-            "explore multiple approaches",
+            "compare several * approaches",
+            "compare multiple * approaches",
+            "consider several * approaches",
+            "consider multiple * approaches",
+            "develop several * approaches",
+            "develop multiple * approaches",
+            "explore several * approaches",
+            "explore multiple * approaches",
         ],
         &Advice {
             effect: "2.4 to 7.4 times the reasoning, no more tasks solved",
@@ -84,13 +89,15 @@ const PHRASES: [(&[&str], &Advice); 5] = [
             instead: "ask for the smallest change that meets the criteria",
         },
     ),
+    (
+        &["think deeply", "think very deeply"],
+        &Advice {
+            effect: "1.6 to 2.2 times the reasoning, no better results",
+            source: REASONING,
+            instead: "set the effort level",
+        },
+    ),
 ];
-
-const THINK_DEEPLY: Advice = Advice {
-    effect: "1.6 to 2.2 times the reasoning, no better results",
-    source: REASONING,
-    instead: "set the effort level",
-};
 
 const CAPITALS: Advice = Advice {
     effect: "not measured; Anthropic advises plain wording for recent models",
@@ -98,212 +105,109 @@ const CAPITALS: Advice = Advice {
     instead: "write it as a plain sentence, with its reason",
 };
 
+/// The study measured context files as a whole, and says of overviews only
+/// that they did not help.
 pub const OVERVIEW: Advice = Advice {
-    effect: "over 20% more cost, no general gain",
+    effect: "no help in finding files; such context files cost over 20% more as a whole",
     source: OVERVIEWS,
     instead: "keep the pitfalls and exact commands; the agent can list the folders",
 };
 
 pub const NO_FINISH_LINE: Advice = Advice {
-    effect: "the agent has to guess when it is done; asking it to check its work instead costs 23% more",
+    effect: "not measured; Anthropic advises completion criteria",
     source: ANTHROPIC,
     instead: "name the command that must pass or the facts to report",
 };
 
-/// Words that shout when they are all capitals. The last three are labels
-/// after a colon, as in "Impact: CRITICAL".
-const SHOUTED: [&str; 6] = [
-    "MUST",
-    "ALWAYS",
-    "NEVER",
-    "CRITICAL",
-    "IMPORTANT",
-    "MANDATORY",
-];
-const LABELS: &[&str] = SHOUTED.split_at(3).1;
+/// Orders that shout when they are all capitals.
+const SHOUTED: [&str; 3] = ["MUST", "ALWAYS", "NEVER"];
 
-/// A phrase after one of these in its sentence is advised against.
+/// Labels that shout when they open a sentence that gives an order. Elsewhere
+/// they grade something, as in "Report CRITICAL issues first".
+const LABELS: [&str; 3] = ["IMPORTANT", "CRITICAL", "MANDATORY"];
+
+/// What shows that a sentence gives an order.
+const ORDERING: [&str; 7] = ["you", "must", "always", "never", "do", "don't", "not"];
+
+/// A phrase after one of these in its clause is advised against.
 const AGAINST: [&str; 9] = [
     "not", "never", "without", "avoid", "don't", "no", "than", "instead", "nor",
 ];
 
-/// How many words before a phrase one of [`AGAINST`] may be.
-const NEAR: usize = 5;
+/// A clause with one of these is about the wording: "asking for it costs".
+const ABOUT: [&str; 6] = ["asking", "telling", "wording", "capitals", "tokens", "such"];
 
-const OVERVIEW_HEADINGS: [&str; 8] = [
+const OVERVIEW_HEADINGS: [&str; 12] = [
     "project structure",
     "project overview",
+    "project layout",
     "repository structure",
     "repository overview",
+    "repository layout",
     "codebase structure",
     "codebase overview",
+    "codebase layout",
     "directory structure",
+    "directory layout",
     "folder structure",
 ];
 
 /// What says when an agent is done, or what it has to bring back.
-const FINISH_LINES: [&str; 7] = [
-    "report",
-    "reports",
-    "return",
-    "returns",
+const FINISH_LINES: [&str; 22] = [
     "finish line",
     "done when",
+    "done once",
+    "complete when",
+    "finished when",
     "must pass",
+    "final report",
+    "your report",
+    "report back",
+    "report the",
+    "report a",
+    "report each",
+    "report every",
+    "report any",
+    "report only",
+    "report whether",
+    "report what",
+    "report which",
+    "return the",
+    "return only",
+    "respond with",
+    "reply with",
 ];
 
-struct Word {
-    line: usize,
-    follows_colon: bool,
-    text: String,
-}
-
-/// A Markdown file, as sentences of the words an agent takes as instructions.
-pub struct Text {
-    sentences: Vec<Vec<Word>>,
-    headings: Vec<(usize, String)>,
-    /// The `model` of an agent definition, when it names one.
-    model: Option<String>,
-    is_agent: bool,
-}
+/// The same, when a sentence or a heading starts with it.
+const FINISH_OPENINGS: [&str; 5] = ["report", "return", "output", "respond", "deliver"];
 
 impl Text {
-    pub fn read(text: &str) -> Text {
-        let mut read = Text {
-            sentences: Vec::new(),
-            headings: Vec::new(),
-            model: None,
-            is_agent: false,
-        };
-        let mut fence: Option<&str> = None;
-        let mut paragraph: Vec<(usize, &str)> = Vec::new();
-        let mut in_front = false;
-        for (at, line) in text.lines().enumerate() {
-            let trimmed = line.trim_start();
-            let mark = ["```", "~~~"]
-                .into_iter()
-                .find(|mark| trimmed.starts_with(mark));
-            if line.trim_end() == "---" && (at == 0 || in_front) {
-                in_front = at == 0;
-                read.take(&mut paragraph);
-            } else if fence.is_some() || mark.is_some() {
-                read.take(&mut paragraph);
-                fence = match (fence, mark) {
-                    (Some(open), Some(mark)) if open == mark => None,
-                    (Some(open), _) => Some(open),
-                    (None, mark) => mark,
-                };
-            } else if in_front {
-                match trimmed.split_once(':') {
-                    Some(("name", _)) => read.is_agent = true,
-                    Some(("model", model)) => read.model = Some(model.trim().to_lowercase()),
-                    Some(("description", said)) => read.take(&mut vec![(at + 1, said.trim())]),
-                    _ => {}
-                }
-            } else if trimmed.is_empty() || trimmed.starts_with('>') {
-                read.take(&mut paragraph);
-            } else if trimmed.starts_with('#') {
-                read.take(&mut paragraph);
-                let heading = trimmed.trim_start_matches('#').trim();
-                read.headings.push((at + 1, heading.to_string()));
-            } else {
-                // An item of a list is a paragraph of its own.
-                if ["- ", "* ", "+ ", "|"]
-                    .iter()
-                    .any(|start| trimmed.starts_with(start))
-                {
-                    read.take(&mut paragraph);
-                }
-                paragraph.push((at + 1, line));
-            }
-        }
-        read.take(&mut paragraph);
-        read
-    }
-
-    /// Splits `paragraph` into sentences of words, leaves out what is quoted
-    /// or in code, and empties it.
-    fn take(&mut self, paragraph: &mut Vec<(usize, &str)>) {
-        let mut characters: Vec<(usize, char)> = Vec::new();
-        for (line, text) in paragraph.drain(..) {
-            characters.extend(text.chars().map(|character| (line, character)));
-            characters.push((line, ' '));
-        }
-        let mut sentence = Vec::new();
-        let mut word = String::new();
-        let mut follows_colon = false;
-        let mut at = 0;
-        while let Some(&(line, character)) = characters.get(at) {
-            at += 1;
-            let is_part = character.is_alphanumeric() || character == '\'' && !word.is_empty();
-            if is_part {
-                word.push(character);
-                continue;
-            }
-            if !word.is_empty() {
-                sentence.push(Word {
-                    line,
-                    follows_colon: std::mem::take(&mut follows_colon),
-                    text: std::mem::take(&mut word),
-                });
-            }
-            follows_colon |= character == ':';
-            let closing = match character {
-                '`' | '"' => Some(character),
-                '\u{201c}' => Some('\u{201d}'),
-                _ => None,
-            };
-            let rest = characters.get(at..).unwrap_or_default();
-            if let Some(closing) = closing
-                && let Some(length) = rest.iter().position(|(_, one)| *one == closing)
-            {
-                at += length + 1;
-                // A word of its own, so that no phrase reaches across it.
-                sentence.push(Word {
-                    line,
-                    follows_colon: std::mem::take(&mut follows_colon),
-                    text: String::new(),
-                });
-            }
-            if matches!(character, '.' | '!' | '?' | ';' | '|') {
-                self.sentences.push(std::mem::take(&mut sentence));
-            }
-        }
-        self.sentences.push(sentence);
-    }
-
     /// Each use of wording that costs without helping, by line.
     pub fn costly_wording(&self) -> Vec<(usize, String, &'static Advice)> {
         let mut found = Vec::new();
         for sentence in &self.sentences {
-            let words: Vec<_> = sentence
-                .iter()
-                .map(|word| word.text.to_lowercase())
-                .collect();
-            // Telling Haiku to run a real check did improve its results.
-            let for_haiku = words.iter().any(|word| word == "haiku")
-                || self
-                    .model
-                    .as_ref()
-                    .is_some_and(|model| model.contains("haiku"));
-            for at in 0..words.len() {
-                let near = &words[at.saturating_sub(NEAR)..at];
-                if near.iter().any(|word| AGAINST.contains(&word.as_str())) {
+            for clause in &sentence.clauses {
+                let words = lower(clause);
+                if words.iter().any(|word| ABOUT.contains(&word.as_str())) {
                     continue;
                 }
-                let costly = PHRASES
-                    .iter()
-                    .map(|(phrases, advice)| (*phrases, *advice))
-                    .chain([(&["think deeply", "think very deeply"][..], &THINK_DEEPLY)]);
-                for (phrases, advice) in costly {
-                    let length = phrases
-                        .iter()
-                        .filter_map(|phrase| matched(phrase, &words[at..]))
-                        .max();
-                    if let Some(length) = length
-                        && !(for_haiku && advice == &DOUBLE_CHECK)
-                    {
-                        found.push((sentence[at].line, said(&sentence[at..at + length]), advice));
+                for at in 0..words.len() {
+                    if is_against(&words, at) {
+                        continue;
+                    }
+                    for (phrases, advice) in PHRASES {
+                        let length = phrases
+                            .iter()
+                            .filter_map(|phrase| matched(phrase, &words[at..]))
+                            .max();
+                        // Telling Haiku to run a real check did improve its
+                        // results (`docs/prompts.md`).
+                        let helps = sentence.for_haiku || self.for_haiku;
+                        if let Some(length) = length
+                            && !(helps && advice == &DOUBLE_CHECK)
+                        {
+                            found.push((clause[at].line, said(&clause[at..at + length]), advice));
+                        }
                     }
                 }
             }
@@ -319,42 +223,70 @@ impl Text {
     pub fn overviews(&self) -> Vec<(usize, String)> {
         self.headings
             .iter()
-            .filter(|(_, heading)| OVERVIEW_HEADINGS.contains(&heading.to_lowercase().as_str()))
+            .filter(|(_, heading)| {
+                let heading = heading.to_lowercase();
+                OVERVIEW_HEADINGS
+                    .iter()
+                    .any(|known| heading.starts_with(known))
+            })
             .cloned()
             .collect()
     }
 
-    /// Whether the file defines an agent: it names one before its text.
-    pub fn is_agent(&self) -> bool {
-        self.is_agent
-    }
-
+    /// Whether the text itself says when the agent is done or what it has to
+    /// bring back. The description is for whoever starts it.
     pub fn has_finish_line(&self) -> bool {
-        self.sentences.iter().any(|sentence| {
-            let words: Vec<_> = sentence
-                .iter()
-                .map(|word| word.text.to_lowercase())
-                .collect();
-            (0..words.len()).any(|at| {
-                FINISH_LINES
-                    .iter()
-                    .any(|phrase| matched(phrase, &words[at..]).is_some())
+        let own = self.sentences.iter().filter(|sentence| !sentence.is_front);
+        own.flat_map(|sentence| sentence.clauses.iter().enumerate())
+            .any(|(nth, clause)| {
+                let words = lower(clause);
+                let opens = nth == 0
+                    && words
+                        .iter()
+                        .find(|word| !word.chars().all(char::is_numeric))
+                        .is_some_and(|word| FINISH_OPENINGS.contains(&word.as_str()));
+                opens
+                    || (0..words.len()).any(|at| {
+                        FINISH_LINES
+                            .iter()
+                            .any(|phrase| matched(phrase, &words[at..]).is_some())
+                    })
             })
-        })
     }
 }
 
-/// The first word of `sentence` that shouts at the reader. A sentence all in
-/// capitals is a title.
-fn shouted(sentence: &[Word]) -> Option<&Word> {
-    let has_plain = sentence
+/// Whether the words before `at` in their clause turn it into its opposite.
+/// An order of its own, "never skip it and always …", is only turned by the
+/// word right before it.
+fn is_against(words: &[String], at: usize) -> bool {
+    let is_order = ["always", "must"].contains(&words[at].as_str());
+    let from = if is_order { at.saturating_sub(1) } else { 0 };
+    words[from..at]
         .iter()
-        .any(|word| word.text.chars().any(char::is_lowercase));
-    sentence.iter().find(|word| {
-        let text = word.text.as_str();
-        let is_label = word.follows_colon && LABELS.contains(&text);
-        has_plain && SHOUTED.contains(&text) && !is_label
+        .any(|word| AGAINST.contains(&word.as_str()))
+}
+
+/// The first word of `sentence` that shouts at the reader.
+fn shouted(sentence: &Sentence) -> Option<&Word> {
+    let words: Vec<_> = sentence.clauses.iter().flatten().collect();
+    let low: Vec<_> = words.iter().map(|word| word.text.to_lowercase()).collect();
+    if words.len() < 2 || low.iter().any(|word| word == "capitals") {
+        return None;
+    }
+    let first = words.first().filter(|word| {
+        let orders = || low.iter().any(|word| ORDERING.contains(&word.as_str()));
+        LABELS.contains(&word.text.as_str()) && (word.text == LABELS[0] || orders())
+    });
+    first.copied().or_else(|| {
+        let mut words = words.iter();
+        words
+            .find(|word| SHOUTED.contains(&word.text.as_str()))
+            .copied()
     })
+}
+
+fn lower(words: &[Word]) -> Vec<String> {
+    words.iter().map(|word| word.text.to_lowercase()).collect()
 }
 
 /// How many of `words` the `phrase` takes from their start, if it is there.
@@ -370,6 +302,7 @@ fn matched(phrase: &str, words: &[String]) -> Option<usize> {
 }
 
 fn said(words: &[Word]) -> String {
-    let words: Vec<_> = words.iter().map(|word| word.text.as_str()).collect();
+    let words = words.iter().map(|word| word.text.as_str());
+    let words: Vec<_> = words.filter(|word| !word.is_empty()).collect();
     words.join(" ")
 }
