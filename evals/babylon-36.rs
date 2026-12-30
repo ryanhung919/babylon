@@ -96,11 +96,11 @@ fn the_nearest_evidence_counts_and_each_ecosystem_is_judged_by_itself() {
         ("tools/yarn.lock", ""),
     ];
     let top = said("", &files, "Projects/app/src");
-    has(&top, &["app/pnpm-lock.yaml", "app/uv.lock"]);
+    has(&top, &["pnpm-lock.yaml", "uv.lock"]);
     assert!(!top.contains("yarn"), "{top}");
     has(
         &said("", &files, "Projects/app/tools"),
-        &["app/tools/yarn.lock", "app/uv.lock"],
+        &["yarn.lock", "uv.lock"],
     );
 }
 

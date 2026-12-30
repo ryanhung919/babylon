@@ -106,11 +106,15 @@ fn without_a_total_it_says_what_it_would_run_and_starts_nothing() {
     assert_eq!(
         out.stdout,
         "12 runs to make, 2 at once\n\
-         expected: no run of this comparison was made yet to tell what they cost\n\
+         expected: unknown, as no run with dear, high effort was made yet\n\
          at most: $36.00\n\
          nothing was started: --total DOLLARS starts them\n"
     );
     assert_eq!(shop.started(), 0);
+    let out = shop.compare(&["--json"]);
+    assert_eq!((out.code, shop.started()), (Some(2), 0), "{out:?}");
+    let out = shop.compare(&["--dollars", "3", "--total", "2"]);
+    assert_eq!((out.code, shop.started()), (Some(1), 0), "{out:?}");
 }
 
 #[test]
@@ -128,7 +132,7 @@ fn a_cheaper_setup_is_kept_only_once_the_held_out_tickets_agree() {
 
     // The six runs made before are not made again.
     assert_eq!(shop.started(), 10);
-    assert!(out.stderr.starts_with("4 runs to make, 2 at once\nexpected: about $3.00, as 6 runs made so far cost $0.75 each\n"), "{out:?}");
+    assert!(out.stderr.starts_with("4 runs to make, 2 at once\nexpected: about $3.00, by what runs with these models and efforts cost so far\nat most: $20.00\nstops before $100.00, of which $4.50 is spent\n"), "{out:?}");
     let runs = out.stdout.lines().last().expect("a last line");
     assert_eq!(
         out.stdout,
@@ -192,12 +196,15 @@ fn a_setup_is_never_kept_against_itself() {
 #[test]
 fn it_stops_before_the_total_and_goes_on_from_there() {
     let shop = Shop::new();
-    // A run may cost 2 and costs 1 or 0.5: after 1, 1.5, 2.5 and 3 dollars
+    // A run may cost 2 and costs 1 or 0.5: after 1, 1.5, 2 and 3 dollars
     // the next could still end within 5, and after 4 it could not.
     let args = ["--runs", "1", "--at-once", "1", "--dollars", "2", "--total"];
     let report = shop.report(&[&args[..], &["5", "--final"]].concat());
     assert_eq!(report["verdict"], "inconclusive");
     assert_eq!(report["reasons"][0], "not every run was made");
+    assert_eq!(shop.started(), 5);
+    // The same call again has the same 5 dollars, 4 of them spent.
+    shop.report(&[&args[..], &["5", "--final"]].concat());
     assert_eq!(shop.started(), 5);
     let report = shop.report(&[&args[..], &["100", "--final"]].concat());
     assert_eq!(report["verdict"], "keep");
@@ -208,8 +215,9 @@ fn it_stops_before_the_total_and_goes_on_from_there() {
 fn no_more_run_at_once_than_told_and_the_setups_take_turns() {
     let shop = Shop::new();
     shop.report(&["--runs", "1", "--at-once", "1", "--total", "100"]);
-    let models = "dear\ncheap\n".repeat(3);
-    assert_eq!(shop.home.read("started"), models);
+    // And so does which of them goes first.
+    let models = "dear cheap cheap dear dear cheap";
+    assert_eq!(shop.home.read("started").replace('\n', " ").trim(), models);
     let most = |shop: &Shop| {
         let counts = shop.home.read("at-once");
         let counts = counts.lines().map(|line| line.trim().parse().unwrap());
@@ -286,4 +294,90 @@ fn a_set_without_a_ticket_is_refused() {
     let out = shop.compare(&["--total", "100"]);
     assert_eq!(out.code, Some(1), "{out:?}");
     assert!(out.stderr.contains("names no ticket"), "{out:?}");
+}
+
+/// The rules and a task change while the first runs are made: all runs are
+/// told what the files said at the start.
+#[test]
+fn what_changes_during_a_comparison_changes_none_of_its_runs() {
+    let shop = Shop::new();
+    shop.home.write("evals/rules.md", "Be brief.\n");
+    let same = "model = \"dear\"\neffort = \"high\"\nrules = \"rules.md\"\n";
+    let text = format!("tickets = \"tickets.toml\"\n[baseline]\n{same}[candidate]\n{same}");
+    shop.home.write("evals/setups.toml", &text);
+    let edits = "echo 'Be long.' > \"$HOME/evals/rules.md\"; \
+                 echo broken > \"$HOME/evals/c.toml\"\n";
+    let claude = CLAUDE.replace("sleep 0.3;", &format!("{edits}sleep 0.3;"));
+    shop.home.write("bin/claude", &claude);
+    let report = shop.report(&["--runs", "1", "--total", "100", "--final"]);
+    assert_eq!(report["reasons"][0], "both setups are the same");
+    assert_eq!(shop.started(), 10);
+    let told = std::fs::read_dir(shop.home.join(".local/state/babylon/evals"))
+        .expect("the runs")
+        .map(|ticket| ticket.expect("a folder").path())
+        .filter(|ticket| !ticket.ends_with("compared"))
+        .flat_map(|ticket| std::fs::read_dir(ticket).expect("its runs"))
+        .map(|run| run.expect("a run").path().join("instructions.md"))
+        .map(|told| std::fs::read_to_string(told).expect("what it was told"));
+    let told: Vec<_> = told.collect();
+    assert_eq!(told.len(), 10);
+    assert!(told.iter().all(|told| told == "Be brief.\n"), "{told:?}");
+}
+
+#[test]
+fn two_calls_at_once_do_not_pay_twice() {
+    let shop = Shop::new();
+    let args = ["--runs", "1", "--total", "100"];
+    let outs = std::thread::scope(|scope| {
+        let first = scope.spawn(|| shop.compare(&args));
+        while shop.started() == 0 {
+            assert!(!first.is_finished(), "it started nothing");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let second = shop.compare(&args);
+        [first.join().expect("it ends"), second]
+    });
+    assert_eq!(outs.each_ref().map(|out| out.code), [Some(0), Some(1)]);
+    assert!(outs[1].stderr.contains("already running"), "{outs:?}");
+    assert_eq!(shop.started(), 6);
+}
+
+#[test]
+fn a_line_that_was_cut_short_costs_no_later_run() {
+    let shop = Shop::new();
+    let args = ["--runs", "1", "--total", "100"];
+    let report = shop.report(&args);
+    let journal = report["journal"].as_str().expect("a path");
+    let text = std::fs::read_to_string(journal).expect("the journal");
+    std::fs::write(journal, &text.trim_end()[..text.trim_end().len() - 9]).expect("cut it");
+    shop.report(&args);
+    assert_eq!(shop.started(), 7);
+    shop.report(&args);
+    assert_eq!(shop.started(), 7);
+}
+
+#[test]
+fn a_ticket_listed_twice_is_refused_and_so_are_more_than_twenty() {
+    let shop = Shop::new();
+    let refused = |set: &str, why: &str| {
+        shop.home.write("evals/tickets.toml", set);
+        let out = shop.compare(&["--total", "100"]);
+        assert_eq!(out.code, Some(1), "{out:?}");
+        assert!(out.stderr.contains(why), "{out:?}");
+    };
+    let task = shop.home.read("evals/a.toml");
+    shop.home.write("evals/copy.toml", &task);
+    refused(
+        "tickets = [\"a.toml\"]\nheld_out = [\"copy.toml\"]\n",
+        "twice",
+    );
+    let mut names = Vec::new();
+    for number in 1..=21 {
+        let name = format!("many-{number}.toml");
+        let task = task.replace("ticket = 0", &format!("ticket = {number}"));
+        shop.home.write(&format!("evals/{name}"), &task);
+        names.push(format!("\"{name}\""));
+    }
+    refused(&format!("tickets = [{}]\n", names.join(", ")), "at most 20");
+    assert_eq!(shop.started(), 0);
 }

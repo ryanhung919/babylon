@@ -326,6 +326,9 @@ fn parse_compare(rest: &[OsString]) -> Result<Command, String> {
         let value = rest.next().ok_or_else(|| format!("{name} needs a value"))?;
         *named = Some(value.to_string_lossy().into_owned());
     }
+    if json && total.is_none() {
+        return Err("compare --json needs --total".to_string());
+    }
     let count = |flag: &str, text: Option<String>, default: usize| match text {
         None => Ok(default),
         Some(text) => text
@@ -726,11 +729,12 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
 fn eval(task: &Path, run: Option<(eval::Setup, eval::Limits)>, json: bool) -> Result<(), String> {
     let home = home()?;
     let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
-    let ready = eval::prepare(&home, &resolver, task)?;
+    let ready = eval::prepare(&home, &resolver, eval::Loaded::read(task)?)?;
     match run {
         None => print(&ready.usable()),
         Some((setup, limits)) => {
-            let report = ready.run(&home, setup, limits)?;
+            let rules = setup.read_rules()?;
+            let report = ready.run(&home, setup, &rules, limits)?;
             print(&eval::render(&report, json)?)
         }
     }

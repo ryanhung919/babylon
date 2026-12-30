@@ -1,18 +1,19 @@
 //! `babylon compare`: two setups over the same tickets.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use super::verdict::{self, Decision, Pair, Terms, Trial, Verdict};
-use super::{Limits, Outcome, Setup, prepare};
-use crate::files;
+use super::{Limits, Loaded, Outcome, Setup, prepare};
+use crate::files::{self, Lock, Untaken};
 use crate::projects::Resolver;
 use crate::toml_problem;
 
@@ -110,22 +111,14 @@ type NewResolver<'a> = dyn Fn() -> Result<Resolver, String> + Sync + 'a;
 
 struct Task {
     name: String,
-    hash: u64,
-    path: PathBuf,
+    loaded: Loaded,
 }
 
 impl Task {
     fn read(set: &Path, task: &Path) -> Result<Task, String> {
-        let path = beside(set, task);
-        let mut text =
-            fs::read(&path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        for (_, test) in super::read_task(&path)?.own_tests(&path)? {
-            text.extend(test);
-        }
         Ok(Task {
             name: task.with_extension("").to_string_lossy().into_owned(),
-            hash: files::fnv1a64(&text),
-            path,
+            loaded: Loaded::read(&beside(set, task))?,
         })
     }
 
@@ -133,7 +126,7 @@ impl Task {
     fn done<'a>(&self, entries: &'a [Entry], is_candidate: bool) -> Vec<&'a Entry> {
         let entries = entries.iter();
         entries
-            .filter(|entry| entry.ticket == self.name && entry.task == self.hash)
+            .filter(|entry| entry.ticket == self.name && entry.task == self.loaded.hash)
             .filter(|entry| entry.is_candidate == is_candidate)
             .collect()
     }
@@ -154,28 +147,36 @@ pub fn compare(
     let trials: Trials = read(path)?;
     let set_path = beside(path, &trials.tickets);
     let set: Set = read(&set_path)?;
-    let named = |setup: Setup| Setup {
-        rules: setup.rules.map(|rules| beside(path, &rules)),
-        ..setup
+    let sided = |setup: Setup| {
+        let setup = Setup {
+            rules: setup.rules.map(|rules| beside(path, &rules)),
+            ..setup
+        };
+        let rules = setup.read_rules()?;
+        Ok::<_, String>(Sided { setup, rules })
     };
-    let setups = [named(trials.baseline), named(trials.candidate)];
-    let held_out = set.held_out.iter().filter(|_| bounds.is_final);
-    let tasks: Vec<_> = set
-        .tickets
-        .iter()
-        .chain(held_out)
-        .map(|task| Task::read(&set_path, task))
-        .collect::<Result<_, _>>()?;
-    if tasks.is_empty() {
-        return Err(format!("{} names no ticket", set_path.display()));
+    let setups = [sided(trials.baseline)?, sided(trials.candidate)?];
+    let mut tasks = read_all(&set_path, &set.tickets)?;
+    let held_out = read_all(&set_path, &set.held_out)?;
+    check_set(&set_path, tasks.iter().chain(&held_out))?;
+    let has_held_out = !held_out.is_empty();
+    if bounds.is_final {
+        tasks.extend(held_out);
     }
 
+    let each = bounds.each.dollars;
     let mut journal = Journal::open(home, &setups, bounds)?;
     let runs = plan(&tasks, &journal.entries, bounds.runs);
+    let described = describe(home, &setups, &runs, journal.spent(each), bounds);
     let Some(dollars) = bounds.dollars else {
-        return Ok(Compared::Plan(describe(&runs, &journal.entries, bounds)));
+        return Ok(Compared::Plan(described));
     };
-    eprint!("{}", describe(&runs, &journal.entries, bounds));
+    if dollars < each {
+        return Err(format!(
+            "--total is less than the ${each:.2} that one run may cost"
+        ));
+    }
+    eprint!("{described}");
     let is_complete = make(home, resolver, &setups, runs, &mut journal, bounds, dollars)?;
 
     let trials = |task: &Task, is_candidate| -> Vec<Trial> {
@@ -196,10 +197,10 @@ pub fn compare(
         .collect();
     let terms = Terms {
         is_complete,
-        is_final: bounds.is_final && !set.held_out.is_empty(),
-        is_same: content(&setups[0])? == content(&setups[1])?,
+        is_final: bounds.is_final && has_held_out,
+        is_same: setups[0].content() == setups[1].content(),
     };
-    let [baseline, candidate] = setups;
+    let [baseline, candidate] = setups.map(|sided| sided.setup);
     Ok(Compared::Done(Box::new(Comparison {
         decision: verdict::decide(&pairs, &terms),
         baseline: side(baseline, pairs.iter().flat_map(|pair| &pair.baseline)),
@@ -227,24 +228,55 @@ fn beside(file: &Path, path: &Path) -> PathBuf {
     file.parent().unwrap_or(Path::new("")).join(path)
 }
 
-/// What a setup is, whatever its rules file is called.
-fn content(setup: &Setup) -> Result<String, String> {
-    let rules = match &setup.rules {
-        None => String::new(),
-        Some(rules) => fs::read_to_string(rules)
-            .map_err(|error| format!("cannot read {}: {error}", rules.display()))?,
-    };
-    Ok(format!("{}\n{}\n{rules}", setup.model, setup.effort))
+fn read_all(set: &Path, tasks: &[PathBuf]) -> Result<Vec<Task>, String> {
+    tasks.iter().map(|task| Task::read(set, task)).collect()
+}
+
+fn check_set<'a>(set: &Path, tasks: impl Iterator<Item = &'a Task>) -> Result<(), String> {
+    let shown = set.display();
+    let mut tickets = BTreeSet::new();
+    for task in tasks {
+        // It would count as two that agree.
+        if !tickets.insert(task.loaded.ticket()) {
+            return Err(format!("{shown} names the ticket of {} twice", task.name));
+        }
+    }
+    match tickets.len() {
+        0 => Err(format!("{shown} names no ticket")),
+        count if count > verdict::MOST_TICKETS => Err(format!(
+            "{shown} names {count} tickets; at most {} can be compared",
+            verdict::MOST_TICKETS
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// A setup, with its rules as they were when the comparison started.
+struct Sided {
+    setup: Setup,
+    rules: String,
+}
+
+impl Sided {
+    /// What it is, whatever its rules file is called.
+    fn content(&self) -> String {
+        format!(
+            "{}\n{}\n{}",
+            self.setup.model, self.setup.effort, self.rules
+        )
+    }
 }
 
 /// The runs left to make. Both setups take turns, and every ticket has a turn
 /// before any has a second: what changes over the hours touches both alike,
-/// and a comparison that is stopped early still says something of each.
+/// and a comparison that is stopped early still says something of each. Which
+/// setup goes first changes too.
 fn plan<'a>(tasks: &'a [Task], done: &[Entry], runs: usize) -> VecDeque<Next<'a>> {
     let mut left = VecDeque::new();
     for nth in 0..runs {
-        for task in tasks {
-            for is_candidate in [false, true] {
+        for (at, task) in tasks.iter().enumerate() {
+            let first = (at + nth) % 2 == 1;
+            for is_candidate in [first, !first] {
                 if task.done(done, is_candidate).len() <= nth {
                     left.push_back(Next { task, is_candidate });
                 }
@@ -255,21 +287,44 @@ fn plan<'a>(tasks: &'a [Task], done: &[Entry], runs: usize) -> VecDeque<Next<'a>
 }
 
 /// How many runs are left and what they may cost.
-fn describe(runs: &VecDeque<Next>, done: &[Entry], bounds: &Bounds) -> String {
-    let costs: Vec<f64> = done.iter().filter_map(|entry| entry.cost).collect();
-    let count = runs.len();
-    let expected = match costs.len() {
-        0 => "no run of this comparison was made yet to tell what they cost".to_string(),
-        known => format!(
-            "about ${:.2}, as {known} runs made so far cost ${:.2} each",
-            costs.iter().sum::<f64>() / known as f64 * count as f64,
-            costs.iter().sum::<f64>() / known as f64
-        ),
-    };
+fn describe(
+    home: &Path,
+    setups: &[Sided; 2],
+    runs: &VecDeque<Next>,
+    spent: f64,
+    bounds: &Bounds,
+) -> String {
+    let stored = stored_costs(home);
+    let mut expected = Ok(0.0);
+    for (is_candidate, sided) in [false, true].into_iter().zip(setups) {
+        let setup = &sided.setup;
+        let left = runs.iter().filter(|run| run.is_candidate == is_candidate);
+        let costs: Vec<f64> = stored
+            .iter()
+            .filter(|(one, _)| one.model == setup.model && one.effort == setup.effort)
+            .map(|(_, cost)| *cost)
+            .collect();
+        expected = match costs.len() {
+            0 => Err(format!(
+                "unknown, as no run with {}, {} effort was made yet",
+                setup.model, setup.effort
+            )),
+            known => expected
+                .map(|sum| sum + costs.iter().sum::<f64>() / known as f64 * left.count() as f64),
+        };
+        if expected.is_err() {
+            break;
+        }
+    }
+    let expected = expected.map_or_else(
+        |unknown| unknown,
+        |sum| format!("about ${sum:.2}, by what runs with these models and efforts cost so far"),
+    );
     let limit = match bounds.dollars {
-        Some(dollars) => format!("stops before ${dollars:.2}"),
+        Some(dollars) => format!("stops before ${dollars:.2}, of which ${spent:.2} is spent"),
         None => "nothing was started: --total DOLLARS starts them".to_string(),
     };
+    let count = runs.len();
     format!(
         "{count} runs to make, {} at once\nexpected: {expected}\nat most: ${:.2}\n{limit}\n",
         bounds.at_once,
@@ -277,12 +332,31 @@ fn describe(runs: &VecDeque<Next>, done: &[Entry], bounds: &Bounds) -> String {
     )
 }
 
-/// Makes `runs` until none is left or the next could pass `dollars`. Says
-/// whether all were made.
+/// The setup and the cost of every stored run, of `babylon eval` too.
+fn stored_costs(home: &Path) -> Vec<(Setup, f64)> {
+    #[derive(Deserialize)]
+    struct Stored {
+        setup: Setup,
+        cost: Option<f64>,
+    }
+    let below = |folder: PathBuf| {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    below(home.join(".local/state/babylon/evals"))
+        .flat_map(below)
+        .filter_map(|run| fs::read(run.join("result.json")).ok())
+        .filter_map(|text| serde_json::from_slice::<Stored>(&text).ok())
+        .filter_map(|stored| Some((stored.setup, stored.cost?)))
+        .collect()
+}
+
+/// Makes `runs` until none is left or the next could pass `dollars`, which
+/// the runs made by earlier calls count towards. Says whether all were made.
 fn make(
     home: &Path,
     resolver: &NewResolver,
-    setups: &[Setup; 2],
+    setups: &[Sided; 2],
     runs: VecDeque<Next>,
     journal: &mut Journal,
     bounds: &Bounds,
@@ -299,7 +373,7 @@ fn make(
     let each = bounds.each.dollars;
     let shared = Mutex::new(Shared {
         runs,
-        committed: 0.0,
+        committed: journal.spent(each),
         journal,
         problem: None,
     });
@@ -321,14 +395,14 @@ fn make(
                 shared.committed += each;
                 next
             };
-            let setup = setups[usize::from(next.is_candidate)].clone();
+            let sided = &setups[usize::from(next.is_candidate)];
             let report = resolver()
-                .and_then(|resolver| prepare(home, &resolver, &next.task.path))
-                .and_then(|ready| ready.run(home, setup, bounds.each));
+                .and_then(|resolver| prepare(home, &resolver, next.task.loaded.clone()))
+                .and_then(|ready| ready.run(home, sided.setup.clone(), &sided.rules, bounds.each));
             let mut shared = lock();
             let entry = report.map(|report| Entry {
                 ticket: next.task.name.clone(),
-                task: next.task.hash,
+                task: next.task.loaded.hash,
                 is_candidate: next.is_candidate,
                 outcome: report.outcome,
                 cost: report.cost,
@@ -364,31 +438,56 @@ fn make(
 struct Journal {
     path: PathBuf,
     entries: Vec<Entry>,
+    /// Two calls at once would each pay for the same runs.
+    _lock: Option<Lock>,
 }
 
 impl Journal {
     /// That of the comparison of `setups`, as long as what they say and a
     /// run's limits stay the same. The agent may be updated meanwhile: the
     /// setups take turns, so that touches both.
-    fn open(home: &Path, setups: &[Setup; 2], bounds: &Bounds) -> Result<Journal, String> {
+    fn open(home: &Path, setups: &[Sided; 2], bounds: &Bounds) -> Result<Journal, String> {
         let limits = bounds.each;
         let key = format!(
             "{} {}\n{}\n\n{}",
             limits.minutes,
             limits.dollars,
-            content(&setups[0])?,
-            content(&setups[1])?
+            setups[0].content(),
+            setups[1].content()
         );
         let folder = home.join(".local/state/babylon/evals/compared");
         files::create_folder(&folder, 0o700)?;
         let path = folder.join(format!("{:016x}.jsonl", files::fnv1a64(key.as_bytes())));
+        let lock = match bounds.dollars {
+            None => None,
+            Some(_) => {
+                let taken = Lock::wait_file(&path.with_extension("lock"), Duration::ZERO);
+                Some(taken.map_err(|untaken| match untaken {
+                    Untaken::Held => "this comparison is already running".to_string(),
+                    Untaken::Open(error) | Untaken::Refused(error) => {
+                        format!("cannot lock {}: {error}", path.display())
+                    }
+                })?)
+            }
+        };
         let text = files::read(&path)?.unwrap_or_default();
         // A line that was cut short is a run that did not end.
         let entries = String::from_utf8_lossy(&text)
             .lines()
             .filter_map(|line| serde_json::from_str(line).ok())
             .collect();
-        Ok(Journal { path, entries })
+        Ok(Journal {
+            path,
+            entries,
+            _lock: lock,
+        })
+    }
+
+    /// What its runs cost, with the whole limit for one that did not say.
+    fn spent(&self, each: f64) -> f64 {
+        let costs = self.entries.iter().map(|entry| entry.cost.unwrap_or(each));
+        // An empty sum is -0.
+        costs.sum::<f64>() + 0.0
     }
 
     fn add(&mut self, entry: Entry) -> Result<(), String> {
@@ -401,7 +500,8 @@ impl Journal {
             .create(true)
             .mode(0o600)
             .open(&self.path)
-            .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()))
+            // The last line may have been cut short.
+            .and_then(|mut file| file.write_all(format!("\n{line}\n").as_bytes()))
             .map_err(|error| cannot(&error))?;
         eprintln!(
             "{} with the {}: {}, {}, {} min",

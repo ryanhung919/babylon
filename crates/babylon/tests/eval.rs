@@ -615,6 +615,35 @@ fn a_task_can_bring_tests_that_the_fix_does_not_have() {
     agent("3");
     assert_eq!(shop.report()["outcome"], "failed");
 
+    // One that would leave the repository is not even written.
+    let text = shop.home.read("shop-7.toml");
+    let outside = shop.home.join("outside.sh");
+    for place in [
+        "../../../outside.sh",
+        outside.to_str().expect("UTF-8"),
+        ".git/x",
+    ] {
+        shop.home.write(
+            "shop-7.toml",
+            &text.replace("\"checks/own.sh\" =", &format!("\"{place}\" =")),
+        );
+        let out = shop.eval(&["--check"]);
+        assert_eq!(out.code, Some(1), "{place}");
+        assert!(
+            out.stderr.contains("is no place in the repository"),
+            "{out:?}"
+        );
+    }
+    assert!(!outside.exists());
+    // Nor is one that the agent could find in the history.
+    shop.home.write("shop-7.toml", &text);
+    shop.home.write("own/price.sh", "to be removed\n");
+    let out = shop.eval(&["--check"]);
+    assert!(
+        out.stderr.contains("already holds the task's own"),
+        "{out:?}"
+    );
+
     std::fs::remove_file(shop.home.join("own/price.sh")).expect("remove it");
     let out = shop.eval(&SETUP);
     assert_eq!(out.code, Some(1));

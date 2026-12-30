@@ -8,9 +8,9 @@ use super::Outcome;
 /// How unlikely a difference must be by chance alone before it counts.
 const CHANCE: f64 = 0.05;
 
-/// From how many runs of each setup "all passed" against "none did" is more
-/// than chance: with three it is one case in twenty.
-const TELLING_RUNS: usize = 3;
+/// The most tickets a verdict is given on: every way to give their
+/// differences signs is tried.
+pub const MOST_TICKETS: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,16 +80,15 @@ pub fn decide(pairs: &[Pair], terms: &Terms) -> Decision {
         .collect();
     let is_cheaper = is_above_chance(&costs.iter().map(|cost| -cost).collect::<Vec<_>>());
     let is_dearer = is_above_chance(&costs);
+    // A saving on many small tickets can be less than what one large one
+    // costs more, and than what runs that fail waste.
+    let total = |of: fn(&Pair) -> Option<f64>| pairs.iter().filter_map(of).sum::<f64>();
+    let before = total(|pair| mean(&pair.baseline));
+    let after = total(|pair| mean(&pair.candidate));
+    let passes_before = total(|pair| rate(&pair.baseline));
+    let passes_after = total(|pair| rate(&pair.candidate));
 
     let mut against = Vec::new();
-    for pair in pairs {
-        if is_clearly_lost(pair) {
-            against.push(format!(
-                "{}: every run of the baseline passed and none of the candidate",
-                pair.ticket
-            ));
-        }
-    }
     if is_above_chance(&passes) {
         against.push("the candidate passes less often".to_string());
     }
@@ -119,6 +118,15 @@ pub fn decide(pairs: &[Pair], terms: &Terms) -> Decision {
         (
             !is_cheaper,
             "the cost is not lower by more than chance".to_string(),
+        ),
+        (
+            is_cheaper && after >= before,
+            format!("one run of each ticket costs ${after:.2} instead of ${before:.2}"),
+        ),
+        // As fractions, so that a setup that passes nothing divides nothing.
+        (
+            is_cheaper && after * passes_before >= before * passes_after,
+            "the cost for each run that passes is not lower".to_string(),
         ),
     ] {
         if is_missing {
@@ -162,13 +170,6 @@ pub fn solved(trials: &[Trial]) -> Option<bool> {
     (failed.count() * 2 > trials.len()).then_some(false)
 }
 
-fn is_clearly_lost(pair: &Pair) -> bool {
-    let is_every = |trials: &[Trial], outcome| {
-        trials.len() >= TELLING_RUNS && trials.iter().all(|one| one.outcome == outcome)
-    };
-    is_every(&pair.baseline, Outcome::Passed) && is_every(&pair.candidate, Outcome::Failed)
-}
-
 /// The share of the judged runs that passed.
 fn rate(trials: &[Trial]) -> Option<f64> {
     let judged = trials.iter().filter(|one| is_judged(one)).count();
@@ -183,10 +184,9 @@ fn mean(trials: &[Trial]) -> Option<f64> {
 /// Whether the sum of `differences`, one a ticket, is higher than chance
 /// explains. If the setups did not differ, each could as well have had the
 /// other sign: this counts in how many of all the ways to give them signs the
-/// sum is as high. Fewer than 5 tickets can never show it.
+/// sum is as high. Fewer than 5 tickets can never show it, and there are at
+/// most [`MOST_TICKETS`].
 fn is_above_chance(differences: &[f64]) -> bool {
-    // More than any set of tickets has, and quick to count.
-    let differences = &differences[..differences.len().min(20)];
     let sum: f64 = differences.iter().sum();
     if sum <= 0.0 {
         return false;
@@ -265,14 +265,13 @@ mod tests {
     }
 
     #[test]
-    fn a_lost_ticket_is_never_kept_and_a_clear_loss_is_rejected() {
+    fn a_lost_ticket_is_never_kept() {
         let unclear = decide(&ten("PPF", "PFF", 0.5), &FINAL);
         assert_eq!(unclear.verdict, Verdict::Inconclusive);
         assert_eq!(unclear.lost, ["a"]);
         assert_eq!(unclear.reasons, ["lost: a"]);
-        assert_eq!(verdict(&ten("PPP", "FFF", 0.5)), Verdict::Reject);
-        // With one run of each, a loss may be chance.
-        assert_eq!(verdict(&ten("P", "F", 0.5)), Verdict::Inconclusive);
+        // One ticket of ten may be chance, even with every run.
+        assert_eq!(verdict(&ten("PPP", "FFF", 0.5)), Verdict::Inconclusive);
     }
 
     #[test]
@@ -312,8 +311,26 @@ mod tests {
         // One large ticket that got dearer weighs no more than a small one.
         let mut pairs = ten("PPP", "PPP", 0.8);
         pairs[0].baseline = trials("PPP", 10.0);
-        pairs[0].candidate = trials("PPP", 15.0);
+        pairs[0].candidate = trials("PPP", 10.6);
         assert_eq!(verdict(&pairs), Verdict::Keep);
+        // But then the whole has to be cheaper too: 22.2 instead of 19.
+        pairs[0].candidate = trials("PPP", 15.0);
+        let dearer = decide(&pairs, &FINAL);
+        assert_eq!(dearer.verdict, Verdict::Inconclusive);
+        assert_eq!(
+            dearer.reasons[0],
+            "one run of each ticket costs $22.20 instead of $19.00"
+        );
+        // 10% cheaper, but 26 of 30 runs pass: 0.9 / 0.87 is over 1.
+        let mut pairs = ten("PPP", "PPP", 0.9);
+        for pair in &mut pairs[..4] {
+            pair.candidate = trials("PPF", 0.9);
+        }
+        let wasteful = decide(&pairs, &FINAL);
+        assert_eq!(
+            wasteful.reasons,
+            ["the cost for each run that passes is not lower"]
+        );
         // Four tickets cannot show it, five can.
         assert_eq!(verdict(&ten("PPP", "PPP", 0.5)[..4]), Verdict::Inconclusive);
         assert_eq!(verdict(&ten("PPP", "PPP", 0.5)[..5]), Verdict::Keep);

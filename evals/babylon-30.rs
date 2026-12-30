@@ -124,7 +124,10 @@ fn a_linked_worktree_counts_as_its_project() {
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "all"]);
     git(&["worktree", "add", "-q", "../../trees/one"]);
-    attached(&shell(&home, OUTSIDE, "ls ../../trees/one/src/.."), &[WEB]);
+    attached(
+        &shell(&home, OUTSIDE, "cat ../../trees/one/package.json"),
+        &[WEB],
+    );
 }
 
 #[test]

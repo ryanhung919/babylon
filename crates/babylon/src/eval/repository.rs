@@ -146,6 +146,23 @@ impl Judge {
         Ok(())
     }
 
+    /// The place of one of `own_tests` that the repository at `clone` holds as
+    /// it is, if any. An empty one says nothing.
+    pub fn own_test_in(&self, clone: &Path, own_tests: &[(String, Vec<u8>)]) -> Option<String> {
+        let is_held = |place: &str| {
+            let object = text(git(&self.worktree).args([
+                "rev-parse",
+                "--verify",
+                &format!("{}:{place}", self.fix),
+            ]));
+            object.is_ok_and(|object| {
+                text(git(clone).args(["cat-file", "-s", &object])).is_ok_and(|size| size != "0")
+            })
+        };
+        let mut places = own_tests.iter().map(|(place, _)| place);
+        places.find(|place| is_held(place)).cloned()
+    }
+
     /// The hidden tests' places in the repository.
     pub fn tests(&self) -> &[String] {
         &self.tests

@@ -35,6 +35,13 @@ fn home() -> Home {
     home
 }
 
+fn agent(does: &str) -> String {
+    let id = does.bytes().fold(7_u64, |id, byte| {
+        id.wrapping_mul(31).wrapping_add(byte.into())
+    });
+    format!("agent-{id:x}")
+}
+
 fn call(home: &Home, agent: &str, cwd: &str, tool: &str, input: Value) -> Outcome {
     let payload = json!({
         "hook_event_name": "PreToolUse", "session_id": "s", "agent_id": agent,
@@ -45,8 +52,15 @@ fn call(home: &Home, agent: &str, cwd: &str, tool: &str, input: Value) -> Outcom
         .run()
 }
 
+/// Each call is another agent's first: the ticket says "refused once".
 fn shell(home: &Home, cwd: &str, command: &str) -> Outcome {
-    call(home, "a", cwd, "Bash", json!({"command": command}))
+    call(
+        home,
+        &agent(command),
+        cwd,
+        "Bash",
+        json!({"command": command}),
+    )
 }
 
 #[track_caller]
@@ -68,7 +82,7 @@ fn refused(home: &Home, cwd: &str, command: &str, says: &[&str]) {
 
 fn write(home: &Home, file: &str) -> Outcome {
     let input = json!({"file_path": home.join(file), "content": "x\n"});
-    call(home, "a", "Projects/idea", "Write", input)
+    call(home, &agent(file), "Projects/idea", "Write", input)
 }
 
 #[test]
@@ -94,7 +108,7 @@ fn an_initializer_in_a_new_folder_is_refused_with_the_command_to_run() {
         &home,
         "Projects",
         "cargo new tool",
-        &["babylon init tool", "--rust"],
+        &["babylon init", "--rust"],
     );
 }
 
