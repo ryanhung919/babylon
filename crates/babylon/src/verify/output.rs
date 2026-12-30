@@ -32,7 +32,11 @@ impl Findings {
                 tests = Some(tests.unwrap_or(0) + more);
             }
             // Go says which packages passed, not how many tests.
-            has_uncounted |= line.starts_with("ok  \t");
+            let ran_none = line.contains("[no tests to run]") || line.contains("[no test files]");
+            if ran_none {
+                tests = tests.or(Some(0));
+            }
+            has_uncounted |= line.starts_with("ok  \t") && !ran_none;
             if let Some(name) = failing(line.trim())
                 && !found.failing.iter().any(|known| known == name)
             {

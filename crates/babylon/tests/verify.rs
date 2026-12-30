@@ -151,9 +151,13 @@ fn any_change_to_the_code_runs_it_again_and_one_to_an_ignored_file_does_not() {
     std::fs::remove_file(one.home.join("Projects/shop/price")).unwrap();
     assert_eq!(
         one.runs_after(|| one.home.commit_all(&one.project)),
-        1,
+        2,
         "a commit that removes"
     );
+    let one = shop();
+    one.home.write("Projects/shop/new", "");
+    let commit = || one.home.commit_all(&one.project);
+    assert_eq!(one.runs_after(commit), 2, "a file that git now tracks");
     // Nor does going back.
     let one = shop();
     one.verify();
@@ -278,6 +282,7 @@ fn a_check_that_ran_nothing_fails() {
         "",
         "echo 'test result: ok. 0 passed; 0 failed; 0 ignored'\n",
         "echo '2 skipped in 0.01s'\n",
+        "printf 'ok  \\ta\\t0.1s [no tests to run]\\n?   \\tb\\t[no test files]\\n'\n",
     ] {
         let shop = Shop::new(script);
         let out = shop.verify();
@@ -472,8 +477,11 @@ fn a_result_does_not_stand_when_the_code_changed_meanwhile_or_is_not_all_seen() 
     for script in [
         "test -e new || echo x > new",
         "test -e \"$HOME/again\" || { : > \"$HOME/again\"; echo 2 > price; echo 1 > price; }",
+        "test -e \"$HOME/again\" || { : > \"$HOME/again\"; echo 2 > link; echo 1 > link; }",
     ] {
         let shop = Shop::new(&format!("{script}\n{PASSES}"));
+        let outside = shop.home.write("outside", "1\n");
+        shop.home.symlink(&outside, "Projects/shop/link");
         let out = shop.verify();
         assert_eq!(out.code, Some(0), "{out:?}");
         assert!(
@@ -511,6 +519,73 @@ fn a_result_does_not_stand_when_the_code_changed_meanwhile_or_is_not_all_seen() 
         shop.verify();
         assert_eq!(shop.runs(), 2, "{why}");
     }
+}
+
+/// The link has one key whether its folder is there or not.
+#[test]
+fn a_result_does_not_stand_once_something_is_no_longer_looked_at() {
+    let shop = Shop::new("test ! -e link/bad && echo fine\n");
+    let outside = shop.home.join("outside");
+    shop.home.symlink(&outside, "Projects/shop/link");
+    assert_eq!(shop.verify().code, Some(0));
+    shop.home.write("outside/bad", "");
+    let out = shop.verify();
+    assert_eq!(out.code, Some(1), "{out:?}");
+}
+
+/// Each is outside the repository, or chosen for one folder of it.
+#[test]
+fn a_program_that_is_named_by_its_place_and_a_folders_own_version_count() {
+    let shop = Shop::new(PASSES);
+    let outside = |last: &str| {
+        let script = format!("#!/bin/sh\necho run >> \"$HOME/runs\"\n{last}");
+        shop.home.write("Projects/check.sh", &script);
+        shop.home.set_mode("Projects/check.sh", 0o755);
+    };
+    let verify = || shop.started(&shop.project, &["--", "../check.sh"]).run();
+    outside(PASSES);
+    assert_eq!([verify().code, verify().code], [Some(0); 2]);
+    assert_eq!(shop.runs(), 1);
+    outside("exit 3\n");
+    assert_eq!(verify().code, Some(1));
+
+    let shop = Shop::new(PASSES);
+    shop.home.write("Projects/shop/Cargo.toml", "");
+    shop.home
+        .write("Projects/shop/part/rust-toolchain", "stable\n");
+    let rustc = "#!/bin/sh\ncase $PWD in */part) cat \"$HOME/version\";; esac\n";
+    shop.home.write("tools/rustc", rustc);
+    shop.home.set_mode("tools/rustc", 0o755);
+    let path = std::env::var("PATH").expect("PATH is set");
+    let path = format!("{}:{path}", shop.home.join("tools").display());
+    let verify = || {
+        shop.started(&shop.project, &["--", "sh", "check.sh"])
+            .env("PATH", &path)
+            .run()
+    };
+    shop.home.write("version", "1.90\n");
+    verify();
+    verify();
+    assert_eq!(shop.runs(), 1);
+    shop.home.write("version", "1.91\n");
+    verify();
+    assert_eq!(shop.runs(), 2);
+}
+
+/// The check that is a file of the repository is the same in each worktree.
+#[test]
+fn a_program_of_the_repository_shares_its_result_between_worktrees() {
+    let shop = Shop::new(PASSES);
+    let script = format!("#!/bin/sh\n{}", shop.home.read("Projects/shop/check.sh"));
+    shop.home.write("Projects/shop/check.sh", &script);
+    shop.home.set_mode("Projects/shop/check.sh", 0o755);
+    shop.home.commit_all(&shop.project);
+    let other = shop.home.worktree(&shop.project, "other");
+    for folder in [&shop.project, &other] {
+        let out = shop.started(folder, &["--", "./check.sh"]).run();
+        assert_eq!(out.code, Some(0), "{out:?}");
+    }
+    assert_eq!(shop.runs(), 1);
 }
 
 #[test]
