@@ -21,6 +21,7 @@ mod provider;
 mod resolver;
 mod run_with_deadline;
 mod self_test;
+mod spend;
 mod statusline_slot;
 #[cfg(test)]
 mod testing;
@@ -32,6 +33,7 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use projects::{Declared, Ecosystem, Projects, Resolver, Roots, SnapshotUse};
 
@@ -52,6 +54,8 @@ commands:
                                              steps left
   add <path> [--id ID] [--description TEXT]  list a repository as a project
   rm <id>                                    drop a listed project
+  spend [--days N] [--json]                  show where the last 30 days' agent usage went, at
+                                             API prices, from Claude Code's session logs
   doctor [--json]                            check Babylon's health and say what fixes it
   install [--launchd] [--replace-statusline] install this build and register its hooks and its
                                              statusline; with --launchd, also load the upkeep
@@ -91,6 +95,10 @@ enum Command {
     },
     Rm {
         id: String,
+    },
+    Spend {
+        days: u32,
+        json: bool,
     },
     Doctor {
         json: bool,
@@ -136,6 +144,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         Some("doctor") => {
             parse_only_flag("doctor", "--json", rest).map(|json| Command::Doctor { json })
         }
+        Some("spend") => parse_spend(rest),
         Some("why") => parse_why(rest),
         Some("init") => parse_init(rest),
         Some("add") => parse_add(rest),
@@ -169,6 +178,34 @@ fn parse_only_flag(name: &str, flag: &str, rest: &[OsString]) -> Result<bool, St
         }
     }
     Ok(given)
+}
+
+/// `spend` takes `--days` with a whole number from 1 up, and `--json`, each
+/// at most once, in either order.
+fn parse_spend(rest: &[OsString]) -> Result<Command, String> {
+    let mut days = None;
+    let mut json = false;
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--days") if days.is_none() => {
+                let value = rest.next().ok_or("--days needs a value")?;
+                let count = value.to_str().and_then(|value| value.parse().ok());
+                days = Some(count.filter(|&days| days > 0).ok_or_else(|| {
+                    format!(
+                        "--days takes a whole number from 1 up, not `{}`",
+                        value.to_string_lossy()
+                    )
+                })?);
+            }
+            _ => return Err(unexpected_argument("spend", arg)),
+        }
+    }
+    Ok(Command::Spend {
+        days: days.unwrap_or(spend::DEFAULT_DAYS),
+        json,
+    })
 }
 
 /// `install` takes `--launchd` and `--replace-statusline`, each at most
@@ -368,6 +405,7 @@ fn run(command: Command) -> ExitCode {
         Command::Ls { json } => ls(json),
         Command::Why { path, json, agent } => why(&path, json, agent),
         Command::Init { options } => init(options),
+        Command::Spend { days, json } => spend(days, json),
         Command::Add {
             path,
             id,
@@ -439,6 +477,16 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
     )?)
 }
 
+fn spend(days: u32, json: bool) -> Result<(), String> {
+    let home = home()?;
+    let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
+    let report = spend::spend(&home, &resolver, days, SystemTime::now())?;
+    for file in &report.unread {
+        eprintln!("babylon: warning: {file}");
+    }
+    print(&spend::render(&report, json)?)
+}
+
 fn init(options: init::Options) -> Result<(), String> {
     let home = home()?;
     let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
@@ -507,7 +555,7 @@ fn doctor(json: bool) -> ExitCode {
 }
 
 /// The Babylon checkout for a command an agent runs by hand (`ls`, `why`,
-/// `init`, `add`, `rm`). Such a command honours the development override when
+/// `init`, `spend`, `add`, `rm`). Such a command honours the development override when
 /// Babylon is not installed. The installation identity comes with the
 /// checkout when the install record names it.
 fn agent_checkout(home: &Path) -> Result<checkout::Located, String> {
@@ -533,8 +581,8 @@ fn agent_resolver(home: &Path, located: &checkout::Located) -> Result<Resolver, 
 
 /// The development override, `BABYLON_ROOT`, when it is set and not empty.
 /// This is the only place that reads it, and only commands a person or
-/// agent runs by hand (`ls`, `why`, `init`, `add`, `rm`, `doctor`) call
-/// it. A hook never does: it calls `checkout::locate` with `None` instead.
+/// agent runs by hand (`ls`, `why`, `init`, `spend`, `add`, `rm`, `doctor`)
+/// call it. A hook never does: it calls `checkout::locate` with `None` instead.
 fn dev_override() -> Option<PathBuf> {
     std::env::var_os(checkout::DEV_OVERRIDE)
         .filter(|value| !value.is_empty())

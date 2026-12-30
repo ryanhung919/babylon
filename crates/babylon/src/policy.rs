@@ -25,8 +25,8 @@ mod git_conduct;
 mod rules;
 mod scaffold;
 
-pub use commands::Start;
-use commands::{Call, Calls, calls, calls_in_new_folders};
+pub use commands::{Call, Start, calls};
+use commands::{Calls, calls_in_new_folders};
 use git_conduct::Removals;
 use rules::{
     Action, After, Argument, Asked, Equivalent, Flag, Folder, Name, OWN_EXTRAS, OWN_VERSION, Rival,

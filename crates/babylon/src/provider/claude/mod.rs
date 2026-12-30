@@ -29,6 +29,8 @@ pub(super) mod contract;
 mod declaration;
 mod fixtures;
 pub mod health;
+mod prices;
+pub mod session_logs;
 pub mod settings;
 pub mod version;
 

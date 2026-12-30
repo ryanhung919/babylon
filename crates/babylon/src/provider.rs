@@ -16,6 +16,7 @@ use std::time::SystemTime;
 
 use crate::health::{Context, Problem};
 use crate::resolver::{Capabilities, Decision, Dialect, EventClass, Place};
+use crate::spend::SessionLogs;
 use crate::statusline_slot::{SavedOriginal, StatuslineSlot};
 use crate::upkeep::record::HooksAsked;
 
@@ -285,6 +286,20 @@ impl Provider {
             Provider::Codex => "files",
         };
         format!("{}'s {files}", self.title())
+    }
+
+    /// What the provider's session logs hold of the sessions that went on
+    /// after `since`, with what came before in the same ones. `None` for a
+    /// provider whose logs Babylon does not read.
+    pub fn session_logs(
+        self,
+        home: &Path,
+        since: SystemTime,
+    ) -> Result<Option<SessionLogs>, String> {
+        match self {
+            Provider::Claude => claude::session_logs::read(home, since).map(Some),
+            Provider::Codex => Ok(None),
+        }
     }
 
     /// The line install prints where the provider is not installed, so
