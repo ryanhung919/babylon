@@ -36,6 +36,7 @@ exempt 'Reset' '[Rr]eset times?|--reset-author|"reset", "--|git reset --soft' \
     "a quota's reset time in the statusline, the providers' \`resets_at\`, and Git's flag and command"
 exempt 'Self-update' '"self-update"|yarn self-update|--no-self-update' \
     "pnpm's and Yarn's command of that name, in the rule table of command policy, and rustup's flag"
+exempt 'Maintenance' 'maintenance\.auto|\[maintenance\]' "Git's setting of that name"
 exempt 'Built-in' "Rust's built-in test library" "what cargo says of the name \`test\`, which it refuses"
 exempt 'Template' '--template' \
     "Git's flag of that name, in the Git conduct rules, and create-vite's, in commands that agents write"
