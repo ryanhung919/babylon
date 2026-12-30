@@ -6,6 +6,7 @@
 //! warnings and errors go to standard error.
 
 mod checkout;
+mod eval;
 mod files;
 mod health;
 mod hook;
@@ -56,6 +57,11 @@ commands:
   rm <id>                                    drop a listed project
   spend [--days N] [--json]                  show where the last 30 days' agent usage went, at
                                              API prices, from Claude Code's session logs
+  eval <task.toml> --model M --effort E      have an agent do a closed ticket again, away from
+      [--rules FILE] [--minutes N]           the real fix, and judge it with the tests that
+      [--dollars N] [--json]                 came with the fix; it stops after 30 minutes or
+                                             5 dollars unless told otherwise
+  eval <task.toml> --check                   only say whether the ticket can be replayed
   doctor [--json]                            check Babylon's health and say what fixes it
   install [--launchd] [--replace-statusline] install this build and register its hooks and its
                                              statusline; with --launchd, also load the upkeep
@@ -98,6 +104,12 @@ enum Command {
     },
     Spend {
         days: u32,
+        json: bool,
+    },
+    Eval {
+        task: PathBuf,
+        /// What does the ticket, or `None` to check only the task.
+        run: Option<(eval::Setup, eval::Limits)>,
         json: bool,
     },
     Doctor {
@@ -145,6 +157,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
             parse_only_flag("doctor", "--json", rest).map(|json| Command::Doctor { json })
         }
         Some("spend") => parse_spend(rest),
+        Some("eval") => parse_eval(rest),
         Some("why") => parse_why(rest),
         Some("init") => parse_init(rest),
         Some("add") => parse_add(rest),
@@ -178,6 +191,90 @@ fn parse_only_flag(name: &str, flag: &str, rest: &[OsString]) -> Result<bool, St
         }
     }
     Ok(given)
+}
+
+/// `eval` takes a task file with either `--check` alone, or the model and the
+/// effort and what else a run may be given. Neither has a default: a stored
+/// result has to say what produced it.
+fn parse_eval(rest: &[OsString]) -> Result<Command, String> {
+    let (mut task, mut check, mut json) = (None, false, false);
+    let (mut model, mut effort, mut rules) = (None, None, None);
+    let (mut minutes, mut dollars) = (None, None);
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        let named = match arg.to_str() {
+            Some("--check") if !check => {
+                check = true;
+                continue;
+            }
+            Some("--json") if !json => {
+                json = true;
+                continue;
+            }
+            Some("--model") => &mut model,
+            Some("--effort") => &mut effort,
+            Some("--rules") => &mut rules,
+            Some("--minutes") => &mut minutes,
+            Some("--dollars") => &mut dollars,
+            _ if task.is_none() && !arg.to_string_lossy().starts_with("--") => {
+                task = Some(PathBuf::from(arg));
+                continue;
+            }
+            _ => return Err(unexpected_argument("eval", arg)),
+        };
+        if named.is_some() {
+            return Err(unexpected_argument("eval", arg));
+        }
+        let name = arg.to_string_lossy();
+        let value = rest.next().ok_or_else(|| format!("{name} needs a value"))?;
+        let value = value
+            .to_str()
+            .ok_or_else(|| format!("the value of {name} is not valid UTF-8"))?;
+        *named = Some(value.to_string());
+    }
+    let task = task.ok_or("eval needs a task file")?;
+    if check {
+        let given = [&model, &effort, &rules, &minutes, &dollars];
+        if json || given.iter().any(|value| value.is_some()) {
+            return Err("eval takes nothing but the task file with --check".to_string());
+        }
+        return Ok(Command::Eval {
+            task,
+            run: None,
+            json,
+        });
+    }
+    let (Some(model), Some(effort)) = (model, effort) else {
+        return Err("eval needs --model and --effort, or --check".to_string());
+    };
+    let limits = eval::Limits {
+        minutes: limit("--minutes", minutes, eval::DEFAULT_MINUTES)?,
+        dollars: limit("--dollars", dollars, eval::DEFAULT_DOLLARS)?,
+    };
+    let rules = rules.map(PathBuf::from);
+    let setup = eval::Setup {
+        model,
+        effort,
+        rules,
+    };
+    Ok(Command::Eval {
+        task,
+        run: Some((setup, limits)),
+        json,
+    })
+}
+
+/// The limit that `flag` gives as `text`, or `default` without the flag.
+fn limit(flag: &str, text: Option<String>, default: f64) -> Result<f64, String> {
+    /// More than any run needs, and little enough to count in seconds.
+    const MOST: f64 = 10_000.0;
+    let Some(text) = text else {
+        return Ok(default);
+    };
+    text.parse()
+        .ok()
+        .filter(|&value| value > 0.0 && value <= MOST)
+        .ok_or_else(|| format!("{flag} takes a number above 0 and up to {MOST}, not `{text}`"))
 }
 
 /// `spend` takes `--days` with a whole number from 1 up, and `--json`, each
@@ -406,6 +503,7 @@ fn run(command: Command) -> ExitCode {
         Command::Why { path, json, agent } => why(&path, json, agent),
         Command::Init { options } => init(options),
         Command::Spend { days, json } => spend(days, json),
+        Command::Eval { task, run, json } => eval(&task, run, json),
         Command::Add {
             path,
             id,
@@ -475,6 +573,19 @@ fn why(path: &Path, json: bool, agent: Option<resolver::Agent>) -> Result<(), St
         view.as_ref(),
         json,
     )?)
+}
+
+fn eval(task: &Path, run: Option<(eval::Setup, eval::Limits)>, json: bool) -> Result<(), String> {
+    let home = home()?;
+    let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
+    let ready = eval::prepare(&home, &resolver, task)?;
+    match run {
+        None => print(&ready.usable()),
+        Some((setup, limits)) => {
+            let report = ready.run(&home, setup, limits)?;
+            print(&eval::render(&report, json)?)
+        }
+    }
 }
 
 fn spend(days: u32, json: bool) -> Result<(), String> {

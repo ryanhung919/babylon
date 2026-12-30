@@ -1,0 +1,9 @@
+# The commit-message check, rewritten from Bash for a POSIX shell.
+project = "babylon"
+ticket = 69
+fix = "83ba334"
+tests = [
+    "crates/babylon/tests/scripts/commit_msg.rs",
+    "crates/babylon/tests/scripts/main.rs",
+]
+run = "cargo test --locked -p babylon --test scripts commit_msg"

@@ -30,6 +30,7 @@ mod declaration;
 mod fixtures;
 pub mod health;
 mod prices;
+pub mod replay;
 pub mod session_logs;
 pub mod settings;
 pub mod version;
