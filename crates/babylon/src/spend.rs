@@ -23,6 +23,8 @@ pub use render::render;
 pub use step::{Step, of_shell};
 
 /// The period `babylon spend` covers when none is given.
+const FIVE_MINUTES: Duration = Duration::from_secs(5 * 60);
+
 pub const DEFAULT_DAYS: u32 = 30;
 
 /// The group of what was done outside every project.
@@ -51,6 +53,15 @@ impl Tokens {
 
     fn cache_written(&self) -> u64 {
         self.cache_write_5m + self.cache_write_1h
+    }
+
+    /// How long what this wrote to the cache is kept, when it wrote any.
+    fn cache_kept(&self) -> Option<Duration> {
+        match (self.cache_write_1h, self.cache_write_5m) {
+            (0, 0) => None,
+            (0, _) => Some(FIVE_MINUTES),
+            _ => Some(Duration::from_secs(60 * 60)),
+        }
     }
 
     fn add(&mut self, other: &Tokens) {
@@ -210,6 +221,8 @@ fn report(
     mut project: impl FnMut(&Conversation, &Path) -> String,
 ) -> Report {
     // The conversation that gave a response comes before one that repeats it.
+    // A full copy starts at the same time: then the first in `logs` gave it,
+    // which the provider keeps in one order.
     logs.conversations
         .sort_by_key(|conversation| conversation.responses.first().map(|first| first.started));
     let mut seen = HashSet::new();
@@ -220,9 +233,12 @@ fn report(
     for conversation in &logs.conversations {
         let agent = conversation.subagent.as_deref().unwrap_or(MAIN_SESSION);
         let mut previous: Option<&Response> = None;
+        let mut kept = FIVE_MINUTES;
         let mut has_counted = false;
         for response in &conversation.responses {
             let before = previous.replace(response);
+            let kept_before = kept;
+            kept = response.tokens.cache_kept().unwrap_or(kept);
             if !seen.insert(response.id.as_str()) || response.started < since {
                 continue;
             }
@@ -230,7 +246,7 @@ fn report(
             sums.add(response, agent, project(conversation, &response.cwd));
             match before {
                 Some(before) => {
-                    if let Some((wait, cost)) = expiry(before, response) {
+                    if let Some((wait, cost)) = expiry(before, kept_before, response) {
                         waits.push(wait);
                         lost += cost;
                     }
@@ -306,21 +322,23 @@ impl Sums {
 
 /// How long the agent waited before `response` and what that cost, when the
 /// prompt cache `before` left ran out in the meantime: the wait is at least
-/// as long as the cache is kept, and most of the prompt was written again.
+/// as long as the cache is `kept`, and most of the prompt was written again.
+/// Without a known price it is counted at no cost.
 /// Another model has a cache of its own, so a change of model is none.
-fn expiry(before: &Response, response: &Response) -> Option<(Duration, f64)> {
-    let price = response.price.filter(|_| before.model == response.model)?;
+fn expiry(before: &Response, kept: Duration, response: &Response) -> Option<(Duration, f64)> {
+    if before.model != response.model {
+        return None;
+    }
     let wait = response.started.duration_since(before.ended).ok()?;
-    let kept = match before.tokens.cache_write_1h {
-        0 => Duration::from_secs(5 * 60),
-        _ => Duration::from_secs(60 * 60),
-    };
     let had = before.tokens.prompt();
     let missing = had.saturating_sub(response.tokens.cache_read);
     let rewritten = missing.min(response.tokens.cache_written());
     if wait < kept || rewritten * 2 < had || rewritten == 0 {
         return None;
     }
+    let Some(price) = response.price else {
+        return Some((wait, 0.0));
+    };
     let write = match response.tokens.cache_write_1h {
         0 => price.cache_write_5m,
         _ => price.cache_write_1h,

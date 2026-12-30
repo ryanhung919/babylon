@@ -68,6 +68,32 @@ const CHECKERS: [&str; 13] = [
     "tsc", "ty", "vitest",
 ];
 
+const GH_READERS: [&str; 5] = ["checks", "diff", "list", "status", "view"];
+
+/// Recipes and targets by names that check nothing.
+const NOT_CHECKS: [&str; 6] = ["clean", "deploy", "install", "publish", "release", "setup"];
+
+/// The options of `uv` and `uvx` that take a value.
+const UV_VALUES: &[&str] = &[
+    "-p",
+    "--python",
+    "-C",
+    "--directory",
+    "--project",
+    "--package",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "--extra",
+    "--group",
+    "--only-group",
+    "--no-group",
+    "--env-file",
+    "--from",
+    "--index",
+    "--default-index",
+];
+
 /// What a package manager or build tool is asked to do when it checks.
 const CHECKS: [&str; 10] = [
     "bench",
@@ -109,59 +135,80 @@ fn of_call(call: &Call) -> Step {
     of_words(&words)
 }
 
+/// Whether a script or subcommand called `name` checks: `test:unit` does as
+/// `test` does.
+fn is_check(name: &str) -> bool {
+    let kind = name.split(':').next().unwrap_or(name);
+    CHECKS.contains(&kind)
+}
+
 /// The step of a program and its arguments.
 fn of_words(words: &[&str]) -> Step {
     let Some((program, arguments)) = words.split_first() else {
         return Step::Look;
     };
     let program = program.rsplit('/').next().unwrap_or(program);
-    let subcommand = subcommand(program, arguments);
+    let rest = past_options(program, arguments);
+    let word = |at: usize| rest.get(at).copied().unwrap_or_default();
     let has = |flags: &[&str]| arguments.iter().any(|word| flags.contains(word));
     match program {
-        "uv" | "pnpm" | "npm" if has(&["run", "exec"]) => match after_run(arguments) {
-            [script, ..] if CHECKS.contains(script) => Step::Check,
-            rest => of_words(rest),
-        },
-        "timeout" | "gtimeout" => of_words(arguments.get(1..).unwrap_or_default()),
+        "uv" | "pnpm" | "npm" | "yarn" | "bun" if matches!(word(0), "run" | "exec") => {
+            match past_options(program, &rest[1..]) {
+                [] => Step::Other,
+                [script, ..] if is_check(script) => Step::Check,
+                asked => of_words(asked),
+            }
+        }
+        "npx" | "uvx" | "pnpx" | "bunx" if !rest.is_empty() => of_words(rest),
+        "timeout" | "gtimeout" => of_words(rest.get(1..).unwrap_or_default()),
         "sleep" | "wait" => Step::Wait,
         "sed" if arguments.iter().any(|word| word.starts_with("-i")) => Step::Edit,
         "tee" | "patch" => Step::Edit,
         "find" if has(&["-exec", "-execdir", "-delete", "-ok"]) => Step::Other,
-        "git" if subcommand == "apply" => Step::Edit,
-        "git" if GIT_READERS.contains(&subcommand) => Step::Look,
-        "gh" if has(&["view", "list", "diff", "status"]) => Step::Look,
+        "git" if word(0) == "apply" => Step::Edit,
+        "git" if GIT_READERS.contains(&word(0)) => Step::Look,
+        "gh" if word(0) == "status" || GH_READERS.contains(&word(1)) => Step::Look,
         "python" | "python3" if has(&["pytest", "unittest"]) => Step::Check,
-        "cargo" | "go" | "npm" | "pnpm" | "yarn" | "bun" if CHECKS.contains(&subcommand) => {
-            Step::Check
-        }
+        "cargo" | "go" | "npm" | "pnpm" | "yarn" | "bun" if is_check(word(0)) => Step::Check,
+        "pnpm" | "yarn" | "bun" if CHECKERS.contains(&word(0)) => Step::Check,
+        "just" if has(&["--list", "-l", "--summary", "--show"]) => Step::Look,
+        "just" | "make" if NOT_CHECKS.contains(&word(0)) => Step::Other,
         _ if CHECKERS.contains(&program) => Step::Check,
         _ if NEUTRAL.contains(&program) || READERS.contains(&program) => Step::Look,
         _ => Step::Other,
     }
 }
 
-/// The first argument that is no option. The options of `git` that come
-/// before its subcommand and take a value are read with it.
-fn subcommand<'a>(program: &str, arguments: &[&'a str]) -> &'a str {
-    let mut arguments = arguments.iter();
-    while let Some(word) = arguments.next() {
-        if program == "git" && matches!(*word, "-C" | "-c") {
-            arguments.next();
-        } else if !word.starts_with('-') {
-            return word;
+/// `arguments` from the first that is no option of `program`, nor the value
+/// of one.
+fn past_options<'w, 'a>(program: &str, arguments: &'w [&'a str]) -> &'w [&'a str] {
+    let with_value: &[&str] = match program {
+        "git" => &["-C", "-c", "--git-dir", "--work-tree"],
+        "gh" => &["-R", "--repo"],
+        "uv" | "uvx" => UV_VALUES,
+        "pnpm" => &["-F", "--filter", "-C", "--dir"],
+        "npm" => &["-w", "--workspace", "--prefix"],
+        "npx" => &["-p", "--package"],
+        "yarn" | "bun" => &["--cwd", "--filter"],
+        "cargo" => &["-C", "-Z", "--config", "--color"],
+        "just" => &["-f", "--justfile", "-d", "--working-directory"],
+        "make" => &["-C", "-f"],
+        "timeout" | "gtimeout" => &["-k", "--kill-after", "-s", "--signal"],
+        _ => &[],
+    };
+    let mut rest = arguments;
+    while let [word, after @ ..] = rest {
+        // `cargo +nightly` names a toolchain.
+        let is_option = word.starts_with('-') || program == "cargo" && word.starts_with('+');
+        if !is_option {
+            break;
         }
+        rest = match after {
+            [_, after @ ..] if with_value.contains(word) => after,
+            _ => after,
+        };
     }
-    ""
-}
-
-/// The words a runner such as `uv run` is asked to run.
-fn after_run<'w, 'a>(arguments: &'w [&'a str]) -> &'w [&'a str] {
-    let runner = arguments
-        .iter()
-        .position(|word| matches!(*word, "run" | "exec"));
-    let rest = runner.map_or(arguments, |at| &arguments[at + 1..]);
-    let flags = rest.iter().take_while(|word| word.starts_with('-')).count();
-    &rest[flags..]
+    rest
 }
 
 #[cfg(test)]
@@ -184,7 +231,25 @@ mod tests {
             ("uv run --locked pytest -q tests/test_a.py", Step::Check),
             ("uv run python -m unittest", Step::Check),
             ("uv run tool.py", Step::Other),
+            ("uv run --python 3.14 pytest", Step::Check),
+            ("uv run --with x pytest", Step::Check),
+            ("uvx --from ruff ruff check", Step::Check),
             ("pnpm run build", Step::Check),
+            ("pnpm vitest run", Step::Check),
+            ("pnpm vitest run src/a.test.ts", Step::Check),
+            ("pnpm --filter web test", Step::Check),
+            ("pnpm run test:unit", Step::Check),
+            ("pnpm run", Step::Other),
+            ("npx vitest run", Step::Check),
+            ("npx tsc --noEmit", Step::Check),
+            ("cargo +nightly test", Step::Check),
+            ("timeout -k 5 60 cargo test", Step::Check),
+            ("just --list", Step::Look),
+            ("just install", Step::Other),
+            ("make", Step::Check),
+            ("make install", Step::Other),
+            ("gh -R a/b pr checks 3", Step::Look),
+            ("gh pr edit 3 --add-label status", Step::Other),
             ("timeout 60 just check", Step::Check),
             ("while ! test -f done; do sleep 5; done", Step::Wait),
             ("git commit -m 'a: b'", Step::Other),

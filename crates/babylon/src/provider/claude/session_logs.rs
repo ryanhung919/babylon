@@ -43,20 +43,8 @@ pub fn read(home: &Path, since: SystemTime) -> Result<SessionLogs, String> {
         Ok(_) => find(&folder, since, &mut files, &mut logs.unread),
     }
     files.sort();
-    let next = AtomicUsize::new(0);
-    let read_some = || {
-        let mut done = Vec::new();
-        while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-            done.push(read_file(path).map_err(|error| cannot_read(path, &error)));
-        }
-        done
-    };
-    let results: Vec<_> = thread::scope(|scope| {
-        let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(read_some)).collect();
-        readers
-            .into_iter()
-            .flat_map(|reader| reader.join().expect("a reader of session logs panicked"))
-            .collect()
+    let results = in_order(&files, |path| {
+        read_file(path).map_err(|error| cannot_read(path, &error))
     });
     for result in results {
         match result {
@@ -68,6 +56,32 @@ pub fn read(home: &Path, since: SystemTime) -> Result<SessionLogs, String> {
         }
     }
     Ok(logs)
+}
+
+/// What `work` gives for each of `items`, in their order, from [`READERS`]
+/// threads. The order of the logs decides which of two copies counts, so it
+/// must not depend on which thread was first.
+fn in_order<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let work_on_some = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, work(item)));
+        }
+    };
+    let mut results: Vec<_> = thread::scope(|scope| {
+        let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(work_on_some)).collect();
+        readers
+            .into_iter()
+            .flat_map(|reader| reader.join().expect("a reader of session logs panicked"))
+            .collect()
+    });
+    results.sort_by_key(|(at, _)| *at);
+    results.into_iter().map(|(_, result)| result).collect()
 }
 
 fn cannot_read(path: &Path, error: &io::Error) -> String {
@@ -90,6 +104,7 @@ fn find(folder: &Path, since: SystemTime, files: &mut Vec<PathBuf>, unread: &mut
         if metadata.is_dir() {
             find(&path, since, files, unread);
         } else if metadata.is_file()
+            && is_log(&path)
             && path
                 .extension()
                 .is_some_and(|extension| extension == "jsonl")
@@ -98,6 +113,23 @@ fn find(folder: &Path, since: SystemTime, files: &mut Vec<PathBuf>, unread: &mut
             files.push(path);
         }
     }
+}
+
+/// Whether `path` is where a log is: directly in the folder of its sessions,
+/// or below a session's `subagents`. A session keeps other files too, such
+/// as long results of its tools.
+fn is_log(path: &Path) -> bool {
+    let mut folders = path.ancestors().skip(1);
+    let is_session = folders
+        .nth(1)
+        .is_some_and(|folder| folder.ends_with(".claude/projects"));
+    is_session || subagents_folder(path).is_some()
+}
+
+/// The `subagents` folder that `path` is below.
+fn subagents_folder(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|folder| folder.file_name().is_some_and(|name| name == "subagents"))
 }
 
 /// A line of a log, of which only an `assistant` one is read further.
@@ -130,14 +162,15 @@ struct Block<'a> {
     input: Option<&'a RawValue>,
 }
 
+/// A count too large for any request makes the line unreadable.
 #[derive(Deserialize)]
 struct Usage<'a> {
     #[serde(default)]
-    input_tokens: u64,
+    input_tokens: u32,
     #[serde(default)]
-    output_tokens: u64,
-    cache_read_input_tokens: Option<u64>,
-    cache_creation_input_tokens: Option<u64>,
+    output_tokens: u32,
+    cache_read_input_tokens: Option<u32>,
+    cache_creation_input_tokens: Option<u32>,
     /// The same tokens by how long they are kept.
     cache_creation: Option<CacheCreation>,
     #[serde(borrow)]
@@ -149,9 +182,9 @@ struct Usage<'a> {
 #[derive(Deserialize)]
 struct CacheCreation {
     #[serde(default)]
-    ephemeral_5m_input_tokens: u64,
+    ephemeral_5m_input_tokens: u32,
     #[serde(default)]
-    ephemeral_1h_input_tokens: u64,
+    ephemeral_1h_input_tokens: u32,
 }
 
 impl Usage<'_> {
@@ -167,11 +200,11 @@ impl Usage<'_> {
                 .max(written.saturating_sub(kept_an_hour))
         });
         Tokens {
-            input: self.input_tokens,
-            cache_write_5m: kept_five_minutes,
-            cache_write_1h: kept_an_hour,
-            cache_read: self.cache_read_input_tokens.unwrap_or_default(),
-            output: self.output_tokens,
+            input: self.input_tokens.into(),
+            cache_write_5m: kept_five_minutes.into(),
+            cache_write_1h: kept_an_hour.into(),
+            cache_read: self.cache_read_input_tokens.unwrap_or_default().into(),
+            output: self.output_tokens.into(),
         }
     }
 }
@@ -284,10 +317,7 @@ fn whose(path: &Path) -> (String, Option<String>) {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default()
     };
-    let subagents = path
-        .ancestors()
-        .find(|folder| folder.file_name().is_some_and(|name| name == "subagents"));
-    let Some(session) = subagents.and_then(Path::parent) else {
+    let Some(session) = subagents_folder(path).and_then(Path::parent) else {
         return (name(path), None);
     };
     #[derive(Deserialize)]
@@ -338,7 +368,28 @@ fn numbers(text: &str, between: char) -> Option<[u64; 3]> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Barrier;
+
     use super::*;
+
+    /// Every thread holds one item before any goes on, and the one with the
+    /// first item then does the last: no order of the threads is that of the
+    /// items.
+    #[test]
+    fn results_are_in_the_order_of_their_items_whichever_thread_did_them() {
+        let (all_hold_one, last_is_taken) = (Barrier::new(READERS), Barrier::new(READERS));
+        let items: Vec<_> = (0..=READERS).collect();
+        let results = in_order(&items, |&item| {
+            if item < READERS {
+                all_hold_one.wait();
+            }
+            if item > 0 {
+                last_is_taken.wait();
+            }
+            item
+        });
+        assert_eq!(results, items);
+    }
 
     /// The seconds are what `date -u -j -f %FT%T <time> +%s` prints.
     #[test]

@@ -303,6 +303,72 @@ fn a_cache_that_ran_out_is_reported_with_the_wait_and_what_it_cost() {
 }
 
 #[test]
+fn a_cache_is_kept_as_long_as_the_last_write_said_and_counts_without_a_price() {
+    let (home, checkout) = home();
+    let shop = home.join("Projects/shop");
+    session_log(
+        &home,
+        "s1",
+        &[
+            part("a1", OPUS, "10:00:00", &shop, [0, 0, 100_000, 0, 0], text()),
+            // It wrote nothing, so the cache is still the one kept an hour.
+            part("a2", OPUS, "10:01:00", &shop, [0, 0, 0, 100_000, 0], text()),
+            part("a3", OPUS, "10:41:00", &shop, [0, 0, 100_000, 0, 0], text()),
+        ],
+    );
+    let unpriced = "claude-next-9";
+    session_log(
+        &home,
+        "s2",
+        &[
+            part(
+                "b1",
+                unpriced,
+                "10:00:00",
+                &shop,
+                [0, 0, 100_000, 0, 0],
+                text(),
+            ),
+            part(
+                "b2",
+                unpriced,
+                "12:00:00",
+                &shop,
+                [0, 0, 100_000, 0, 0],
+                text(),
+            ),
+        ],
+    );
+
+    let report = spend_json(&home, &checkout, ALWAYS);
+
+    assert_eq!(
+        report["cache_expiries"],
+        json!({ "count": 1, "median_wait_seconds": 7200, "cost_usd": 0.0 })
+    );
+}
+
+/// 50k of input at 4 is 0.20: twice that in the fast mode, and a tenth more
+/// when it stays in the United States.
+#[test]
+fn the_fast_mode_and_staying_in_the_united_states_cost_more() {
+    let (home, checkout) = home();
+    let shop = home.join("Projects/shop");
+    let normal = part("m1", OPUS, "10:00:00", &shop, [50_000, 0, 0, 0, 0], text());
+    for (from, to, cost) in [
+        ("\"standard\"", "\"fast\"", 0.4),
+        ("\"global\"", "\"us\"", 0.22),
+    ] {
+        session_log(&home, "s1", &[normal.replace(from, to)]);
+        assert_eq!(
+            spend_json(&home, &checkout, ALWAYS)["cost_usd"],
+            cost,
+            "{to}"
+        );
+    }
+}
+
+#[test]
 fn a_line_that_cannot_be_read_is_skipped_and_counted() {
     let (home, checkout) = home();
     let shop = home.join("Projects/shop");
@@ -318,13 +384,20 @@ fn a_line_that_cannot_be_read_is_skipped_and_counted() {
         r#"{"type":"user","message":"hello"}"#.to_string() + "\n",
         r#"{"type":"assistant","timestamp":"2026-06-01T10:00:00Z","message":{"id":"e","model":"<synthetic>","usage":{},"content":[]}}"#.to_string() + "\n",
         whole,
+        // No request has that many tokens.
+        part("m3", OPUS, "10:00:05", &shop, [u64::MAX, 0, 0, 0, 0], text()),
         cut.to_string(),
     ];
     session_log(&home, "s1", &lines);
+    // A result a session keeps is no log.
+    home.write(
+        ".claude/projects/-shop/s1/tool-results/x.jsonl",
+        "plain text\n",
+    );
 
     let report = spend_json(&home, &checkout, ALWAYS);
 
-    assert_eq!(report["skipped_lines"], 5);
+    assert_eq!(report["skipped_lines"], 6);
     assert_eq!(report["responses"], 1);
     assert_eq!(report["cost_usd"], 0.2);
 }
