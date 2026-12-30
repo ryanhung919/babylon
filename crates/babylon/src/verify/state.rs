@@ -1,229 +1,361 @@
-//! What a result stands for: the code, the check and the tools.
+//! What a result stands for: the code, the check, the tools and the
+//! environment. Everything is read as it is on the disk, not as git would
+//! store it, and nothing is written.
 
-use std::ffi::OsStr;
-use std::fs;
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
+use std::time::{Duration, Instant};
 
-use babylon_shared::Worktree;
+use xxhash_rust::xxh3::{Xxh3, xxh3_128};
 
+use super::Check;
 use crate::init::in_its_own_repository;
-use crate::nonce::nonce;
 
-/// Variables that change what common tools do.
-const VARIABLES: [&str; 8] = [
-    "CI",
-    "NODE_ENV",
-    "NODE_OPTIONS",
-    "PYTEST_ADDOPTS",
-    "PYTHONPATH",
-    "RUSTFLAGS",
-    "RUSTUP_TOOLCHAIN",
-    "UV_PYTHON",
+/// Variables of a terminal or an agent's session: they differ from one
+/// session to the next and say nothing of the code. `PATH` is among them, as
+/// the tools it leads to are looked at themselves.
+const OF_A_SESSION: [&str; 15] = [
+    "AI_AGENT",
+    "COLUMNS",
+    "HISTFILE",
+    "LINES",
+    "LaunchInstanceID",
+    "OLDPWD",
+    "PATH",
+    "PWD",
+    "SECURITYSESSIONID",
+    "SHLVL",
+    "TMPDIR",
+    "FNM_MULTISHELL_PATH",
+    "WINDOWID",
+    "GIT_EDITOR",
+    "COLORTERM",
+];
+const OF_A_SESSION_STARTS: [&str; 9] = [
+    "CLAUDE", "CODEX_", "ITERM_", "ORCA_", "SSH_", "TERM", "VSCODE_", "XPC_", "_",
 ];
 
-/// The tools a repository with a file of this name is built and tested with.
-const TOOLS: [(&str, &[&str]); 5] = [
-    ("Cargo.toml", &["cargo", "rustc"]),
-    ("pyproject.toml", &["uv", "python3", ".venv/bin/python"]),
-    ("package.json", &["node", "npm", "pnpm", "yarn", "bun"]),
-    ("go.mod", &["go"]),
-    ("Package.swift", &["swift"]),
+/// Each is told by the file it is: its place, size and date.
+const TOOLS: [&str; 24] = [
+    "bun",
+    "cargo",
+    "cargo-nextest",
+    "cc",
+    "clang",
+    "deno",
+    "gcc",
+    "go",
+    "gradle",
+    "java",
+    "just",
+    "make",
+    "mvn",
+    "node",
+    "npm",
+    "pnpm",
+    "pytest",
+    "python",
+    "python3",
+    "ruby",
+    "rustc",
+    "swift",
+    "uv",
+    "yarn",
 ];
 
+/// Programs that may only pass a call on to a version chosen elsewhere, so
+/// that the file says too little. They are asked where a repository has one
+/// of these files.
+const ASKED: [(&str, &[&str]); 5] = [
+    ("rustc", &["Cargo.toml"]),
+    ("python3", &PYTHON),
+    ("node", &["package.json"]),
+    (
+        "cc",
+        &["GNUmakefile", "makefile", "Makefile", "CMakeLists.txt"],
+    ),
+    ("swift", &["Package.swift"]),
+];
+const PYTHON: [&str; 5] = [
+    "pyproject.toml",
+    "requirements.txt",
+    "setup.cfg",
+    "setup.py",
+    "tox.ini",
+];
+
+/// How long a tool may take to say its version.
+const ANSWER: Duration = Duration::from_secs(10);
+
+#[derive(PartialEq)]
 pub struct State {
     /// The same for two states only when all of it is the same.
     pub key: String,
-    /// What of the code git does not show, if anything. A result for such a
-    /// state may not stand for later ones.
+    /// The files' dates, which also tell a change that was taken back.
+    dates: u128,
+    /// What of the code is not looked at, if anything. No result may stand
+    /// for such a state.
     pub unseen: Option<String>,
 }
 
+/// One file of the code.
+#[derive(Default)]
+struct Seen {
+    line: String,
+    date: String,
+    unseen: Option<String>,
+}
+
 impl State {
-    /// The state of the code in `worktree`: every file that git does not
-    /// ignore, committed or not.
-    pub fn of(worktree: &Worktree, check: &[String]) -> Result<State, String> {
-        let index = Index::copy(worktree)?;
-        // A flag that has git not look at a file would hide a change to it.
-        // `ls-files -v` shows them: a small letter, or an `S`.
-        let listed = index.git(&["ls-files", "-v", "-z"])?;
-        let is_flagged = |entry: &str| {
-            let tag = entry.chars().next();
-            tag.is_some_and(|tag| tag.is_lowercase() || tag == 'S')
-        };
-        let mut unseen = listed
-            .split('\0')
-            .any(is_flagged)
-            .then(|| "git is told not to look at some files".to_string());
-
-        index.git(&["add", "--all"])?;
-        let staged = index.git(&["ls-files", "--stage", "-z"])?;
-        let files: Vec<_> = staged
-            .split('\0')
-            .filter(|entry| !entry.is_empty())
-            .collect();
-        if files.iter().any(|entry| entry.starts_with("160000 ")) {
-            unseen = Some("what is in a repository inside this one is not looked at".to_string());
+    /// The state of the code in the repository at `root`: every file that git
+    /// does not ignore, committed or not.
+    pub fn of(root: &Path, check: &Check) -> Result<State, String> {
+        let names = listed(root)?;
+        let names: Vec<_> = names.iter().collect();
+        let parts = thread::available_parallelism().map_or(1, usize::from);
+        let size = names.len().div_ceil(parts).max(1);
+        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+        let seen: Vec<Seen> = thread::scope(|scope| {
+            let read: Vec<_> = names
+                .chunks(size)
+                .map(|names| {
+                    let real_root = &real_root;
+                    let each = move |name: &&OsString| see(root, real_root, name);
+                    scope.spawn(move || names.iter().map(each).collect::<Vec<_>>())
+                })
+                .collect();
+            read.into_iter()
+                .flat_map(|part| part.join().unwrap_or_default())
+                .collect()
+        });
+        if seen.len() != names.len() {
+            return Err("cannot read the repository's files".to_string());
         }
-        let tree = index.git(&["write-tree"])?;
 
-        let names: Vec<_> = files
-            .iter()
-            .filter_map(|entry| entry.split_once('\t'))
-            .filter_map(|(_, path)| Path::new(path).file_name())
-            .collect();
-        let mut text = format!("code {}\n", tree.trim());
-        for word in check {
+        let folder = check.folder.strip_prefix(root).unwrap_or(&check.folder);
+        let mut text = format!("in {folder:?}\n");
+        for word in &check.words {
             text.push_str(&format!("check {word:?}\n"));
         }
-        for tool in tools(&worktree.root, &names, check) {
-            text.push_str(&format!("tool {tool:?}\n"));
+        for tool in tools(root, &names, check) {
+            text.push_str(&format!("tool {tool}\n"));
         }
-        for name in VARIABLES {
-            text.push_str(&format!("variable {name} {:?}\n", std::env::var_os(name)));
+        for (name, value) in environment() {
+            text.push_str(&format!("variable {name:?} {value:?}\n"));
         }
-        let key = index.hash(&text)?;
-        Ok(State { key, unseen })
+        let mut dates = String::new();
+        for file in &seen {
+            text.push_str(&file.line);
+            dates.push_str(&file.date);
+        }
+        Ok(State {
+            key: format!("{:032x}", xxh3_128(text.as_bytes())),
+            dates: xxh3_128(dates.as_bytes()),
+            unseen: seen.into_iter().find_map(|file| file.unseen),
+        })
     }
 }
 
-/// What each tool and the system say of their version, and which file the
-/// check's program is.
-fn tools(root: &Path, names: &[&OsStr], check: &[String]) -> Vec<String> {
-    let mut programs = vec!["/usr/bin/uname"];
-    for (file, tools) in TOOLS {
-        if names.iter().any(|name| *name == file) {
-            programs.extend(tools);
+/// The names of the files that git does not ignore, from the repository's
+/// top. A repository inside this one that is not a submodule is named with a
+/// slash at the end.
+fn listed(root: &Path) -> Result<BTreeSet<OsString>, String> {
+    let output = in_its_own_repository(&mut Command::new("git"))
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+        ])
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("cannot run `git`: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot list the repository's files: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| OsString::from_vec(name.to_vec()))
+        .collect())
+}
+
+fn see(root: &Path, real_root: &Path, name: &OsStr) -> Seen {
+    let path = root.join(name);
+    let shown = name.to_string_lossy();
+    let shown = shown.trim_end_matches('/');
+    let mut unseen = None;
+    let mut date = String::new();
+    let said = match path.symlink_metadata() {
+        // Removed, or left out of a sparse checkout: as if git did not know it.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Seen::default(),
+        Err(error) => {
+            unseen = Some(format!("cannot read {shown}: {error}"));
+            String::new()
+        }
+        Ok(stat) => {
+            date = format!("{} {} {}\n", stat.ino(), stat.ctime(), stat.ctime_nsec());
+            if stat.is_dir() {
+                unseen = Some(format!("{shown} is a repository of its own"));
+                "repository".to_string()
+            } else {
+                let link = stat.is_symlink().then(|| fs::read_link(&path));
+                let leads_out = link.is_some()
+                    && path
+                        .canonicalize()
+                        .is_ok_and(|real| !real.starts_with(real_root));
+                if leads_out && path.is_dir() {
+                    unseen = Some(format!("{shown} leads to a folder outside the repository"));
+                }
+                let is_read = stat.is_file() || leads_out && path.is_file();
+                let content = match is_read.then(|| hash(&path)) {
+                    None => 0,
+                    Some(Ok(hash)) => hash,
+                    Some(Err(error)) => {
+                        unseen = Some(format!("cannot read {shown}: {error}"));
+                        0
+                    }
+                };
+                format!("{:o} {link:?} {content:032x}", stat.mode())
+            }
+        }
+    };
+    Seen {
+        line: format!("file {name:?} {said}\n"),
+        date,
+        unseen,
+    }
+}
+
+fn hash(path: &Path) -> io::Result<u128> {
+    let mut file = File::open(path)?;
+    let mut hash = Xxh3::new();
+    let mut part = vec![0; 1 << 17];
+    loop {
+        match file.read(&mut part)? {
+            0 => return Ok(hash.digest128()),
+            length => hash.update(&part[..length]),
         }
     }
-    let ask = |program: &str| {
-        // A name with a slash is a path from the repository's top.
-        let path = match program.contains('/') {
-            true => root.join(program),
-            false => PathBuf::from(program),
-        };
-        let flag = if program.ends_with("uname") {
-            "-rm"
-        } else {
-            "--version"
-        };
-        let said = Command::new(path)
-            .arg(flag)
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned());
-        format!("{program} {said:?}")
+}
+
+fn environment() -> Vec<(OsString, OsString)> {
+    let mut variables: Vec<_> = std::env::vars_os()
+        .filter(|(name, _)| {
+            let name = name.to_string_lossy();
+            !OF_A_SESSION.contains(&&*name)
+                && !OF_A_SESSION_STARTS
+                    .iter()
+                    .any(|start| name.starts_with(start))
+        })
+        .collect();
+    variables.sort();
+    variables
+}
+
+fn tools(root: &Path, names: &[&OsString], check: &Check) -> Vec<String> {
+    let has = |wanted: &[&str]| {
+        names.iter().any(|name| {
+            let name = Path::new(name).file_name();
+            name.is_some_and(|name| wanted.iter().any(|one| name == *one))
+        })
     };
-    // Each starts a program, some of them slow ones.
-    let mut tools: Vec<_> = thread::scope(|scope| {
-        let asked: Vec<_> = programs
+    // Each starts a program.
+    let mut said: Vec<_> = thread::scope(|scope| {
+        let asked: Vec<_> = ASKED
             .iter()
-            .map(|program| scope.spawn(|| ask(program)))
+            .filter(|(_, files)| has(files))
+            .map(|(tool, _)| (tool, "--version"))
+            .chain([(&"/usr/bin/uname", "-rm")])
+            .map(|(tool, flag)| {
+                scope.spawn(move || format!("{tool} {:?}", answer(tool, flag, root)))
+            })
             .collect();
         asked
             .into_iter()
             .map(|answer| answer.join().unwrap_or_default())
             .collect()
     });
-    // It is not asked for its version: a script may take that for a call.
-    let found = std::env::var_os("PATH")
+
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders: Vec<_> = std::env::split_paths(&path).collect();
+    let found = |tool: &str| {
+        let mut places = folders.iter().map(|folder| folder.join(tool));
+        places.find(|place| place.is_file())
+    };
+    // The check's own program is not asked for its version: a script may take
+    // that for a call.
+    let program = check.words.first().map_or("", String::as_str);
+    let mut files: Vec<_> = TOOLS
         .iter()
-        .flat_map(std::env::split_paths)
-        .map(|folder| folder.join(&check[0]))
-        .find(|path| path.is_file());
-    let file = found.map(|path| {
-        let stat = path.metadata().ok();
-        let stat = stat.map(|stat| (stat.len(), stat.modified().ok()));
-        (path, stat)
-    });
-    tools.push(format!("{file:?}"));
-    tools
+        .copied()
+        .chain([program])
+        .filter_map(found)
+        .collect();
+    // A Python project's own interpreter.
+    files.extend(
+        names
+            .iter()
+            .map(|name| root.join(name))
+            .filter(|path| {
+                PYTHON
+                    .iter()
+                    .any(|one| path.file_name() == Some(one.as_ref()))
+            })
+            .map(|path| path.with_file_name(".venv/bin/python"))
+            .collect::<BTreeSet<_>>(),
+    );
+    said.extend(files.into_iter().map(|file| {
+        let real = file.canonicalize().ok();
+        let stat = real.as_ref().and_then(|real| real.metadata().ok());
+        let stat = stat.map(|stat| (stat.len(), stat.mtime(), stat.mtime_nsec()));
+        // A shell may reach the same file by a folder of its session.
+        format!("{:?} {real:?} {stat:?}", file.file_name())
+    }));
+    said
 }
 
-/// A copy of a worktree's index, with a place of its own for new objects: the
-/// repository is only read.
-struct Index<'a> {
-    worktree: &'a Worktree,
-    folder: PathBuf,
-}
-
-impl Drop for Index<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.folder);
-    }
-}
-
-impl Index<'_> {
-    fn copy(worktree: &Worktree) -> Result<Index<'_>, String> {
-        let folder = std::env::temp_dir().join(format!("babylon-verify-{:016x}", nonce()));
-        crate::files::create_folder(&folder.join("objects"), 0o700)?;
-        let index = Index { worktree, folder };
-        let from = worktree.git_dir.join("index");
-        // A repository without a first file has none.
-        if from.exists() {
-            fs::copy(&from, index.folder.join("index"))
-                .map_err(|error| format!("cannot copy {}: {error}", from.display()))?;
+/// What `tool` prints for `flag`, if it does so in time.
+fn answer(tool: &str, flag: &str, folder: &Path) -> Option<String> {
+    let mut child = Command::new(tool)
+        .arg(flag)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let started = Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if started.elapsed() > ANSWER {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
         }
-        Ok(index)
+        thread::sleep(Duration::from_millis(5));
     }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut git = Command::new("git");
-        in_its_own_repository(&mut git)
-            .env("GIT_INDEX_FILE", self.folder.join("index"))
-            .env("GIT_OBJECT_DIRECTORY", self.folder.join("objects"))
-            .env(
-                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-                self.worktree.common_dir.join("objects"),
-            )
-            // Both remember what changed instead of looking.
-            .args([
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.untrackedCache=false",
-            ])
-            .args(args)
-            .current_dir(&self.worktree.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        git
-    }
-
-    fn git(&self, args: &[&str]) -> Result<String, String> {
-        said(self.command(args).output(), args)
-    }
-
-    /// Git's own hash of `text`.
-    fn hash(&self, text: &str) -> Result<String, String> {
-        let args = ["hash-object", "--stdin"];
-        let hashed = self
-            .command(&args)
-            .stdin(Stdio::piped())
-            .spawn()
-            .and_then(|mut child| {
-                if let Some(mut input) = child.stdin.take() {
-                    input.write_all(text.as_bytes())?;
-                }
-                child.wait_with_output()
-            });
-        Ok(said(hashed, &args)?.trim().to_string())
-    }
-}
-
-fn said(output: std::io::Result<std::process::Output>, args: &[&str]) -> Result<String, String> {
-    let output = output.map_err(|error| format!("cannot run `git`: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "`git {}` failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    // A version is short, so it never waited for this to read it.
+    let mut said = Vec::new();
+    child.stdout?.take(1 << 14).read_to_end(&mut said).ok()?;
+    Some(OsStr::from_bytes(&said).to_string_lossy().into_owned())
 }

@@ -23,15 +23,25 @@ impl Findings {
         let text = without_colours(printed);
         let lines: Vec<_> = text.lines().map(str::trim_end).collect();
         let mut found = Findings::default();
+        let (mut tests, mut has_uncounted) = (None, false);
         for line in &lines {
-            if let Some(tests) = tests_run(line.trim()) {
-                found.tests = Some(found.tests.unwrap_or(0) + tests);
+            let line = line.trim();
+            // A tool that runs several packages names each: `web test: …`.
+            let after_name = || tests_run(line.split_once(": ")?.1.trim());
+            if let Some(more) = tests_run(line).or_else(after_name) {
+                tests = Some(tests.unwrap_or(0) + more);
             }
+            // Go says which packages passed, not how many tests.
+            has_uncounted |= line.starts_with("ok  \t");
             if let Some(name) = failing(line.trim())
                 && !found.failing.iter().any(|known| known == name)
             {
                 found.failing.push(name.to_string());
             }
+        }
+        found.tests = tests.map(|tests| u64::try_from(tests).unwrap_or(0));
+        if has_uncounted && found.tests == Some(0) {
+            found.tests = None;
         }
         found.ran_nothing = found.tests == Some(0) || lines.iter().all(|line| line.is_empty());
         // The end is where a tool without a known form says what went wrong.
@@ -41,30 +51,42 @@ impl Findings {
             .unwrap_or(lines.len().saturating_sub(ERROR_LINES));
         found.first_error = lines[from..]
             .iter()
-            .take(ERROR_LINES)
             .filter(|line| !line.is_empty())
+            .take(ERROR_LINES)
             .map(|line| line.chars().take(ERROR_WIDTH).collect())
             .collect();
         found
     }
 }
 
-/// The number in a runner's line that sums up its tests.
-fn tests_run(line: &str) -> Option<u64> {
-    let number = |word: &str| word.trim_matches(['(', ')', ',']).parse::<u64>().ok();
+/// The number of tests that ran, from a runner's line that sums them up. It
+/// is below 0 on a line that says how many of those counted before did not.
+fn tests_run(line: &str) -> Option<i64> {
+    let number = |word: &str| word.trim_matches(['(', ')', ',']).parse::<i64>().ok();
     let words: Vec<_> = line.split_whitespace().collect();
-    // Of `3 passed, 1 failed`, all the numbers; skipped tests did not run.
-    let ran = |words: &[&str]| -> Option<u64> {
+    // Of `3 passed, 1 failed, 2 skipped`, the first two: skipped tests did
+    // not run.
+    let ran = |words: &[&str]| -> Option<i64> {
         let counts: Vec<_> = words
             .windows(2)
-            .filter(|pair| {
+            .filter_map(|pair| {
                 let what = pair[1].trim_matches([',', ';', '.']);
-                ["passed", "failed", "error", "errors"].contains(&what)
+                let count = number(pair[0])?;
+                match what {
+                    "passed" | "failed" | "error" | "errors" | "xpassed" | "xfailed" => Some(count),
+                    "skipped" | "todo" | "ignored" | "deselected" => Some(0),
+                    _ => None,
+                }
             })
-            .filter_map(|pair| number(pair[0]))
             .collect();
         (!counts.is_empty()).then(|| counts.iter().sum())
     };
+    // unittest: `OK (skipped=2)`, `FAILED (failures=1, skipped=2)`
+    if line.starts_with("OK (") || line.starts_with("FAILED (") {
+        let skipped = line.split_once("skipped=")?.1;
+        let end = skipped.find([',', ')'])?;
+        return skipped[..end].parse().ok().map(|skipped: i64| -skipped);
+    }
     match words.as_slice() {
         // cargo nextest: `Summary [ 1.2s] 5 tests run: 5 passed, 1 skipped`
         ["Summary", rest @ ..] => rest
@@ -78,9 +100,14 @@ fn tests_run(line: &str) -> Option<u64> {
         ["Ran", count, tests, "in", ..] if tests.starts_with("test") => number(count),
         // Vitest and Jest: `Tests  5 passed (5)`, `Tests: 1 failed, 4 passed`
         ["Tests" | "Tests:", rest @ ..] => ran(rest),
-        ["No", "test", "files", ..] => Some(0),
+        ["No", "test" | "tests", what, ..]
+            if what.starts_with("files") || what.starts_with("found") =>
+        {
+            Some(0)
+        }
         // Node: `# tests 5` or `ℹ tests 5`
         ["#" | "\u{2139}", "tests", count] => number(count),
+        ["#" | "\u{2139}", "skipped" | "todo", count] => number(count).map(|count| -count),
         // pytest: `==== 5 passed, 1 failed in 0.1s ====`, or with -q without
         // the rules; `no tests ran in 0.1s`
         _ => {
@@ -121,6 +148,18 @@ fn failing(line: &str) -> Option<&str> {
     {
         return Some(name);
     }
+    // Jest: `● suite › test`; Node: `✖ test (1.2ms)`
+    if let Some(name) = line.strip_prefix("\u{25cf} ") {
+        let is_test = !name.starts_with("Console") && !name.ends_with(':');
+        return is_test.then_some(name);
+    }
+    if let Some(name) = line.strip_prefix("\u{2716} ") {
+        let name = match name.rsplit_once(" (") {
+            Some((name, time)) if time.ends_with("ms)") => name,
+            _ => name,
+        };
+        return (!name.ends_with(':')).then_some(name);
+    }
     // pytest: `FAILED path::test - reason`; unittest: `FAIL: test (module)`;
     // Vitest: `FAIL  file > test`
     let name = ["FAILED ", "FAIL: ", "ERROR: ", "FAIL  "]
@@ -139,6 +178,7 @@ fn is_error(line: &str) -> bool {
                 .is_some_and(|rest| rest.starts_with([':', '[']))
         });
     is_labelled
+        || line.starts_with("\u{25cf} ") && failing(line).is_some()
         || line.contains("panicked at")
         || line.contains(": error")
         || line.starts_with("Traceback (most recent call last)")
@@ -195,6 +235,23 @@ mod tests {
             ("Ran 0 tests in 0.000s\n\nNO TESTS RAN", 0),
             ("===== 1 failed, 5 passed, 2 skipped in 0.12s =====", 6),
             ("5 passed in 0.12s", 5),
+            ("2 skipped in 0.01s", 0),
+            ("===== 3 deselected in 0.01s =====", 0),
+            ("Ran 2 tests in 0.000s\n\nOK (skipped=2)", 0),
+            ("Ran 5 tests in 0.1s\n\nFAILED (failures=1, skipped=2)", 3),
+            ("      Tests  1 skipped (1)", 0),
+            ("Tests:       1 skipped, 1 total", 0),
+            ("No tests found, exiting with code 0", 0),
+            (
+                "\u{2139} tests 3\n\u{2139} pass 1\n\u{2139} skipped 1\n\u{2139} todo 1",
+                1,
+            ),
+            ("\u{2139} tests 1\n\u{2139} pass 0\n\u{2139} skipped 1", 0),
+            (
+                "web test:       Tests  12 passed (12)\nui test: No test files found",
+                12,
+            ),
+            ("ui test: No test files found, exiting with code 0", 0),
             ("===== no tests ran in 0.01s =====", 0),
             (" Test Files  2 passed (2)\n      Tests  12 passed (12)", 12),
             ("Tests:       1 failed, 5 passed, 6 total", 6),
@@ -213,6 +270,7 @@ mod tests {
             "All checks passed!",
             "12 files checked in 3s",
             "found 3 passed in review",
+            "ok  \texample.com/shop\t0.012s\ntest result: ok. 0 passed; 0 failed",
         ] {
             let found = Findings::read(printed);
             assert_eq!((found.tests, found.ran_nothing), (None, false), "{printed}");
@@ -240,6 +298,8 @@ mod tests {
                 "FAIL: test_b (tests.test_a.Case.test_b)",
                 "test_b (tests.test_a.Case.test_b)",
             ),
+            ("  \u{25cf} prices \u{203a} adds", "prices \u{203a} adds"),
+            ("\u{2716} adds two (1.25ms)", "adds two"),
             (
                 " FAIL  src/a.test.ts > adds > two",
                 "src/a.test.ts > adds > two",
@@ -252,6 +312,8 @@ mod tests {
             "FAILED (failures=1)",
             "test a ... ok",
             "ERROR: cannot start",
+            "\u{2716} failing tests:",
+            "  \u{25cf} Console",
         ] {
             assert!(Findings::read(printed).failing.is_empty(), "{printed}");
         }
@@ -271,6 +333,18 @@ mod tests {
         assert_eq!(
             found.first_error.last().map(String::as_str),
             Some("line 19")
+        );
+        // Jest puts the values after the test's name, among empty lines.
+        let jest = "FAIL ./a.test.js\n  \u{25cf} adds\n\n    expect(received).toBe(expected)\n\n    \
+                    Expected: 3\n    Received: 2\n\n      at Object.toBe (a.test.js:1:1)\n";
+        assert_eq!(
+            Findings::read(jest).first_error[..4],
+            [
+                "  \u{25cf} adds",
+                "    expect(received).toBe(expected)",
+                "    Expected: 3",
+                "    Received: 2"
+            ]
         );
         let wide = Findings::read(&format!("error: {}", "x".repeat(5000)));
         assert_eq!(wide.first_error[0].len(), 240);

@@ -101,10 +101,22 @@ fn a_result_stands_in_every_worktree_with_the_same_code() {
     let shop = Shop::new(PASSES);
     let other = shop.home.worktree(&shop.project, "other");
     shop.verify();
-    let below = shop.home.folder("other/below");
-    let out = shop.started(&below, &["--", "sh", "check.sh"]).run();
+    let out = shop.started(&other, &["--", "sh", "check.sh"]).run();
     assert_eq!(out.code, Some(0), "{out:?}");
-    assert!(other.exists());
+    assert_eq!(shop.runs(), 1);
+}
+
+#[test]
+fn a_check_that_is_named_runs_where_it_was_named() {
+    let shop = Shop::new(PASSES);
+    let part = "echo 'test result: ok. 9 passed; 0 failed'\n";
+    shop.home.write("Projects/shop/part/check.sh", part);
+    let below = shop.home.join("Projects/shop/part");
+    assert!(shop.verify().stdout.contains(", 3 tests, "));
+    for _ in 0..2 {
+        let out = shop.started(&below, &["--", "sh", "check.sh"]).run();
+        assert!(out.stdout.contains(", 9 tests, "), "{out:?}");
+    }
     assert_eq!(shop.runs(), 1);
 }
 
@@ -134,6 +146,13 @@ fn any_change_to_the_code_runs_it_again_and_one_to_an_ignored_file_does_not() {
         one.runs_after(|| one.home.commit_all(&one.project)),
         1,
         "a commit"
+    );
+    let one = shop();
+    std::fs::remove_file(one.home.join("Projects/shop/price")).unwrap();
+    assert_eq!(
+        one.runs_after(|| one.home.commit_all(&one.project)),
+        1,
+        "a commit that removes"
     );
     // Nor does going back.
     let one = shop();
@@ -179,14 +198,44 @@ fn another_check_or_tool_or_variable_runs_it_again() {
     );
     assert_eq!(run(&["--", "tool"], ""), 4);
 
-    // The tools are those of the files in the repository.
-    shop.home.write("Projects/shop/part/go.mod", "module x\n");
+    // A variable of the repository's own counts, one of a session does not.
+    for (name, more) in [("QUICK", 1), ("ORCA_TAB_ID", 0)] {
+        let before = shop.runs();
+        let out = shop.started(&shop.project, &["--", "tool"]);
+        out.env("PATH", &path).env("CI", "").env(name, "1").run();
+        assert_eq!(shop.runs(), before + more, "{name}");
+    }
+
+    // A project's own interpreter, and one that a program on the path only
+    // passes a call on to.
+    shop.home
+        .write("Projects/shop/.gitignore", "ignored\n.venv\n");
+    shop.home.write("Projects/shop/back/requirements.txt", "");
+    let python = "Projects/shop/back/.venv/bin/python";
+    shop.home.write(python, "1");
+    shop.home
+        .write("bin/python3", "#!/bin/sh\ncat \"$HOME/version\"\n");
+    shop.home.set_mode("bin/python3", 0o755);
+    shop.home.write("version", "3.13");
+    let count = |again: usize| {
+        let before = shop.runs();
+        let out = shop.started(&shop.project, &["--", "tool"]);
+        out.env("PATH", &path).env("CI", "").run();
+        assert_eq!(shop.runs(), before + again);
+    };
+    count(1);
+    count(0);
+    shop.home.write(python, "11");
+    count(1);
+    shop.home.write("version", "3.14");
+    count(1);
+    count(0);
     shop.home.write("bin/go", "#!/bin/sh\necho 1.0\n");
     shop.home.set_mode("bin/go", 0o755);
-    assert_eq!(run(&["--", "sh", "check.sh"], ""), 5);
-    assert_eq!(run(&["--", "sh", "check.sh"], ""), 5);
-    shop.home.write("bin/go", "#!/bin/sh\necho 1.1\n");
-    assert_eq!(run(&["--", "sh", "check.sh"], ""), 6);
+    count(1);
+    count(0);
+    shop.home.write("bin/go", "#!/bin/sh\necho 1.10\n");
+    count(1);
 }
 
 #[test]
@@ -228,6 +277,7 @@ fn a_check_that_ran_nothing_fails() {
     for script in [
         "",
         "echo 'test result: ok. 0 passed; 0 failed; 0 ignored'\n",
+        "echo '2 skipped in 0.01s'\n",
     ] {
         let shop = Shop::new(script);
         let out = shop.verify();
@@ -304,7 +354,7 @@ fn wait_for(is_so: impl Fn() -> bool) {
 
 #[test]
 fn a_run_that_is_stopped_or_killed_leaves_no_result() {
-    let slow = format!("test -e \"$HOME/quick\" || sleep 20\n{PASSES}");
+    let slow = format!("echo $$ > \"$HOME/id\"; test -e \"$HOME/quick\" || sleep 100\n{PASSES}");
     let shop = Shop::new(&slow);
     let args = ["--minutes", "0.01", "--", "sh", "check.sh"];
     let out = shop.started(&shop.project, &args).run();
@@ -317,43 +367,168 @@ fn a_run_that_is_stopped_or_killed_leaves_no_result() {
     assert!(shop.verify().stdout.starts_with("passed: "));
     assert_eq!(shop.runs(), 2);
 
-    // Killed in the middle, with the check itself left alone.
+    // Killed in the middle, which ends the check too.
     let shop = Shop::new(&slow);
     let mut child = shop.started(&shop.project, &args[2..]).spawn();
-    wait_for(|| shop.runs() == 1);
+    wait_for(|| shop.runs() == 1 && shop.home.join("id").exists());
     child.kill().expect("kill it");
     child.wait().expect("it ends");
+    let id = shop.home.read("id");
+    let is_running = || {
+        let asked = std::process::Command::new("/bin/kill")
+            .args(["-0", id.trim()])
+            .output();
+        asked.expect("kill runs").status.success()
+    };
+    wait_for(|| !is_running());
     shop.home.write("quick", "");
     assert!(!shop.verify().stdout.contains("not run again"));
     assert_eq!(shop.runs(), 2);
 }
 
+/// Git would call each of these the same code, or not look at it.
+#[test]
+fn what_git_does_not_see_of_the_code_still_counts() {
+    let config = |name: &'static str, value: &'static str| {
+        move |shop: &Shop| {
+            shop.home.git(&shop.project, ["config", name, value]);
+        }
+    };
+    type Step = Box<dyn Fn(&Shop)>;
+    let write = |file: &'static str, text: &'static str| -> Step {
+        Box::new(move |shop| drop(shop.home.write(&format!("Projects/shop/{file}"), text)))
+    };
+    let git = |args: &'static [&'static str]| -> Step {
+        Box::new(move |shop| drop(shop.home.git(&shop.project, args)))
+    };
+    let cases: [(&str, Step, Vec<Step>); 7] = [
+        (
+            "a file git was told not to look at",
+            write("other", "1\n"),
+            vec![
+                git(&["update-index", "--assume-unchanged", "price"]),
+                write("price", "2\n"),
+            ],
+        ),
+        (
+            "one it was told to leave out",
+            write("other", "1\n"),
+            vec![
+                git(&["update-index", "--skip-worktree", "price"]),
+                write("price", "2\n"),
+            ],
+        ),
+        (
+            "a sparse checkout",
+            write("part/file", "1\n"),
+            vec![git(&["sparse-checkout", "set", "--no-cone", "/check.sh"])],
+        ),
+        (
+            "line ends that git makes the same",
+            write(".gitattributes", "* text=auto\n"),
+            vec![write("price", "1\r\n")],
+        ),
+        (
+            "a change that a filter takes out",
+            Box::new(move |shop| {
+                config("filter.same.clean", "echo 1")(shop);
+                shop.home
+                    .write("Projects/shop/.gitattributes", "price filter=same\n");
+            }),
+            vec![write("price", "2\n")],
+        ),
+        (
+            "a mode that git ignores",
+            Box::new(move |shop| {
+                config("core.fileMode", "false")(shop);
+                shop.home.write("Projects/shop/other", "1\n");
+            }),
+            vec![Box::new(|shop| {
+                shop.home.set_mode("Projects/shop/price", 0o755);
+            })],
+        ),
+        (
+            "a file outside that a link leads to",
+            Box::new(|shop| {
+                let outside = shop.home.write("outside", "1\n");
+                shop.home.symlink(&outside, "Projects/shop/link");
+            }),
+            vec![Box::new(|shop| drop(shop.home.write("outside", "2\n")))],
+        ),
+    ];
+    for (what, before, changes) in cases {
+        let shop = Shop::new(PASSES);
+        before(&shop);
+        shop.home.commit_all(&shop.project);
+        assert_eq!(shop.runs_after(|| ()), 1, "{what}: before");
+        let change = || changes.iter().for_each(|change| change(&shop));
+        assert_eq!(shop.runs_after(change), 2, "{what}");
+    }
+}
+
 #[test]
 fn a_result_does_not_stand_when_the_code_changed_meanwhile_or_is_not_all_seen() {
-    // It changes in the first run only.
-    let shop = Shop::new(&format!("test -e new || echo x > new\n{PASSES}"));
-    let out = shop.verify();
-    assert_eq!(out.code, Some(0), "{out:?}");
+    // It changes in the first run only, and is changed back in the second.
+    for script in [
+        "test -e new || echo x > new",
+        "test -e \"$HOME/again\" || { : > \"$HOME/again\"; echo 2 > price; echo 1 > price; }",
+    ] {
+        let shop = Shop::new(&format!("{script}\n{PASSES}"));
+        let out = shop.verify();
+        assert_eq!(out.code, Some(0), "{out:?}");
+        assert!(
+            out.stdout
+                .contains("\nthe next call runs it again: the code changed while it ran\n"),
+            "{out:?}"
+        );
+        shop.verify();
+        assert_eq!(shop.runs(), 2);
+        shop.verify();
+        assert_eq!(shop.runs(), 2);
+    }
+
+    type Add = fn(&Shop);
+    let cases: [(&str, Add); 3] = [
+        (": inner is a repository of its own", |shop| {
+            shop.home.git_repo("Projects/shop/inner");
+        }),
+        (": link leads to a folder outside", |shop| {
+            let outside = shop.home.folder("outside");
+            shop.home.symlink(&outside, "Projects/shop/link");
+        }),
+        ("cannot read closed: Permission denied", |shop| {
+            shop.home.write("Projects/shop/closed", "");
+            shop.home.set_mode("Projects/shop/closed", 0o000);
+        }),
+    ];
+    for (why, add) in cases {
+        let shop = Shop::new(PASSES);
+        add(&shop);
+        let out = shop.verify();
+        let note = out.stdout.lines().nth(1).expect("a second line");
+        assert!(note.starts_with("the next call runs it again: "), "{out:?}");
+        assert!(note.contains(why), "{out:?}");
+        shop.verify();
+        assert_eq!(shop.runs(), 2, "{why}");
+    }
+}
+
+#[test]
+fn a_shorter_time_limit_is_not_passed_on() {
+    let shop = Shop::new(&format!("test -e \"$HOME/quick\" || sleep 20\n{PASSES}"));
+    let args = ["--minutes", "0.03", "--", "sh", "check.sh"];
+    let outs = std::thread::scope(|scope| {
+        let first = scope.spawn(|| shop.started(&shop.project, &args).run());
+        wait_for(|| shop.runs() == 1);
+        shop.home.write("quick", "");
+        let second = shop.verify();
+        [first.join().unwrap(), second]
+    });
     assert!(
-        out.stdout
-            .contains("\nthe next call runs it again: the code changed while it ran\n"),
-        "{out:?}"
+        outs[0].stdout.starts_with("stopped at its time limit"),
+        "{outs:?}"
     );
-    shop.verify();
-    assert_eq!(shop.runs(), 2);
-
-    let shop = Shop::new(PASSES);
-    shop.home.git(
-        &shop.project,
-        ["update-index", "--assume-unchanged", "price"],
-    );
-    assert_eq!(shop.runs_after(|| ()), 2);
-
-    let shop = Shop::new(PASSES);
-    let inner = shop.home.git_repo("Projects/shop/inner");
-    shop.home.write("Projects/shop/inner/x", "x\n");
-    shop.home.commit_all(&inner);
-    assert_eq!(shop.runs_after(|| ()), 2);
+    assert!(outs[1].stdout.starts_with("passed: "), "{outs:?}");
 }
 
 #[test]
@@ -378,6 +553,21 @@ fn the_check_is_the_task_that_the_repository_declares() {
             ],
             "just check",
         ),
+        (
+            &[
+                ("package.json", "{\"scripts\": {\"check\": \"vitest\"}}"),
+                ("justfile", "import 'more.just'\n"),
+                ("more.just", "check filter='':\n    echo\n"),
+            ],
+            "just check",
+        ),
+        (
+            &[
+                ("package.json", "{\"scripts\": {\"check\": \"vitest\"}}"),
+                ("justfile", "test:\n    echo\n"),
+            ],
+            "pnpm run check",
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -389,7 +579,11 @@ fn the_check_is_the_task_that_the_repository_declares() {
         }
         // Each program only says how it was called.
         for name in ["just", "make", "pnpm"] {
-            let script = format!("#!/bin/sh\necho \"called: {name} $*\"\n");
+            // `just --show` ends well when there is such a recipe.
+            let script = format!(
+                "#!/bin/sh\n[ \"$1\" = --show ] && exec grep -q '^check' justfile *.just\n\
+                 echo \"called: {name} $*\"\n"
+            );
             home.write(&format!("bin/{name}"), &script);
             home.set_mode(&format!("bin/{name}"), 0o755);
         }
@@ -433,16 +627,9 @@ fn nothing_is_written_in_the_repository_and_old_results_go() {
     let before = project(&shop.home);
     shop.verify();
     let after = project(&shop.home);
-    // Git renews the date of an object it is about to write and finds there.
-    let is_object = |path: &Path| path.starts_with("Projects/shop/.git/objects");
-    let changed: Vec<_> = after
-        .iter()
-        .filter(|file| !is_object(&file.0) && !before.contains(file))
-        .collect();
+    let changed: Vec<_> = after.iter().filter(|file| !before.contains(file)).collect();
     assert!(changed.is_empty(), "{changed:?}");
-    let paths =
-        |files: &[(PathBuf, _)]| -> Vec<_> { files.iter().map(|(path, _)| path.clone()).collect() };
-    assert_eq!(paths(&after), paths(&before));
+    assert_eq!(after.len(), before.len());
 
     for n in 0..22 {
         shop.home.write("Projects/shop/new", &format!("{n}\n"));

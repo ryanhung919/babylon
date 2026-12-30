@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::files::{self, Lock, Untaken};
+use crate::nonce::nonce;
 use crate::projects::Resolver;
 use crate::upkeep::process::{Ended, Limit, run_to_file};
 use output::Findings;
@@ -61,6 +62,12 @@ pub struct Report {
     pub note: Option<String>,
 }
 
+/// A check, and the folder it runs in.
+struct Check {
+    words: Vec<String>,
+    folder: PathBuf,
+}
+
 /// What `babylon verify` is asked to do.
 pub struct Request {
     /// The check, or nothing for the one that the repository declares.
@@ -78,9 +85,17 @@ pub fn verify(
     let worktree = babylon_shared::worktrees_above(here)
         .next()
         .ok_or_else(|| format!("{} is in no repository", here.display()))?;
+    let root = &worktree.root;
+    // One that is named runs where it was named.
     let check = match request.check.is_empty() {
-        true => declared::check(&worktree.root, resolver)?,
-        false => request.check,
+        true => Check {
+            words: declared::check(root, resolver)?,
+            folder: root.clone(),
+        },
+        false => Check {
+            words: request.check,
+            folder: here.to_path_buf(),
+        },
     };
     let common = worktree.common_dir.to_string_lossy();
     let folder = home.join(format!(
@@ -91,7 +106,7 @@ pub fn verify(
     let store = Store { folder };
 
     let asked = SystemTime::now();
-    let state = State::of(&worktree, &check)?;
+    let state = State::of(root, &check)?;
     if let Some(report) = store.find(&state, None)? {
         return Ok(report);
     }
@@ -99,14 +114,22 @@ pub fn verify(
     let _lock = store.lock(limit)?;
     // While this waited, another agent's run may have ended, and the code may
     // have changed.
-    let state = State::of(&worktree, &check)?;
+    let state = State::of(root, &check)?;
     if let Some(report) = store.find(&state, Some(asked))? {
         return Ok(report);
     }
 
-    let log = store.path(&state, "log");
-    let mut command = Command::new(&check[0]);
-    command.args(&check[1..]).current_dir(&worktree.root);
+    // A name of its own, as what is left of a run that was killed may still
+    // write in its log.
+    let log = store
+        .folder
+        .join(format!("{}-{:08x}.log", state.key, nonce() as u32));
+    let program = match check.words[0].contains('/') {
+        true => check.folder.join(&check.words[0]),
+        false => PathBuf::from(&check.words[0]),
+    };
+    let mut command = Command::new(program);
+    command.args(&check.words[1..]).current_dir(&check.folder);
     let clock = Instant::now();
     let ended = run_to_file(
         &mut command,
@@ -127,7 +150,7 @@ pub fn verify(
     let is_good = verdict == Verdict::Passed;
     let mut report = Report {
         verdict,
-        check,
+        check: check.words.clone(),
         tests: findings.tests,
         failing: if is_good {
             Vec::new()
@@ -145,7 +168,7 @@ pub fn verify(
         reused: false,
         note: state.unseen.clone(),
     };
-    if State::of(&worktree, &report.check)?.key != state.key {
+    if State::of(root, &check)? != state {
         report.note = Some("the code changed while it ran".to_string());
     }
     if report.note.is_none() {
@@ -166,14 +189,14 @@ struct Store {
 }
 
 impl Store {
-    fn path(&self, state: &State, extension: &str) -> PathBuf {
-        self.folder.join(format!("{}.{extension}", state.key))
+    fn path(&self, state: &State) -> PathBuf {
+        self.folder.join(format!("{}.json", state.key))
     }
 
     /// The result kept for `state`: one that passed, or whatever came of a
     /// run that ended since `asked`, which this agent waited for.
     fn find(&self, state: &State, asked: Option<SystemTime>) -> Result<Option<Report>, String> {
-        let Some(text) = files::read(&self.path(state, "json"))? else {
+        let Some(text) = files::read(&self.path(state))? else {
             return Ok(None);
         };
         // One that cannot be read says nothing.
@@ -181,7 +204,9 @@ impl Store {
             return Ok(None);
         };
         report.reused = true;
-        let is_shared = asked.is_some_and(|asked| report.ended >= milliseconds(asked));
+        // Another agent may have given its run less time.
+        let is_shared = asked.is_some_and(|asked| report.ended >= milliseconds(asked))
+            && report.verdict != Verdict::TimeLimit;
         Ok((report.verdict == Verdict::Passed || is_shared).then_some(report))
     }
 
@@ -206,13 +231,14 @@ impl Store {
 
     fn keep(&self, state: &State, report: &Report) -> Result<(), String> {
         let text = json(report)?;
-        files::put(&self.path(state, "json"), text.as_bytes(), 0o600).map(|_| ())
+        files::put(&self.path(state), text.as_bytes(), 0o600).map(|_| ())
     }
 
-    /// Deletes all but the newest results and logs. What cannot be deleted
-    /// stays until a later run.
+    /// Deletes all but the newest results, and all but the newest logs and
+    /// those of the results left. What cannot be deleted stays until a later
+    /// run.
     fn prune(&self) {
-        for extension in ["json", "log"] {
+        let newest_first = |extension: &str| {
             let mut found: Vec<_> = fs::read_dir(&self.folder)
                 .into_iter()
                 .flatten()
@@ -222,8 +248,20 @@ impl Store {
                 .filter_map(|path| Some((path.metadata().ok()?.modified().ok()?, path)))
                 .collect();
             found.sort();
-            let old = found.len().saturating_sub(KEPT);
-            for (_, path) in &found[..old] {
+            found.into_iter().rev().map(|(_, path)| path)
+        };
+        let mut logs = Vec::new();
+        for (nth, path) in newest_first("json").enumerate() {
+            if nth >= KEPT {
+                let _ = fs::remove_file(path);
+            } else if let Ok(text) = fs::read(path)
+                && let Ok(report) = serde_json::from_slice::<Report>(&text)
+            {
+                logs.push(report.log);
+            }
+        }
+        for path in newest_first("log").skip(KEPT) {
+            if !logs.contains(&path) {
                 let _ = fs::remove_file(path);
             }
         }
