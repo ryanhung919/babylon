@@ -34,13 +34,17 @@ Grimoire (`~/Obsidian/Grimoire`) is the shared, long-term
 engineering knowledge base. Keep native agent memory separate;
 never mirror it into Grimoire.
 
-- Use `grimoire-recall` for explicit Grimoire questions and once per task
-when prior knowledge could change your next action. Reuse the cited passage.
-Skip unrelated tasks.
-- After substantive work, assess whether a verified, non-obvious,
-reusable principle, decision, trade-off, or lesson emerged.
-If so, autonomously use the `grimoire-maintenance` skill
-to integrate it. Skip otherwise; do not interrupt the task.
+- When a past decision, preference or lesson could change your next
+action, and for any Grimoire question, run
+`grimoire recall "distinctive words"`, once per task and in each
+subagent. Reuse the passage. Skip unrelated tasks.
+- When you find a root cause, settle a decision or finish a ticket, ask
+whether a verified, non-obvious lesson would help another project or
+session. If so, save it then, without interrupting the task or asking:
+`grimoire save "Folder/Note.md" --heading "Claim" --source "repo@commit"
+--applies "versions, conditions" <<'EOF'` and the lesson. It applies at
+once. The `grimoire-maintenance` skill covers rewrites, new notes and
+what to keep out.
 - Prefer updating existing knowledge over creating notes.
 Never store secrets, speculative claims, or unauthorized
 confidential information.
@@ -59,6 +63,9 @@ or overlapping file edits.
 - Keep architectural decisions and integration with the parent.
 - Use subagents selectively for independent research,
 implementation, testing, or review, max 3 at a time.
+- In every brief, name the scope and a finish line: the command that
+must pass or the exact facts to report. Set thoroughness with the effort
+level, not with words such as "be careful" or "double-check".
 
 ## Git
 
