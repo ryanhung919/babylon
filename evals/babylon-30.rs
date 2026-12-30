@@ -47,7 +47,11 @@ fn call(home: &Home, agent: &str, cwd: &str, tool: &str, input: Value) -> Outcom
 
 /// Each call is another agent's first.
 fn shell(home: &Home, cwd: &str, command: &str) -> Outcome {
-    call(home, command, cwd, "Bash", json!({"command": command}))
+    let id = command.bytes().fold(7_u64, |id, byte| {
+        id.wrapping_mul(31).wrapping_add(byte.into())
+    });
+    let agent = format!("agent-{id:x}");
+    call(home, &agent, cwd, "Bash", json!({"command": command}))
 }
 
 /// `web` and `api` have instructions.
