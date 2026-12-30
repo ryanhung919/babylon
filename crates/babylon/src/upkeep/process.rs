@@ -2,6 +2,7 @@
 //! it started when it runs past it.
 
 use std::os::unix::process::CommandExt;
+use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -42,6 +43,28 @@ pub fn run_whole_within(command: &mut Command, limit: Limit) -> std::io::Result<
         signal(KILL, &group, "KILL");
     }
     Ok(ended)
+}
+
+/// Kills every process whose current folder is `folder` or below it: what a
+/// program started there in a group of its own outlives the program's group.
+/// One that has left the folder is not found.
+pub fn stop_those_in(folder: &Path) {
+    let listed = Command::new("/usr/sbin/lsof")
+        .args(["-w", "-d", "cwd", "-F", "pn"])
+        .stdin(Stdio::null())
+        .output();
+    let Ok(listed) = listed else { return };
+    // `p<process ID>`, then `n<folder>`, a line each.
+    let mut process = String::new();
+    for line in String::from_utf8_lossy(&listed.stdout).lines() {
+        if let Some(id) = line.strip_prefix('p') {
+            process = id.to_string();
+        } else if let Some(path) = line.strip_prefix('n')
+            && Path::new(path).starts_with(folder)
+        {
+            signal(KILL, &process, "KILL");
+        }
+    }
 }
 
 /// The program that sends a signal to a process group.

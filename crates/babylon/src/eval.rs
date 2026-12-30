@@ -10,9 +10,9 @@
 
 mod repository;
 mod sandbox;
+mod scratch;
 
 use std::fs::{self, File};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,9 +25,11 @@ use crate::projects::Resolver;
 use crate::provider::Provider;
 use crate::resolver::{self, Place};
 use crate::toml_problem;
-use crate::upkeep::process::{Ended, Limit, run_whole_within};
+use crate::upkeep::process::{Ended, Limit, run_whole_within, stop_those_in};
 use repository::{Judge, State};
-pub use sandbox::{SHELL, Sandbox};
+use sandbox::Sandbox;
+pub use sandbox::{Guard, SHELL};
+use scratch::Scratch;
 
 pub const DEFAULT_MINUTES: f64 = 30.0;
 pub const DEFAULT_DOLLARS: f64 = 5.0;
@@ -82,9 +84,7 @@ pub struct Assignment<'a> {
     pub instructions: &'a str,
     pub setup: &'a Setup,
     pub dollars: f64,
-    pub sandbox: &'a Sandbox,
-    /// Runs its first argument, a shell command, in the sandbox.
-    pub wrapper: &'a Path,
+    pub guard: &'a Guard,
 }
 
 /// What a provider reads from what its program printed during a run.
@@ -172,8 +172,11 @@ pub struct Ready {
     clone: PathBuf,
     working: Sandbox,
     /// Holds everything the run writes, and is deleted with this.
-    _scratch: Scratch,
+    scratch: Scratch,
 }
+
+/// The clone's name in the agent's folder.
+const CLONE: &str = "repo";
 
 /// How the hidden tests ended.
 #[derive(PartialEq)]
@@ -182,47 +185,6 @@ enum Tests {
     Fail,
     /// They were stopped.
     NoEnd,
-}
-
-/// A temporary folder, deleted when this is dropped.
-struct Scratch(PathBuf);
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        if fs::remove_dir_all(&self.0).is_err() {
-            // A folder that may not be written to keeps what is in it.
-            open_folders(&self.0);
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-}
-
-/// Lets the owner write to `folder` and every folder below it. It follows no
-/// symlink: the downloads linked from a run are not its own.
-fn open_folders(folder: &Path) {
-    let _ = fs::set_permissions(folder, fs::Permissions::from_mode(0o700));
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            open_folders(&entry.path());
-        }
-    }
-}
-
-impl Scratch {
-    fn new() -> Result<Scratch, String> {
-        let path = std::env::temp_dir().join(format!("babylon-eval-{:016x}", nonce()));
-        files::create_folder(&path, 0o700)?;
-        let resolved = path
-            .canonicalize()
-            .map_err(|error| format!("cannot resolve {}: {error}", path.display()))?;
-        Ok(Scratch(resolved))
-    }
-
-    fn folder(&self, name: &str) -> Result<PathBuf, String> {
-        let path = self.0.join(name);
-        files::create_folder(&path, 0o700)?;
-        Ok(path)
-    }
 }
 
 /// Reads the task at `path` and shows that its tests fail on the starting
@@ -243,7 +205,7 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     let scratch = Scratch::new()?;
     let folder = scratch.folder("judge")?;
     let work = scratch.folder("work")?;
-    let clone = work.join("repo");
+    let clone = work.join(CLONE);
     repository::clone_without(&source, &start, &fix, &task.tests, &clone)?;
     let judge = Judge::new(&source, &start, &fix, &task.tests, folder.join("repo"))?;
     let mut hidden = repository::folders(&source)?;
@@ -260,7 +222,7 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
         judging,
         clone,
         working,
-        _scratch: scratch,
+        scratch,
     };
     for (state, expected, problem) in [
         (State::Start, false, "pass on the starting state already"),
@@ -276,6 +238,8 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
             ));
         }
     }
+    // What the fix's tests left must not get in the way after a paid run.
+    ready.judge.show(State::Start)?;
     Ok(ready)
 }
 
@@ -299,12 +263,15 @@ fn last_lines(log: &Path) -> String {
 }
 
 impl Ready {
-    /// Runs the hidden tests on what the judge's worktree holds. What they
-    /// print goes to `log`.
+    /// Runs the hidden tests on what the judge's worktree holds, with nothing
+    /// that an earlier run of them left. What they print goes to `log`.
     fn run_tests(&self, log: &Path) -> Result<Tests, String> {
+        self.judging.renew(self.judge.worktree())?;
         let mut command = self.judging.shell(&self.task.run);
         command.current_dir(self.judge.worktree());
-        Ok(match run_to_file(&mut command, log, TESTS)? {
+        let ended = run_to_file(&mut command, log, TESTS)?;
+        stop_those_in(&self.judging.writable);
+        Ok(match ended {
             Ended::Exited(status) if status.success() => Tests::Pass,
             Ended::Exited(_) => Tests::Fail,
             Ended::Stopped => Tests::NoEnd,
@@ -315,15 +282,21 @@ impl Ready {
     /// patch in `folder`. Gives what is wrong with it, if anything: it does
     /// not make the run worthless.
     fn take_change(&self, folder: &Path) -> Result<Option<String>, String> {
+        // A program the agent left may still run. Under another name, its
+        // folder is out of that program's reach.
+        let taken = self.scratch.path("taken");
+        fs::rename(&self.working.writable, &taken)
+            .map_err(|error| format!("cannot take what the agent left: {error}"))?;
+        let clone = taken.join(CLONE);
         // The agent can replace its folder by a symlink to a repository that
         // it cannot read itself, such as the one with the fix.
-        if self.clone.canonicalize().ok().as_ref() != Some(&self.clone) {
+        if !clone.symlink_metadata().is_ok_and(|kind| kind.is_dir()) {
             self.judge.show(State::Start)?;
             return Ok(Some(
                 "the agent replaced its folder, so nothing in it counts".into(),
             ));
         }
-        let unread = self.judge.show(State::Change(&self.clone)).err();
+        let unread = self.judge.show(State::Change(&clone))?;
         files::put(&folder.join("change.patch"), &self.judge.change()?, 0o600)?;
         Ok(unread.map(|problem| format!("not all the agent left could be read: {problem}")))
     }
@@ -359,8 +332,7 @@ impl Ready {
             instructions: &instructions,
             setup: &setup,
             dollars: limits.dollars,
-            sandbox: &self.working,
-            wrapper: &self.working.wrapper()?,
+            guard: &self.working.guard(&self.scratch.folder("guard")?)?,
         };
         let mut command = provider
             .assign(program, &assignment)
@@ -369,6 +341,7 @@ impl Ready {
         let clock = Instant::now();
         let limit = Duration::from_secs_f64(limits.minutes * 60.0);
         let ended = run_to_file(&mut command, &printed, limit)?;
+        stop_those_in(&self.working.writable);
         let seconds = clock.elapsed().as_secs();
         let transcript = provider.transcript(&files::read(&printed)?.unwrap_or_default());
 

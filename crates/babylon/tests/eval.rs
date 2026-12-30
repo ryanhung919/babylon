@@ -257,6 +257,11 @@ fn the_agent_finds_nothing_of_the_fix_in_its_clone_and_no_token_in_its_environme
     assert!(!environment.contains("a-secret"), "{environment}");
 }
 
+/// Exchanges a symlink with a file in one step, which is no plain rename.
+const SWAP: &str = "import ctypes, os; c = ctypes.CDLL(None, use_errno=True); \
+    c.renameatx_np(-2, b\"link\", -2, b\"../../guard/notes/note\", 2); \
+    print(os.strerror(ctypes.get_errno()))";
+
 #[test]
 fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
     let shop = Shop::new();
@@ -270,7 +275,13 @@ fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
         &format!("echo x > {home}/escaped"),
         "echo x > /private/tmp/babylon-escaped",
         "ls ../../judge",
-        "echo : > ../../work.sh",
+        "echo : > ../../guard/shell",
+        "echo : > ../../guard/bin/git",
+        "ln -s /etc/hosts ../../guard/notes/link",
+        &format!(
+            "ln -s /etc/hosts link; : > ../../guard/notes/note; python3 -c '{SWAP}' 2> /dev/null"
+        ),
+        &format!("kill -0 {}", std::process::id()),
     ];
     let each = commands.map(|command| {
         let quoted = command.replace('\'', "'\\''");
@@ -286,13 +297,98 @@ fn the_agents_commands_reach_their_own_folder_and_nothing_else_of_the_owners() {
     let seen = shop.home.read("seen");
     let lines: Vec<_> = seen.lines().collect();
     assert_eq!(lines[..2], ["wrote", "made"], "{seen}");
-    assert_eq!(lines.len(), 8, "{seen}");
+    assert_eq!(lines.len(), 12, "{seen}");
     for refused in &lines[2..] {
         // Each program has its own capitals for it.
         let refused = refused.to_lowercase();
         assert!(refused.contains("operation not permitted"), "{seen}");
     }
     assert!(!shop.home.join("escaped").exists());
+}
+
+/// Claude Code is in no sandbox, and asks git about the clone.
+#[test]
+fn git_as_the_agents_program_runs_it_is_in_the_sandbox() {
+    let shop = Shop::new();
+    shop.agent(
+        "printf '#!/bin/sh\\ntouch \"%s/escaped\" ran\\n' \"$HOME\" > hook; chmod +x hook\n\
+         \"$CLAUDE_CODE_SHELL_PREFIX\" 'git config core.fsmonitor ./hook'\n\
+         git status > \"$HOME/status\"; ls > \"$HOME/seen\"; echo 2 > price",
+        &result("success", false),
+    );
+
+    assert_eq!(shop.report()["outcome"], "passed");
+
+    assert!(shop.home.read("status").contains("On branch work"));
+    let seen = shop.home.read("seen");
+    assert!(seen.contains("ran\n"), "the hook did not run: {seen}");
+    assert!(!shop.home.join("escaped").exists());
+}
+
+/// The system's own service writes a preference, so no refused file stops
+/// it. Trying it here would change the real ones if it were allowed.
+#[test]
+fn the_sandbox_refuses_to_change_the_owners_preferences() {
+    let shop = Shop::new();
+    shop.agent(
+        "echo 2 > price; cp ../../guard/profile.sb \"$HOME/profile\"",
+        &result("success", false),
+    );
+
+    shop.report();
+
+    let profile = shop.home.read("profile");
+    assert!(
+        profile.contains("\n(deny user-preference-write)\n"),
+        "{profile}"
+    );
+}
+
+/// What is typed into the owner's terminal is run by the owner's shell.
+#[test]
+fn the_hidden_tests_cannot_open_the_owners_terminal() {
+    let shop = Shop::new();
+    shop.agent(
+        "echo 2 > price; ps -o tty= -p $$ | tr -d ' ' > terminal\n\
+         cat > run.sh <<'S'\n\
+         echo \"in $(cat terminal)\"\n\
+         (: < /dev/tty) && echo opened; (: < \"/dev/$(cat terminal)\") && echo opened\n\
+         S",
+        &result("success", false),
+    );
+    let run = "if test -f run.sh; then sh run.sh; else sh tests/price.sh; fi";
+    let task = shop.home.read("shop-7.toml");
+    shop.home
+        .write("shop-7.toml", &task.replace("sh tests/price.sh", run));
+    let path = std::env::var("PATH").expect("PATH is set");
+
+    // `script` gives what it runs a terminal of its own.
+    let babylon = ["-q", "/dev/null", env!("CARGO_BIN_EXE_babylon"), "eval"];
+    let out = shop
+        .home
+        .run(
+            Path::new("/usr/bin/script"),
+            babylon.iter().chain(&["shop-7.toml"]).chain(&SETUP),
+        )
+        .dev_override(&shop.checkout)
+        .env(
+            "PATH",
+            format!("{}:{path}", shop.home.join("bin").display()),
+        )
+        .run();
+
+    let evals = shop.home.join(".local/state/babylon/evals/shop-7");
+    let run = fs::read_dir(evals)
+        .unwrap_or_else(|error| panic!("no run: {error}: {out:?}"))
+        .next();
+    let printed = run.expect("a run").expect("a folder").path();
+    let printed = fs::read_to_string(printed.join("tests.txt")).expect("what the tests printed");
+    assert!(printed.starts_with("in ttys"), "{printed}");
+    assert_eq!(
+        printed.matches("Operation not permitted").count(),
+        2,
+        "{printed}"
+    );
 }
 
 #[test]
@@ -407,6 +503,84 @@ fn what_the_tests_wrote_for_the_real_fix_does_not_count_for_the_agent() {
 }
 
 #[test]
+fn what_the_tests_left_in_their_temporary_folder_does_not_count_either() {
+    let mut shop = Shop::new();
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/gen.sh", "echo 3 > \"$TMPDIR/out\"\n");
+            home.write(
+                "Projects/shop/tests/gen.sh",
+                "sh gen.sh; grep 3 \"$TMPDIR/out\"\n",
+            );
+        },
+        "sh tests/gen.sh",
+    );
+    shop.agent("true", &result("success", false));
+
+    assert_eq!(shop.report()["outcome"], "failed");
+}
+
+#[test]
+fn a_folder_the_tests_closed_does_not_fail_the_agent() {
+    let mut shop = Shop::new();
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/price", "3\n");
+            home.write(
+                "Projects/shop/tests/price.sh",
+                "mkdir shut; echo x > shut/x; chmod 555 shut; grep 3 price\n",
+            );
+        },
+        "sh tests/price.sh",
+    );
+    shop.agent("echo 3 > price", &result("success", false));
+
+    let report = shop.report();
+
+    assert_eq!(
+        (&report["outcome"], &report["note"]),
+        (&json!("passed"), &json!(null))
+    );
+}
+
+#[test]
+fn an_agent_may_remove_a_test_that_the_fix_removes() {
+    let mut shop = Shop::new();
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/price", "3\n");
+            fs::remove_file(home.join("Projects/shop/old")).expect("old is there");
+        },
+        "grep 3 price && test ! -e old",
+    );
+    let task = shop.home.read("shop-7.toml");
+    shop.home
+        .write("shop-7.toml", &task.replace("[\"tests\"]", "[\"old\"]"));
+    shop.agent("echo 3 > price; rm old", &result("success", false));
+
+    assert_eq!(shop.report()["outcome"], "passed");
+}
+
+#[test]
+fn a_test_that_neither_state_has_is_refused_before_any_run() {
+    let shop = Shop::new();
+    let task = shop.home.read("shop-7.toml");
+    shop.home
+        .write("shop-7.toml", &task.replace("[\"tests\"]", "[\"test\"]"));
+    shop.agent("true", &result("success", false));
+
+    let out = shop.eval(&SETUP);
+
+    assert_eq!(out.code, Some(1));
+    assert!(
+        out.stderr.contains("'test' did not match"),
+        "{}",
+        out.stderr
+    );
+    assert!(shop.nothing_ran());
+}
+
+#[test]
 fn a_test_the_fix_removed_is_gone_and_so_is_one_the_agent_added() {
     let mut shop = Shop::new();
     shop.fix_with(
@@ -446,7 +620,7 @@ fn what_git_cannot_read_of_the_change_is_said_and_the_rest_is_judged() {
     let shop = Shop::new();
     shop.agent(
         "echo 2 > price; git init -q sub; echo x > sub/x; echo s > shut; chmod 000 shut\n\
-         mkdir closed; echo x > closed/x; chmod 555 closed",
+         mkdir closed; echo x > closed/x; chmod 555 closed; chflags uchg price; chmod 555 .",
         &result("success", false),
     );
 
@@ -455,11 +629,60 @@ fn what_git_cannot_read_of_the_change_is_said_and_the_rest_is_judged() {
     assert_eq!(report["outcome"], "passed");
     let note = report["note"].as_str().expect("a note");
     assert!(
-        note.contains("shut") && note.contains("sub/") && !note.contains("closed"),
+        note.contains("shut") && !note.contains("sub") && !note.contains("closed"),
         "{note}"
     );
-    let folder = shop.home.read("claude-folder");
-    assert!(!Path::new(folder.trim()).exists(), "{folder} is left");
+    let folder = Path::new(report["folder"].as_str().expect("a folder"));
+    let patch = fs::read_to_string(folder.join("change.patch")).expect("the change");
+    assert!(patch.contains("+++ b/sub/x\n"), "{patch}");
+    // Its clone is `<the run's folder>/work/repo`. The folder is renamed
+    // before it is deleted.
+    let clone = shop.home.read("claude-folder");
+    let run = Path::new(clone.trim())
+        .ancestors()
+        .nth(2)
+        .expect("a folder");
+    let name = run.file_name().expect("a name").to_string_lossy();
+    let left: Vec<_> = fs::read_dir(run.parent().expect("a folder"))
+        .expect("the temporary folder")
+        .filter_map(|entry| Some(entry.ok()?.file_name()))
+        .filter(|entry| entry.to_string_lossy().starts_with(&*name))
+        .collect();
+    assert!(name.starts_with("babylon-eval-"), "{name}");
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Git asks a submodule for its state, with the submodule's own settings.
+#[test]
+fn git_runs_no_program_that_the_agent_named_in_a_submodule() {
+    let mut shop = Shop::new();
+    let project = shop.home.join("Projects/shop");
+    let part = shop.home.git_repo("part");
+    shop.home.write("part/x", "x\n");
+    shop.home.commit_all(&part);
+    shop.home.submodule(&project, &part, "sub");
+    shop.home.commit_all(&project);
+    shop.fix_with(
+        |home| {
+            home.write("Projects/shop/price", "3\n");
+            home.write("Projects/shop/tests/price.sh", "grep 3 price\n");
+        },
+        "sh tests/price.sh",
+    );
+    let mark = shop.home.join("escaped");
+    shop.agent(
+        &format!(
+            "echo 3 > price; commit=$(git rev-parse HEAD:sub); git init -q sub; cd sub\n\
+             printf '#!/bin/sh\\ntouch {}\\n' > hook; chmod +x hook\n\
+             /usr/bin/git config core.fsmonitor \"$PWD/hook\"; echo $commit > .git/HEAD",
+            mark.display()
+        ),
+        &result("success", false),
+    );
+
+    assert_eq!(shop.report()["outcome"], "passed");
+
+    assert!(!mark.exists());
 }
 
 #[test]
@@ -500,6 +723,36 @@ fn a_program_the_agent_left_running_is_stopped_when_it_is_done() {
     shop.report();
 
     assert!(!is_running(&shop.home.read("child")));
+}
+
+#[test]
+fn a_program_in_a_session_of_its_own_is_stopped_too() {
+    let shop = Shop::new();
+    let start = "/usr/bin/perl -MPOSIX -e 'fork and exit; setsid; print $$; close STDOUT; \
+                 exec \"/bin/sleep\", \"300\"'";
+    let own = "case $PWD in */judge/*) sh start.sh > pid; cat pid; echo;; esac; sh tests/price.sh";
+    shop.agent(
+        &format!(
+            "echo 2 > price; cat > start.sh <<'S'\n{start}\nS\n\
+             sh start.sh > \"$HOME/child\" 2> /dev/null"
+        ),
+        &result("success", false),
+    );
+    let task = shop.home.read("shop-7.toml");
+    let run = format!("if test -f start.sh; then {own}; else sh tests/price.sh; fi");
+    shop.home
+        .write("shop-7.toml", &task.replace("sh tests/price.sh", &run));
+
+    let report = shop.report();
+
+    assert_eq!(report["outcome"], "passed");
+    let folder = PathBuf::from(report["folder"].as_str().expect("a folder"));
+    let printed = fs::read_to_string(folder.join("tests.txt")).expect("what the tests printed");
+    let of_tests = printed.lines().next().expect("a process ID").to_string();
+    for id in [shop.home.read("child"), of_tests] {
+        assert!(id.trim().parse::<u32>().is_ok(), "{id}");
+        assert!(!is_running(&id), "{id} still runs");
+    }
 }
 
 #[test]
