@@ -64,8 +64,9 @@ impl Watcher {
     /// Waits for a line that only [`Watcher::dismiss`] writes. When Babylon
     /// ends, the pipe closes without one.
     fn start(group: &str, grace: Duration) -> Option<Watcher> {
-        let script = "read -r line && exit; kill -s TERM -- \"$1\"; sleep \"$2\"; \
-                      kill -s KILL -- \"$1\"";
+        let script = "read -r line && exit; kill -s TERM -- \"$1\"; left=$2; \
+                      while [ \"$left\" -gt 0 ]; do kill -s 0 -- \"$1\" || exit; \
+                      sleep 1; left=$((left - 1)); done; kill -s KILL -- \"$1\"";
         let watcher = Command::new("/bin/sh")
             .args(["-c", script, "sh", group, &grace.as_secs().to_string()])
             .stdin(Stdio::piped())

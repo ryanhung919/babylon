@@ -196,6 +196,10 @@ impl Store {
     /// The result kept for `state`: one that passed, or whatever came of a
     /// run that ended since `asked`, which this agent waited for.
     fn find(&self, state: &State, asked: Option<SystemTime>) -> Result<Option<Report>, String> {
+        // It may have the key of one that was all looked at.
+        if state.unseen.is_some() {
+            return Ok(None);
+        }
         let Some(text) = files::read(&self.path(state))? else {
             return Ok(None);
         };

@@ -55,7 +55,7 @@ An agent that could not work, because a login expired for example, is an error a
 
 Each run has a folder in `~/.local/state/babylon/evals/`: `result.json` with the setup, the commits and the versions of the agent and of Babylon, what the agent was told, its transcript, its change as a patch, and what the tests printed. They are yours to delete.
 
-Ctrl-C stops the agent too. When a run ends, every program whose current folder is in the run's is stopped; one that moved elsewhere goes on, still in the sandbox. Ctrl-C leaves the run's temporary folder, `babylon-eval-…` in `$TMPDIR`, which macOS clears in time.
+Ctrl-C stops the agent too, but not a program that it put in a process group of its own. When a run ends, every program whose current folder is in the run's is stopped; one that moved elsewhere goes on, still in the sandbox. Ctrl-C leaves the run's temporary folder, `babylon-eval-…` in `$TMPDIR`, which macOS clears in time.
 
 # `babylon compare`
 
