@@ -1,9 +1,12 @@
 //! Running a program within a time limit, and stopping it and everything
 //! it started when it runs past it.
 
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -37,12 +40,69 @@ pub fn run_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended>
 /// group when it exited by itself.
 pub fn run_whole_within(command: &mut Command, limit: Limit) -> std::io::Result<Ended> {
     let mut group = None;
-    let ended = run_noting(command, limit, KILL, &mut group)?;
+    let mut watcher = None;
+    let mut started = |id: &str| {
+        group = Some(id.to_string());
+        watcher = Watcher::start(id, limit.grace);
+    };
+    let ended = run_noting(command, limit, KILL, &mut started)?;
     // No new process takes a group's ID while the group has a member.
     if let Some(group) = group {
         signal(KILL, &group, "KILL");
     }
+    if let Some(watcher) = watcher {
+        watcher.dismiss();
+    }
     Ok(ended)
+}
+
+/// Stops a program's group when Babylon itself is gone, however it ended:
+/// Ctrl-C and a killed Babylon would leave the program running.
+struct Watcher(Child);
+
+impl Watcher {
+    /// Waits for a line that only [`Watcher::dismiss`] writes. When Babylon
+    /// ends, the pipe closes without one.
+    fn start(group: &str, grace: Duration) -> Option<Watcher> {
+        let script = "read -r line && exit; kill -s TERM -- \"$1\"; left=$2; \
+                      while [ \"$left\" -gt 0 ]; do kill -s 0 -- \"$1\" || exit; \
+                      sleep 1; left=$((left - 1)); done; kill -s KILL -- \"$1\"";
+        let watcher = Command::new("/bin/sh")
+            .args(["-c", script, "sh", group, &grace.as_secs().to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            // Ctrl-C goes to Babylon's group.
+            .process_group(0)
+            .spawn();
+        watcher.ok().map(Watcher)
+    }
+
+    fn dismiss(mut self) {
+        if let Some(mut line) = self.0.stdin.take() {
+            let _ = line.write_all(b"done\n");
+        }
+        let _ = self.0.wait();
+    }
+}
+
+/// [`run_whole_within`], with no input and all that `command` prints in a new
+/// file at `log`.
+pub fn run_to_file(command: &mut Command, log: &Path, limit: Limit) -> Result<Ended, String> {
+    let cannot = |error| format!("cannot write {}: {error}", log.display());
+    let output = File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(log)
+        .map_err(cannot)?;
+    let errors = output.try_clone().map_err(cannot)?;
+    command.stdin(Stdio::null()).stdout(output).stderr(errors);
+    run_whole_within(command, limit).map_err(|error| {
+        let program = command.get_program().to_string_lossy();
+        format!("cannot run `{program}`: {error}")
+    })
 }
 
 /// Kills every process whose current folder is `folder` or below it: what a
@@ -76,19 +136,19 @@ pub const POLL: Duration = Duration::from_millis(100);
 /// [`run_within`], with the program that sends the signals named: a test
 /// names one that cannot start.
 pub fn run_within_using(command: &mut Command, limit: Limit, kill: &str) -> std::io::Result<Ended> {
-    run_noting(command, limit, kill, &mut None)
+    run_noting(command, limit, kill, &mut |_| ())
 }
 
-/// [`run_within_using`], which puts the group it started in `noted`.
+/// [`run_within_using`], which tells `started_group` the group it started.
 fn run_noting(
     command: &mut Command,
     limit: Limit,
     kill: &str,
-    noted: &mut Option<String>,
+    started_group: &mut dyn FnMut(&str),
 ) -> std::io::Result<Ended> {
     let mut child = command.process_group(0).spawn()?;
     let group = format!("-{}", child.id());
-    *noted = Some(group.clone());
+    started_group(&group);
     let started = Instant::now();
     // The last look comes after the last sleep, at the limit itself: a
     // program that ended during that sleep has exited, not run out of time.

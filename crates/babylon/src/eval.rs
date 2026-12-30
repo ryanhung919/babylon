@@ -12,7 +12,7 @@ mod repository;
 mod sandbox;
 mod scratch;
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +25,7 @@ use crate::projects::Resolver;
 use crate::provider::Provider;
 use crate::resolver::{self, Place};
 use crate::toml_problem;
-use crate::upkeep::process::{Ended, Limit, run_whole_within, stop_those_in};
+use crate::upkeep::process::{Ended, Limit, run_to_file, stop_those_in};
 use repository::{Judge, State};
 use sandbox::Sandbox;
 pub use sandbox::{Guard, SHELL};
@@ -269,7 +269,7 @@ impl Ready {
         self.judging.renew(self.judge.worktree())?;
         let mut command = self.judging.shell(&self.task.run);
         command.current_dir(self.judge.worktree());
-        let ended = run_to_file(&mut command, log, TESTS)?;
+        let ended = run_to_file(&mut command, log, stopped_after(TESTS))?;
         stop_those_in(&self.judging.writable);
         Ok(match ended {
             Ended::Exited(status) if status.success() => Tests::Pass,
@@ -340,7 +340,7 @@ impl Ready {
         let printed = folder.join("transcript.jsonl");
         let clock = Instant::now();
         let limit = Duration::from_secs_f64(limits.minutes * 60.0);
-        let ended = run_to_file(&mut command, &printed, limit)?;
+        let ended = run_to_file(&mut command, &printed, stopped_after(limit))?;
         stop_those_in(&self.working.writable);
         let seconds = clock.elapsed().as_secs();
         let transcript = provider.transcript(&files::read(&printed)?.unwrap_or_default());
@@ -409,21 +409,8 @@ fn short(commit: &str) -> &str {
     commit.get(..7).unwrap_or(commit)
 }
 
-/// Runs `command` for at most `limit`, with all it prints in a new file at
-/// `log`.
-fn run_to_file(command: &mut Command, log: &Path, limit: Duration) -> Result<Ended, String> {
-    let cannot = |error| format!("cannot write {}: {error}", log.display());
-    let output = File::create(log).map_err(cannot)?;
-    let errors = output.try_clone().map_err(cannot)?;
-    command.stdin(Stdio::null()).stdout(output).stderr(errors);
-    let limit = Limit {
-        run: limit,
-        grace: GRACE,
-    };
-    run_whole_within(command, limit).map_err(|error| {
-        let program = command.get_program().to_string_lossy();
-        format!("cannot run `{program}`: {error}")
-    })
+fn stopped_after(run: Duration) -> Limit {
+    Limit { run, grace: GRACE }
 }
 
 /// What the agent is told in its system prompt: the repository's own
