@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::scratch;
 use crate::init::in_its_own_repository;
 
 /// The full ID of the commit `name` names in the repository at `source`.
@@ -118,9 +119,10 @@ impl Judge {
     }
 
     /// Makes the worktree hold `state` and nothing else: what the tests left
-    /// there for another state must not count for this one. The error of
-    /// [`State::Change`] says what git could not read of it; the rest is there.
-    pub fn show(&self, state: State) -> Result<(), String> {
+    /// there for another state must not count for this one. Gives what git
+    /// could not read of a [`State::Change`], if anything; the rest is there.
+    pub fn show(&self, state: State) -> Result<Option<String>, String> {
+        scratch::open(&self.worktree);
         let commit = match state {
             State::Fix => &self.fix,
             State::Start | State::Change(_) => &self.start,
@@ -128,8 +130,9 @@ impl Judge {
         self.git(&["checkout", "--quiet", "--force", "--detach", commit])?;
         self.clean()?;
         match state {
-            State::Start => self.show_tests(),
-            State::Fix => Ok(()),
+            // A test that neither state has is a mistake in the task.
+            State::Start => self.put_tests(&self.tests).map(|()| None),
+            State::Fix => Ok(None),
             State::Change(clone) => {
                 // The clone's own git folder is the agent's to change, so
                 // the files are read with this repository's.
@@ -144,7 +147,7 @@ impl Judge {
                 );
                 self.git(&["checkout-index", "--all", "--force", "--quiet"])?;
                 self.clean()?;
-                read.map(|_| ())
+                Ok(read.err())
             }
         }
     }
@@ -157,11 +160,27 @@ impl Judge {
     /// Makes the files and folders of the tests what they are in the fix:
     /// one that the fix does not have goes.
     pub fn show_tests(&self) -> Result<(), String> {
+        let mut there = Vec::new();
+        for test in &self.tests {
+            // The fix may have removed it, and the agent too.
+            let with_fix = format!("--with-tree={}", self.fix);
+            let mut list = git(&self.worktree);
+            if !text(list.args(["ls-files", &with_fix, "--", test]))?.is_empty() {
+                there.push(test.clone());
+            }
+        }
+        match there.is_empty() {
+            true => Ok(()),
+            false => self.put_tests(&there),
+        }
+    }
+
+    fn put_tests(&self, tests: &[String]) -> Result<(), String> {
         text(
             git(&self.worktree)
                 .args(["checkout", "--quiet", "--force", "--no-overlay"])
                 .args([&self.fix, "--"])
-                .args(&self.tests),
+                .args(tests),
         )
         .map(|_| ())
     }

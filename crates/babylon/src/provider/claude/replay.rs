@@ -19,15 +19,15 @@ const TOOLS: &str = "Bash,Read,Edit,Write,Glob,Grep";
 
 /// The command that has Claude Code, at `program`, do `assignment`.
 pub fn command(program: &Path, assignment: &Assignment) -> Command {
-    let sandbox = assignment.sandbox;
+    let guard = assignment.guard;
     let mut command = Command::new(program);
     command
         .current_dir(assignment.folder)
         .env_clear()
-        .envs(sandbox.environment())
+        .envs(guard.environment())
         // Claude Code notes each command's folder here, from inside it.
-        .env("CLAUDE_CODE_TMPDIR", sandbox.writable.join("tmp"))
-        .env("CLAUDE_CODE_SHELL_PREFIX", assignment.wrapper)
+        .env("CLAUDE_CODE_TMPDIR", &guard.notes)
+        .env("CLAUDE_CODE_SHELL_PREFIX", &guard.shell)
         .env("CLAUDE_CODE_SHELL", SHELL)
         .args(["-p", assignment.prompt])
         .args(["--append-system-prompt", assignment.instructions])
