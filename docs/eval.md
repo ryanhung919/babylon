@@ -20,6 +20,15 @@ tests = ["crates/babylon/tests/scripts/commit_msg.rs"]   # files or folders
 run = "cargo test --locked -p babylon --test scripts commit_msg"
 ```
 
+A fix often tests more than its ticket asked for. Tests written from the ticket alone can take their place, in files beside the task file:
+
+```toml
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-72.rs"      # its place in the repository, and the file
+```
+
 Before any agent starts, `run` must fail on the starting state with the fix's `tests` put in, and pass on the fix. A ticket that does not is refused. Choose one whose tests check behaviour the ticket states: a test that calls a function by the name the real fix gave it fails every other good solution.
 
 ## What the agent can reach
@@ -33,7 +42,7 @@ Before any agent starts, `run` must fail on the starting state with the fix's `t
 | Ticket | Title and body, read with `gh` before the run. Comments are left out, since they tell how it was fixed. |
 | Settings | None of yours: no hooks, skills, `CLAUDE.md` or MCP servers. The repository's own instructions are given in the system prompt. |
 
-The agent's commands and the tests are held by the same macOS sandbox (`sandbox-exec`), and the agent's file tools by Claude Code's `--restricted`. Claude Code itself runs with your login, and writes its usual files to `~/.claude`. It works on macOS only, for Claude Code only, and for projects whose tests run offline with what Cargo and rustup have downloaded.
+The agent's commands and the tests are held by the same macOS sandbox (`sandbox-exec`), and the agent's file tools by Claude Code's `--restricted`. Claude Code itself runs with your login, and writes its usual files to `~/.claude`. It refuses an edit of files it holds for sensitive, such as `lefthook.yml`, as nobody can approve one: leave out a ticket that needs it. It works on macOS only, for Claude Code only, and for projects whose tests run offline with what Cargo and rustup have downloaded.
 
 ## The result
 
@@ -47,3 +56,41 @@ An agent that could not work, because a login expired for example, is an error a
 Each run has a folder in `~/.local/state/babylon/evals/`: `result.json` with the setup, the commits and the versions of the agent and of Babylon, what the agent was told, its transcript, its change as a patch, and what the tests printed. They are yours to delete.
 
 Ctrl-C stops the agent too, but not a program that it put in a process group of its own. When a run ends, every program whose current folder is in the run's is stopped; one that moved elsewhere goes on, still in the sandbox. Ctrl-C leaves the run's temporary folder, `babylon-eval-…` in `$TMPDIR`, which macOS clears in time.
+
+# `babylon compare`
+
+`babylon compare` runs two setups over the same tickets and says whether to keep the second one, the candidate.
+
+```sh
+babylon compare trial.toml                       # what it would run and cost; starts nothing
+babylon compare trial.toml --total 60            # while you tune the candidate
+babylon compare trial.toml --total 120 --final   # to decide
+```
+
+```toml
+# trial.toml
+tickets = "evals/tickets.toml"
+
+[baseline]
+model = "claude-opus-5-6"
+effort = "high"
+
+[candidate]
+model = "claude-opus-5-6"
+effort = "medium"
+rules = "shorter.md"         # optional; paths start from this file's folder
+```
+
+The file with the tickets lists task files under `tickets`, and under `held_out` those that only `--final` runs, so that a candidate cannot be tuned to them.
+
+Each ticket is run 3 times with each setup (`--runs`), 2 runs at once (`--at-once`), and the setups take turns. `--total` is in dollars and holds for the whole comparison, not for one call: no run starts that could pass it if it used its whole limit (`--dollars`, 5 unless given). A run can end a little over its own limit, by the answer it was giving.
+
+Every run that ends is noted, so the same command goes on where it stopped and does not make it again. One that ended in an error, such as an expired login, is not noted: it is made again and its cost is not counted. The task files and rules are read once, at the start; when one was changed since the last call, its runs start afresh, as they do for another setup or limit. A set can have up to 20 tickets.
+
+| Verdict | When |
+| --- | --- |
+| Keep | `--final`, every run made and judged, no lost ticket, a cost that is lower by more than chance, and also lower for all tickets together and for each run that passed |
+| Reject | Fewer passes by more than chance, or a higher cost by more than chance and no ticket gained |
+| Inconclusive | Anything else, always when both setups are the same |
+
+A ticket is lost when most baseline runs passed and most candidate runs failed. "More than chance" is a sign-flip test over the tickets: if the setups were alike, each ticket's difference could as well point the other way, and a sum this large has to come up in at most 1 of 20 such cases. It takes at least 5 tickets to show anything. One comparison in 20 of equal setups can still seem cheaper, so do not repeat a trial, or raise `--runs`, until it says "keep".

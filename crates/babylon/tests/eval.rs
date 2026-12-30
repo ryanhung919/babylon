@@ -580,6 +580,76 @@ fn a_test_that_neither_state_has_is_refused_before_any_run() {
     assert!(shop.nothing_ran());
 }
 
+/// The test is the task's own: the fix came with none.
+#[test]
+fn a_task_can_bring_tests_that_the_fix_does_not_have() {
+    let shop = Shop::new();
+    let task = shop.home.read("shop-7.toml");
+    let task = task
+        .replace("tests = [\"tests\"]\n", "")
+        .replace("tests/price.sh", "checks/own.sh");
+    shop.home.write(
+        "shop-7.toml",
+        &format!("{task}[own_tests]\n\"checks/own.sh\" = \"own/price.sh\"\n"),
+    );
+    shop.home
+        .write("own/price.sh", "test \"$(cat price)\" = 2\n");
+    // The agent has the folder lead out, and its own test always passes.
+    let agent = |price: &str| {
+        let last = result("success", false);
+        shop.agent(
+            &format!(
+                "ls > \"$HOME/seen\"; mkdir -p other checks; echo true > checks/own.sh; \
+                 echo {price} > price"
+            ),
+            &last,
+        );
+    };
+
+    agent("2");
+    let report = shop.report();
+    assert_eq!(report["outcome"], "passed");
+    assert_eq!(report["tests"], serde_json::json!(["checks/own.sh"]));
+    assert_eq!(report["fix"], shop.fix.as_str());
+    assert!(!shop.home.read("seen").contains("checks"));
+    agent("3");
+    assert_eq!(shop.report()["outcome"], "failed");
+
+    // One that would leave the repository is not even written.
+    let text = shop.home.read("shop-7.toml");
+    let outside = shop.home.join("outside.sh");
+    for place in [
+        "../../../outside.sh",
+        outside.to_str().expect("UTF-8"),
+        ".git/x",
+    ] {
+        shop.home.write(
+            "shop-7.toml",
+            &text.replace("\"checks/own.sh\" =", &format!("\"{place}\" =")),
+        );
+        let out = shop.eval(&["--check"]);
+        assert_eq!(out.code, Some(1), "{place}");
+        assert!(
+            out.stderr.contains("is no place in the repository"),
+            "{out:?}"
+        );
+    }
+    assert!(!outside.exists());
+    // Nor is one that the agent could find in the history.
+    shop.home.write("shop-7.toml", &text);
+    shop.home.write("own/price.sh", "to be removed\n");
+    let out = shop.eval(&["--check"]);
+    assert!(
+        out.stderr.contains("already holds the task's own"),
+        "{out:?}"
+    );
+
+    std::fs::remove_file(shop.home.join("own/price.sh")).expect("remove it");
+    let out = shop.eval(&SETUP);
+    assert_eq!(out.code, Some(1));
+    assert!(out.stderr.contains("own/price.sh"), "{}", out.stderr);
+}
+
 #[test]
 fn a_test_the_fix_removed_is_gone_and_so_is_one_the_agent_added() {
     let mut shop = Shop::new();
@@ -730,11 +800,13 @@ fn a_program_in_a_session_of_its_own_is_stopped_too() {
     let shop = Shop::new();
     let start = "/usr/bin/perl -MPOSIX -e 'fork and exit; setsid; print $$; close STDOUT; \
                  exec \"/bin/sleep\", \"300\"'";
-    let own = "case $PWD in */judge/*) sh start.sh > pid; cat pid; echo;; esac; sh tests/price.sh";
+    let own = "case $PWD in */judge/*) sh start.sh > pid; \
+               until test -s pid; do sleep 0.05; done; cat pid; echo;; esac; sh tests/price.sh";
     shop.agent(
         &format!(
             "echo 2 > price; cat > start.sh <<'S'\n{start}\nS\n\
-             sh start.sh > \"$HOME/child\" 2> /dev/null"
+             sh start.sh > \"$HOME/child\" 2> /dev/null; \
+             until test -s \"$HOME/child\"; do sleep 0.05; done"
         ),
         &result("success", false),
     );

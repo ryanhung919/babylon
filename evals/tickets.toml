@@ -1,0 +1,13 @@
+# Closed tickets of Babylon to compare setups on, from 70 to 1,400 new lines of
+# code in the real fix. `held_out` runs with `--final` only: tune a setup on
+# the others.
+tickets = [
+    "babylon-13.toml",
+    "babylon-14.toml",
+    "babylon-36.toml",
+    "babylon-37.toml",
+    "babylon-39.toml",
+    "babylon-69.toml",
+    "babylon-72.toml",
+]
+held_out = ["babylon-30.toml", "babylon-48.toml", "babylon-66.toml"]

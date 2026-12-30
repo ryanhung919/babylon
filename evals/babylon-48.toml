@@ -1,0 +1,9 @@
+# Refuse a change of the Git identity.
+project = "babylon"
+ticket = 48
+fix = "ae9f3cd"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-48.rs"

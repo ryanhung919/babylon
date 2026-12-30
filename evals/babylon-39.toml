@@ -1,0 +1,9 @@
+# Read commands the way agents write them.
+project = "babylon"
+ticket = 39
+fix = "6664ba2"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-39.rs"

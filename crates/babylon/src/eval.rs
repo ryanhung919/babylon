@@ -1,5 +1,5 @@
 //! `babylon eval`: has an agent do a closed ticket again, and judges the
-//! result with the tests that came with the real fix.
+//! result with the tests that came with the real fix, or with the task.
 //!
 //! A [`Task`] names the ticket, the commit that fixed it and those tests.
 //! Before an agent starts, the tests must fail on the starting state and
@@ -8,12 +8,15 @@
 //! ([`repository`]), and neither it nor the tests can reach what is outside
 //! their own folder ([`sandbox`]).
 
+pub mod compare;
 mod repository;
 mod sandbox;
 mod scratch;
+mod verdict;
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -41,7 +44,7 @@ const TESTS: Duration = Duration::from_secs(15 * 60);
 const GRACE: Duration = Duration::from_secs(10);
 
 /// The task file as written.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Task {
     /// The ID of the project the ticket is in.
@@ -52,20 +55,87 @@ struct Task {
     /// The commit the work started from, the fix's first parent if not given.
     start: Option<String>,
     /// The files and folders with the tests that came with the fix.
+    #[serde(default)]
     tests: Vec<String>,
+    /// Tests that did not: the place each has in the repository, and the file
+    /// that holds it, beside the task file.
+    #[serde(default)]
+    own_tests: BTreeMap<String, PathBuf>,
     /// The shell command that runs those tests, from the worktree's top
     /// folder. It succeeds when the ticket is done.
     run: String,
 }
 
+/// A task, read once: what its files say later changes nothing.
+#[derive(Clone)]
+pub struct Loaded {
+    task: Task,
+    /// The place in the repository and the content of each of its own tests.
+    own_tests: Vec<(String, Vec<u8>)>,
+    /// The files it was read from.
+    files: Vec<PathBuf>,
+    /// The same for two tasks only when their files say the same.
+    pub hash: u64,
+}
+
+impl Loaded {
+    pub fn read(path: &Path) -> Result<Loaded, String> {
+        let shown = path.display();
+        let cannot =
+            |file: &Path, error: std::io::Error| format!("cannot read {}: {error}", file.display());
+        let mut text = fs::read_to_string(path).map_err(|error| cannot(path, error))?;
+        let task: Task = toml::from_str(&text)
+            .map_err(|error| format!("{shown}: {}", toml_problem::describe(&text, &error)))?;
+        if task.tests.is_empty() && task.own_tests.is_empty() {
+            return Err(format!(
+                "{shown}: neither `tests` nor `own_tests` names a file"
+            ));
+        }
+        let (mut own_tests, mut files) = (Vec::new(), vec![path.to_path_buf()]);
+        for (place, file) in &task.own_tests {
+            let mut parts = Path::new(place).components();
+            if !parts.all(|part| matches!(part, Component::Normal(name) if name != ".git")) {
+                return Err(format!("{shown}: `{place}` is no place in the repository"));
+            }
+            let file = path.parent().unwrap_or(Path::new("")).join(file);
+            let test = fs::read(&file).map_err(|error| cannot(&file, error))?;
+            text.push_str(&String::from_utf8_lossy(&test));
+            own_tests.push((place.clone(), test));
+            files.push(file);
+        }
+        Ok(Loaded {
+            hash: files::fnv1a64(text.as_bytes()),
+            task,
+            own_tests,
+            files,
+        })
+    }
+
+    /// The ticket, whatever its task file is called.
+    pub fn ticket(&self) -> (&str, u32) {
+        (&self.task.project, self.task.ticket)
+    }
+}
+
 /// What does the ticket.
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Setup {
     pub model: String,
     pub effort: String,
     /// A file with what the agent is told besides the repository's own
     /// instructions.
     pub rules: Option<PathBuf>,
+}
+
+impl Setup {
+    pub fn read_rules(&self) -> Result<String, String> {
+        let Some(rules) = &self.rules else {
+            return Ok(String::new());
+        };
+        fs::read_to_string(rules)
+            .map_err(|error| format!("cannot read {}: {error}", rules.display()))
+    }
 }
 
 /// What a run may use before it is stopped.
@@ -121,7 +191,7 @@ pub enum Ending {
     Problem(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
     Passed,
@@ -187,10 +257,10 @@ enum Tests {
     NoEnd,
 }
 
-/// Reads the task at `path` and shows that its tests fail on the starting
-/// state and pass on the fix. The error says why the ticket is unusable.
-pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, String> {
-    let task = read_task(path)?;
+/// Shows that the tests of a task fail on the starting state and pass on the
+/// fix. The error says why the ticket is unusable.
+pub fn prepare(home: &Path, resolver: &Resolver, loaded: Loaded) -> Result<Ready, String> {
+    let task = loaded.task;
     let project = resolver
         .projects()
         .into_iter()
@@ -207,10 +277,23 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     let work = scratch.folder("work")?;
     let clone = work.join(CLONE);
     repository::clone_without(&source, &start, &fix, &task.tests, &clone)?;
-    let judge = Judge::new(&source, &start, &fix, &task.tests, folder.join("repo"))?;
+    let judge = Judge::new(
+        &source,
+        &start,
+        &fix,
+        &task.tests,
+        &loaded.own_tests,
+        folder.join("repo"),
+    )?;
+    if let Some(place) = judge.own_test_in(&clone, &loaded.own_tests) {
+        return Err(format!(
+            "the history of the starting state already holds the task's own {place}"
+        ));
+    }
     let mut hidden = repository::folders(&source)?;
     let judging = Sandbox::new(home, &folder, &hidden)?;
     hidden.push(folder.clone());
+    hidden.extend(loaded.files);
     let working = Sandbox::new(home, &work, &hidden)?;
 
     let ready = Ready {
@@ -241,17 +324,6 @@ pub fn prepare(home: &Path, resolver: &Resolver, path: &Path) -> Result<Ready, S
     // What the fix's tests left must not get in the way after a paid run.
     ready.judge.show(State::Start)?;
     Ok(ready)
-}
-
-fn read_task(path: &Path) -> Result<Task, String> {
-    let shown = path.display();
-    let text = fs::read_to_string(path).map_err(|error| format!("cannot read {shown}: {error}"))?;
-    let task: Task = toml::from_str(&text)
-        .map_err(|error| format!("{shown}: {}", toml_problem::describe(&text, &error)))?;
-    if task.tests.is_empty() {
-        return Err(format!("{shown}: `tests` names no file"));
-    }
-    Ok(task)
 }
 
 /// The end of what the tests printed, enough to see what went wrong.
@@ -302,11 +374,18 @@ impl Ready {
     }
 
     /// Lets an agent with `setup` do the ticket and judges what it left.
-    pub fn run(self, home: &Path, setup: Setup, limits: Limits) -> Result<Report, String> {
+    /// `rules` are what the setup's file with them said.
+    pub fn run(
+        self,
+        home: &Path,
+        setup: Setup,
+        rules: &str,
+        limits: Limits,
+    ) -> Result<Report, String> {
         let provider = Provider::Claude;
         let program = Path::new(provider.program());
         let agent_version = provider.version(program)?;
-        let instructions = instructions(home, provider, &self.clone, setup.rules.as_deref())?;
+        let instructions = instructions(home, provider, &self.clone, rules);
         let prompt = prompt(&self.source, self.task.ticket)?;
 
         let started = SystemTime::now()
@@ -384,7 +463,7 @@ impl Ready {
             babylon_version: env!("CARGO_PKG_VERSION"),
             start: self.start,
             fix: self.fix,
-            tests: self.task.tests,
+            tests: self.judge.tests().to_vec(),
             run: self.task.run,
             started,
             folder,
@@ -415,12 +494,7 @@ fn stopped_after(run: Duration) -> Limit {
 
 /// What the agent is told in its system prompt: the repository's own
 /// instructions as the provider would read them at the start, then `rules`.
-fn instructions(
-    home: &Path,
-    provider: Provider,
-    clone: &Path,
-    rules: Option<&Path>,
-) -> Result<String, String> {
+fn instructions(home: &Path, provider: Provider, clone: &Path, rules: &str) -> String {
     let place = Place {
         worktree: clone,
         path: clone,
@@ -439,12 +513,8 @@ fn instructions(
             String::from_utf8_lossy(&part.text)
         ));
     }
-    if let Some(rules) = rules {
-        let rules = fs::read_to_string(rules)
-            .map_err(|error| format!("cannot read {}: {error}", rules.display()))?;
-        text.push_str(&rules);
-    }
-    Ok(text)
+    text.push_str(rules);
+    text
 }
 
 /// What the agent is asked: the ticket as GitHub has it, without its
@@ -479,7 +549,7 @@ fn prompt(source: &Path, ticket: u32) -> Result<String, String> {
     ))
 }
 
-fn json(report: &Report) -> Result<String, String> {
+fn json(report: &impl Serialize) -> Result<String, String> {
     serde_json::to_string_pretty(report)
         .map(|text| text + "\n")
         .map_err(|error| format!("cannot write the report as JSON: {error}"))

@@ -1,0 +1,9 @@
+# Refuse a rival package manager.
+project = "babylon"
+ticket = 37
+fix = "f3ac990"
+tests = ["crates/babylon/tests/support"]
+run = "cargo test --locked -p babylon --test replay"
+
+[own_tests]
+"crates/babylon/tests/replay.rs" = "babylon-37.rs"
