@@ -1,6 +1,7 @@
 //! Running a program within a time limit, and stopping it and everything
 //! it started when it runs past it.
 
+use std::fs::File;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
@@ -43,6 +44,19 @@ pub fn run_whole_within(command: &mut Command, limit: Limit) -> std::io::Result<
         signal(KILL, &group, "KILL");
     }
     Ok(ended)
+}
+
+/// [`run_whole_within`], with no input and all that `command` prints in a new
+/// file at `log`.
+pub fn run_to_file(command: &mut Command, log: &Path, limit: Limit) -> Result<Ended, String> {
+    let cannot = |error| format!("cannot write {}: {error}", log.display());
+    let output = File::create(log).map_err(cannot)?;
+    let errors = output.try_clone().map_err(cannot)?;
+    command.stdin(Stdio::null()).stdout(output).stderr(errors);
+    run_whole_within(command, limit).map_err(|error| {
+        let program = command.get_program().to_string_lossy();
+        format!("cannot run `{program}`: {error}")
+    })
 }
 
 /// Kills every process whose current folder is `folder` or below it: what a

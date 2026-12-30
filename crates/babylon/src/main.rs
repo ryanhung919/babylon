@@ -29,6 +29,7 @@ mod statusline_slot;
 mod testing;
 mod toml_problem;
 mod upkeep;
+mod verify;
 mod why;
 
 use std::ffi::OsString;
@@ -66,6 +67,9 @@ commands:
   prompts [--json] [path…]                   find wording in rules, skills and agent files that
                                              costs tokens without better results; without a
                                              path, in the owner's and this repository's
+  verify [--minutes N] [--json]              run this repository's own check, or say that the
+      [-- <command>…]                        same code already passed it; the check is the
+                                             task named `check`, or the command given
   doctor [--json]                            check Babylon's health and say what fixes it
   install [--launchd] [--replace-statusline] install this build and register its hooks and its
                                              statusline; with --launchd, also load the upkeep
@@ -120,6 +124,10 @@ enum Command {
         paths: Vec<PathBuf>,
         json: bool,
     },
+    Verify {
+        request: verify::Request,
+        json: bool,
+    },
     Doctor {
         json: bool,
     },
@@ -167,6 +175,7 @@ fn parse(args: &[OsString]) -> Result<Command, String> {
         Some("spend") => parse_spend(rest),
         Some("eval") => parse_eval(rest),
         Some("prompts") => parse_prompts(rest),
+        Some("verify") => parse_verify(rest),
         Some("why") => parse_why(rest),
         Some("init") => parse_init(rest),
         Some("add") => parse_add(rest),
@@ -326,6 +335,39 @@ fn parse_prompts(rest: &[OsString]) -> Result<Command, String> {
         }
     }
     Ok(Command::Prompts { paths, json })
+}
+
+/// `verify` takes `--minutes N` and `--json`, each at most once, then `--` and
+/// the check, if one is given.
+fn parse_verify(rest: &[OsString]) -> Result<Command, String> {
+    let mut check = Vec::new();
+    let mut minutes = None;
+    let mut json = false;
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--json") if !json => json = true,
+            Some("--minutes") if minutes.is_none() => {
+                let value = args.next().ok_or("--minutes needs a value")?;
+                minutes = Some(value.to_string_lossy().into_owned());
+            }
+            Some("--") => {
+                for word in args.by_ref() {
+                    let word = word.to_str().ok_or("the check is not valid UTF-8")?;
+                    check.push(word.to_string());
+                }
+                if check.is_empty() {
+                    return Err("verify needs a command after --".to_string());
+                }
+            }
+            _ => return Err(unexpected_argument("verify", arg)),
+        }
+    }
+    let minutes = limit("--minutes", minutes, verify::DEFAULT_MINUTES)?;
+    Ok(Command::Verify {
+        request: verify::Request { check, minutes },
+        json,
+    })
 }
 
 /// `install` takes `--launchd` and `--replace-statusline`, each at most
@@ -534,6 +576,12 @@ fn run(command: Command) -> ExitCode {
             description,
         } => add(&path, id.as_deref(), description.as_deref()),
         Command::Rm { id } => rm(&id),
+        // `verify` exits 1 when the check does not pass, after its report.
+        Command::Verify { request, json } => match verify(request, json) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(problem) => Err(problem),
+        },
         // `doctor` exits 1 when a check fails, after printing its report.
         Command::Doctor { json } => return doctor(json),
         // None of these honours the development override: what is
@@ -610,6 +658,17 @@ fn eval(task: &Path, run: Option<(eval::Setup, eval::Limits)>, json: bool) -> Re
             print(&eval::render(&report, json)?)
         }
     }
+}
+
+/// Says whether the check passed.
+fn verify(request: verify::Request, json: bool) -> Result<bool, String> {
+    let home = home()?;
+    let resolver = agent_resolver(&home, &agent_checkout(&home)?)?;
+    let here = std::env::current_dir()
+        .map_err(|error| format!("cannot tell the current folder: {error}"))?;
+    let report = verify::verify(&home, &resolver, &here, request)?;
+    print(&verify::render(&report, json)?)?;
+    Ok(report.verdict == verify::Verdict::Passed)
 }
 
 fn prompts(paths: &[PathBuf], json: bool) -> Result<(), String> {
