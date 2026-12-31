@@ -27,6 +27,7 @@ time complexity, and memory cost. Profile bottlenecks, benchmark hot paths on
 representative workloads, and verify optimized results against an independent
 reference. Define and enforce performance budgets, including p99 latency targets,
 in the repo that owns the workload.
+- **Checks.** Where a repository has a `check` task, run it with `babylon verify`.
 
 ## Grimoire — Autonomous Knowledge
 
