@@ -11,6 +11,28 @@ setup:
     bash scripts/setup.sh
 
 # Run everything CI runs, changing no file
-check: fmt-check lint test
+check: fmt-check lint agents-check test
+
+# Write the subagents' files for Claude Code and Codex from docs/agents/roles.toml
+agents: (sync-agents "")
+
+[private]
+agents-check: (sync-agents "--check")
+
+# Without uv or a recent Python, a check is left to CI, which has one.
+[private]
+sync-agents option:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if command -v uv >/dev/null 2>&1; then
+        run=(uv run --quiet)
+    elif python3 -c 'import tomllib' 2>/dev/null; then
+        run=(python3)
+    else
+        echo "agents: this needs uv (https://docs.astral.sh/uv/) or Python 3.11" >&2
+        [ "{{ option }}" = --check ] && [ -z "${CI:-}" ] && exit 0
+        exit 1
+    fi
+    "${run[@]}" scripts/sync_agents.py {{ option }}
 
 PROJECT_RECIPES

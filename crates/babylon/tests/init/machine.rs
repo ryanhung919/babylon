@@ -324,6 +324,8 @@ impl Machine {
         assert_eq!(
             self.demo_entries(),
             [
+                ".claude",
+                ".codex",
                 ".git",
                 ".github",
                 ".gitignore",
@@ -335,6 +337,7 @@ impl Machine {
                 "AGENTS.md",
                 "CLAUDE.md",
                 "README.md",
+                "docs",
                 "justfile",
                 "lefthook.yml",
                 "pyproject.toml",

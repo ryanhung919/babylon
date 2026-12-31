@@ -344,10 +344,13 @@ fn a_file_the_machine_ignores_is_committed_when_the_project_was_given_it() {
 
     assert_eq!(
         machine.git_says(&["ls-tree", "-r", "--name-only", "main"]),
-        ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
-         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\nold.log\npyproject.toml\npytest.toml\n\
-         ruff.toml\nscripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\n\
-         tests/test_main.py\nty.toml\nuv.lock"
+        ".claude/agents/implementer.md\n.claude/agents/reviewer.md\n.claude/agents/scout.md\n\
+    .codex/agents/implementer.toml\n.codex/agents/reviewer.toml\n\
+    .codex/agents/scout.toml\n.codex/config.toml\n.github/workflows/ci.yml\n.gitignore\n\
+    .python-version\n.worktreeinclude\nAGENTS.md\nCLAUDE.md\nREADME.md\n\
+    docs/agents/roles.toml\njustfile\nlefthook.yml\nold.log\npyproject.toml\n\
+    pytest.toml\nruff.toml\nscripts/check-commit-msg.sh\nscripts/setup.sh\n\
+    scripts/sync_agents.py\nsrc/demo/__init__.py\ntests/test_main.py\nty.toml\nuv.lock"
     );
     assert_eq!(machine.git_says(&["status", "--porcelain"]), "");
 }

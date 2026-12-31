@@ -21,6 +21,7 @@ mod pipeline;
 mod python;
 mod refusal;
 mod repository;
+mod roles;
 mod rust;
 mod toml_value;
 mod typescript;

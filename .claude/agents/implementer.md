@@ -3,7 +3,7 @@
 name: implementer
 description: "Default agent for implementing one Babylon ticket end to end. Use for any ticket implementer-core does not claim. Give it one ticket number."
 model: opus
-effort: high
+effort: medium
 isolation: worktree
 ---
 

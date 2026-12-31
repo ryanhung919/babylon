@@ -13,10 +13,11 @@ just check
 | --- | --- |
 | `just setup` | Installs the tools that are missing and the dependencies, and activates the Git hooks. |
 | `just dev` | Runs the project. |
-| `just check` | Runs everything CI runs: the format check, the linter, the type checker and the tests. |
+| `just check` | Runs everything CI runs: the format check, the linter, the type checker, the tests, and whether the subagents' files match their catalog. |
 | `just fmt` | Formats the code. |
 | `just lint` | Runs the linter and the type checker. |
 | `just test` | Runs the tests. |
+| `just agents` | Writes the subagents' files for Claude Code and Codex from `docs/agents/roles.toml`. |
 | `just build` | Builds the project for distribution. |
 
 ## Commits

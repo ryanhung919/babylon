@@ -11,10 +11,13 @@ use crate::support::{changes, real_program};
 const INIT: [&str; 4] = ["init", "demo", "--rust", "--local"];
 
 /// What `git ls-files` prints for a new project.
-pub const FILES: &str = ".cargo/config.toml\n.github/workflows/ci.yml\n.gitignore\n\
-    .worktreeinclude\nAGENTS.md\nCLAUDE.md\nCargo.lock\nCargo.toml\nREADME.md\njustfile\n\
-    lefthook.yml\nrust-toolchain.toml\nscripts/check-commit-msg.sh\nscripts/setup.sh\n\
-    src/main.rs\ntests/main.rs";
+pub const FILES: &str = ".cargo/config.toml\n.claude/agents/implementer.md\n.claude/agents/reviewer.md\n\
+    .claude/agents/scout.md\n.codex/agents/implementer.toml\n\
+    .codex/agents/reviewer.toml\n.codex/agents/scout.toml\n.codex/config.toml\n\
+    .github/workflows/ci.yml\n.gitignore\n.worktreeinclude\nAGENTS.md\nCLAUDE.md\n\
+    Cargo.lock\nCargo.toml\nREADME.md\ndocs/agents/roles.toml\njustfile\nlefthook.yml\n\
+    rust-toolchain.toml\nscripts/check-commit-msg.sh\nscripts/setup.sh\n\
+    scripts/sync_agents.py\nsrc/main.rs\ntests/main.rs";
 
 /// The Rust that builds Babylon, `1.100.1`: the latest stable release as far
 /// as these tests go, since it is installed.
@@ -309,7 +312,12 @@ fn a_rust_run_that_cannot_work_stops_before_anything_is_created() {
              run `cargo init` in it, for a program on the latest edition of that Rust\n\
              add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
              scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
-             scripts/setup.sh, lefthook.yml, rust-toolchain.toml, .cargo/config.toml, \
+             scripts/setup.sh, lefthook.yml, \
+             scripts/sync_agents.py, docs/agents/roles.toml, \
+             .claude/agents/implementer.md, .claude/agents/reviewer.md, \
+             .claude/agents/scout.md, .codex/config.toml, .codex/agents/implementer.toml, \
+             .codex/agents/reviewer.toml, .codex/agents/scout.toml, \
+             rust-toolchain.toml, .cargo/config.toml, \
              tests/main.rs, and the lines .gitignore lacks\n\
              stage Cargo.lock for the first commit, also where this machine ignores it\n\
              run `cargo generate-lockfile` in it\n\

@@ -12,11 +12,14 @@ use crate::support::changes;
 const INIT: [&str; 4] = ["init", "demo", "--typescript", "--local"];
 
 /// What `git ls-files` prints for a new project.
-pub const FILES: &str = ".github/workflows/ci.yml\n.gitignore\n.node-version\n.oxfmtrc.json\n\
-    .oxlintrc.json\n.worktreeinclude\nAGENTS.md\nCLAUDE.md\nREADME.md\njustfile\nlefthook.yml\n\
-    package.json\npnpm-lock.yaml\nscripts/check-commit-msg.sh\nscripts/setup.sh\n\
-    src/greeting.ts\nsrc/main.ts\ntests/greeting.test.ts\ntsconfig.build.json\ntsconfig.json\n\
-    vitest.config.ts";
+pub const FILES: &str = ".claude/agents/implementer.md\n.claude/agents/reviewer.md\n.claude/agents/scout.md\n\
+    .codex/agents/implementer.toml\n.codex/agents/reviewer.toml\n\
+    .codex/agents/scout.toml\n.codex/config.toml\n.github/workflows/ci.yml\n.gitignore\n\
+    .node-version\n.oxfmtrc.json\n.oxlintrc.json\n.worktreeinclude\nAGENTS.md\n\
+    CLAUDE.md\nREADME.md\ndocs/agents/roles.toml\njustfile\nlefthook.yml\npackage.json\n\
+    pnpm-lock.yaml\nscripts/check-commit-msg.sh\nscripts/setup.sh\n\
+    scripts/sync_agents.py\nsrc/greeting.ts\nsrc/main.ts\ntests/greeting.test.ts\n\
+    tsconfig.build.json\ntsconfig.json\nvitest.config.ts";
 
 impl Machine {
     /// With the real `fnm` and `pnpm` too, and the newest LTS release of Node
@@ -282,7 +285,12 @@ fn a_typescript_run_that_cannot_work_stops_before_anything_is_created() {
              run `pnpm init` in it, which declares that `pnpm`\n\
              add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
              scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
-             scripts/setup.sh, lefthook.yml, .node-version, .oxlintrc.json, .oxfmtrc.json, \
+             scripts/setup.sh, lefthook.yml, \
+             scripts/sync_agents.py, docs/agents/roles.toml, \
+             .claude/agents/implementer.md, .claude/agents/reviewer.md, \
+             .claude/agents/scout.md, .codex/config.toml, .codex/agents/implementer.toml, \
+             .codex/agents/reviewer.toml, .codex/agents/scout.toml, \
+             .node-version, .oxlintrc.json, .oxfmtrc.json, \
              tsconfig.json, tsconfig.build.json, vitest.config.ts, src/main.ts, \
              src/greeting.ts, tests/greeting.test.ts, and the lines .gitignore lacks\n\
              stage pnpm-lock.yaml for the first commit, also where this machine ignores it\n\

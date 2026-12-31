@@ -1,7 +1,7 @@
 //! The step that gives the project its files beside the initializer's.
 //!
 //! A layer is a list of files and of `.gitignore` lines; a project gets the
-//! base layer, its profile's and its framework's. A file is added whole where
+//! base layer, the roles of `roles.rs`, its profile's and its framework's. A file is added whole where
 //! the project has none of that name and never changed after. `.gitignore`
 //! alone gains the lines it lacks: `gitignore.rs`.
 
@@ -10,6 +10,7 @@ use std::io::ErrorKind;
 
 use super::gitignore::{self, IGNORE};
 use super::pipeline::Step;
+use super::roles::ROLES;
 use super::{Project, actions, initializer};
 use crate::files;
 
@@ -141,7 +142,7 @@ pub const STEP: Step = Step {
 };
 
 pub fn layers(project: &Project) -> impl Iterator<Item = &'static Layer> {
-    std::iter::once(&BASE).chain(project.layers())
+    [&BASE, &ROLES].into_iter().chain(project.layers())
 }
 
 fn files(project: &Project) -> impl Iterator<Item = &'static File> {

@@ -3,7 +3,7 @@
 # dependencies = []
 # ///
 
-"""Render Babylon's role catalog into native agent definitions."""
+"""Write the agent definitions of Claude Code and Codex from the role catalog."""
 
 import argparse
 import json
@@ -12,15 +12,20 @@ import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "docs/agents/roles.toml"
 GENERATED = f"# Generated from {SOURCE} by scripts/sync_agents.py."
-CLAUDE_MODELS = {"critical": "opus", "advanced": "opus", "routine": "sonnet"}
+CLAUDE_MODELS = {
+    "critical": "opus",
+    "advanced": "opus",
+    "routine": "sonnet",
+    "reading": "haiku",
+}
 CODEX_MODELS = {
     "critical": "gpt-6.3-astra",
     "advanced": "gpt-6.3-astra",
     "routine": "gpt-6.2-sol",
+    "reading": "gpt-6-luna",
 }
 
 
@@ -35,7 +40,12 @@ def render_claude(name: str, role: dict) -> str:
     ]
     if role.get("isolated_worktree"):
         frontmatter.append("isolation: worktree")
-    if role.get("review_only"):
+    if role.get("read_only"):
+        # It gets all it needs in its question, so it starts without the project's rules.
+        frontmatter += ["tools: Bash, Read", "omitClaudeMd: true"]
+    elif role.get("tools"):
+        frontmatter.append(f"tools: {', '.join(role['tools'])}")
+    elif role.get("review_only"):
         frontmatter.append("disallowedTools: Edit, Write, NotebookEdit")
     return "\n".join([*frontmatter, "---", "", role["instructions"]])
 
@@ -52,8 +62,7 @@ def render_codex(name: str, role: dict) -> str:
         instructions = (
             "Before editing, verify the session is running in the assigned linked Git "
             "worktree and on the assigned ticket branch. Stop and report if either "
-            "assignment is missing or does not match.\n\n"
-            + instructions
+            "assignment is missing or does not match.\n\n" + instructions
         )
     if role.get("review_only"):
         instructions += "\nLeave tracked files, the index and Git refs untouched.\n"
@@ -64,6 +73,8 @@ def render_codex(name: str, role: dict) -> str:
         "model": CODEX_MODELS[role["model_tier"]],
         "model_reasoning_effort": role["effort"],
     }
+    if role.get("read_only"):
+        fields["sandbox_mode"] = "read-only"
     header = "\n".join(f"{key} = {toml_string(value)}" for key, value in fields.items())
     prompt = "\n".join(toml_string(line)[1:-1] for line in instructions.split("\n"))
     return f'{GENERATED}\n{header}\n\ndeveloper_instructions = """\n{prompt}"""\n'
@@ -94,9 +105,14 @@ def main() -> int:
             parser.error(f"invalid effort for {name}")
         if not all(
             isinstance(role.get(key, False), bool)
-            for key in ("isolated_worktree", "review_only")
+            for key in ("isolated_worktree", "review_only", "read_only")
         ):
-            parser.error(f"{name} requires boolean values for isolation and review flags")
+            parser.error(f"{name}: isolated_worktree, review_only and read_only are true or false")
+        tools = role.get("tools", ["Read"])
+        if not isinstance(tools, list) or not all(isinstance(tool, str) and tool for tool in tools):
+            parser.error(f"{name}: tools is a list of names")
+        if role.get("review_only") and {"Edit", "Write", "NotebookEdit"} & set(tools):
+            parser.error(f"{name}: a review_only role has no tool that edits")
 
     outputs = (
         (ROOT / ".claude/agents", ".md", render_claude),

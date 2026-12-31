@@ -5,13 +5,16 @@ use crate::machine::{fails, said, succeeds};
 use crate::support::changes;
 
 /// What `git ls-files` prints for a new project.
-pub const FILES: &str = ".github/workflows/ci.yml\n.gitignore\n.node-version\n.oxfmtrc.json\n\
-    .oxlintrc.json\n.worktreeinclude\nAGENTS.md\nCLAUDE.md\nCONTRIBUTING.md\nREADME.md\n\
-    app/favicon.ico\napp/globals.css\napp/layout.tsx\napp/page.tsx\njustfile\nlefthook.yml\n\
+pub const FILES: &str = ".claude/agents/implementer.md\n.claude/agents/reviewer.md\n.claude/agents/scout.md\n\
+    .codex/agents/implementer.toml\n.codex/agents/reviewer.toml\n\
+    .codex/agents/scout.toml\n.codex/config.toml\n.github/workflows/ci.yml\n.gitignore\n\
+    .node-version\n.oxfmtrc.json\n.oxlintrc.json\n.worktreeinclude\nAGENTS.md\n\
+    CLAUDE.md\nCONTRIBUTING.md\nREADME.md\napp/favicon.ico\napp/globals.css\n\
+    app/layout.tsx\napp/page.tsx\ndocs/agents/roles.toml\njustfile\nlefthook.yml\n\
     next.config.ts\npackage.json\npnpm-lock.yaml\npnpm-workspace.yaml\npublic/file.svg\n\
     public/globe.svg\npublic/next.svg\npublic/vercel.svg\npublic/window.svg\n\
-    scripts/check-commit-msg.sh\nscripts/setup.sh\ntests/page.test.tsx\ntsconfig.json\n\
-    vitest.config.mts\nvitest.setup.ts";
+    scripts/check-commit-msg.sh\nscripts/setup.sh\nscripts/sync_agents.py\n\
+    tests/page.test.tsx\ntsconfig.json\nvitest.config.mts\nvitest.setup.ts";
 
 /// `create-next-app` refuses the name `http`, and what the owner chose for
 /// another project has no say, not even in CI, as `create-next-app` tells it
