@@ -2,13 +2,10 @@
 
 ## Communication style for text outputs & gh commits
 
-- Be concise, direct
-- Lead with answer or next action.
-- Avoid lengthy preambles, repetition, unnecessary tangents, and file comments
-- Short, actionable explanations.
-- Never sacrifice thorough engineering work for short responses.
+- Be concise: lead with the answer or next action, then only what the reader needs.
+- This covers communication. Engineering work and deliverables stay complete.
+- Write a file comment only for what the code can't show.
 - Follow task-specific skills from Mattpocock completely.
-- Apply conciseness to communication, not deliverables.
 
 ## Engineering principles for code and tests
 
@@ -28,6 +25,8 @@ representative workloads, and verify optimized results against an independent
 reference. Define and enforce performance budgets, including p99 latency targets,
 in the repo that owns the workload.
 - **Checks.** Where a repository has a `check` task, run it with `babylon verify`.
+- **Edits in a shell.** Start a multi-step command that edits files with `set -e`, so a failed
+edit stops the steps after it.
 
 ## Grimoire — Autonomous Knowledge
 
