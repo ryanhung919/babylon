@@ -70,7 +70,6 @@ level, not with words such as "be careful" or "double-check".
 ## Git
 
 - Follow the repository's commit convention; where it states none, use Conventional Commits.
-- Add no AI attribution to commits or pull requests.
 - Never change the Git identity.
 
 ## Harness-specific instructions
