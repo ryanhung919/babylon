@@ -50,8 +50,8 @@ fmt-check:
 fmt-staged +files:
     rustfmt --edition 2024 --check "$@"
 
-# Lint with clippy, any warning failing, and check file sizes, glossary terms, the provider boundary, ticket numbers in comments and the agent role files
-lint: mark-build file-size glossary provider-boundary ticket-numbers roles
+# Lint with clippy, any warning failing, and check file sizes, glossary terms, the provider boundary, ticket numbers in comments, the agent role files and the global rules
+lint: mark-build file-size glossary provider-boundary ticket-numbers roles rules-check
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Fails when a tracked Rust file under crates/ is over 40,000 bytes, naming
@@ -124,6 +124,19 @@ ticket-numbers:
 roles:
     uv run --quiet scripts/sync_agents.py --check
     scripts/scaffold-roles.sh --check
+
+# Write each agent's global rules in core/built/ from core/agents.toml
+rules:
+    uv run --quiet scripts/build_rules.py
+
+# The same, then link them where each agent looks: run it from the main checkout, for a new agent or account
+link-rules:
+    uv run --quiet scripts/build_rules.py --link
+
+# Fails when core/built/ differs from the parts it is built from.
+[private]
+rules-check:
+    uv run --quiet scripts/build_rules.py --check
 
 # Run all tests with cargo-nextest, with only cargo's, just's, git's and the system's folders on PATH
 test: mark-build

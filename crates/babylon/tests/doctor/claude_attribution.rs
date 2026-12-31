@@ -83,7 +83,7 @@ fn settings_that_would_add_attribution_fail_with_the_ones_that_end_it() {
         assert_eq!(out.code, Some(1), "{own}");
         assert!(
             out.stdout
-                .ends_with("unhealthy: 1 of 14 checks failed (claude-attribution)\n"),
+                .ends_with("unhealthy: 1 of 15 checks failed (claude-attribution)\n"),
             "{own}: {}",
             out.stdout
         );

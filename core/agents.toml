@@ -1,0 +1,25 @@
+# The global rules each agent starts with. `just rules` writes `built/<agent>.md`
+# from the files in `from`, in order. `just link-rules` also links each file
+# under `links` into every home of the agent that exists; `*` stands for any
+# one folder.
+#
+# A new agent is one more table. A table is named for the agent and never
+# `claude`, `agents` or `gemini`: macOS ignores case, so an agent working in
+# core/built/ would load `claude.md` as that folder's CLAUDE.md.
+
+[claude-code]
+from = ["BABYLON.md"]
+homes = ["~/.claude"]
+
+[claude-code.links]
+"CLAUDE.md" = "built/claude-code.md"
+# Claude Code loads each file in this folder at startup, as it does CLAUDE.md.
+"rules/context7.md" = "parts/context7.md"
+
+[codex]
+from = ["BABYLON.md", "parts/context7.md", "parts/codex.md"]
+# Orca keeps a home for each account.
+homes = ["~/.codex", "~/Library/Application Support/orca/codex-accounts/*/home"]
+
+[codex.links]
+"AGENTS.md" = "built/codex.md"
