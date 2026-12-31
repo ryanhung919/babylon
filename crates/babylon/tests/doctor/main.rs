@@ -220,7 +220,7 @@ fn a_healthy_installation_passes_every_check_and_session_start_says_nothing() {
     assert_eq!((out.code, out.stderr.as_str()), (Some(0), ""));
     let json: Value = serde_json::from_str(&doctor(&home, &["--json"]).stdout).expect("JSON");
     assert_eq!(json["healthy"], true);
-    assert_eq!(json["checks"].as_array().map(Vec::len), Some(14));
+    assert_eq!(json["checks"].as_array().map(Vec::len), Some(15));
     assert_session_start_silent(&home);
 }
 
