@@ -8,12 +8,12 @@ use std::process::{Command, Output};
 use super::support::{Home, real_program};
 use super::{script, stdout};
 
-const AGENTS: &str = "[one]\nfrom = [\"BABYLON.md\"]\n\n[one.links]\n\
-                      \"~/.one/RULES.md\" = \"built/one.md\"\n\
-                      \"~/.one/rules/extra.md\" = \"parts/extra.md\"\n\n\
-                      [two]\nfrom = [\"BABYLON.md\", \"parts/extra.md\"]\n\n[two.links]\n\
-                      \"~/.two/RULES.md\" = \"built/two.md\"\n\
-                      \"~/Accounts/*/home/RULES.md\" = \"built/two.md\"\n";
+const AGENTS: &str = "[one]\nfrom = [\"BABYLON.md\"]\nhomes = [\"~/.one\"]\n\n[one.links]\n\
+                      \"RULES.md\" = \"built/one.md\"\n\
+                      \"rules/extra.md\" = \"parts/extra.md\"\n\n\
+                      [two]\nfrom = [\"BABYLON.md\", \"parts/extra.md\"]\n\
+                      homes = [\"~/.config/two\", \"~/Accounts/*/home\"]\n\n[two.links]\n\
+                      \"RULES.md\" = \"built/two.md\"\n";
 const NOTE: &str = "<!-- Built from core/agents.toml. Edit core/BABYLON.md or core/parts/, \
                     then run `just rules`. -->\n\n";
 
@@ -78,7 +78,7 @@ fn each_agent_gets_one_file_and_the_check_fails_until_it_matches_its_parts() {
     // An agent taken out of the list leaves no file behind unnoticed.
     home.write(
         "babylon/core/agents.toml",
-        "[two]\nfrom = [\"BABYLON.md\"]\n",
+        "[two]\nfrom = [\"BABYLON.md\"]\nhomes = []\nlinks = {}\n",
     );
     let out = rules(&home, &[]);
     assert_eq!(out.status.code(), Some(1));
@@ -100,10 +100,12 @@ fn a_name_an_agent_would_load_as_its_own_file_is_refused() {
 fn links_are_made_in_the_homes_there_are_and_nothing_else_is_replaced() {
     let home = checkout();
     home.folder(".one");
+    // Another program's folder, not the second agent's home.
+    home.folder(".config");
     home.folder("Accounts/a/home");
     home.folder("Accounts/b/home");
     // To another file of the rules, and to the checkout where it was before.
-    home.symlink(&home.join("babylon/core/BABYLON.md"), ".one/RULES.md");
+    home.symlink("../babylon/core/BABYLON.md".as_ref(), ".one/RULES.md");
     home.symlink(
         &home.join("old/core/built/two.md"),
         "Accounts/a/home/RULES.md",
@@ -131,7 +133,7 @@ fn links_are_made_in_the_homes_there_are_and_nothing_else_is_replaced() {
             home.join("babylon/core").join(file)
         );
     }
-    assert!(!home.join(".two").exists());
+    assert!(!home.join(".config/two").exists());
 
     // Someone else's link is left alone, also when it ends in the rules, and a
     // second run is quiet.
@@ -149,25 +151,30 @@ fn links_are_made_in_the_homes_there_are_and_nothing_else_is_replaced() {
 fn a_link_that_cannot_work_is_refused_and_one_that_fails_stops_no_other() {
     let home = checkout();
     home.folder(".one");
-    for bad in [
-        "\"~/.one/RULES.md\" = \"built/on.md\"",
-        "\"~/A/*/B/*/RULES.md\" = \"built/one.md\"",
-        "\"/etc/RULES.md\" = \"built/one.md\"",
+    for (place, target) in [
+        ("~/.one", "built/on.md"),
+        ("~/A/*/B/*", "built/one.md"),
+        ("~/.one/account-*", "built/one.md"),
+        ("/etc", "built/one.md"),
     ] {
-        let table = format!("[one]\nfrom = [\"BABYLON.md\"]\n\n[one.links]\n{bad}\n");
+        let table = format!(
+            "[one]\nfrom = [\"BABYLON.md\"]\nhomes = [\"{place}\"]\n\n[one.links]\n\
+             \"RULES.md\" = \"{target}\"\n"
+        );
         home.write("babylon/core/agents.toml", &table);
-        assert_eq!(rules(&home, &["--link"]).status.code(), Some(2), "{bad}");
+        let out = rules(&home, &["--link"]);
+        assert_eq!(out.status.code(), Some(2), "{place} {target}");
     }
     assert!(!home.join(".one/RULES.md").exists());
 
     home.write("babylon/core/agents.toml", AGENTS);
-    home.folder(".two");
+    home.folder(".config/two");
     home.set_mode(".one", 0o500);
     let out = rules(&home, &["--link"]);
     home.set_mode(".one", 0o700);
     assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(stdout(&out).contains("Not linked: "), "{out:?}");
-    assert!(home.join(".two/RULES.md").is_file());
+    assert!(home.join(".config/two/RULES.md").is_file());
 }
 
 #[test]

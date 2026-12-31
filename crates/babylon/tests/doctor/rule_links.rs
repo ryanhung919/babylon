@@ -4,16 +4,17 @@
 use super::support::Home;
 use super::{assert_healthy, doctor, healthy, notice};
 
-const AGENTS: &str = "[one]\nfrom = [\"BABYLON.md\"]\n\n[one.links]\n\
-                      \"~/.one/RULES.md\" = \"built/one.md\"\n\
-                      \"~/Accounts/*/home/RULES.md\" = \"built/one.md\"\n\
-                      \"~/.absent/RULES.md\" = \"built/one.md\"\n";
+const AGENTS: &str = "[one]\nfrom = [\"BABYLON.md\"]\n\
+                      homes = [\"~/.one\", \"~/Accounts/*/home\", \"~/.config/one\"]\n\n\
+                      [one.links]\n\"RULES.md\" = \"built/one.md\"\n";
 
 fn with_rules() -> (Home, std::path::PathBuf) {
     let (home, checkout) = healthy();
     home.write("Projects/babylon/core/agents.toml", AGENTS);
     let built = home.write("Projects/babylon/core/built/one.md", "Be brief.\n");
     home.folder(".one");
+    // Another program's folder, not this agent's home.
+    home.folder(".config");
     home.folder("Accounts/a/home");
     home.folder("Accounts/b/home");
     assert!(built.starts_with(&checkout));
@@ -82,12 +83,12 @@ fn a_link_to_another_file_of_the_rules_or_a_missing_folder_is_reported() {
     let (home, built) = with_rules();
     home.write(
         "Projects/babylon/core/agents.toml",
-        "[one.links]\n\"~/.one/RULES.md\" = \"built/one.md\"\n\
-         \"~/.one/rules/extra.md\" = \"parts/extra.md\"\n",
+        "[one]\nhomes = [\"~/.one\"]\n\n[one.links]\n\"RULES.md\" = \"built/one.md\"\n\
+         \"rules/extra.md\" = \"parts/extra.md\"\n",
     );
     home.write("Projects/babylon/core/parts/extra.md", "Extra.\n");
-    // As the links were before the rules were built, to a file since moved.
-    home.symlink(&home.join("Projects/babylon/core/ALL.md"), ".one/RULES.md");
+    // To a file of the rules since moved, by a relative path.
+    home.symlink("../Projects/babylon/core/ALL.md".as_ref(), ".one/RULES.md");
     let out = doctor(&home, &[]);
     assert_eq!(out.stdout.matches("does not lead to").count(), 2, "{out:?}");
 

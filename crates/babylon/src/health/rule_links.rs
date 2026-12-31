@@ -1,9 +1,9 @@
-//! The `rule-links` check: every place `core/agents.toml` names, such as an
-//! agent's global `AGENTS.md`, leads to the rules built for that agent. An
+//! The `rule-links` check: every link `core/agents.toml` names in the home of
+//! an installed agent, such as Codex's global `AGENTS.md`, leads to the rules built for that agent. An
 //! agent whose place is empty starts without them and says nothing.
 //!
 //! At session start too: it reads one small file, lists one folder where a
-//! place has a `*`, and looks at a few symlinks.
+//! home has a `*`, and looks at a few symlinks.
 //!
 //! The rules are the owner's own, so on a machine that links none of them
 //! there is nothing to report.
@@ -22,7 +22,10 @@ const CORE: &str = "core";
 /// What this check reads of an agent's table.
 #[derive(Deserialize)]
 struct Agent {
-    /// The file under `core/` each place leads to.
+    /// The folders the agent may have as its home.
+    #[serde(default)]
+    homes: Vec<String>,
+    /// The file under `core/` that each place in a home leads to.
     #[serde(default)]
     links: BTreeMap<String, PathBuf>,
 }
@@ -47,9 +50,16 @@ pub(super) fn rule_links(context: &Context) -> Vec<Problem> {
     };
     let mut in_use = false;
     let mut problems = Vec::new();
-    for (pattern, target) in agents.values().flat_map(|agent| &agent.links) {
-        let built = core.join(target);
-        for place in places(&context.home, pattern) {
+    for agent in agents.values() {
+        let homes = agent
+            .homes
+            .iter()
+            .flat_map(|home| installed(&context.home, home));
+        for (place, target) in homes.flat_map(|home| {
+            let links = agent.links.iter();
+            links.map(move |(place, target)| (home.join(place), target))
+        }) {
+            let built = core.join(target);
             let leads_there = leads_to(&place, &built);
             in_use |= leads_there || ours(&place, &core, target);
             if !leads_there {
@@ -67,26 +77,20 @@ pub(super) fn rule_links(context: &Context) -> Vec<Problem> {
     if in_use { problems } else { Vec::new() }
 }
 
-/// The paths `pattern` names in the homes of agents that are installed, its
-/// `*` standing for any one folder. `scripts/build_rules.py`, which makes the
-/// links, reads a pattern the same way.
-fn places(home: &Path, pattern: &str) -> Vec<PathBuf> {
+/// The homes `pattern` names that exist, its `*` standing for any one folder.
+/// `scripts/build_rules.py`, which makes the links, reads it the same way.
+fn installed(home: &Path, pattern: &str) -> Vec<PathBuf> {
     let pattern = pattern.strip_prefix("~/").unwrap_or(pattern);
-    let mut found: Vec<PathBuf> = match pattern.split_once("*/") {
-        None => {
-            // A folder missing inside an agent's home is a link missing.
-            let top = Path::new(pattern).components().next();
-            let installed = top.is_some_and(|top| home.join(top).is_dir());
-            return installed.then(|| home.join(pattern)).into_iter().collect();
-        }
+    let mut found: Vec<PathBuf> = match pattern.split_once("*") {
+        None => vec![home.join(pattern)],
         Some((before, after)) => fs::read_dir(home.join(before))
             .into_iter()
             .flatten()
             .flatten()
-            .map(|entry| entry.path().join(after))
-            .filter(|place| place.parent().is_some_and(Path::is_dir))
+            .map(|entry| entry.path().join(after.trim_start_matches('/')))
             .collect(),
     };
+    found.retain(|home| home.is_dir());
     found.sort();
     found
 }
@@ -98,6 +102,13 @@ fn leads_to(place: &Path, built: &Path) -> bool {
 /// Whether `place` is a symlink the owner made to these rules, though not to
 /// the right file: into this checkout's `core/`, or where the checkout was.
 fn ours(place: &Path, core: &Path, target: &Path) -> bool {
-    fs::read_link(place)
-        .is_ok_and(|link| link.starts_with(core) || link.ends_with(Path::new(CORE).join(target)))
+    let (Ok(link), Some(folder)) = (fs::read_link(place), place.parent()) else {
+        return false;
+    };
+    let link = folder.join(link);
+    let real = link.parent().and_then(|parent| parent.canonicalize().ok());
+    let real = real.zip(link.file_name()).map(|(at, name)| at.join(name));
+    let link = real.unwrap_or(link);
+    link.starts_with(core.canonicalize().as_deref().unwrap_or(core))
+        || link.ends_with(Path::new(CORE).join(target))
 }

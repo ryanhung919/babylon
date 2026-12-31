@@ -12,7 +12,7 @@ just rules
 
 The agents read `built/`, not the files you edit, so until you run it nothing changes for them. A commit is refused while `built/` is out of date or not staged with your edit.
 
-For a new agent or Codex account, add or check its table in `agents.toml` and run `just link-rules` instead. It also links the files into each agent's home, and leaves anything that is not a link to them alone. The `rule-links` check of `babylon doctor`, also run at session start, names a place that lacks its link.
+For a new agent or Codex account, give `agents.toml` its table or home folder and run `just link-rules` instead. It also links the files into each agent's home, and leaves anything that is not a link to them alone. The `rule-links` check of `babylon doctor`, also run at session start, names a place that lacks its link.
 
 ## What is here
 

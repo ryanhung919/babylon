@@ -43,12 +43,13 @@ pre-commit:
       run: just roles
 
     # Edited rules reach no agent until they are built. The second command
-    # stops a commit that stages a part without the file built from it.
+    # names every rule file not staged whole, so that no commit has a part
+    # without the file built from it, or the other way round.
     - name: rules
       glob:
         - "core/*"
         - "scripts/build_rules.py"
-      run: just rules-check && git diff --exit-code --stat -- core/agents.toml core/BABYLON.md core/parts core/built
+      run: just rules-check && ! git status --porcelain -- core/agents.toml core/BABYLON.md core/parts core/built | grep '^.[^ ]'
 
 commit-msg:
   jobs:
