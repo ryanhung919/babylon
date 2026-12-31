@@ -4,7 +4,16 @@
 //! files from it. It is given those files written already, since a machine
 //! may have nothing that runs the generator: `scripts/scaffold-roles.sh`.
 
+use std::fs;
+use std::io::ErrorKind;
+
+use super::Project;
 use super::overlay::{File, Layer};
+
+const CATALOG: File = File {
+    path: "docs/agents/roles.toml",
+    text: include_str!("overlays/base/agents/roles.toml"),
+};
 
 /// What every project gets beside the base layer.
 pub const ROLES: Layer = Layer {
@@ -13,10 +22,7 @@ pub const ROLES: Layer = Layer {
             path: "scripts/sync_agents.py",
             text: include_str!("../../../../scripts/sync_agents.py"),
         },
-        File {
-            path: "docs/agents/roles.toml",
-            text: include_str!("overlays/base/agents/roles.toml"),
-        },
+        CATALOG,
         File {
             path: ".claude/agents/implementer.md",
             text: include_str!("overlays/base/agents/claude/implementer.md"),
@@ -48,3 +54,21 @@ pub const ROLES: Layer = Layer {
     ],
     ..Layer::EMPTY
 };
+
+/// Whether the project's catalog is another one than it is given. Its roles
+/// are then the owner's, and those of the catalog given do not belong there.
+pub fn owner_has_a_catalog(project: &Project) -> Result<bool, String> {
+    let path = project.folder.join(CATALOG.path);
+    match fs::read(&path) {
+        Ok(text) => Ok(text != CATALOG.text.as_bytes()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// Whether the generator writes this file from the catalog.
+pub fn comes_from_the_catalog(file: &File) -> bool {
+    [".claude/agents/", ".codex/agents/"]
+        .iter()
+        .any(|folder| file.path.starts_with(folder))
+}

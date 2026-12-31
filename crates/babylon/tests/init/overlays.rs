@@ -26,7 +26,7 @@ impl Machine {
     }
 
     /// Creates `demo` with `lefthook` on `PATH`, and so its hooks active.
-    fn create_demo_with_hooks(&self) {
+    pub fn create_demo_with_hooks(&self) {
         self.add_lefthook();
         self.create_demo();
     }

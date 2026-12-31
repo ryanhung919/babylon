@@ -27,6 +27,10 @@ CODEX_MODELS = {
     "routine": "gpt-6.2-sol",
     "reading": "gpt-6-luna",
 }
+FLAGS = ("isolated_worktree", "review_only", "read_only")
+KEYS = {"description", "instructions", "model_tier", "effort", "tools", *FLAGS}
+# `Read`, `Agent(scout, reviewer)`, `mcp__server__*`: one name, on one line.
+TOOL = re.compile(r"(mcp__[\w*-]+|[A-Za-z]\w*)(\([\w, -]+\))?")
 
 
 def render_claude(name: str, role: dict) -> str:
@@ -94,6 +98,8 @@ def main() -> int:
             parser.error(f"invalid role name: {name!r}")
         if not isinstance(role, dict):
             parser.error(f"{name} must be a TOML table")
+        if unknown := sorted(role.keys() - KEYS):
+            parser.error(f"{name} has unknown settings: {', '.join(unknown)}")
         if not all(
             isinstance(role.get(key), str) and role[key].strip()
             for key in ("description", "instructions")
@@ -103,14 +109,17 @@ def main() -> int:
             parser.error(f"invalid model tier for {name}")
         if role.get("effort") not in ("low", "medium", "high", "xhigh"):
             parser.error(f"invalid effort for {name}")
-        if not all(
-            isinstance(role.get(key, False), bool)
-            for key in ("isolated_worktree", "review_only", "read_only")
-        ):
-            parser.error(f"{name}: isolated_worktree, review_only and read_only are true or false")
+        if not all(isinstance(role.get(key, False), bool) for key in FLAGS):
+            parser.error(f"{name}: {', '.join(FLAGS)} are true or false")
+        if role.get("read_only") and "tools" in role:
+            parser.error(f"{name}: a read_only role has its tools already")
         tools = role.get("tools", ["Read"])
-        if not isinstance(tools, list) or not all(isinstance(tool, str) and tool for tool in tools):
-            parser.error(f"{name}: tools is a list of names")
+        if (
+            not isinstance(tools, list)
+            or not tools
+            or not all(isinstance(tool, str) and TOOL.fullmatch(tool) for tool in tools)
+        ):
+            parser.error(f"{name}: tools is a list of one or more tool names")
         if role.get("review_only") and {"Edit", "Write", "NotebookEdit"} & set(tools):
             parser.error(f"{name}: a review_only role has no tool that edits")
 
@@ -132,7 +141,8 @@ def main() -> int:
             if current == expected:
                 continue
             if current is not None and GENERATED not in current.splitlines()[:2]:
-                parser.error(f"{path.relative_to(ROOT)} already contains a handwritten role")
+                print(f"Left alone, not written by this script: {path.relative_to(ROOT)}")
+                continue
             updates[path] = expected
         orphans.extend(
             path for path, content in existing.items() if GENERATED in content.splitlines()[:2]
@@ -149,6 +159,8 @@ def main() -> int:
                 staged = Path(staging) / path.name
                 staged.write_text(expected, encoding="utf-8")
                 staged.replace(path)
+    if args.check and updates:
+        print("Write them with scripts/sync_agents.py.")
     return int(bool(orphans) or (args.check and bool(updates)))
 
 

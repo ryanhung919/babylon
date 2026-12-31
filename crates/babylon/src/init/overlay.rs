@@ -1,16 +1,16 @@
 //! The step that gives the project its files beside the initializer's.
 //!
 //! A layer is a list of files and of `.gitignore` lines; a project gets the
-//! base layer, the roles of `roles.rs`, its profile's and its framework's. A file is added whole where
-//! the project has none of that name and never changed after. `.gitignore`
-//! alone gains the lines it lacks: `gitignore.rs`.
+//! base layer, the roles of `roles.rs`, its profile's and its framework's. A
+//! file is added whole where the project has none of that name and never
+//! changed after. `.gitignore` alone gains the lines it lacks: `gitignore.rs`.
 
 use std::fs;
 use std::io::ErrorKind;
 
 use super::gitignore::{self, IGNORE};
 use super::pipeline::Step;
-use super::roles::ROLES;
+use super::roles::{self, ROLES};
 use super::{Project, actions, initializer};
 use crate::files;
 
@@ -167,7 +167,11 @@ fn filled(project: &Project, text: &str) -> Result<String, String> {
 /// The files of every layer that the project has nothing in place of.
 fn missing_files(project: &Project) -> Result<Vec<&'static File>, String> {
     let mut missing = Vec::new();
+    let own_catalog = roles::owner_has_a_catalog(project)?;
     for file in files(project) {
+        if own_catalog && roles::comes_from_the_catalog(file) {
+            continue;
+        }
         let path = project.folder.join(filled(project, file.path)?);
         // Of the entry itself: a symlink is kept, wherever it leads.
         match fs::symlink_metadata(&path) {
