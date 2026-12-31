@@ -9,6 +9,13 @@ pre-commit:
     - name: lint
       glob: "PROJECT_CODE"
       run: just lint-staged {staged_files}
+    - name: agents
+      glob:
+        - "docs/agents/roles.toml"
+        - "scripts/sync_agents.py"
+        - ".claude/agents/*"
+        - ".codex/agents/*"
+      run: just agents-check
 
 commit-msg:
   jobs:

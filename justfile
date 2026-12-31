@@ -117,11 +117,13 @@ ticket-numbers:
         exit 1
     fi
 
-# Fails when the agent role files differ from docs/agents/roles.toml. Fix
-# with `uv run scripts/sync_agents.py`.
+# Fails when the agent role files differ from their catalog. Fix Babylon's own
+# with `uv run scripts/sync_agents.py`, and those a new project is given with
+# `scripts/scaffold-roles.sh`.
 [private]
 roles:
     uv run --quiet scripts/sync_agents.py --check
+    scripts/scaffold-roles.sh --check
 
 # Run all tests with cargo-nextest, with only cargo's, just's, git's and the system's folders on PATH
 test: mark-build

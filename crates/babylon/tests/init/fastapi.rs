@@ -7,10 +7,13 @@ use crate::support::changes;
 const INIT: [&str; 5] = ["init", "demo", "--python", "--fastapi", "--local"];
 
 /// What `git ls-files` prints for a new project.
-pub const FILES: &str = ".github/workflows/ci.yml\n.gitignore\n.python-version\n.worktreeinclude\nAGENTS.md\n\
-         CLAUDE.md\nREADME.md\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\nruff.toml\n\
-         scripts/check-commit-msg.sh\nscripts/setup.sh\nsrc/demo/__init__.py\nsrc/demo/main.py\n\
-         tests/test_main.py\nty.toml\nuv.lock";
+pub const FILES: &str = ".claude/agents/implementer.md\n.claude/agents/reviewer.md\n.claude/agents/scout.md\n\
+    .codex/agents/implementer.toml\n.codex/agents/reviewer.toml\n\
+    .codex/agents/scout.toml\n.codex/config.toml\n.github/workflows/ci.yml\n.gitignore\n\
+    .python-version\n.worktreeinclude\nAGENTS.md\nCLAUDE.md\nREADME.md\n\
+    docs/agents/roles.toml\njustfile\nlefthook.yml\npyproject.toml\npytest.toml\n\
+    ruff.toml\nscripts/check-commit-msg.sh\nscripts/setup.sh\nscripts/sync_agents.py\n\
+    src/demo/__init__.py\nsrc/demo/main.py\ntests/test_main.py\nty.toml\nuv.lock";
 
 #[test]
 fn a_fastapi_project_has_an_application_and_passes_its_own_check() {

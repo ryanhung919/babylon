@@ -2,6 +2,8 @@
 
 Edit role descriptions, prompts, and requirements in [the role catalog](roles.toml). Run `uv run scripts/sync_agents.py` and include the generated [Claude](../../.claude/agents/) and [Codex](../../.codex/agents/) role files in the same change. `just lint` fails on missing, stale, or orphaned files.
 
+A new project starts with roles of its own, whose catalog is in `crates/babylon/src/init/overlays/base/agents/`. After changing that catalog or the generator, run `scripts/scaffold-roles.sh`.
+
 Model tiers map to harness-specific model names in [the generator](../../scripts/sync_agents.py). Add a renderer there to support another harness.
 
 Codex discovers the roles from `.codex/agents/` when started in the trusted project. Ask it to delegate to a named role. The [project config](../../.codex/config.toml) caps concurrent subagents at three.

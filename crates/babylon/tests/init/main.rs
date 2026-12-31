@@ -11,7 +11,7 @@
 //! counts as pushed and what is left once the project is committed,
 //! `interfered.rs` what the owner does in Git while a run is unfinished,
 //! `resume.rs` the runs that were stopped, `overlaps.rs` two at once,
-//! `refusals.rs` what no project is created in, `typescript.rs` and
+//! `roles.rs` its subagents, `refusals.rs` what no project is created in, `typescript.rs` and
 //! `rust.rs` what only those profiles have, `fastapi.rs` and `nextjs.rs`
 //! what a framework adds, `e2e.rs` the end-to-end runs of `just e2e`, and
 //! `machine.rs` what they all run on.
@@ -33,6 +33,7 @@ mod overlays;
 mod pushed;
 mod refusals;
 mod resume;
+mod roles;
 mod rust;
 mod setup;
 mod typescript;
@@ -229,7 +230,12 @@ fn a_dry_run_prints_the_steps_left_and_changes_nothing() {
                 run `uv init` in it, for a package with a source directory on that Python\n\
                 add the files it lacks of .worktreeinclude, .github/workflows/ci.yml, \
                 scripts/check-commit-msg.sh, README.md, AGENTS.md, CLAUDE.md, justfile, \
-                scripts/setup.sh, lefthook.yml, ruff.toml, ty.toml, pytest.toml, \
+                scripts/setup.sh, lefthook.yml, \
+                scripts/sync_agents.py, docs/agents/roles.toml, \
+                .claude/agents/implementer.md, .claude/agents/reviewer.md, \
+                .claude/agents/scout.md, .codex/config.toml, .codex/agents/implementer.toml, \
+                .codex/agents/reviewer.toml, .codex/agents/scout.toml, \
+                ruff.toml, ty.toml, pytest.toml, \
                 tests/test_main.py, and the lines .gitignore lacks\n\
                 stage uv.lock for the first commit, also where this machine ignores it\n\
                 run `uv add --dev` in it, for the latest ruff, ty and pytest\n\

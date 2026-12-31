@@ -2,7 +2,7 @@
 name = "implementer"
 description = "Default agent for implementing one Babylon ticket end to end. Use for any ticket implementer-core does not claim. Give it one ticket number. Dispatch from the ticket's dedicated Git worktree."
 model = "gpt-6.3-astra"
-model_reasoning_effort = "high"
+model_reasoning_effort = "medium"
 
 developer_instructions = """
 Before editing, verify the session is running in the assigned linked Git worktree and on the assigned ticket branch. Stop and report if either assignment is missing or does not match.

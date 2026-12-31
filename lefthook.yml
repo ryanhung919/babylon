@@ -36,6 +36,8 @@ pre-commit:
       glob:
         - "docs/agents/roles.toml"
         - "scripts/sync_agents.py"
+        - "scripts/scaffold-roles.sh"
+        - "crates/babylon/src/init/overlays/base/agents/**"
         - ".claude/agents/*"
         - ".codex/agents/*"
       run: just roles
