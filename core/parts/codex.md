@@ -1,8 +1,6 @@
-# Codex startup
+# Codex
 
-## Context7 CLI
-
-For questions about libraries, frameworks, SDKs, APIs, CLI tools, cloud services, or a language’s syntax, standard library, or version-specific behavior, follow `~/Projects/babylon/core/context7.md` before answering.
+## Context7 in the sandbox
 
 Run Context7 CLI requests outside Codex's default sandbox. If a Context7 CLI command fails with DNS or network errors such as ENOTFOUND, host resolution failures, or fetch failed, rerun it outside the sandbox instead of retrying inside the sandbox.
 

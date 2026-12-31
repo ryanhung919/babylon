@@ -4,7 +4,7 @@
 //! Each check in [`CHECKS`] says whether it runs at session start. Those
 //! that do must stay within the hook's performance budget (ADR 0017): they
 //! read a few small files and look at a few symlinks, and never start a
-//! program or walk a folder. The others (missing tools and the settings of
+//! program or walk a folder; `rule-links` lists one. The others (missing tools and the settings of
 //! every project) are `doctor`'s alone. Two checks run in both and start a
 //! program only for `doctor`: the provider version checks (`claude
 //! --version`, `codex --version`) and the check on Codex's hook entries (`codex app-server`).
@@ -26,6 +26,7 @@ use crate::provider::Provider;
 use crate::upkeep;
 
 mod provider_version;
+mod rule_links;
 mod upkeep_job;
 
 /// The command that shows the detail, named in the session-start notice. It
@@ -182,6 +183,11 @@ pub const CHECKS: &[Check] = &[
         name: "upkeep-job",
         at_session_start: true,
         run: upkeep_job::upkeep_job,
+    },
+    Check {
+        name: "rule-links",
+        at_session_start: true,
+        run: rule_links::rule_links,
     },
     // Last, since nothing of Babylon's is broken when it fails: the notice
     // gives the first problem.
@@ -700,6 +706,7 @@ mod tests {
                 "claude-code-version",
                 "codex-version",
                 "upkeep-job",
+                "rule-links",
                 "claude-attribution"
             ]
         );

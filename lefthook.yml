@@ -42,6 +42,13 @@ pre-commit:
         - ".codex/agents/*"
       run: just roles
 
+    # Edited rules reach no agent until they are built.
+    - name: rules
+      glob:
+        - "core/*"
+        - "scripts/build_rules.py"
+      run: just rules-check
+
 commit-msg:
   jobs:
     # A Conventional Commit title (a merge's is `merge: ...`, never git's

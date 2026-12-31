@@ -11,6 +11,7 @@ mod check;
 mod commit_msg;
 mod nextest_path;
 mod prune_builds;
+mod rules;
 mod stress;
 mod ticket_size;
 

@@ -1,0 +1,89 @@
+//! The `rule-links` check: each place `core/agents.toml` names leads to the
+//! rules built for that agent, on a machine that links any.
+
+use super::support::Home;
+use super::{assert_healthy, doctor, healthy, notice};
+
+const AGENTS: &str = "[one]\nfrom = [\"BABYLON.md\"]\n\n[one.links]\n\
+                      \"~/.one/RULES.md\" = \"built/one.md\"\n\
+                      \"~/Accounts/*/home/RULES.md\" = \"built/one.md\"\n\
+                      \"~/.absent/RULES.md\" = \"built/one.md\"\n";
+
+fn with_rules() -> (Home, std::path::PathBuf) {
+    let (home, checkout) = healthy();
+    home.write("Projects/babylon/core/agents.toml", AGENTS);
+    let built = home.write("Projects/babylon/core/built/one.md", "Be brief.\n");
+    home.folder(".one");
+    home.folder("Accounts/a/home");
+    home.folder("Accounts/b/home");
+    assert!(built.starts_with(&checkout));
+    (home, built)
+}
+
+#[test]
+fn a_machine_that_links_no_rules_is_told_nothing() {
+    let (home, _) = with_rules();
+    home.write(".one/RULES.md", "Someone's own rules.\n");
+    assert_healthy(&home);
+}
+
+#[test]
+fn an_account_without_its_link_is_named_until_it_has_one() {
+    let (home, built) = with_rules();
+    let first = home.symlink(&built, ".one/RULES.md");
+    // A link to the linked file leads there too.
+    home.symlink(&first, "Accounts/a/home/RULES.md");
+
+    let problem = format!(
+        "{} does not lead to {}, so an agent starts without the owner's rules",
+        home.join("Accounts/b/home/RULES.md").display(),
+        built.display()
+    );
+    let out = doctor(&home, &[]);
+    assert!(
+        out.stdout.contains(&format!(
+            "FAIL  rule-links\n      problem: {problem}\n      fix: run `cd {} && just \
+             link-rules`\n",
+            home.join("Projects/babylon").display()
+        )),
+        "{out:?}"
+    );
+    assert!(
+        out.stdout
+            .ends_with("unhealthy: 1 of 15 checks failed (rule-links)\n"),
+        "{out:?}"
+    );
+    let said = notice(&home);
+    assert!(
+        said.contains(&format!("unhealthy (rule-links): {problem}.")),
+        "{said}"
+    );
+
+    home.symlink(&built, "Accounts/b/home/RULES.md");
+    assert_healthy(&home);
+}
+
+#[test]
+fn links_into_a_checkout_that_moved_are_reported() {
+    let (home, _) = with_rules();
+    for place in [
+        ".one/RULES.md",
+        "Accounts/a/home/RULES.md",
+        "Accounts/b/home/RULES.md",
+    ] {
+        home.symlink(&home.join("old/babylon/core/built/one.md"), place);
+    }
+    let out = doctor(&home, &[]);
+    assert_eq!(out.stdout.matches("does not lead to").count(), 3, "{out:?}");
+}
+
+#[test]
+fn an_unreadable_list_of_agents_is_reported() {
+    let (home, _) = with_rules();
+    home.write("Projects/babylon/core/agents.toml", "[one\n");
+    let out = doctor(&home, &[]);
+    assert!(
+        out.stdout.contains("core/agents.toml is unusable: "),
+        "{out:?}"
+    );
+}

@@ -72,8 +72,6 @@ level, not with words such as "be careful" or "double-check".
 - Follow the repository's commit convention; where it states none, use Conventional Commits.
 - Never change the Git identity.
 
-## Harness-specific instructions
+## Repository instructions
 
-- When operating under Codex, also read and apply  
-`~/Projects/babylon/core/codex.md`.
 - When Babylon is not active (no project index at session start), read a repository's own `AGENTS.md` or `CLAUDE.md` before working in it.

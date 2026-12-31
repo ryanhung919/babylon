@@ -2,9 +2,12 @@
 
 The one copy of the instructions and skills that reach Claude Code and Codex in every session. They hold the owner's own working rules, so read them as an example rather than a default.
 
-| File | How it reaches the agents |
+| File | What it is |
 | --- | --- |
-| `BABYLON.md` | symlinked by hand as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
-| `codex.md` | Codex only; `BABYLON.md` tells it to read this |
-| `context7.md` | symlinked by hand into `~/.claude/rules/`; `codex.md` points Codex to it |
+| `BABYLON.md` | the rules every agent gets |
+| `parts/` | rules for one agent, or that agents load in different ways |
+| `agents.toml` | what each agent's file is built from, and where it is linked |
+| `built/` | one complete file for each agent, written by `just rules` |
 | `skills/` | embedded in the binary; `babylon install` puts them in place |
+
+After editing a rule, run `just rules`: the agents read `built/`, and a commit is refused while it is out of date. For a new agent, add a table to `agents.toml` and run `just link-rules`, which links the files into each agent's home and leaves anything that is not a link to them alone. The `rule-links` check of `babylon doctor`, also run at session start, names a place that lacks its link.

@@ -14,6 +14,7 @@ mod claude_hooks;
 mod codex_asked;
 mod codex_hooks;
 mod codex_recorded;
+mod rule_links;
 mod statusline;
 
 use std::fs;
@@ -48,7 +49,7 @@ const ALL_OK: &str = "ok    install-record\nok    symlinks\nok    claude-hooks\n
                       ok    codex-hooks\nok    claude-statusline\nok    codex-statusline\n\
                       ok    registry\nok    installed-build\nok    project-settings\n\
                       ok    tools\nok    claude-code-version\nok    codex-version\nok    upkeep-job\n\
-                      ok    claude-attribution\nhealthy: all 14 checks passed\n";
+                      ok    rule-links\nok    claude-attribution\nhealthy: all 15 checks passed\n";
 
 /// Points the checkout's branch `main`, which its `HEAD` names, at
 /// `commit`, as a commit in the checkout would.
@@ -247,7 +248,7 @@ fn not_installed_is_reported_once_and_nothing_else_fails_for_it() {
              ok    codex-statusline\nok    registry\n\
              ok    installed-build\nok    project-settings\nok    tools\n\
              ok    claude-code-version\nok    codex-version\nok    upkeep-job\n\
-             ok    claude-attribution\nunhealthy: 1 of 14 checks failed (install-record)\n",
+             ok    rule-links\nok    claude-attribution\nunhealthy: 1 of 15 checks failed (install-record)\n",
             home.join(INSTALL_RECORD).display()
         )
     );
@@ -326,7 +327,7 @@ fn a_damaged_install_record_fails_once_and_session_start_says_babylon_is_broken(
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 14 checks failed (install-record)\n"),
+            .ends_with("unhealthy: 1 of 15 checks failed (install-record)\n"),
         "{}",
         out.stdout
     );
@@ -661,7 +662,7 @@ fn install_records_the_commit_and_rollback_the_release_it_rolled_back_from() {
     );
     assert!(
         out.stdout
-            .ends_with("unhealthy: 1 of 14 checks failed (installed-build)\n"),
+            .ends_with("unhealthy: 1 of 15 checks failed (installed-build)\n"),
         "{}",
         out.stdout
     );
