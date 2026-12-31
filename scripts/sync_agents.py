@@ -120,7 +120,9 @@ def main() -> int:
             or not all(isinstance(tool, str) and TOOL.fullmatch(tool) for tool in tools)
         ):
             parser.error(f"{name}: tools is a list of one or more tool names")
-        if role.get("review_only") and {"Edit", "Write", "NotebookEdit"} & set(tools):
+        if role.get("review_only") and {"Edit", "Write", "NotebookEdit"} & {
+            tool.partition("(")[0] for tool in tools
+        }:
             parser.error(f"{name}: a review_only role has no tool that edits")
 
     outputs = (

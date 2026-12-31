@@ -45,9 +45,7 @@ fn a_project_has_a_cheap_scout_that_only_reads_for_both_providers() {
         }
     }
     let agents = machine.home.read("Projects/demo/AGENTS.md");
-    for role in ["scout", "implementer", "reviewer"] {
-        assert!(agents.contains(&format!("`{role}`")), "{agents}");
-    }
+    assert!(agents.contains("`docs/agents/roles.toml`"), "{agents}");
 }
 
 #[test]
@@ -174,6 +172,10 @@ fn a_setting_that_would_widen_a_role_unnoticed_is_refused() {
         ("tools = [\"Read\\nmodel: opus\"]", list),
         (
             "review_only = true\ntools = [\"Edit\"]",
+            "has no tool that edits",
+        ),
+        (
+            "review_only = true\ntools = [\"Write(docs)\"]",
             "has no tool that edits",
         ),
         (
