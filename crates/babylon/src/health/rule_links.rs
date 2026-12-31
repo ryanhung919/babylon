@@ -51,7 +51,7 @@ pub(super) fn rule_links(context: &Context) -> Vec<Problem> {
         let built = core.join(target);
         for place in places(&context.home, pattern) {
             let leads_there = leads_to(&place, &built);
-            in_use |= leads_there || names(&place, target);
+            in_use |= leads_there || ours(&place, &core, target);
             if !leads_there {
                 problems.push(problem(
                     format!(
@@ -67,35 +67,37 @@ pub(super) fn rule_links(context: &Context) -> Vec<Problem> {
     if in_use { problems } else { Vec::new() }
 }
 
-/// The paths `pattern` names in folders that exist, its `*` standing for any
-/// one folder. An agent that is not installed has no folder.
+/// The paths `pattern` names in the homes of agents that are installed, its
+/// `*` standing for any one folder. `scripts/build_rules.py`, which makes the
+/// links, reads a pattern the same way.
 fn places(home: &Path, pattern: &str) -> Vec<PathBuf> {
     let pattern = pattern.strip_prefix("~/").unwrap_or(pattern);
-    let found = match pattern.split_once("*/") {
-        None => vec![home.join(pattern)],
-        Some((before, after)) => {
-            let mut found: Vec<PathBuf> = fs::read_dir(home.join(before))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|entry| entry.path().join(after))
-                .collect();
-            found.sort();
-            found
+    let mut found: Vec<PathBuf> = match pattern.split_once("*/") {
+        None => {
+            // A folder missing inside an agent's home is a link missing.
+            let top = Path::new(pattern).components().next();
+            let installed = top.is_some_and(|top| home.join(top).is_dir());
+            return installed.then(|| home.join(pattern)).into_iter().collect();
         }
+        Some((before, after)) => fs::read_dir(home.join(before))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path().join(after))
+            .filter(|place| place.parent().is_some_and(Path::is_dir))
+            .collect(),
     };
+    found.sort();
     found
-        .into_iter()
-        .filter(|place| place.parent().is_some_and(Path::is_dir))
-        .collect()
 }
 
 fn leads_to(place: &Path, built: &Path) -> bool {
     matches!((place.canonicalize(), built.canonicalize()), (Ok(place), Ok(built)) if place == built)
 }
 
-/// Whether `place` is a symlink to these rules in some checkout, there or not:
-/// the owner linked it, and the checkout has moved or lost the file.
-fn names(place: &Path, target: &Path) -> bool {
-    fs::read_link(place).is_ok_and(|link| link.ends_with(Path::new(CORE).join(target)))
+/// Whether `place` is a symlink the owner made to these rules, though not to
+/// the right file: into this checkout's `core/`, or where the checkout was.
+fn ours(place: &Path, core: &Path, target: &Path) -> bool {
+    fs::read_link(place)
+        .is_ok_and(|link| link.starts_with(core) || link.ends_with(Path::new(CORE).join(target)))
 }

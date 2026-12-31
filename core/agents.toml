@@ -3,8 +3,8 @@
 # below lead to its file under core/; `*` stands for any one folder.
 #
 # A new agent is one more table. A table is named for the agent and never
-# `claude` or `agents`: macOS ignores case, so an agent working in core/built/
-# would load `claude.md` as a CLAUDE.md of that folder.
+# `claude`, `agents` or `gemini`: macOS ignores case, so an agent working in core/built/
+# would load `claude.md` as that folder's CLAUDE.md.
 
 [claude-code]
 from = ["BABYLON.md"]

@@ -78,6 +78,30 @@ fn links_into_a_checkout_that_moved_are_reported() {
 }
 
 #[test]
+fn a_link_to_another_file_of_the_rules_or_a_missing_folder_is_reported() {
+    let (home, built) = with_rules();
+    home.write(
+        "Projects/babylon/core/agents.toml",
+        "[one.links]\n\"~/.one/RULES.md\" = \"built/one.md\"\n\
+         \"~/.one/rules/extra.md\" = \"parts/extra.md\"\n",
+    );
+    home.write("Projects/babylon/core/parts/extra.md", "Extra.\n");
+    // As the links were before the rules were built, to a file since moved.
+    home.symlink(&home.join("Projects/babylon/core/ALL.md"), ".one/RULES.md");
+    let out = doctor(&home, &[]);
+    assert_eq!(out.stdout.matches("does not lead to").count(), 2, "{out:?}");
+
+    std::fs::remove_file(home.join(".one/RULES.md")).expect("remove");
+    home.symlink(&built, ".one/RULES.md");
+    let out = doctor(&home, &[]);
+    assert_eq!(out.stdout.matches("does not lead to").count(), 1, "{out:?}");
+    assert!(
+        out.stdout.contains(".one/rules/extra.md does not"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn an_unreadable_list_of_agents_is_reported() {
     let (home, _) = with_rules();
     home.write("Projects/babylon/core/agents.toml", "[one\n");

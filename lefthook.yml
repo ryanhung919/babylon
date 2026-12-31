@@ -42,12 +42,13 @@ pre-commit:
         - ".codex/agents/*"
       run: just roles
 
-    # Edited rules reach no agent until they are built.
+    # Edited rules reach no agent until they are built. The second command
+    # stops a commit that stages a part without the file built from it.
     - name: rules
       glob:
         - "core/*"
         - "scripts/build_rules.py"
-      run: just rules-check
+      run: just rules-check && git diff --exit-code --stat -- core/agents.toml core/BABYLON.md core/parts core/built
 
 commit-msg:
   jobs:

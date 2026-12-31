@@ -99,12 +99,15 @@ fn a_name_an_agent_would_load_as_its_own_file_is_refused() {
 #[test]
 fn links_are_made_in_the_homes_there_are_and_nothing_else_is_replaced() {
     let home = checkout();
-    home.folder(".one/rules");
+    home.folder(".one");
     home.folder("Accounts/a/home");
     home.folder("Accounts/b/home");
-    // As the links were before: into core/, one of them to a file since moved.
+    // To another file of the rules, and to the checkout where it was before.
     home.symlink(&home.join("babylon/core/BABYLON.md"), ".one/RULES.md");
-    home.symlink(&home.join("babylon/core/extra.md"), ".one/rules/extra.md");
+    home.symlink(
+        &home.join("old/core/built/two.md"),
+        "Accounts/a/home/RULES.md",
+    );
     let own = home.write("Accounts/b/home/RULES.md", "Their own.\n");
 
     let out = rules(&home, &["--link"]);
@@ -130,15 +133,49 @@ fn links_are_made_in_the_homes_there_are_and_nothing_else_is_replaced() {
     }
     assert!(!home.join(".two").exists());
 
-    // Someone else's link is left alone as well, and a second run is quiet.
+    // Someone else's link is left alone, also when it ends in the rules, and a
+    // second run is quiet.
     fs::remove_file(&own).expect("remove");
-    let other = home.write("other.md", "Other.\n");
+    let other = home.symlink(&home.join("babylon/core/BABYLON.md"), "other.md");
     home.symlink(&other, "Accounts/b/home/RULES.md");
     assert_eq!(rules(&home, &["--link"]).status.code(), Some(1));
-    assert_eq!(home.read("Accounts/b/home/RULES.md"), "Other.\n");
+    assert_eq!(fs::read_link(&own).expect("a symlink"), other);
     fs::remove_file(&own).expect("remove");
     assert_eq!(rules(&home, &["--link"]).status.code(), Some(0));
     assert_eq!(stdout(&rules(&home, &["--link"])), "");
+}
+
+#[test]
+fn a_link_that_cannot_work_is_refused_and_one_that_fails_stops_no_other() {
+    let home = checkout();
+    home.folder(".one");
+    for bad in [
+        "\"~/.one/RULES.md\" = \"built/on.md\"",
+        "\"~/A/*/B/*/RULES.md\" = \"built/one.md\"",
+        "\"/etc/RULES.md\" = \"built/one.md\"",
+    ] {
+        let table = format!("[one]\nfrom = [\"BABYLON.md\"]\n\n[one.links]\n{bad}\n");
+        home.write("babylon/core/agents.toml", &table);
+        assert_eq!(rules(&home, &["--link"]).status.code(), Some(2), "{bad}");
+    }
+    assert!(!home.join(".one/RULES.md").exists());
+
+    home.write("babylon/core/agents.toml", AGENTS);
+    home.folder(".two");
+    home.set_mode(".one", 0o500);
+    let out = rules(&home, &["--link"]);
+    home.set_mode(".one", 0o700);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(stdout(&out).contains("Not linked: "), "{out:?}");
+    assert!(home.join(".two/RULES.md").is_file());
+}
+
+#[test]
+fn what_finder_leaves_in_the_folder_is_no_drift() {
+    let home = checkout();
+    rules(&home, &[]);
+    home.write("babylon/core/built/.DS_Store", "");
+    assert_eq!(rules(&home, &["--check"]).status.code(), Some(0));
 }
 
 #[test]
